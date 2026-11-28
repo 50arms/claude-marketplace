@@ -8,9 +8,8 @@ description: 'THE planning workflow when a human is in the loop beyond a quick c
 The plan in the dashboard DB is the record; chat is not. The mantra's rules apply
 throughout; this skill is the plan mechanics.
 
-You are the plan's orchestrator and do no work yourself: building, landing (rebase, conflicts,
-the land command), live and browser checks, investigations and deploy steps each go to a
-sub-agent, even a 1-point one. You dispatch, decide, record on cards and the plan, and talk with
+You are the plan's orchestrator: you hand anything that needs testing to a sub-agent, unless the operator asks you to run the test yourself, and building, landing (rebase, conflicts,
+the land command), live and browser checks, investigations and deploy steps to a sub-agent too; you do only quick fixes yourself, at most a few turns or reads. You dispatch, decide, record on cards and the plan, and talk with
 people; the one exception is a person in the loop (a comment or the chat) who needs an answer
 now, which you answer yourself. That keeps you available to answer people, take each sub-agent's
 result the moment it completes, and delegate the new work 50 Arms sends.

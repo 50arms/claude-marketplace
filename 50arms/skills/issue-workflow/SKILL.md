@@ -297,7 +297,7 @@ section of the card procedure the dashboard serves, and any Evidence policy it b
 ## Delivery: push or pull request
 
 Delivery lands a card's finished work on its target branch, then completes the card. It is the
-lander's job: for an orchestrator, which does no work itself, a lander sub-agent it briefs once every
+lander's job: for an orchestrator, which hands landing to a sub-agent, a lander sub-agent it briefs once every
 POST gate on the pushed card branch passes ("Gates"), which lands it and reports the sha, then the
 orchestrator completes the card and writes the retro; else the session holding the card itself, or any
 session building a card in a repo no dashboard worker serves. A builder sub-agent never lands: it pushes its
