@@ -38,7 +38,8 @@ The dispatched worker's own mechanics (how it ends, halts and merges) are in the
    ref and verdict, or, when its hypothesis waits on a person's approval, the ref and that it waits; brief the
    gathering again once the approval reaches you (`Explore` is read-only and cannot write one). Any other returns only its conclusion
    with file:line references: `Explore` to read, a `50arms:worker-*` agent to run things.
-2. Operator-session sub-agent: claim it before any work (below). Dispatched worker: skip this
+2. A session that picked the card up itself: claim it before any work (below). A dispatched worker, and a
+   sub-agent whose instruction was fetched for the card (that fetch registered it as the card's agent): skip this
    step, the card is already yours.
 3. Its PRE gates have passed ("Gates" below); build to the rules under
    "Building" below.
