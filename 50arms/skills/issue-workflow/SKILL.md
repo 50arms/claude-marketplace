@@ -23,8 +23,10 @@ The dispatched worker's own mechanics (how it ends, halts and merges) are in the
 
 ## Flow
 
-1. Read the card with its description, AC, comments, agent notes and dependencies; read the parent if
-   set; on a plan, read its architecture and note overlapping siblings.
+1. A sub-agent or dispatch whose instruction was fetched for a card (its agent profile's `instruction` route) already
+   holds the card and its plans: never read them again. A session that picked the card up itself reads it with its
+   description, AC, comments, agent notes and dependencies; reads the parent if set; and, on a plan, reads its
+   architecture and notes overlapping siblings.
    Any investigation that takes more than a few commands (understanding unread code,
    reproducing a bug, debugging a failing test, proving an idea works) goes to a foreground
    sub-agent; keep a single lookup inline and read directly only
