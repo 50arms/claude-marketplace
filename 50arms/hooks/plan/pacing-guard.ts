@@ -1,6 +1,7 @@
 import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
 
 import type { PacingVerdict } from '../../types'
+import { workflowText, type WorkflowEvent } from '../bundle/floor'
 import { claimSlot, releaseClaim, reportClaimFailure, type ClaimTicket } from './pacing-line'
 import { PACING_READ_DEADLINE_MS, reachDashboard } from './pacing-line'
 import type { PacingEnv } from './pacing-line'
@@ -14,7 +15,7 @@ import type { PacingEnv } from './pacing-line'
 // A SCREEN DESIGNER is a spawn whose brief names the designer profile (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
 // board says, so its floor is the higher of Opus and the model of the board's plan-design review grade, at that grade's effort: the model and effort that
 // `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. A designer is never moved to a smaller model: `decideSpawn` never downgrades it,
-// and a designer whose spawn runs below the floor on model or effort is refused before any claim (`designerShortfall`, `designerRefusal`), with a reason that is not a pacing
+// and a designer whose spawn runs below the floor on model or effort is refused before any claim (`designerShortfall`, `designerFix`), with a reason that is not a pacing
 // refusal (it does not start with the prefix below). A grade that cannot be read refuses the start too (`designerGradeFailedReason`): no default floor
 // stands in for it. The model a spawn runs on is read as the engine resolves it (`requestedModelOf`): the call's `model`, else the agent type's own model
 // from its agent file (`agentFileModel`), else the parent's. Its effort is the agent type's own (`agentFileEffort`): the Agent tool's own `effort`
@@ -56,24 +57,22 @@ export const REFUSAL_PREFIX = 'Usage pacing:'
 // How long 50 Arms holds a slot for a queued ticket once it is ready; the refusal's ready-ticket wording names it.
 const TICKET_HOLD_MINUTES = 10
 
-// What a paced session does: record its state on its card, pause on `pacing`, and wait; no work of its own. 50 Arms messages it when its queue ticket is ready.
-export const PACED_STOP = 'Record any unrecorded state on the card it concerns, pause with PUT /api/plan-sessions/me/pause {waits_on: "pacing"}, do not do the work yourself, and wait until you are told to continue.'
-
-// The refusal the model reads, worded from the cause 50 Arms' own claim answer names (`refusal`, from its `refusalOf`), never re-derived here. Refusal (section
-// 565 "Refusals" of the event-system plan): a refusal the pacing check decides, so its words stay code. `v` is the verdict of the claim's answer, null when the
-// answer carries no figures (a ready ticket). `ticket` is the queue ticket the answer names (DEC-3538): the refused spawn waits on it, and 50 Arms messages
-// this session when it is ready, so the refusal never tells the session to wait for a pacing message or to retry.
-export function denyReason(v: PacingVerdict | null, why: 'level' | 'budget' | 'reserved', ticket: ClaimTicket | null): string {
-  const cause = causeOf(v, why)
+// A refusal's words are the policy of its own event, rendered from the bundle (`env.refusalWords`), with this floor line when none arrives (hooks/bundle/floor.ts). What the plugin fills in: the cause 50 Arms' own claim answer names
+// (`why`, from its `refusalOf`, never re-derived here), the figures of its verdict (null when the answer carries none: a ready ticket) and the queue ticket the answer names (DEC-3538): the refused spawn waits on it, and 50 Arms
+// messages this session when it is ready, so the refusal never tells the session to wait for a pacing message or to retry. The level refusal is its own event; a budget one and a ticket-held one share `subagent.refused.pacing_budget`.
+export function pacingRefusal(v: PacingVerdict | null, why: 'level' | 'budget' | 'reserved', ticket: ClaimTicket | null): { event: 'subagent.refused.pacing_level' | 'subagent.refused.pacing_budget'; slots: Record<string, string> } {
   const figures = v === null ? '' : ` (level ${v.level.replace('_', ' ')}, ${budgetOf(v)}; ${resetOf(v)})`
-  const head = `${REFUSAL_PREFIX} ${cause}${figures}.`
-  if (ticket === null) return `${head} ${PACED_STOP}`
   const queue =
-    ticket.state === 'ready'
-      ? `Your ticket ${ticket.id} is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.`
-      : `Your spawn is queued as ticket ${ticket.id}, place ${ticket.place} in the queue for this account. 50 Arms messages this session when the ticket is ready, ` +
-        `and holds the slot for it for ${TICKET_HOLD_MINUTES} minutes once it is ready.`
-  return `${head} ${queue} ${PACED_STOP}`
+    ticket === null
+      ? ''
+      : ticket.state === 'ready'
+        ? `Your ticket ${ticket.id} is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again. `
+        : `Your spawn is queued as ticket ${ticket.id}, place ${ticket.place} in the queue for this account. 50 Arms messages this session when the ticket is ready, ` +
+          `and holds the slot for it for ${TICKET_HOLD_MINUTES} minutes once it is ready. `
+  const slots: Record<string, string> = { pacing_cause: `${causeOf(v, why)}${figures}`, ticket_text: queue }
+  if (v !== null) Object.assign(slots, { running_sub_agents: String(v.subAgents), pacing_level: v.level.replace('_', ' '), pacing_budget_text: budgetOf(v), pacing_reset_text: resetOf(v) })
+  if (ticket !== null) Object.assign(slots, { ticket_id: String(ticket.id), ticket_place: String(ticket.place), ticket_hold_minutes: String(TICKET_HOLD_MINUTES) })
+  return { event: why === 'level' ? 'subagent.refused.pacing_level' : 'subagent.refused.pacing_budget', slots }
 }
 
 // the cause of a refusal in words; a null verdict names the cause without its figures
@@ -166,26 +165,26 @@ async function readDesignerGrade(env: PacingEnv, card: string): Promise<{ grade:
   }
 }
 
-// A designer whose spawn runs below the floor (`designerFloor` of the board's grade), on model or effort: the sentence saying how, or null when it does not. An
+// A designer whose spawn runs below the floor (`designerFloor` of the board's grade), on model or effort: the event saying how with its slots, or null when it does not. An
 // unknown model name is not on the tier list, so it is left alone. An effort that is not known (null) is below: the plugin cannot tell it.
-export function designerShortfall(grade: DesignerGrade, requestedModel: string | undefined, requestedEffort: string | null, subagentType: string): string | null {
+export type Refusal = { event: WorkflowEvent; slots: Record<string, string> }
+export function designerShortfall(grade: DesignerGrade, requestedModel: string | undefined, requestedEffort: string | null, subagentType: string): Refusal | null {
   const floor = designerFloor(grade)
   const tier = tierOf(requestedModel)
   const effort = effortOf(requestedEffort)
-  const head = `The board's plan-design review grade is ${grade.model} at ${grade.effort} effort, so a screen design runs on ${floor.model} or better at ${floor.effort} effort or higher`
-  if (effort === null) return `${head}, and the plugin cannot tell which effort the agent type ${subagentType} runs on.`
+  const slots = { design_grade_model: grade.model, design_grade_effort: grade.effort, design_floor_model: floor.model, design_floor_effort: floor.effort }
+  if (effort === null) return { event: 'subagent.refused.designer_effort_unknown', slots: { ...slots, agent_type: subagentType } }
   const modelBelow = tier !== null && TIERS.indexOf(tier) < TIERS.indexOf(floor.model)
   const effortBelow = EFFORTS.indexOf(effort) < EFFORTS.indexOf(floor.effort)
   if (!modelBelow && !effortBelow) return null
-  return `${head}, and this designer start runs on ${requestedModel ?? 'an unknown model'} at ${effort} effort.`
+  return { event: 'subagent.refused.designer_below_floor', slots: { ...slots, requested_model: requestedModel ?? 'an unknown model', requested_effort: effort } }
 }
 
 // What the plugin's own agent types run on, as listed from the agent files when a refusal is worded.
 export type OwnAgentType = { type: string; model: string | null; effort: string | null }
 
-// The refusal the model reads: the shortfall, then the cheapest of the plugin's own agent types that meets the floor (lowest model, then lowest effort), or that
-// none does. It is not a pacing refusal, so it does not start with REFUSAL_PREFIX.
-export function designerRefusal(grade: DesignerGrade, shortfall: string, types: OwnAgentType[]): string {
+// What follows a designer shortfall: the cheapest of the plugin's own agent types that meets the floor (lowest model, then lowest effort), or that none does.
+export function designerFix(grade: DesignerGrade, types: OwnAgentType[]): Refusal {
   const floor = designerFloor(grade)
   const rank = (t: OwnAgentType): [number, number] | null => {
     const tier = tierOf(t.model ?? undefined)
@@ -195,10 +194,15 @@ export function designerRefusal(grade: DesignerGrade, shortfall: string, types: 
   const meets = types
     .flatMap(t => { const k = rank(t); return k !== null && k[0] >= TIERS.indexOf(floor.model) && k[1] >= EFFORTS.indexOf(floor.effort) ? [{ t, k }] : [] })
     .sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1])[0]
-  const fix = meets === undefined
-    ? "None of the plugin's agent types runs at that floor, so no designer can start on this board until one does."
-    : `Start the designer again on ${meets.t.type} (the cheapest of the plugin's agent types that meets it), and drop or change any model parameter so it is not below ${floor.model}.`
-  return `${shortfall} ${fix}`
+  return meets === undefined
+    ? { event: 'subagent.refused.designer_fix_none', slots: {} }
+    : { event: 'subagent.refused.designer_fix_agent_type', slots: { design_floor_model: floor.model, cheapest_agent_type: meets.t.type } }
+}
+
+// The words of one refusal: the bundle's text of its event, else its floor line. Several parts of one refusal are joined by a space.
+async function wordsOf(env: PacingEnv, parts: Refusal[]): Promise<string> {
+  const words = await Promise.all(parts.map(async p => workflowText(p.event, p.slots, (await env.refusalWords?.(p.event, p.slots)) ?? null)))
+  return words.join(' ')
 }
 
 // Why a refusal cannot name an agent type: the agent files could not be listed. The start is still refused.
@@ -279,9 +283,9 @@ export function spawnGuard(env: PacingEnv) {
       const shortfall = designerShortfall(graded.grade, requestedModelOf(e, own?.model ?? null), own?.effort ?? null, e.subagentType)
       if (shortfall !== null) {
         try {
-          return { deny: designerRefusal(graded.grade, shortfall, await env.ownAgentTypes()) }
+          return { deny: await wordsOf(env, [shortfall, designerFix(graded.grade, await env.ownAgentTypes())]) }
         } catch (err) {
-          return { deny: ownAgentsFailedReason(shortfall, err instanceof Error ? err.message : String(err)) }
+          return { deny: ownAgentsFailedReason(await wordsOf(env, [shortfall]), err instanceof Error ? err.message : String(err)) }
         }
       }
     }
@@ -291,7 +295,7 @@ export function spawnGuard(env: PacingEnv) {
       return { deny: claimFailedReason(claim.failure) }
     }
     // 50 Arms refused the claim, so the spawn is refused, worded from 50 Arms' own cause whatever the plugin's reading of the verdict says
-    if (claim.kind === 'refused') return { deny: denyReason(claim.pacing?.verdict ?? null, claim.why, claim.ticket) }
+    if (claim.kind === 'refused') return { deny: await wordsOf(env, [pacingRefusal(claim.pacing?.verdict ?? null, claim.why, claim.ticket)]) }
     let decision: SpawnDecision = { kind: 'allow' }
     if (claim.kind === 'claimed') decision = decideSpawn(claim.pacing?.verdict ?? null, e.fork ? e.parentModel : e.model, designer)
     try {

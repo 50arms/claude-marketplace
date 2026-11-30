@@ -7,7 +7,8 @@ import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleQuery, startsNewContext } from './bundle/bundle'
 import type { Bundle, BundleComputed, BundleFile, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
-import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
+import { SIGN_IN_INVITATION, floorBody, workflowText } from './bundle/floor'
+import type { WorkflowEvent } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
@@ -84,7 +85,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { busyToast, commandFailed, failureWasTold, jobHandedBack, jobPrompt, leaveFailedToast, leftToast, notTakenToast, NOT_HOLDER, PROMPT_REFUSED, RELOADED_WHILE_PREPARING, takePath, takePlanOf, withFailureTold, withoutFailuresOf, worktreePathOf, type FailureTold, type Offer } from './ready/offer'
+import { busyToast, commandFailed, failureWasTold, jobHandedBackSlots, jobPromptSlots, leaveFailedToast, leftToast, notTakenToast, NOT_HOLDER, PROMPT_REFUSED, RELOADED_WHILE_PREPARING, takePath, takePlanOf, withFailureTold, withoutFailuresOf, worktreePathOf, type FailureTold, type Offer } from './ready/offer'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -107,9 +108,9 @@ import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVENESS_MS, agentRow, endedShe
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
-import { READY_CARDS_DEADLINE_MS, blockReason, issuesQuery, planOf, readyCardsOf, reviewReason, skippedLine } from './reports/ready-cards'
+import { READY_CARDS_DEADLINE_MS, issuesQuery, planOf, readyCardSlots, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
 import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldIdleReason, heldSkippedLine } from './reports/held-idle'
+import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldIdleSlots, heldSkippedLine } from './reports/held-idle'
 import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
 import { OLDER_DASHBOARD_LINE, PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
 import type { PauseRead } from './reports/pause'
@@ -2994,7 +2995,9 @@ async function takeQueueJob($: any, offer: Offer, urgent: boolean): Promise<void
       if ('error' in path) return await leaveQueueJob($, offer.item_id, path.error, false, taken.body)
       prepared = { path: path.path, worktree: plan.worktree }
     }
-    const issued = await issueEvent($, jobPrompt(offer.item_id, taken.body, prepared), urgent)
+    // the job as one prompt: the bundle's text of the event for its wording (a prepared worktree or none), or its floor line
+    const job = jobPromptSlots(offer.item_id, taken.body, prepared)
+    const issued = await issueEvent($, await workflowReason($, job.event, job.slots, 'plugin.prompt', await hookBudget($)), urgent)
     // the prompt is the engine's from its call (relay/outbox.ts): a reload from here on must not leave a job the model is being told
     await update($, queueJobTaking, () => null)
     const failure = await issued.done.catch((err: any) => notTakenLine(errMessage(err)))
@@ -3029,7 +3032,10 @@ async function tellHandedBack($: any, itemId: number, answer: unknown, error: st
     first = !failureWasTold(cur, itemId, error)
     return first ? withFailureTold(cur, itemId, error) : cur
   })
-  if (first) detach($, 'Queued job', tellModelAwake($, jobHandedBack(itemId, answer, error)))
+  if (first) detach($, 'Queued job', (async () => {
+    const back = jobHandedBackSlots(itemId, answer, error)
+    await tellModelAwake($, await workflowReason($, back.event, back.slots, 'plugin.prompt', await hookBudget($)))
+  })())
 }
 
 // A job the module was taking when it was reloaded: the new module can never finish it, so it is left. A take that never landed holds nothing to give back.
@@ -3423,7 +3429,7 @@ async function onSubagentChange($: any, e: any, next: any, isStart: boolean) {
   return r
 }
 
-// the `clock_time` slot of a prompt's texts. One stamp per prompt (never a tool call), counted from the last one.
+// The time stamp line of a prompt, the plugin's own (no bundle text): one stamp per prompt (never a tool call), counted from the last one.
 async function timeLine($: any): Promise<string> {
   const now = await $.clock.now()
   const offsetMinutes = -new Date(now).getTimezoneOffset()
@@ -3503,7 +3509,7 @@ const isFreshStart = (start: NonNullable<PendingStart>): boolean => start.loopRe
 const startEventOf = (start: NonNullable<PendingStart>): string | null => (start.compactionClear === true ? 'session.after_clear' : start.loopReset === true ? 'session.start' : sessionEvent(start.source))
 
 // the entries a hook adds to the model's context: the disk notice, the checkout-behind notice and, when there is one, the session start line. The time stamp is no entry of the
-// plugin's: it is the `clock_time` slot of the bundle's `prompt.submit` texts (AC 72124).
+// bundle's: the plugin stamps each prompt itself (`timeLine`), whatever the bundle says.
 // The start is TAKEN by the hook (`takePendingStart`) before the start's own slow reads, in the one order of arrival, so two hooks landing together (a fresh desktop session's first prompt runs the hook twice) never both tell it.
 async function noticeStartEntries($: any, pending: PendingStart, trigger: 'prompt' | 'tool', agent: string, budget: Budget): Promise<string[]> {
   const disk = await diskEntries($, trigger, agent, budget)
@@ -3741,12 +3747,13 @@ async function onPromptStamp($: any, e: any, next: any) {
   // the start is taken and the clock stamped in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the start also takes the first stamp
   const pending = await takePendingStart($)
   const signedIn = await signedInWithAgent($)
-  // a prompt of the main conversation: what the bundle tells at a prompt (the time stamp is its `clock_time` slot; the start texts it was owed before this hook ride with it), or the line that holds it. It comes first: what a prompt carries begins with its time
+  // a prompt of the main conversation: its time stamp (the plugin's own), then what the bundle tells at a prompt (the start texts it was owed before this hook ride with it), or the line that holds it. The stamp comes first: what a prompt carries begins with its time
+  const stamp = await timeLine($)
   const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { owed: 'with', waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
   const entries = await noticeStartEntries($, pending, 'prompt', MAIN_AGENT, budget)
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
   const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
-  return next({ ...e, context: [...(e.context ?? []), ...bundled, ...entries, ...side, ...(await subagentStopEntries($, budget, finished))] })
+  return next({ ...e, context: [...(e.context ?? []), stamp, ...bundled, ...entries, ...side, ...(await subagentStopEntries($, budget, finished))] })
 }
 
 // An interim sub-agent notice (the sub-agent ended a turn with a command of its own still running) is kept from the model: it notifies again with its
@@ -4576,6 +4583,8 @@ function pacingEnv($: any) {
   return {
     agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
     ownAgentTypes: () => ownAgentTypes($),
+    // the bundle's words of a spawn refusal's event, told as the refusal's reason (`plugin.context`); the guard words the floor line when this answers null
+    refusalWords: (event: WorkflowEvent, slots: Record<string, string>) => refusalWords($, event, slots),
     now: () => $.clock.now(),
     within: <T,>(ms: number, work: Promise<T>, late: () => T) => withinDeadline($, ms, work, late),
     // the pacing calls go to the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
@@ -4586,6 +4595,19 @@ function pacingEnv($: any) {
     toast: (text: string) => $.ui.toast(text),
     // the hourglass is the title's: a change of the slot-refused state redraws it (desktop; a terminal's title follows at each prompt)
     onSlotChange: () => requestTitleSync($),
+  }
+}
+
+// The bundle's text of a spawn refusal's event, or null when none arrives (the guard then words the event's floor line). Never rejects: a refusal is made whatever the bundle does.
+async function refusalWords($: any, event: WorkflowEvent, slots: Record<string, string>): Promise<string | null> {
+  try {
+    const outcome = await tellEvent($, event, null, await hookBudget($), { extra: slots, mechanisms: ['plugin.context'] })
+    const told = textsOf(outcome)
+    return told.length === 0 ? null : told.join('
+
+')
+  } catch {
+    return null
   }
 }
 
@@ -4881,7 +4903,15 @@ async function onReportStop($: any, e: any, next: any) {
   if (verdict.kind === 'failed') $.ui.toast(skippedLine(verdict.reason))
   if (verdict.kind === 'cards' && verdict.heldSkipped !== null) $.ui.toast(heldSkippedLine(verdict.heldSkipped))
   // one block carries both reasons, each only when it has cards
-  const reasons = verdict.kind === 'cards' ? [...(verdict.held.length > 0 ? [heldIdleReason(verdict.held)] : []), ...(verdict.cards.length > 0 ? [blockReason(verdict.cards)] : []), ...(verdict.reviewable.length > 0 ? [reviewReason(verdict.reviewable)] : [])] : []
+  // each reason is the bundle's text of its own event (`turn.stop.held_idle`, `.ready_cards`, `.review_runnable`), or its floor line when none arrives
+  const reasons =
+    verdict.kind === 'cards'
+      ? [
+          ...(verdict.held.length > 0 ? [await workflowReason($, 'turn.stop.held_idle', heldIdleSlots(verdict.held), 'plugin.stop_block', budget)] : []),
+          ...(verdict.cards.length > 0 ? [await workflowReason($, 'turn.stop.ready_cards', readyCardSlots(verdict.cards), 'plugin.stop_block', budget)] : []),
+          ...(verdict.reviewable.length > 0 ? [await workflowReason($, 'turn.stop.review_runnable', reviewCardSlots(verdict.reviewable), 'plugin.stop_block', budget)] : []),
+        ]
+      : []
   if (reasons.length === 0) return r
   const own = reasons.join('\n\n')
   // `turn.stop` is the moment ready cards or held work are idle (its catalog description): the bundle's texts for it join the plugin's own refusal, which they name as `next_step`. Never a stop that a Stop hook already
@@ -5806,14 +5836,6 @@ type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, stri
 async function slotsOf($: any, event: string, names: string[], extra: Record<string, string>, deadlineAt: number): Promise<Record<string, string>> {
   const slots: Record<string, string> = { ...extra }
   const has = (n: string) => names.includes(n) && slots[n] === undefined
-  if (has('clock_time')) {
-    // the time stamp is a computed value, never a plugin text: a prompt's stamp counts from the last one stamped, every other event gets the clock alone
-    if (event === 'prompt.submit') slots.clock_time = await timeLine($)
-    else {
-      const now = await $.clock.now()
-      slots.clock_time = nextStamp(now, -new Date(now).getTimezoneOffset(), null).line.replace(/ \+0$/, '')
-    }
-  }
   if (has('owed_list')) slots.owed_list = owedListSlot(await owedSource($, deadlineAt))
   if (has('plan_id') || has('plan_name')) {
     const plan = await briefingPlan($)
@@ -5978,6 +6000,19 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   if (after.holds[key]?.undelivered === true && after.owed[key] === undefined && after.holds[key]?.retell === undefined) await releaseHolds($, [key], await $.clock.now(), await pluginVersion($), cur => cur, true)
   if (rendered.length > 0) detach($, 'Reporting what the plugin delivered', flushReports($))
   return { kind: 'texts', entries: rendered }
+}
+
+// The words of a workflow moment the plugin recognises itself (`WORKFLOW_FLOORS`, hooks/bundle/floor.ts): the bundle's text of the moment's own event with the plugin's slots filled, or the floor line when no text arrives (no bundle, a
+// held context, a policy the bundle does not carry). A hold line the event meets is told beside the words, never lost.
+async function workflowReason($: any, event: WorkflowEvent, slots: Record<string, string>, mechanism: 'plugin.stop_block' | 'plugin.context' | 'plugin.prompt', budget: Budget): Promise<string> {
+  const outcome = await tellEvent($, event, null, budget, { extra: slots, mechanisms: [mechanism] })
+  const told = textsOf(outcome)
+  const notice = outcome.kind === 'held' && outcome.text !== null ? [outcome.text] : []
+  return [workflowText(event, slots, told.length === 0 ? null : told.join('
+
+')), ...notice].join('
+
+')
 }
 
 // the texts an event told a hook that carries them as context

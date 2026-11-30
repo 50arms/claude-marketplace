@@ -2,6 +2,7 @@ import { errText } from './load'
 import type { Api } from './load'
 import { isSignedOut } from './mcp'
 import type { UsageBody } from './usage'
+import type { WorkflowEvent } from '../bundle/floor'
 
 // the ONE pacing cache. 50 Arms serves the calling session's own account's verdict, and the one-sentence line
 // a new sub-agent is handed, at GET /api/pacing/line (the account is placed server-side from the x-danx-session-id header the dashboard
@@ -44,6 +45,8 @@ export type PacingEnv = {
   agentGrade: (subagentType: string) => Promise<{ model: string | null; effort: string | null } | undefined>
   // every agent type this plugin defines, listed from its agent files with what each names. Rejects when the files cannot be listed or read.
   ownAgentTypes: () => Promise<{ type: string; model: string | null; effort: string | null }[]>
+  // the bundle's text of a spawn refusal's event with these slots, or null when none arrives (the guard then words the event's floor line). A host that renders no bundle text leaves it out. Never rejects.
+  refusalWords?: (event: WorkflowEvent, slots: Record<string, string>) => Promise<string | null>
   toast: (text: string) => void
   // called when the slot-refused state (slotWaiting) changes, so the session title is redrawn at once; a host that draws no title leaves it out
   onSlotChange?: () => void

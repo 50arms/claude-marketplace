@@ -8,7 +8,7 @@ import { describe, expect } from 'claude-code/testing'
 import { NOT_HOLDER, RELOADED_WHILE_PREPARING, type Offer } from '../hooks/ready/offer'
 import { fromPending, toPending } from '../hooks/relay/outbox'
 import { STALE_PENDING_DETAIL } from '../hooks/relay/text'
-import { test, relayPhase, SURFACES, dashboard, startSession } from './plan-kit'
+import { test, relayPhase, SURFACES, bundleEvent, dashboard, startSession } from './plan-kit'
 
 const ITEM = 41
 const OFFER = { item_id: ITEM, assignment_id: 7 }
@@ -62,6 +62,46 @@ for (const surface of SURFACES) {
       expect(answerIn(told(d)[0])).toEqual(ANSWER)
       expect(told(d).some(t => t.includes(OFFER_TEXT))).toBe(false)
       expect(calls(d, 'DELETE')).toEqual([])
+    })
+
+    // DX-8429 (DEC-3510): the three job wordings are policies on events of their own; the plugin fills the job's slots and tells the rendered text as a prompt
+    test('the job prompt is the bundle text of its event, with the job, its worktree and the whole take answer as slots', async ($, on) => {
+      const d = dashboard(on)
+      d.world.takeReplies[ITEM] = { body: ANSWER }
+      d.world.processes['make'] = { stdout: `${WORKTREE_PATH}
+` }
+      const slots = ['item', 'worktree_path', 'branch', 'commit_sha', 'job_answer']
+      d.world.bundle.events['session.job.queued'] = bundleEvent('session.job.queued', ['POLICY job {{slot:item}} in {{slot:worktree_path}} on {{slot:branch}} at {{slot:commit_sha}}:
+{{slot:job_answer}}'], { id: 2100, mechanism: 'plugin.prompt', slots, hookSlots: slots })
+      await startSession($, d, surface)
+      d.relay.push({ cursor: 'c1', text: OFFER_TEXT, offer: OFFER })
+      await d.clock.settle()
+      expect(told(d)).toHaveLength(1)
+      expect(told(d)[0].startsWith(`POLICY job ${ITEM} in ${WORKTREE_PATH} on landing-fix at abc123:
+`)).toBe(true)
+      expect(answerIn(told(d)[0])).toEqual(ANSWER)
+    })
+
+    test('a job that names no worktree is told by the no-worktree event, and the model is told a handed-back job by the handed-back event', async ($, on) => {
+      const d = dashboard(on)
+      const { worktree, worktree_command, ...plain } = ANSWER
+      d.world.takeReplies[ITEM] = { body: plain }
+      d.world.takeReplies[ITEM + 1] = { body: ANSWER }
+      d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'boom' }
+      d.world.bundle.events['session.job.queued_no_worktree'] = bundleEvent('session.job.queued_no_worktree', ['POLICY bare job {{slot:item}}:
+{{slot:job_answer}}'], { id: 2200, mechanism: 'plugin.prompt', slots: ['item', 'job_answer'], hookSlots: ['item', 'job_answer'] })
+      d.world.bundle.events['session.job.handed_back'] = bundleEvent('session.job.handed_back', ['POLICY handed back {{slot:job_label}}: {{slot:job_error}}'], { id: 2300, mechanism: 'plugin.prompt', slots: ['job_label', 'job_error'], hookSlots: ['job_label', 'job_error'] })
+      await startSession($, d, surface)
+      d.relay.push({ cursor: 'c1', text: OFFER_TEXT, offer: OFFER })
+      await d.clock.settle()
+      expect(told(d)).toHaveLength(1)
+      expect(told(d)[0].startsWith(`POLICY bare job ${ITEM}:
+`)).toBe(true)
+      d.relay.push({ cursor: 'c2', text: OFFER_TEXT, offer: { item_id: ITEM + 1, assignment_id: 8 } })
+      await d.clock.settle()
+      expect(told(d)).toHaveLength(2)
+      expect(told(d)[1]).toContain(`POLICY handed back queued job ${ITEM + 1} (branch landing-fix at abc123; cards DX-1): the worktree command`)
+      expect(told(d)[1]).toContain('exited 2')
     })
 
     test('a take that answers no worktree runs no command and tells the model the whole answer', async ($, on) => {

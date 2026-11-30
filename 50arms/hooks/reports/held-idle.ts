@@ -116,17 +116,11 @@ function truncate(title: string): string {
   return points.length > MAX_TITLE_CHARS ? `${points.slice(0, MAX_TITLE_CHARS).join('')}…` : points.join('')
 }
 
-// The block reason for `cards` (at least one): the first few named, the rest counted, and the one instruction.
-// Refusal (section 565 "Refusals" of the event-system plan): a Stop block that refuses a stop while a held card is worked by nothing; the check decides it, so it stays code.
-// The seeded behavior policy that states this check is `profile.orchestrator.actionable-work.1` (its rule `profile.orchestrator.actionable-work.1.rule`: a card you hold that nobody is working is assigned to no agent).
-export function heldIdleReason(cards: readonly HeldCard[]): string {
+// The slots of the held-idle Stop reason (`turn.stop.held_idle`, `cards` at least one): the count and the first few cards named, the rest counted. The words are the policy's, and the floor's when none arrives.
+export function heldIdleSlots(cards: readonly HeldCard[]): Record<string, string> {
   const listed = cards.slice(0, MAX_LISTED_CARDS).map(c => `${c.id} ${truncate(c.title)}`)
   const more = cards.length > listed.length ? `, and ${cards.length - listed.length} more` : ''
-  return (
-    `You hold ${cards.length} card${cards.length === 1 ? '' : 's'} nobody is working: ${listed.join('; ')}${more}. ` +
-    'Work each now (a sub-agent), or record on the card why it waits and release it with ' +
-    '`DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.'
-  )
+  return { card_count: String(cards.length), card_list: `${listed.join('; ')}${more}` }
 }
 
 export function heldSkippedLine(reason: string): string {

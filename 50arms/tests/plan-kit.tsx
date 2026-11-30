@@ -1044,9 +1044,7 @@ export function dashboard(
       return bundleEvent(BUNDLE_EVENT_KEY[name], texts, { id })
     })
     if (world.planId !== null) named.push(bundleEvent('subagent.compacted', [SUB_BRIEFING_TEMPLATE], { id: 1100, slots: ['sub_agent_id', 'sub_agent_name'] }))
-    // the time stamp is the `clock_time` slot of a prompt's text (CP-146): the stand-in's `prompt.submit` text is the slot alone, as the plugin used to hand it
-    const prompt = bundleEvent('prompt.submit', ['{{slot:clock_time}}'], { id: 900, slots: ['clock_time'], hookSlots: ['clock_time'] })
-    const events = [...[...named, prompt, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)]
+    const events = [...[...named, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)]
     return reply({ version: world.bundle.version, min_plugin_version: world.bundle.minPlugin, floor_lines_plugin_version: world.bundle.floorVersion, ...assembleBundle(events) })
   }
   const isRoleRead = (a: any) => a.method === 'GET' && a.path === '/api/plan-sessions/me/role'
@@ -1951,7 +1949,7 @@ export async function leaveSession($: any, d: Dashboard, surface: string) {
 }
 
 // DX-4234: a session start reaches the model on the FIRST PROMPT's context, beside its time stamp (SessionStart is recorded only: the engine
-// has not bound the session then). The stamp is the `clock_time` slot of the bundle's `prompt.submit` text, so a prompt of a session that cannot read the bundle (signed out) has none.
+// has not bound the session then). The stamp is the plugin's own line, so a prompt of every session has one.
 // `startLines` is what the start added: the prompt's context without the stamp line, or undefined when it added nothing.
 export const STAMP_LINE = /^(\d\d\/\d\d\/\d{4} )?\d\d:\d\d:\d\d [+-]\d\d:\d\d \+\S/
 export async function firstPrompt($: any, source: string, input: Record<string, unknown> = {}): Promise<{ startLines: string[] | undefined; context: string[] }> {

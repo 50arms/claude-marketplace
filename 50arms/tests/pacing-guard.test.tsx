@@ -4,11 +4,12 @@ import "./run-tests-with-npm-test.generated"
 // `agent.spawn` only: no tool call is ever held, so an agent can still commit, push and write its card.
 import { describe, expect } from 'claude-code/testing'
 
-import { PACED_STOP, REFUSAL_PREFIX, designerFloor, agentFileEffort, agentFileModel, decideSpawn, denyReason, designerCardOf, designerRefusal, designerShortfall, isDesignerBrief, isTight, ownAgentFile, requestedModelOf, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
+import { REFUSAL_PREFIX, designerFloor, agentFileEffort, agentFileModel, decideSpawn, designerCardOf, designerFix, designerShortfall, pacingRefusal, isDesignerBrief, isTight, ownAgentFile, requestedModelOf, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
 // boards' plan-design review grades the designer floor follows
 const SONNET_MEDIUM = { model: 'sonnet', effort: 'medium' } as const
 const OPUS_HIGH = { model: 'opus', effort: 'high' } as const
 
+import { PACING_STOP as PACED_STOP, workflowText } from '../hooks/bundle/floor'
 import { register } from '../hooks/register'
 import { claimSlot, PACING_READ_DEADLINE_MS, PACING_REFRESH_MS, releaseClaim, resetPacing } from '../hooks/plan/pacing-line'
 import type { PacingEnv } from '../hooks/plan/pacing-line'
@@ -18,6 +19,14 @@ import { test, dashboard, startSession } from './plan-kit'
 import { CONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK } from '../hooks/plan/words'
 
 const RESET = '2026-10-08T12:00:00.000Z'
+// no bundle text reaches these tests' envs (`refusalWords` is left out), so a refusal is its event's floor line with the plugin's slots filled
+const wording = (r: { event: any; slots: Record<string, string> }) => workflowText(r.event, r.slots, null)
+const denyReason = (verdict: PacingVerdict | null, why: 'level' | 'budget' | 'reserved', ticket: any) => wording(pacingRefusal(verdict, why, ticket))
+const shortfall = (...args: Parameters<typeof designerShortfall>) => {
+  const r = designerShortfall(...args)
+  return r === null ? null : wording(r)
+}
+const designerRefusal = (grade: any, shortfallText: string, types: any) => `${shortfallText} ${wording(designerFix(grade, types))}`
 const v = (over: Partial<PacingVerdict> = {}): PacingVerdict => ({ level: 'on_pace', budget: null, resetsAt: RESET, mainAgents: 0, subAgents: 0, reservedAgents: 0, ...over })
 const wire = (over: Record<string, unknown> = {}) => ({
   account: 'uuid:u1',
@@ -157,30 +166,30 @@ describe('decideSpawn (the decision table)', () => {
 
   test('a designer below the grade on model is refused with a reason naming the grade, what it runs on and what to change; it is not a pacing refusal', () => {
     for (const model of ['haiku', 'claude-haiku-5-5']) {
-      const reason = designerShortfall(SONNET_MEDIUM, model, 'high', '50arms:worker-haiku-high')
+      const reason = shortfall(SONNET_MEDIUM, model, 'high', '50arms:worker-haiku-high')
       expect(reason).toContain('grade is sonnet at medium effort')
       expect(reason).toContain(`runs on ${model} at high effort`)
       expect(reason?.startsWith(REFUSAL_PREFIX)).toBe(false)
     }
-    expect(designerShortfall(OPUS_HIGH, 'sonnet', 'high', 'x')).toContain('grade is opus at high effort')
+    expect(shortfall(OPUS_HIGH, 'sonnet', 'high', 'x')).toContain('grade is opus at high effort')
   })
 
   test('a designer below the grade on effort only is refused, and one at or above the grade on both is not', () => {
-    expect(designerShortfall(OPUS_HIGH, 'opus', 'medium', 'x')).toContain('runs on opus at medium effort')
-    expect(designerShortfall(OPUS_HIGH, 'opus', 'high', 'x')).toBeNull()
-    expect(designerShortfall(OPUS_HIGH, 'claude-opus-4-8', 'xhigh', 'x')).toBeNull()
-    expect(designerShortfall(OPUS_HIGH, 'fable', 'max', 'x')).toBeNull()
+    expect(shortfall(OPUS_HIGH, 'opus', 'medium', 'x')).toContain('runs on opus at medium effort')
+    expect(shortfall(OPUS_HIGH, 'opus', 'high', 'x')).toBeNull()
+    expect(shortfall(OPUS_HIGH, 'claude-opus-4-8', 'xhigh', 'x')).toBeNull()
+    expect(shortfall(OPUS_HIGH, 'fable', 'max', 'x')).toBeNull()
   })
 
   test('the floor is the higher of Opus and the grade\'s model, at the grade\'s effort: a board naming Sonnet still refuses a designer below Opus', () => {
     expect(designerFloor(SONNET_MEDIUM)).toEqual({ model: 'opus', effort: 'medium' })
     expect(designerFloor({ model: 'haiku', effort: 'low' })).toEqual({ model: 'opus', effort: 'low' })
     expect(designerFloor({ model: 'fable', effort: 'high' })).toEqual({ model: 'fable', effort: 'high' })
-    expect(designerShortfall(SONNET_MEDIUM, 'sonnet', 'high', 'x')).toContain('runs on opus or better at medium effort or higher')
-    expect(designerShortfall(SONNET_MEDIUM, 'haiku', 'high', 'x')).not.toBeNull()
-    expect(designerShortfall(SONNET_MEDIUM, 'opus', 'medium', 'x')).toBeNull()
-    expect(designerShortfall(SONNET_MEDIUM, 'opus', 'low', 'x')).not.toBeNull()
-    expect(designerShortfall({ model: 'fable', effort: 'high' }, 'opus', 'high', 'x')).not.toBeNull()
+    expect(shortfall(SONNET_MEDIUM, 'sonnet', 'high', 'x')).toContain('runs on opus or better at medium effort or higher')
+    expect(shortfall(SONNET_MEDIUM, 'haiku', 'high', 'x')).not.toBeNull()
+    expect(shortfall(SONNET_MEDIUM, 'opus', 'medium', 'x')).toBeNull()
+    expect(shortfall(SONNET_MEDIUM, 'opus', 'low', 'x')).not.toBeNull()
+    expect(shortfall({ model: 'fable', effort: 'high' }, 'opus', 'high', 'x')).not.toBeNull()
   })
 
   // what the plugin's agent files name, as the env lists them
@@ -202,9 +211,9 @@ describe('decideSpawn (the decision table)', () => {
   })
 
   test('an effort the plugin cannot tell is refused; an unknown model name is left alone as before', () => {
-    expect(designerShortfall(SONNET_MEDIUM, 'sonnet', null, 'general-purpose')).toMatch(/cannot tell which effort the agent type general-purpose runs on/)
-    expect(designerShortfall(SONNET_MEDIUM, 'mystery-model', 'medium', 'x')).toBeNull()
-    expect(designerShortfall(SONNET_MEDIUM, undefined, 'medium', 'x')).toBeNull()
+    expect(shortfall(SONNET_MEDIUM, 'sonnet', null, 'general-purpose')).toMatch(/cannot tell which effort the agent type general-purpose runs on/)
+    expect(shortfall(SONNET_MEDIUM, 'mystery-model', 'medium', 'x')).toBeNull()
+    expect(shortfall(SONNET_MEDIUM, undefined, 'medium', 'x')).toBeNull()
   })
 
   test('the card a designer brief names is the word after the profile on its first line', () => {
@@ -1180,5 +1189,66 @@ describe('the hourglass on the desktop title', () => {
     await d.clock.settle()
     expect(admitted.deny).toBeUndefined()
     expect(app.title).toBe(`${GREEN}Tendai: PLAN-23 Agent mode`)
+  })
+})
+
+// DX-8429 (DEC-3502, DEC-3507, DEC-3508): a spawn refusal's words are the policy of its own event, told as the refusal's reason; the check and the slots stay plugin code
+describe('the spawn refusal events', () => {
+  test('a level refusal is the level event, a budget or ticket-held one the budget event, each with the figures and the ticket as slots', () => {
+    const level = pacingRefusal(v({ level: 'over_pace', budget: 0 }), 'level', null)
+    expect(level.event).toBe('subagent.refused.pacing_level')
+    expect(level.slots).toMatchObject({ pacing_level: 'over pace', pacing_budget_text: 'budget 0 (start no sub-agent)', pacing_reset_text: `usage resets at ${RESET}`, running_sub_agents: '0', ticket_text: '' })
+    const budget = pacingRefusal(v({ budget: 3, subAgents: 3 }), 'budget', { id: 'tkt-9', place: 2, state: 'waiting' })
+    expect(budget.event).toBe('subagent.refused.pacing_budget')
+    expect(budget.slots).toMatchObject({ running_sub_agents: '3', ticket_id: 'tkt-9', ticket_place: '2', ticket_hold_minutes: '10' })
+    expect(budget.slots.ticket_text).toContain('ticket tkt-9, place 2')
+    expect(pacingRefusal(v({ budget: 3, subAgents: 2, reservedAgents: 1 }), 'reserved', null).event).toBe('subagent.refused.pacing_budget')
+    expect(pacingRefusal(null, 'reserved', { id: 'tkt-3', place: 0, state: 'ready' }).slots).not.toHaveProperty('pacing_level')
+  })
+
+  test('a designer shortfall is the effort-unknown or below-floor event with the grade, floor and request as slots; its fix is the agent-type or none event', () => {
+    expect(designerShortfall(SONNET_MEDIUM, 'sonnet', null, 'general-purpose')).toEqual({
+      event: 'subagent.refused.designer_effort_unknown',
+      slots: { design_grade_model: 'sonnet', design_grade_effort: 'medium', design_floor_model: 'opus', design_floor_effort: 'medium', agent_type: 'general-purpose' },
+    })
+    expect(designerShortfall(OPUS_HIGH, 'haiku', 'low', 'x')).toEqual({
+      event: 'subagent.refused.designer_below_floor',
+      slots: { design_grade_model: 'opus', design_grade_effort: 'high', design_floor_model: 'opus', design_floor_effort: 'high', requested_model: 'haiku', requested_effort: 'low' },
+    })
+    const types = [{ type: '50arms:worker-opus-high', model: 'opus', effort: 'high' }]
+    expect(designerFix(OPUS_HIGH, types)).toEqual({ event: 'subagent.refused.designer_fix_agent_type', slots: { design_floor_model: 'opus', cheapest_agent_type: '50arms:worker-opus-high' } })
+    expect(designerFix({ model: 'opus', effort: 'max' }, types)).toEqual({ event: 'subagent.refused.designer_fix_none', slots: {} })
+  })
+
+  const env = (words: PacingEnv['refusalWords'], body: object): PacingEnv => ({
+    now: () => Promise.resolve(0), within: (_ms, work) => work, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true),
+    call: (() => Promise.resolve({ ok: true, status: 200, body })) as PacingEnv['call'],
+    sleep: () => Promise.resolve(), toast: () => {}, agentGrade: () => Promise.resolve(undefined), ownAgentTypes: () => Promise.resolve([]), refusalWords: words,
+  })
+  const refusedBody = { account: 'uuid:u1', level: 'critical', budget: 0, resets_at: RESET, main_agents: 1, sub_agents: 0, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [], worst_limit: null, reason: null, claimed: false, claim_id: null, refusal: 'level' }
+  const spawn = { prompt: 'work', subagentType: 'general-purpose', description: 'd', tool_use_id: 't', fork: false, parentModel: 'opus', background: false } as any
+
+  test('the refusal is the words the bundle gave for its event; with none it is the floor line', async () => {
+    resetPacing()
+    const asked: { event: string; slots: Record<string, string> }[] = []
+    const given = await spawnGuard(env(async (event, slots) => { asked.push({ event, slots }); return 'Usage pacing: from the policy.' }, refusedBody))(spawn, async () => ({ model: 'm', agentId: 'a' }) as any)
+    expect(given.deny).toBe('Usage pacing: from the policy.')
+    expect(asked).toHaveLength(1)
+    expect(asked[0].event).toBe('subagent.refused.pacing_level')
+    resetPacing()
+    const floor = await spawnGuard(env(async () => null, refusedBody))(spawn, async () => ({ model: 'm', agentId: 'a' }) as any)
+    expect(floor.deny).toContain('this account is critical')
+    expect(floor.deny).toContain(PACED_STOP)
+    expect(floor.deny?.startsWith(REFUSAL_PREFIX)).toBe(true)
+  })
+
+  test('a designer refusal joins the bundle words of its shortfall event and its fix event', async () => {
+    resetPacing()
+    const told: string[] = []
+    const designerEnv = env(async event => { told.push(event); return `[${event}]` }, OPUS_HIGH)
+    const e = { ...spawn, prompt: 'gate-designer CP-1\n\nDraw.', subagentType: '50arms:worker-sonnet-high' }
+    const r = await spawnGuard({ ...designerEnv, agentGrade: () => Promise.resolve({ model: 'sonnet', effort: 'high' }), ownAgentTypes: () => Promise.resolve([{ type: '50arms:worker-opus-high', model: 'opus', effort: 'high' }]) })(e, async () => ({ model: 'm', agentId: 'a' }) as any)
+    expect(r.deny).toBe('[subagent.refused.designer_below_floor] [subagent.refused.designer_fix_agent_type]')
+    expect(told).toEqual(['subagent.refused.designer_below_floor', 'subagent.refused.designer_fix_agent_type'])
   })
 })
