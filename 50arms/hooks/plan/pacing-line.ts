@@ -235,15 +235,23 @@ function figuresAbsent(body: any): boolean {
   return body.level === null && body.line === null && body.reason === null
 }
 
+// A ticket's id as the plugin keeps it, always text. 50 Arms types the id as text, but it is a database BIGINT that its server reads back as a JSON NUMBER, so the
+// wire carries `150`, not `"150"`: a claim answer naming a queued ticket was refused as malformed because of it. A positive whole number or a non-empty text is an id; anything else is not.
+function ticketIdOf(id: unknown): string | null {
+  if (typeof id === 'number') return Number.isSafeInteger(id) && id > 0 ? String(id) : null
+  return typeof id === 'string' && id !== '' ? id : null
+}
+
 // The ticket an answer names: null when it names none (an older server has no `ticket` key), 'invalid' when the ticket is malformed.
 function ticketOf(body: any): ClaimTicket | null | 'invalid' {
   const t = body.ticket
   if (t === undefined || t === null) return null
   if (typeof t !== 'object') return 'invalid'
-  if (typeof t.id !== 'string' || t.id === '') return 'invalid'
+  const id = ticketIdOf(t.id)
+  if (id === null) return 'invalid'
   if (!Number.isInteger(t.place) || t.place < 0) return 'invalid'
   if (t.state !== 'waiting' && t.state !== 'ready') return 'invalid'
-  return { id: t.id, place: t.place, state: t.state }
+  return { id, place: t.place, state: t.state }
 }
 
 // A client claim token, one per claim: a claim the deadline cut off is released by it (DEC-3533), so it never holds a phantom slot. Unique enough per

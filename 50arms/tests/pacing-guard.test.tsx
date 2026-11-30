@@ -1025,6 +1025,10 @@ describe('failures of the guard itself', () => {
     const old = await spawnGuard(env({ ...queued, ticket: undefined }))(e, started)
     expect(old.deny).toMatch(/^Usage pacing: 3 sub-agent\(s\) already run/)
     expect(old.deny).not.toContain('ticket')
+    // 50 Arms sends the ticket id as a JSON number (its database BIGINT), not text: the spawn is refused with the ticket named, never as an unclaimable spawn
+    const numeric = await spawnGuard(env({ ...queued, ticket: { id: 150, place: 1, state: 'waiting' } }))(e, started)
+    expect(numeric.deny).toContain('ticket 150, place 1')
+    expect(numeric.deny).not.toContain('malformed')
   })
 
   // DX-8451 (DEC-3533): a granted ready ticket reads no figures: the spawn goes through with no client-side budget refusal, and a host refusal gives the claim back by its token

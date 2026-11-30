@@ -195,6 +195,45 @@ describe('the claim answer, old and new', () => {
     expect(parseClaim({ ...figures, claimed: false, claim_id: null, refusal: 'budget', ticket: { id: '', place: 1, state: 'waiting' } }, TOKEN).kind).toBe('failed')
   })
 
+  // The answer 50 Arms really sends for a claim it queued, whole: the keys and types of its `AgentClaimResult` (`claimInQueue`, `answerOf`), shaped like the one a
+  // capped account refused a spawn (the values here are invented). The ticket id is the database's BIGINT read back as a JSON NUMBER (150), though 50 Arms types it as text: this answer was refused as malformed.
+  const QUEUED_ANSWER = {
+    account: 'uuid:u1',
+    label: null,
+    level: 'on_pace',
+    budget: 10,
+    resets_at: '2026-10-08T12:00:00.000Z',
+    main_agents: 4,
+    sub_agents: 2,
+    reserved_agents: 0,
+    line: LINE,
+    spend: null,
+    limits: [],
+    worst_limit: null,
+    reason: null,
+    claimed: false,
+    claim_id: null,
+    refusal: 'budget',
+    ticket: { id: 150, place: 1, state: 'waiting' },
+    usage_applied: false,
+  }
+
+  test("the answer for a queued claim, with its numeric ticket id, parses to a refusal naming the ticket as text", () => {
+    expect(parseClaim(QUEUED_ANSWER, TOKEN)).toMatchObject({ kind: 'refused', why: 'budget', ticket: { id: '150', place: 1, state: 'waiting' } })
+  })
+
+  test('the answer for a ready ticket whose hold cannot be used (place 0, every figure null) names its numeric id too', () => {
+    const noLine = { account: null, label: null, level: null, budget: null, resets_at: null, main_agents: null, sub_agents: null, reserved_agents: null, line: null, spend: null, limits: null, worst_limit: null, reason: null }
+    const answer = { ...noLine, claimed: false, claim_id: null, refusal: 'level', ticket: { id: 150, place: 0, state: 'ready' }, usage_applied: false }
+    expect(parseClaim(answer, TOKEN)).toEqual({ kind: 'refused', pacing: null, why: 'level', ticket: { id: '150', place: 0, state: 'ready' } })
+  })
+
+  test('a ticket id that is no positive whole number or non-empty text fails the claim', () => {
+    for (const id of [0, -3, 1.5, 2 ** 53, Number.NaN, null, undefined, true, {}, '']) {
+      expect(parseClaim({ ...QUEUED_ANSWER, ticket: { id, place: 1, state: 'waiting' } }, TOKEN).kind).toBe('failed')
+    }
+  })
+
   test('a granted ready ticket with no figures is granted with no pacing, and carries the token it was claimed with', () => {
     const granted = { account: null, level: null, budget: null, resets_at: null, main_agents: null, sub_agents: null, reserved_agents: null, line: null, spend: null, limits: null, worst_limit: null, reason: null, claimed: true, claim_id: 'claim-4', refusal: null, ticket: null }
     expect(parseClaim(granted, TOKEN)).toEqual({ kind: 'claimed', pacing: null, clientToken: TOKEN })
