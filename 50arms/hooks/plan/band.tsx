@@ -9,7 +9,7 @@ import type { Handlers } from './handlers'
 import { approvalsDrawn, bandHold, holdsAnything, holdsPlanOrCard } from './hold'
 import { mdLink } from './links'
 import { permissionBadge } from './permission'
-import { STARTUP_FAILURE_LINE, type FailableStep } from './startup'
+import { STARTUP_FAILURE_LINE, type StartupStatus } from './startup'
 import { bandContent, bandLabelCols, bandNameText, needsYouBadge, signInOffered, viewPercent } from './words'
 
 // The controls' labels the width budget counts.
@@ -43,6 +43,8 @@ export function renderBand(
   held: string | null = null,
   // the machine's registration while it is open: its link and claim code are drawn, and Sign in is not offered until the person accepts; null otherwise.
   shownRegistration: MachineRegistration | null = null,
+  // CP-187: what the start-up says (startup.ts `shownStatus`): a step the band waits for, or one down at its deadline; null once every step is up.
+  start: StartupStatus | null = null,
 ): any {
   const { Box, Text, Button } = E
   const close = (
@@ -56,14 +58,14 @@ export function renderBand(
   const plan = v.connected
   // a failed load draws no (stale) needs-you count beside it.
   const loadFailed = v.phase === 'load-failed'
-  const startFailed = v.phase === 'start-failed'
-  const badge = v.phase === 'unreachable' || v.phase === 'starting' || startFailed || loadFailed || v.phase === 'blocked' ? '' : needsYouBadge(v)
+  const startFailed = start?.state === 'failed'
+  const badge = v.phase === 'unreachable' || startFailed || start?.state === 'waiting' || loadFailed || v.phase === 'blocked' ? '' : needsYouBadge(v)
   const permissionLabel = permission === null ? '' : permissionBadge(permission.count)
   // the label takes the columns the controls leave (`columns`: the band's width, absent where the surface does not
   // say, then the layout's truncation alone applies), so the full plan name shows and only an overflowing one is cut.
   const showBadge = plan !== null && badge !== ''
   // a Sign in button leads the controls whenever the session holds no working connection (signInOffered): signed out, a failed load, an agent block, a revoked key.
-  const offerSignIn = signInOffered(v) && registration === null
+  const offerSignIn = signInOffered(v, start) && registration === null
   const signedOut = v.phase === 'signed-out'
   // a revoked key is red too, and keeps its text beside Sign in
   const revoked = v.phase === 'key-revoked'
@@ -100,10 +102,10 @@ export function renderBand(
   const labelCols = columns === undefined || hasSvg ? undefined : bandLabelCols(columns, controls)
   const percent = viewPercent(v)
   // a lost connection is red (the label says Disconnected); a failed load and no plan are yellow; a loaded plan is green.
-  const failed = v.phase === 'unreachable' || startFailed || signedOut || revoked
-  // CP-187: a step not up yet is yellow, never red; the one still down at its deadline is red and its second line says the fix
-  const waiting = v.phase === 'starting' || v.waitingFor !== null
-  const failureLine = startFailed ? STARTUP_FAILURE_LINE[v.waitingFor as FailableStep] : v.phase === 'unreachable' ? STARTUP_FAILURE_LINE.mcp : null
+  // CP-187: a step not up yet is yellow, never red (an unreachable view is then only waiting for the MCP tools); the one still down at its deadline is red and its second line says the fix
+  const waiting = start?.state === 'waiting'
+  const failed = (v.phase === 'unreachable' && !waiting) || startFailed || signedOut || revoked
+  const failureLine = start?.state === 'failed' && start.step !== 'sign-in' ? STARTUP_FAILURE_LINE[start.step] : null
   // auto mode blocking the plugin's calls is not a failure of the plan: yellow, with the sentence and fix on a line of its own (full width, wrapped)
   const blocked = v.phase === 'blocked'
   const failedColor = failed ? DANGER : blocked || loadFailed || waiting ? WARNING : undefined
@@ -113,7 +115,7 @@ export function renderBand(
     ) : (
       donutMark(E, percent, hasSvg, DONUT_BAND_PX)
     )
-  const content = bandContent(v, labelCols)
+  const content = bandContent(v, labelCols, start)
   const parts = 'parts' in content ? content.parts : null
   const line = (
     <Box key="band-line" flexDirection="row" gap={1} minWidth={0}>

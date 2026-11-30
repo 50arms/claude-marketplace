@@ -52,7 +52,7 @@ class KeyRevoked extends Error {
 // The whole load. A signed-out answer to ANY of its calls (the key can be dropped between two of them) ends it as the
 // `signed-out` view, a classifier refusal as the `blocked` view, and a key a person revoked as the `key-revoked` view, never as a generic error carrying the
 // server's text. `resumePlan` is the caller's to fill.
-export async function loadPlan(call: Call, refreshedAt: string, startupOpen: boolean): Promise<PlanView> {
+export async function loadPlan(call: Call, refreshedAt: string): Promise<PlanView> {
   const guarded: Call = async (method, path, extra) => {
     const r = await call(method, path, extra)
     // revoked first: a revoked key's halt is a different text from the signed-out one, but the order says which wins
@@ -65,7 +65,7 @@ export async function loadPlan(call: Call, refreshedAt: string, startupOpen: boo
     return r
   }
   try {
-    return await readPlan(guarded, refreshedAt, startupOpen)
+    return await readPlan(guarded, refreshedAt)
   } catch (err) {
     if (err instanceof KeyRevoked) return { ...EMPTY, phase: 'key-revoked', revokedBy: err.by, refreshedAt }
     if (err instanceof ClassifierBlocked) return { ...EMPTY, phase: 'blocked', refreshedAt }
@@ -76,15 +76,12 @@ export async function loadPlan(call: Call, refreshedAt: string, startupOpen: boo
   }
 }
 
-async function readPlan(call: Call, refreshedAt: string, startupOpen: boolean): Promise<PlanView> {
+async function readPlan(call: Call, refreshedAt: string): Promise<PlanView> {
   // the calling session's own route: its `session`, the `dashboard_url` and the `sessionListenerAttached`, read from that session's rows alone (never a plan list)
   const list = await call('GET', '/api/plan-sessions/me')
-  // only the plugin's own server not being connected reads as unreachable (the band says Disconnected and offers Sign in); any other failed read is a failed load.
-  // CP-187: inside the session start's window the server is not down, only not up yet: `starting` (the band waits for the MCP tools)
-  if (!list.ok) {
-    if (list.unreachable !== true) return { ...EMPTY, phase: 'load-failed', error: errText(list) }
-    return { ...EMPTY, phase: startupOpen ? 'starting' : 'unreachable', waitingFor: startupOpen ? 'mcp' : null, error: errText(list) }
-  }
+  // only the plugin's own server not being connected reads as unreachable (the band says Disconnected and offers Sign in); any other failed read is a failed load
+  // (whether an unreachable server is one not up yet or one down at the deadline is the start-up model's to say: startup.ts `afterLoad`)
+  if (!list.ok) return { ...EMPTY, phase: list.unreachable === true ? 'unreachable' : 'load-failed', error: errText(list) }
 
   // the origin every link is built on. Without it no link can be right, so the load is an error.
   const dashboardUrl = readOrigin(list.body.dashboard_url)

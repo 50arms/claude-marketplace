@@ -48,8 +48,9 @@ export const USAGE_TICK_MS = 60_000
 // ... and the shortest cadence the plugin accepts from 50 Arms: a smaller one is a malformed answer, not a request to report in a loop.
 export const MIN_USAGE_TICK_MS = 5_000
 
-// EVERY plan load (the first and each refresh) answers within this or is shown as an error.
-export const LOAD_DEADLINE_MS = 30_000
+// EVERY plan load (the first and each refresh) answers within this or is shown as an error. It is also the start-up's one deadline (startup.ts STARTUP_DEADLINE_MS): a step is
+// waited for this long before it is a failure.
+export const LOAD_DEADLINE_MS = 35_000
 // ... and a load past its deadline is not left running beside the next: its refresh keeps the lock for up to this long more, applies the
 // answer if it comes in that time, and gives the call up after it.
 export const LOAD_ORPHAN_WAIT_MS = 30_000
@@ -92,7 +93,6 @@ export const EMPTY: PlanView = {
   readyRepo: null,
   readyLoopFault: null,
   phase: 'loading',
-  waitingFor: null,
   error: null,
   dashboardUrl: null,
   connected: null,

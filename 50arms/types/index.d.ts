@@ -44,12 +44,8 @@ export type ListenerStatus = { state: string; nextStep: string | null }
 // fix. `connected` is then the plan the model's own successful session_connect named, when it did one; nothing else of the plan is known.
 export type PlanView = {
   // `loading` is both the first load (nothing known yet) and a connect answered with its numbers still pending (`connected` and `refreshedAt` set).
-  phase: 'loading' | 'starting' | 'start-failed' | 'ready' | 'unreachable' | 'load-failed' | 'signed-out' | 'key-revoked' | 'blocked'
-  // CP-187: `starting`: the plugin's MCP server is not connected yet and the session start's window is still open (the band says it waits for the MCP tools, never Disconnected).
-  // `start-failed`: a start-up step (`waitingFor`) was still down at its deadline: only the band's overlay of the start-up state makes it (startup.ts `startupView`), never a load.
-  // `waitingFor`: the start-up step the band says it waits for; null when none.
-  waitingFor: 'mcp' | 'session' | 'dashboard' | null
-  // `unreachable`: the plugin's own MCP server is not connected (yet): the band says Disconnected with the fix and offers Sign in. Inside the session start's window the same load is `starting` instead.
+  phase: 'loading' | 'ready' | 'unreachable' | 'load-failed' | 'signed-out' | 'key-revoked' | 'blocked'
+  // `unreachable`: the plugin's own MCP server is not connected (yet): the band says Disconnected and offers Sign in. The start-up model (hooks/plan/startup.ts), not the view, says whether that is a step not up yet (the band waits for the MCP tools) or one down at its deadline (Disconnected with the fix).
   // `load-failed`: any other failed load (an answer too large for the host, an error answer, one that cannot be read, a missed deadline): the band says so with the reason and offers no Sign in, since the session's key was never in question.
   error: string | null
   // the dashboard origin the band's links are built on: the one the plan list answered, else (a failed or signed-out load) the
