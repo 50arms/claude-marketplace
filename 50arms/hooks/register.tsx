@@ -40,6 +40,8 @@ import { linkRefs } from './plan/card-links'
 import { settleDetached } from './plan/detached'
 import { renderFooter } from './plan/footer'
 import type { Handlers } from './plan/handlers'
+import { STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, shownStatus, startupControl } from './plan/startup'
+import type { StartupState } from './plan/startup'
 import { eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, type TitleActivity } from './plan/words'
 import {
   CALL_ERROR_MAX,
@@ -60,7 +62,6 @@ import {
   signInFailedToast,
   BLOCKED_LINE,
   SERVER,
-  NOT_CONNECTED_RETRY_MS,
   SERVER_POLL_MS,
   toolName,
   NOTE_MARKER,
@@ -84,16 +85,16 @@ import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { busyToast, commandFailed, failureWasTold, jobHandedBack, jobPrompt, leaveFailedToast, leftToast, notTakenToast, NOT_HOLDER, PROMPT_REFUSED, RELOADED_WHILE_PREPARING, takePath, takePlanOf, withFailureTold, withoutFailuresOf, worktreePathOf, type FailureTold, type Offer } from './ready/offer'
-import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
+import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
 import { IDLE, deliveryMode, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
-import { StalePendingError, ackedEventId, clearInFlight, fromPending, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending } from './relay/outbox'
-import type { Queued } from './relay/outbox'
+import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
+import type { HeadWatch, Queued } from './relay/outbox'
 import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
 import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, raisedByPlugin, type ApiExtra, type Refusal } from './relay/refusal'
-import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
+import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
@@ -118,6 +119,10 @@ import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 // $.state atoms: the engine's scan reads an atom's plugin and key only from a const in the file that
 // uses it, so they are declared here, not in ./plan/config.
 const view = atom({ plugin: '50arms', key: 'view' } as const, EMPTY)
+// the start-up step a call waits on, and the one still down at its deadline (startup.ts); laid over the view where the band draws
+const startup = atom({ plugin: '50arms', key: 'startup' } as const, STARTUP_IDLE as StartupState)
+// the one owner of every start-up step (startup.ts): a load, a call and a sign-in all report through it
+const startupOf = ($: any) => startupControl({ read: () => read($, startup), update: change => update($, startup, change), toast: text => $.ui.toast(text), sleep: ms => $.clock.sleep(ms), now: () => $.clock.now() })
 const gate = atom({ plugin: '50arms', key: 'gate' } as const, { inFlight: false, again: false, at: null } as RefreshGate)
 // the band is hidden for the session: its own atom, since refresh replaces `view` whole
 const dismissed = atom({ plugin: '50arms', key: 'dismissed' } as const, false)
@@ -262,6 +267,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     dismissed: read($, dismissed),
     busy: read($, busy),
     title: read($, title),
+    startup: read($, startup),
     modelPlan: read($, modelPlan),
     signInRequest: read($, signInRequest),
     machineRegistration: read($, machineRegistration),
@@ -327,6 +333,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, dismissed, () => carried.dismissed),
     update($, busy, () => carried.busy),
     update($, title, () => carried.title),
+    update($, startup, () => carried.startup),
     update($, modelPlan, () => carried.modelPlan),
     update($, signInRequest, () => carried.signInRequest),
     update($, machineRegistration, () => carried.machineRegistration),
@@ -421,6 +428,13 @@ let permissionTickBusy = false
 // a dashboard call has succeeded in this session. Module state, cleared at every session start.
 let dashboardAnswered = false
 
+// the start-up steps themselves are the `startup` atom (startup.ts). Module state is only what a reload may lose: `sessionUp`: the desktop app has answered a call
+// about this session, so its title sync need not wait. `titleSyncWaiting`: one title sync is already waiting for that, so another request adds nothing (it reads the latest view when it
+// runs). `eventsToastHeld`: one held event-relay toast is already waiting out the grace period.
+let sessionUp = false
+let titleSyncWaiting = false
+let eventsToastHeld = false
+
 // One dashboard call through the session's own dashboard MCP server (the plugin's, SERVER, unless a caller names the one its session has: the pacing calls do, liveServer): same credential, same
 // x-danx-session-id header. EVERY call here is the plugin's background work, never the agent's own, so it carries
 // `background: true` (the MCP turns it into a request header): the dashboard keeps the session registered and live for it but does not take it as
@@ -468,7 +482,7 @@ async function wholeAnswer($: any, outcome: Api, askedForFile: boolean): Promise
 function failedCall(err: any): Api {
   const message = String(err?.message ?? err)
   // `unreachable` is the engine's "no such server" and nothing else: the plugin's own server is not connected (yet). The plan
-  // load carries it on its error view (`serverNotConnected`, which the session-start retry waits out); the pacing and usage readers
+  // load carries it on its error view (the start-up record then waits for the MCP tools, startup.ts `afterLoad`); the pacing and usage readers
   // stay quiet about it until a read has succeeded.
   const notConnected = isServerNotConnected(message)
   // a classifier refusal shows the person's sentence and fix wherever the error is shown (toasts, lines), never the engine's raw words; those are kept whole on `refusal` for the relay's start and the load's blocked view
@@ -540,8 +554,10 @@ async function applyLoaded($: any, loaded: any): Promise<void> {
     return named === null || origin === null ? base : { ...base, dashboardUrl: origin, connected: { id: named.id, ref: `PLAN-${named.id}`, name: named.name, dashboardUrl: origin } }
   })
   for (const t of told) $.ui.toast(t.slice(0, TOAST_ERROR_MAX))
+  // what this load proves about the start-up steps (the MCP tools not connected yet or down at the deadline, the dashboard answering)
+  await startupOf($).afterLoad(loaded.phase)
   // the app's title follows the count as each load lands, not only at the next prompt
-  detach($, 'The session title mark', syncTitleMark($))
+  requestTitleSync($)
   // a write path, never the draw: the events warning's reason is told on the change into it
   await noteEventsWarning($)
   // the view says which plan this session is on, so it says whether a relay runs and for which
@@ -569,14 +585,18 @@ async function giveOwedMantra($: any): Promise<void> {
 }
 
 // a load that failed outside the load itself (its deadline, a throw): the view goes to the error phase, told once on the change into it.
-async function failView($: any, error: string): Promise<void> {
+// `deadline`: the load missed its deadline. The first load missing it is the dashboard start-up step down at its deadline, told by the start-up model (the band's red line and one toast).
+async function failView($: any, error: string, deadline = false): Promise<void> {
   let first = false
   await update($, view, cur => {
     first = cur.phase !== 'load-failed'
     return { ...cur, phase: 'load-failed', error }
   })
-  if (first) $.ui.toast(`Plan load failed: ${error}`.slice(0, TOAST_ERROR_MAX))
-  detach($, 'The session title mark', syncTitleMark($))
+  if (first) {
+    if (deadline && (await startupOf($).isWaiting('dashboard'))) await startupOf($).failed('dashboard')
+    else $.ui.toast(`Plan load failed: ${error}`.slice(0, TOAST_ERROR_MAX))
+  }
+  requestTitleSync($)
 }
 
 // The desktop app keeps its own session title, which a hook's `sessionTitle` (onTitle) does not reach: the app's own session server renames it.
@@ -616,16 +636,39 @@ function underTitleLock<T>(step: () => Promise<T>): Promise<T> {
 
 // the desktop app's title of this session, trimmed; null when it is empty or unreadable as a title
 async function readAppTitle($: any): Promise<string | null> {
-  const got = await $.mcp.call(DESKTOP_SESSION_SERVER, 'get_session', { session_id: 'self' })
-  if (got.isError) throw new Error(`get_session: ${mcpText(got)}`)
+  const got = await desktopCall($, 'get_session', { session_id: 'self' })
   const held = JSON.parse(mcpText(got))?.title
   return typeof held === 'string' && held.trim() !== '' ? held.trim() : null
 }
 
 async function setAppTitle($: any, to: string): Promise<void> {
-  const set = await $.mcp.call(DESKTOP_SESSION_SERVER, 'set_session_title', { session_id: 'self', title: to })
-  if (set.isError) throw new Error(`set_session_title: ${mcpText(set)}`)
+  await desktopCall($, 'set_session_title', { session_id: 'self', title: to })
   await rememberTitle($, to)
+}
+
+// One call to the desktop app's session server. The app holds no state for a session that has only just started and refuses every call of it until it does
+// ("Session state unavailable"): inside the start-up window the call waits for that step and a refusal past the deadline fails loudly; after it the call is made once, as any
+// other, and a refusal then is told by its caller. An answer at any time marks the session up, which clears a session step that failed at the deadline.
+async function desktopCall($: any, tool: string, args: object): Promise<any> {
+  const got = await startupOf($).whenUpInWindow('session', async () => {
+    const r = await $.mcp.call(DESKTOP_SESSION_SERVER, tool, args)
+    if (r.isError) throw new Error(`${tool}: ${mcpText(r)}`)
+    return r
+  }, true)
+  sessionUp = true
+  return got
+}
+
+// The title sync is asked for by every load, prompt and relay change. Until the desktop app has answered about this session one waiting sync stands for
+// them all (it reads the latest view when it runs); after that each request runs.
+function requestTitleSync($: any): void {
+  if (!sessionUp) {
+    if (titleSyncWaiting) return
+    titleSyncWaiting = true
+    detach($, 'The session title mark', syncTitleMark($).finally(() => void (titleSyncWaiting = false)))
+    return
+  }
+  detach($, 'The session title mark', syncTitleMark($))
 }
 
 // the plugin's remembered title (the one a later sign-in sends to session_connect) is the app's latest, never a name from before a rename
@@ -648,6 +691,8 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<string
   try {
     await underTitleLock(() => setAppTitle($, exact))
   } catch (err) {
+    // a StartupFailure was told with the red band (the start-up record); a second toast for it would name the same failure
+    if (err instanceof StartupFailure) return null
     $.ui.toast(`Setting the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
     return null
   }
@@ -673,7 +718,7 @@ async function onModelSetTitle($: any, e: any, next: any) {
     if (done.isError !== true && done.deny === undefined && typeof e.title === 'string') await rememberTitle($, e.title.trim())
     return done
   })
-  detach($, 'The session title mark', syncTitleMark($))
+  requestTitleSync($)
   return ran
 }
 
@@ -713,7 +758,7 @@ async function refresh($: any, force = false): Promise<void> {
         const load = loadView($)
         let v = await withinDeadline($, LOAD_DEADLINE_MS, load, () => null)
         if (v === null) {
-          await failView($, `the plan did not load within ${LOAD_DEADLINE_MS / 1000}s`)
+          await failView($, `the plan did not load within ${LOAD_DEADLINE_MS / 1000}s`, true)
           v = await withinDeadline($, LOAD_ORPHAN_WAIT_MS, load, () => null)
         }
         if (v !== null) await applyLoaded($, v)
@@ -832,7 +877,12 @@ async function tellModelAwake($: any, text: string): Promise<void> {
 // carries it. A `plugin.prompt` text wakes an idle session; a `plugin.context` one is a row the model reads on its next turn. A hold line, or a session no bundle can be read for, is a toast
 // that carries what the model was not told, never silence.
 async function tellEventToModel($: any, event: string, extra: Record<string, string>, mechanism: 'plugin.prompt' | 'plugin.context'): Promise<void> {
-  const outcome = await tellEvent($, event, null, await hookBudget($), { extra, mechanisms: [mechanism] })
+  let outcome = await tellEvent($, event, null, await hookBudget($), { extra, mechanisms: [mechanism] })
+  // a text the bundle could not be read for, or a sign-in not made, while the start-up is still waiting for a step is that step not being up yet: wait for it, then tell once more
+  if (outcome.kind !== 'texts' && !(await startupOf($).settled())) {
+    await startupOf($).untilSettled()
+    outcome = await tellEvent($, event, null, await hookBudget($), { extra, mechanisms: [mechanism] })
+  }
   if (outcome.kind === 'signed-out' || outcome.kind === 'abandoned') {
     notToldToast($, `the "${event}" text was not told: ${outcome.kind}`, '')
     return
@@ -912,9 +962,12 @@ async function watchCall($: any, args: object, ended: () => boolean, onFailure: 
   const startedAt = await $.clock.now()
   let r
   try {
-    r = await $.mcp.call(SERVER, 'session_connect', args)
+    // inside the session start's window the plugin's server may not be connected yet: the call waits for it, through the one start-up record the load reports to. Past the
+    // window a press that meets a server still down is the person's own action: it fails as it always did, every time, and the start-up record is not touched.
+    r = await startupOf($).whenUpInWindow('mcp', () => $.mcp.call(SERVER, 'session_connect', args))
   } catch (err: any) {
-    if (!ended()) await onFailure(err)
+    // a StartupFailure was told where it was decided (the start-up record): the band is red and one toast said it
+    if (!ended() && !(err instanceof StartupFailure)) await onFailure(err)
     return null
   }
   return ended() ? null : { r, startedAt }
@@ -998,8 +1051,19 @@ async function accessEnded($: any, outcome: ToolOutcome): Promise<boolean> {
 // runs here, so the busy label never waits on reads that are not the action's own. The task's failures are shown, never swallowed: a
 // refresh reports its own load failures in the view, and anything it throws past that is a toast. Only the environment ending under
 // it escapes (settleDetached). `what` names the task in that toast.
+// a failure toasts once until the same task succeeds again (an identical text never stacks), and a StartupFailure (a step still down at its deadline) was
+// already told, with the band's line, where it was decided (the start-up record).
+const toldFailures = new Map<string, string>()
 function detach($: any, what: string, task: Promise<unknown>): void {
-  void settleDetached(task).catch(err => $.ui.toast(`${what} failed: ${String(err?.message ?? err).slice(0, FAILURE_TOAST_MAX)}`))
+  void settleDetached(task)
+    .then(() => void toldFailures.delete(what))
+    .catch(err => {
+      if (err instanceof StartupFailure) return
+      const text = `${what} failed: ${String(err?.message ?? err).slice(0, FAILURE_TOAST_MAX)}`
+      if (toldFailures.get(what) === text) return
+      toldFailures.set(what, text)
+      $.ui.toast(text)
+    })
 }
 
 // a call the plugin raised itself failed: a classifier refusal is told in the person's words (cause and fix) and the view reloads to
@@ -1134,6 +1198,16 @@ let signInGeneration = 0
 type SignInWatch = { args: object } & ({ byPress: true; wasSignedOut: boolean; forReadyLoop?: true } | { byPress: false; known: ApprovalRequest })
 
 async function watchSignIn($: any, watch: SignInWatch): Promise<void> {
+  // the sign-in is a start-up step too: not up until the watch ends (a person approves it, so it has no deadline)
+  await startupOf($).waiting('sign-in')
+  try {
+    await runSignInWatch($, watch)
+  } finally {
+    await startupOf($).up('sign-in')
+  }
+}
+
+async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
   const generation = signInGeneration
   // False while the ready loop waits on a registration without the busy key (a person may take as long as they like), so the finally frees nothing then
   let holdsBusy = true
@@ -1286,23 +1360,18 @@ function handlers($: any): Handlers {
 
 // ---- hooks ----------------------------------------------------------------
 
-// The first load can run before the plugin's MCP server connects. A view that failed on exactly that at session start is retried
-// after each wait in NOT_CONNECTED_RETRY_MS (on the clock, so a test moves it) and then left as the error.
-async function retryWhileNotConnected($: any): Promise<void> {
-  for (const wait of NOT_CONNECTED_RETRY_MS) {
+// The first load can run before the plugin's MCP server connects: the start-up then waits for the MCP tools (startup.ts `afterLoad`; the band says so). Each STARTUP_POLL_MS
+// the load is asked again, until the server is there or the start-up window closes, when the same `afterLoad` fails the step (the band's red line and one toast).
+async function waitForMcp($: any): Promise<void> {
+  while (await startupOf($).isWaiting('mcp')) {
     try {
-      await $.clock.sleep(wait)
+      await $.clock.sleep(STARTUP_POLL_MS)
     } catch {
-      // the wait rejects when the plugin's environment is unloaded (a reload): the retries end with it
+      // the wait rejects when the plugin's environment is unloaded (a reload): the wait ends with it
       return
     }
-    const cur = await read($, view)
-    if (cur.phase !== 'unreachable') return
     await refresh($, true)
   }
-  // the retries ran out: the reason is told once, here (applyLoaded stays quiet while a retry may still connect)
-  const last = await read($, view)
-  if (last.phase === 'unreachable') $.ui.toast(`Plan load failed: ${last.error}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // v0.10.0 pinned a status line; the footer is the PLAN-NN button alone, so unpin anything an older loaded version left.
@@ -1772,7 +1841,7 @@ async function setRelay($: any, run: RelayRun, phase: RelayState['phase'], detai
   // the events warning follows the relay's state (a write path, never the draw)
   await noteEventsWarning($)
   // so does the title's connection mark (a stopped relay is a lost connection), on a change only: the relay writes its state every round
-  if (changed) detach($, 'The session title mark', syncTitleMark($))
+  if (changed) requestTitleSync($)
   return true
 }
 
@@ -1904,6 +1973,50 @@ let outboxFailure: string | null = null
 let outboxRefusals = 0
 // the last sequence number given to a queued event: the order the server sent them in, which a put-back event goes back to (relay/outbox.ts)
 let outboxSeq = 0
+// the stall watch's look at the head of the outbox: since when it has been the head, and whether its delay was told
+let headWatch: HeadWatch | null = null
+
+// A host call of the outbox that did not answer in RELAY_CALL_MS: the awaited call may still settle later, and nothing waits on it any more.
+class HostCallTimeout extends Error {}
+
+// Every host call the outbox awaits while issuing or settling an event (state reads and writes, the clock, the model note, the dashboard) is bounded: a call that never
+// settled used to hold the head of the outbox for good (the pump's single flight, or the hold that only the end of a settle's awaits lifts), and nothing said so.
+async function hostCall<T>($: any, what: string, call: Promise<T>): Promise<T> {
+  let cancel = () => {}
+  const timedOut = new Promise<never>((_, reject) => {
+    const timer = $.clock.after(RELAY_CALL_MS, () => reject(new HostCallTimeout(`${what} did not answer in ${RELAY_CALL_MS / 1000} s`)))
+    cancel = () => timer.cancel()
+  })
+  try {
+    return await Promise.race([call, timedOut])
+  } finally {
+    cancel()
+  }
+}
+
+// One bookkeeping step after a refusal: bounded, and a failure of it (a timeout, a refused write) is shown and goes no further, so the held head is always released by the backoff.
+async function settleStep($: any, what: string, call: () => Promise<unknown>): Promise<void> {
+  try {
+    await hostCall($, what, call())
+  } catch (err: any) {
+    $.ui.toast(`Plan event delivery: ${err instanceof HostCallTimeout ? errMessage(err) : `${what} failed: ${errMessage(err)}`}`.slice(0, TOAST_ERROR_MAX))
+  }
+}
+
+// A head whose issue never got as far as the engine call failed on a host call that did not answer: it is held for the backoff like a refused one, with the call as the reason, and issued again.
+function holdTimedOutHead($: any, head: Queued, why: string): void {
+  head.held = true
+  head.why = why
+  head.heldAt = head.triedAt
+  outboxRefusals++
+  $.ui.toast(`Plan event delivery: ${why}`.slice(0, TOAST_ERROR_MAX))
+  detach($, 'Plan event delivery', releaseHeld($, head, backoffMs(outboxRefusals)))
+}
+
+async function releaseHeld($: any, held: Queued, waitMs: number): Promise<void> {
+  await $.clock.sleep(waitMs)
+  releaseHeldNow($, held)
+}
 
 async function queueEvents($: any, run: RelayRun, events: RelayEvent[]): Promise<void> {
   for (const event of events) outbox.push({ planId: run.planId, seq: ++outboxSeq, event, held: false })
@@ -1951,30 +2064,55 @@ async function issueOutbox($: any): Promise<void> {
       const next = outbox[0]
       // no live run on that plan: the events wait for a run that serves it (startRelay starts this again)
       if (next === undefined || next.held || relayRun === null || relayRun.planId !== next.planId) return
-      // a re-send of an event the session already holds, while its turn runs, is delivered in effect (its cursor moves, it leaves the outbox) but not issued again
-      // (a record that asks for no acknowledgement, the common case, reads nothing and awaits nothing extra)
-      const asks = next.event.acks.length > 0
-      const resend = asks && shouldDropResend(next.event.acks, await read($, ackInFlight), (await read($, turn)).isRunning)
-      if (resend) {
-        if (outbox.includes(next)) await markDelivered($, next)
-        continue
+      // the engine call of this event is made (the event is delivered): a host call that fails to answer after it is a toast, never a second issue of the event
+      let called = false
+      let outcome: Promise<string | null> | null = null
+      try {
+        next.triedAt = await hostCall($, 'reading the clock', Promise.resolve($.clock.now()))
+        // a re-send of an event the session already holds, while its turn runs, is delivered in effect (its cursor moves, it leaves the outbox) but not issued again
+        // (a record that asks for no acknowledgement, the common case, reads nothing and awaits nothing extra)
+        const asks = next.event.acks.length > 0
+        const resend = asks && shouldDropResend(next.event.acks, await hostCall($, 'reading the acknowledgements in flight', read($, ackInFlight)), (await hostCall($, 'reading the turn', read($, turn))).isRunning)
+        if (resend) {
+          if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
+          continue
+        }
+        // a queued job offered to this session: the plugin takes it and tells the model only once its worktree is ready (ready/offer.ts); the record's own text,
+        // which asks the model to take it, is never told. Delivered at once, so the take and the command never hold the events behind it
+        const offer = next.event.offer
+        if (offer !== null) {
+          // the take is what delivers it, and it goes ahead whatever the bookkeeping does: a second issue of the head would take the job twice
+          called = true
+          try {
+            await hostCall($, 'storing the delivered event', markDelivered($, next))
+          } finally {
+            detach($, 'Queued job', takeQueueJob($, offer, next.event.urgent))
+          }
+          continue
+        }
+        const issued = await hostCall($, 'reading the turn', issueEvent($, next.event.text, next.event.urgent))
+        called = true
+        // the outcome gets its rejection handler at once, before anything awaits (the in-flight record and the cursor store below), so a rejection is never unhandled
+        outcome = issued.done.catch((err: any) => notTakenLine(errMessage(err)))
+        if (asks) await hostCall($, 'recording the event in flight', update($, ackInFlight, cur => markInFlight(cur, next.event.acks)))
+        // a move to another plan dropped it while the call was made: it is no longer this module's to deliver
+        if (!outbox.includes(next)) continue
+        await hostCall($, 'storing the delivered event', markDelivered($, next))
+        detach($, 'Plan event delivery', settleOutbox($, next, outcome))
+      } catch (err: any) {
+        if (!(err instanceof HostCallTimeout)) throw err
+        if (!called) {
+          if (!outbox.includes(next)) continue
+          // nothing reached the engine: the head waits out the backoff and is issued again, and the pump is free (the events behind it wait their turn, in order)
+          holdTimedOutHead($, next, err.message)
+          return
+        }
+        // the engine has the event: it leaves the outbox here (the atom and the cursor catch up at the next write; a reload before then repeats it, as it does for a delivery cut short),
+        // and its outcome is still watched
+        if (outbox.includes(next)) outbox.splice(outbox.indexOf(next), 1)
+        $.ui.toast(`Plan event delivery: ${err.message}; the event was issued`.slice(0, TOAST_ERROR_MAX))
+        if (outcome !== null) detach($, 'Plan event delivery', settleOutbox($, next, outcome))
       }
-      // a queued job offered to this session: the plugin takes it and tells the model only once its worktree is ready (ready/offer.ts); the record's own text,
-      // which asks the model to take it, is never told. Delivered at once, so the take and the command never hold the events behind it
-      const offer = next.event.offer
-      if (offer !== null) {
-        await markDelivered($, next)
-        detach($, 'Queued job', takeQueueJob($, offer, next.event.urgent))
-        continue
-      }
-      const issued = await issueEvent($, next.event.text, next.event.urgent)
-      // the outcome gets its rejection handler at once, before anything awaits (the in-flight record and the cursor store below), so a rejection is never unhandled
-      const outcome = issued.done.catch((err: any) => notTakenLine(errMessage(err)))
-      if (asks) await update($, ackInFlight, cur => markInFlight(cur, next.event.acks))
-      // a move to another plan dropped it while the call was made: it is no longer this module's to deliver
-      if (!outbox.includes(next)) continue
-      await markDelivered($, next)
-      detach($, 'Plan event delivery', settleOutbox($, next, outcome))
     }
   } catch (err: any) {
     // the cursor store failing is the loop's own kind of error (an unexpected one): the relay stops for the plan, never restarted behind the person's back
@@ -2026,22 +2164,55 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
   if (relayRun !== null && relayRun.planId !== event.planId) return
   outboxFailure = failure
   outboxRefusals++
-  // the refused event never reached the session, so it is not an event the session holds
-  if (event.event.acks.length > 0) await update($, ackInFlight, cur => clearInFlight(cur, event.event.acks.map(a => a.eventId)))
-  const held: Queued = { ...event, again: true, held: true }
+  // the refused event goes back, held, with its reason, before anything is awaited: from here the backoff alone lifts the hold (every step below is bounded and a
+  // failure of one is shown and goes no further, so none can leave the head held, as an await that never returned or threw once did)
+  const held: Queued = { ...event, again: true, held: true, why: failure, heldAt: undefined }
   putBack(outbox, held)
-  await persistOutbox($)
+  const backoff = $.clock.sleep(backoffMs(outboxRefusals))
+  await settleStep($, 'reading the clock', async () => void (held.heldAt = await $.clock.now()))
+  // the refused event never reached the session, so it is not an event the session holds
+  if (event.event.acks.length > 0) await settleStep($, 'clearing the acknowledgements in flight', () => update($, ackInFlight, cur => clearInFlight(cur, event.event.acks.map(a => a.eventId))))
+  await settleStep($, 'storing the outbox', () => persistOutbox($))
   // a Stop holds every plugin prompt until the person sends a message: shown to the person once (toast and band), never told to the model, which
   // reads nothing until then and would get each repeat at once when it resumes
-  if (live !== null && heldForInput(failure)) await setRelay($, live, 'held', HELD_FOR_INPUT_NOTICE)
-  else if (live !== null) await relayFailed($, live, 'retrying', failure, delayedLine(failure))
+  if (live !== null && heldForInput(failure)) await settleStep($, 'showing the held events', () => setRelay($, live, 'held', HELD_FOR_INPUT_NOTICE))
+  else if (live !== null) await settleStep($, 'telling the session the events are delayed', () => relayFailed($, live, 'retrying', failure, delayedLine(failure)))
   // a session held by a person's Stop can take no work, so it must not wait on the list
-  if (heldForInput(failure) && (await read($, readyLoop)) !== null) await leaveReady($, READY_STOPPED)
-  await $.clock.sleep(backoffMs(outboxRefusals))
-  // a move to another plan dropped it while it waited
+  if (heldForInput(failure)) await settleStep($, 'taking the session off the ready list', async () => {
+    if ((await read($, readyLoop)) !== null) await leaveReady($, READY_STOPPED)
+  })
+  await backoff
+  releaseHeldNow($, held)
+}
+
+// The hold of a put-back event ends: it is issued again (a move to another plan dropped it while it waited, then nothing is left to issue).
+function releaseHeldNow($: any, held: Queued): void {
   if (!outbox.includes(held)) return
   held.held = false
   detach($, 'Plan event delivery', issueOutbox($))
+}
+
+// The head of the outbox, looked at by the stall watch's tick: a hold past its backoff is lifted, and a head undelivered for OUTBOX_DELAY_MS is told to the person and
+// the session once, with how long it waited, what it waits on (the refusal, or the host call that timed out) and when it was last tried. Synchronous and detached from every host
+// call, so no stuck call can stop it. A tick that is the machine waking counts nothing (the wall clock moved while no timer did).
+function checkOutboxHead($: any, run: RelayRun | null, now: number, woke: boolean): void {
+  const head = outbox[0]
+  if (run === null || woke || head === undefined || head.planId !== run.planId) {
+    headWatch = null
+    return
+  }
+  headWatch = watchHead(headWatch, head, now)
+  if (headWatch === null) return
+  if (holdOverran(head, now, OUTBOX_HELD_MAX_MS)) {
+    $.ui.toast(`Plan event delivery: the wait before trying the oldest event again never ended; trying it now`.slice(0, TOAST_ERROR_MAX))
+    releaseHeldNow($, head)
+  }
+  const delay = headDelay(headWatch, head, now, OUTBOX_DELAY_MS)
+  if (delay === null) return
+  headWatch = { ...headWatch, told: true }
+  $.ui.toast(`Plan ${headDelayedNotice(delay.waitedSeconds, delay.why, delay.triedAgoSeconds)}`.slice(0, TOAST_ERROR_MAX))
+  // a session a Stop holds reads nothing until the person types: the band and the toast tell them (settleOutbox), the model gets no note
+  if (!heldForInput(delay.why)) detach($, 'Telling the session', tellModel($, headDelayedLine(delay.waitedSeconds, delay.why, delay.triedAgoSeconds)))
 }
 
 // the stall watch, every RELAY_STALL_CHECK_MS. A loop that has made no step for RELAY_STALL_MS is awaiting a call that never settles (the poll,
@@ -2054,6 +2225,7 @@ async function checkRelayStall($: any): Promise<void> {
   // interval is the machine waking, and judging it would report a stall nobody had. The watch starts counting again from here.
   const woke = isLateTick(now, stallTickAt, RELAY_STALL_CHECK_MS)
   stallTickAt = now
+  checkOutboxHead($, run, now, woke)
   if (run === null) {
     stallSeen = null
     return
@@ -2244,6 +2416,9 @@ async function onSessionStart($: any, e: any, next: any) {
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
+  // a new session starts with its start-up window open and nothing known up: before any read below, so a fault one meets is held, not told at once
+  sessionUp = false
+  await startupOf($).begin()
   // no plan polling timer (the relay's events, the turns and the sub-agents refresh the view).
   startUsageTicker($, USAGE_TICK_MS)
   // a reload starts with no compaction check: the sync below arms it again when the session is under the handshake (syncCompactionTicker)
@@ -2263,7 +2438,7 @@ async function onSessionStart($: any, e: any, next: any) {
   dashboardAnswered = false
   detach($, 'Usage pacing', primePacing($))
   detach($, 'Foreground lock timeout', applyForegroundLockTimeout($))
-  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => adoptThenAskReady($)).then(() => retryWhileNotConnected($)).then(() => adoptThenAskReady($)))
+  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => adoptThenAskReady($)).then(() => waitForMcp($)).then(() => adoptThenAskReady($)))
   // the relay does not wait for that load: it starts from the plan the session is on, and is looked for again while the read fails
   detach($, 'Plan event relay start', startRelayWhenKnown($))
   return next(e)
@@ -3222,7 +3397,7 @@ async function titleActivity($: any): Promise<TitleActivity> {
 // the main loop's turn started or ended: the hand and the waiting mark trade places only while Needs You is shown, so the title is
 // synced then and never on any other turn
 async function syncTitleOnTurn($: any): Promise<void> {
-  if (needsYouShown(await read($, view))) detach($, 'The session title mark', syncTitleMark($))
+  if (needsYouShown(await read($, view))) requestTitleSync($)
 }
 
 // a sub-agent started or ended: the running set changes, and the title is synced only when it crosses empty / not empty. An id that is not a
@@ -3235,7 +3410,7 @@ async function noteRunningAgent($: any, id: unknown, running: boolean): Promise<
     crossed = (cur.length === 0) !== (next.length === 0)
     return next
   })
-  if (crossed) detach($, 'The session title mark', syncTitleMark($))
+  if (crossed) requestTitleSync($)
 }
 
 async function onSubagentChange($: any, e: any, next: any, isStart: boolean) {
@@ -4269,7 +4444,7 @@ async function onTitle($: any, e: any, next: any) {
 // bound yet, so `$.mcp.call` throws there)
 async function onPromptTitle($: any, e: any, next: any) {
   const r = await onTitle($, e, next)
-  detach($, 'The session title mark', syncTitleMark($))
+  requestTitleSync($)
   return r
 }
 
@@ -4288,7 +4463,31 @@ async function noteEventsWarning($: any): Promise<void> {
   })
   if (!changed) return
   const reason = eventsReason(v, relayState)
-  if (reason !== null) $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
+  if (reason === null) return
+  // a relay fault raised while the session is still starting is held for the rest of the grace period and told then if it is still true
+  const left = await startupOf($).graceLeft()
+  if (left > 0) holdEventsToast($, left)
+  else $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
+}
+
+// one held toast at a time: when the grace period has passed the warning the session carries NOW is told (never a stale one)
+function holdEventsToast($: any, left: number): void {
+  if (eventsToastHeld) return
+  eventsToastHeld = true
+  detach($, 'Events warning', (async () => {
+    try {
+      await $.clock.sleep(left)
+    } catch {
+      // the wait rejects when the plugin's environment is unloaded
+      return
+    } finally {
+      eventsToastHeld = false
+    }
+    const v: PlanView = await read($, view)
+    const relayState: RelayState = await read($, relay)
+    const reason = eventsWarning(v, relayState) === null ? null : eventsReason(v, relayState)
+    if (reason !== null) $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
+  })())
 }
 
 async function drawBand($: any, e: any, next: any) {
@@ -4313,6 +4512,7 @@ async function drawBand($: any, e: any, next: any) {
     e.props.bodyColumns,
     held,
     await read($, machineRegistration),
+    shownStatus(v, await read($, startup)),
   )
 }
 
@@ -4386,7 +4586,7 @@ function pacingEnv($: any) {
     sleep: (ms: number) => $.clock.sleep(ms),
     toast: (text: string) => $.ui.toast(text),
     // the hourglass is the title's: a change of the slot-refused state redraws it (desktop; a terminal's title follows at each prompt)
-    onSlotChange: () => detach($, 'The session title mark', syncTitleMark($)),
+    onSlotChange: () => requestTitleSync($),
   }
 }
 
@@ -4783,8 +4983,11 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
   try {
     const file = await compactionControl($)
     if (file.kind === 'bad') {
-      if (compactionFaultTold !== file.reason) $.ui.toast(`Compaction control unreadable (${file.reason}): Claude Code's own automatic compaction applies until it is fixed.`)
-      compactionFaultTold = file.reason
+      // the control's session id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
+      if (compactionFaultTold !== file.reason && (await startupOf($).settled())) {
+        $.ui.toast(`Compaction control unreadable (${file.reason}): Claude Code's own automatic compaction applies until it is fixed.`)
+        compactionFaultTold = file.reason
+      }
     } else compactionFaultTold = null
     const relayOlder = file.kind === 'control' && file.control !== null && file.control.subagents === null ? RELAY_OLDER_NOTICE : null
     if (relayOlder !== null && relayOlderTold !== relayOlder) $.ui.toast(relayOlder)
@@ -5248,6 +5451,8 @@ async function readChangeSignal($: any): Promise<ChangeSignal> {
   const live = relayStreams((await read($, relay)).phase)
   const signal = changeSignalOf(live, live ? await readBundleFile($) : { kind: 'absent' })
   const why = signal.kind === 'down' ? signal.why : null
+  // the session's id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
+  if (why !== null && !(await startupOf($).settled())) return signal
   if (why !== null && why !== signalFaultTold) $.ui.toast(`The relay's session file cannot tell this session when its policies change, so the plugin asks 50 Arms every minute instead: ${why}`.slice(0, TOAST_ERROR_MAX))
   signalFaultTold = why
   return signal

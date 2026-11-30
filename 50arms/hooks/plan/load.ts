@@ -80,6 +80,7 @@ async function readPlan(call: Call, refreshedAt: string): Promise<PlanView> {
   // the calling session's own route: its `session`, the `dashboard_url` and the `sessionListenerAttached`, read from that session's rows alone (never a plan list)
   const list = await call('GET', '/api/plan-sessions/me')
   // only the plugin's own server not being connected reads as unreachable (the band says Disconnected and offers Sign in); any other failed read is a failed load
+  // (whether an unreachable server is one not up yet or one down at the deadline is the start-up model's to say: startup.ts `afterLoad`)
   if (!list.ok) return { ...EMPTY, phase: list.unreachable === true ? 'unreachable' : 'load-failed', error: errText(list) }
 
   // the origin every link is built on. Without it no link can be right, so the load is an error.

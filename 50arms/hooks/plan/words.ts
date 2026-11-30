@@ -1,4 +1,5 @@
 import type { PlanView, RelayState, StatusBreakdown } from '../../types'
+import { STEP_WORDS, type StartupStatus } from './startup'
 import { BAND_CONTROL_CHROME_COLS, BAND_GAP_COLS, BAND_INDICATOR_COLS, BAND_NAME_MIN_COLS, BAND_SPARE_COLS, BRAND, DANGER, NO_AGENT_LABEL, LOAD_FAILED_LABEL, PROBLEM_GLYPH, SUCCESS, WARNING, SIGNED_OUT_LABEL, KEY_REVOKED_FOOTER, NO_EVENT_STATUS, BLOCKED_LABEL, keyRevokedLabel } from './config'
 
 // the band badge's label: a warning glyph and the number of plan cards waiting on a person, the same number the plan's Needs You tab
@@ -63,7 +64,9 @@ export function needsYouShown(v: PlanView): boolean {
 // Whether the band offers Sign in: always, while the session holds no working connection: signed out, the plugin's server unreachable, or the agent
 // gate holding a signed-in session, or a key a person revoked (its stop text stays; the press asks for a new approval a person must give). The
 // auto-mode block is not a sign-in fault (the key works; the fix is the permission rule BLOCKED_LINE names). A loading or loaded view has a connection.
-export function signInOffered(v: PlanView): boolean {
+// While the MCP tools are only not up yet (`start`) there is nothing to sign in to: the band waits.
+export function signInOffered(v: PlanView, start: StartupStatus | null = null): boolean {
+  if (start?.step === 'mcp' && start.state === 'waiting') return false
   return v.phase === 'signed-out' || v.phase === 'unreachable' || v.phase === 'key-revoked' || v.agentBlock !== null
 }
 
@@ -151,7 +154,10 @@ function heldParts(v: PlanView, maxCols?: number): BandParts | null {
 }
 
 // the band's whole label for a state that names no plan or card, else null (then the label is the held plan's or card's parts).
-function bandState(v: PlanView): string | null {
+function bandState(v: PlanView, start: StartupStatus | null): string | null {
+  // a step down at its deadline names the step that did not come up (the MCP tools read Disconnected, below); a step not up yet names what the band waits for
+  if (start?.state === 'failed' && start.step !== 'mcp') return `${BRAND}: ${STEP_WORDS[start.step]} did not come up`
+  if (start?.state === 'waiting') return `${BRAND}: waiting for ${STEP_WORDS[start.step]}…`
   // a session with no key reads signed out, in the operator's words, whatever it was connected to before.
   if (v.phase === 'signed-out') return SIGNED_OUT_LABEL
   // a revoked key names who revoked it.
@@ -162,7 +168,8 @@ function bandState(v: PlanView): string | null {
   if (v.phase === 'unreachable') return `${BRAND}: Disconnected`
   // any other failed load keeps its reason (the toast's), and never says Disconnected: the session's key was not in question.
   if (v.phase === 'load-failed') return `${BRAND}: plan load failed (${v.error as string})` // always set with the phase
-  if (v.phase === 'loading' && !v.refreshedAt) return `${BRAND}: loading…`
+  // a band that is not ready yet names the step it waits for (the first load waits for the dashboard)
+  if (v.phase === 'loading' && !v.refreshedAt) return `${BRAND}: waiting for ${STEP_WORDS.dashboard}…`
   // a signed-in session the agent gate holds: no plan or card can be read until it holds a team agent
   if (v.agentBlock !== null) return `${BRAND}: ${AGENT_BLOCK_LABEL[v.agentBlock]}`
   if (v.connected === null && v.card === null) return v.agent === null ? `${BRAND}: ${NOTHING_HELD}` : `${BRAND}${NAME_SEP}${v.agent.name}: ${NOTHING_HELD}`
@@ -171,8 +178,8 @@ function bandState(v: PlanView): string | null {
 
 // The band's label, composed once for both the band and bandLabel: either the held plan's or card's parts, or the state's whole words.
 // A state names no plan or card, so the two cases are told apart by type, never by a cast.
-export function bandContent(v: PlanView, maxCols?: number): { parts: BandParts } | { state: string } {
-  const state = bandState(v)
+export function bandContent(v: PlanView, maxCols?: number, start: StartupStatus | null = null): { parts: BandParts } | { state: string } {
+  const state = bandState(v, start)
   if (state !== null) return { state }
   const parts = heldParts(v, maxCols)
   // bandState is null only where a plan or card is held
@@ -187,8 +194,8 @@ export function bandNameText(parts: BandParts): string {
 }
 
 // The band's label as one string (the held plan's or card's parts joined, or the state's words).
-export function bandLabel(v: PlanView, maxCols?: number): string {
-  const c = bandContent(v, maxCols)
+export function bandLabel(v: PlanView, maxCols?: number, start: StartupStatus | null = null): string {
+  const c = bandContent(v, maxCols, start)
   return 'state' in c ? c.state : `${c.parts.ref}${bandNameText(c.parts)}`
 }
 

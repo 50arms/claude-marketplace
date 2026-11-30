@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
 import { READY_COMMAND, READY_TYPED, READY_DISCONNECTED, READY_REVOKED, READY_JOINING, READY_JUDGE_PROMPT, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PERMISSION_ENDED, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, READY_USAGE, CLEAR_SPENT_PREFIX, clearSpentKey, holdsWork, markAnswerOf, parseGithubOrigin, readyAdopted, readyJoined, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyRejoined, readyRevoked, readyWorkTaken, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
-import { LOCK_STALE_MS, NOT_CONNECTED_RETRY_MS, SIGN_IN_MIN_ROUND_MS, toolName } from '../hooks/plan/config'
+import { LOCK_STALE_MS, SIGN_IN_MIN_ROUND_MS, toolName } from '../hooks/plan/config'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { NO_AGENT, signInStep } from '../hooks/plan/sign-in'
@@ -2429,9 +2429,8 @@ describe('the ready-agent loop', () => {
       await d.clock.settle()
       expect(d.toasts.filter((t: string) => t.startsWith('Plan load failed'))).toEqual([])
       expect((await bandTexts($)).join(' ')).toContain('50 Arms plugin')
-      // the session start reads the row for a loop to take up twice: after the first load, and again after the not-connected retry's first wait. "Once" is counted
+      // the session start reads the row for a loop to take up twice: after the first load, and again once the start-up wait (waitForMcp) has settled. "Once" is counted
       // only after both, a turn end and a tick
-      for (const wait of NOT_CONNECTED_RETRY_MS) await d.clock.advance(wait)
       await d.clock.settle()
       await turnEnds($, d)
       await tick(d)

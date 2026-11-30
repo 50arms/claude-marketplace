@@ -37,8 +37,8 @@ describe('plan band', () => {
   })
 
 
-  test('the first load reads 50 Arms: loading…', () => {
-    expect(bandLabel({ ...EMPTY, phase: 'loading', refreshedAt: null })).toBe('50 Arms: loading…')
+  test('the first load reads 50 Arms: waiting for the dashboard…', () => {
+    expect(bandLabel({ ...EMPTY, phase: 'loading', refreshedAt: null })).toBe('50 Arms: waiting for the dashboard…')
   })
 
   test('shows Not connected and a close control with no command typed, on every surface', async ($, on) => {

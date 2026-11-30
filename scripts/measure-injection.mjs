@@ -11,7 +11,9 @@
 // the pure `stamp` of <plugin>/hooks/context/stamp.ts, the very text register.tsx hands the model. It is run
 // here, at its widest (the first stamp, which carries the date). Everything else a module says is the dashboard's (the
 // registry's event text, the restart notice, a ready-cards block), fetched only for a plan-connected session, with no
-// offline text to count. A plugin with `modules` and no stamp.ts is an error row, never zero bytes.
+// offline text to count. A plugin with `modules` that ships no stamp.ts stamps no prompt (CP-188: a theme plugin only sets
+// the desktop app's look), so it is a zero-byte row of kind `none` that says so, never absent; a stamp.ts that cannot be
+// run is an error row.
 //
 // USAGE
 //   node scripts/measure-injection.mjs [--json]
@@ -48,6 +50,9 @@ function measureFunctionHooks(plugin, hooksJson) {
   const module = path.join(plugin, "hooks", "context", "stamp.ts");
   const row = (event, kind, extra) => ({ plugin, event, command: module, kind, ...extra });
   const stampPath = path.join(REPO_ROOT, module);
+  if (!fs.existsSync(stampPath)) {
+    return [row("none", "none", { bytes: 0, error: null, note: "ships no prompt stamp: hands the model nothing per turn" })];
+  }
   let bytes;
   try {
     bytes = execFileSync(
@@ -56,8 +61,7 @@ function measureFunctionHooks(plugin, hooksJson) {
       { env: { ...process.env, STAMP_MODULE: pathToFileURL(stampPath).href }, timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] },
     ).length;
   } catch (err) {
-    const error = fs.existsSync(stampPath) ? err.message.split("\n")[0] : `${module} is missing: the time stamp cannot be measured`;
-    return [row("prompt.submit", "unconditional", { bytes: 0, error })];
+    return [row("prompt.submit", "unconditional", { bytes: 0, error: err.message.split("\n")[0] })];
   }
   return [row("prompt.submit", "unconditional", { bytes, error: null })];
 }
