@@ -82,7 +82,7 @@ function causeOf(v: PacingVerdict | null, why: 'level' | 'budget' | 'reserved'):
   if (why === 'budget') return v === null ? 'no sub-agent slot is free on this account' : `${v.subAgents} sub-agent(s) already run on this account against ${budgetOf(v)}`
   return v === null
     ? 'tickets wait ahead of this spawn for a free slot'
-    : `${v.subAgents} sub-agent(s) run on this account and ${v.reservedAgents} slot(s) are held for tickets ahead of this spawn, against ${budgetOf(v)}`
+    : `${v.subAgents} sub-agent(s) run on this account and tickets wait ahead of this spawn for a free slot, against ${budgetOf(v)}`
 }
 
 function budgetOf(v: PacingVerdict): string {
@@ -243,7 +243,7 @@ export function agentModelFailedReason(subagentType: string, failure: string): s
 export function claimFailedReason(failure: string): string {
   return (
     `${REFUSAL_PREFIX} the spawn could not claim its slot from 50 Arms (${failure}). The budget is a strict cap, so no sub-agent starts until the ` +
-    'claim can be made. Nothing is queued for this spawn and no message will come, so do not pause on pacing: record any unrecorded state on the card it ' +
+    'claim can be made. This refusal names no ticket to wait on, so do not pause on pacing: record any unrecorded state on the card it ' +
     'concerns and start the spawn again once the dashboard answers.'
   )
 }

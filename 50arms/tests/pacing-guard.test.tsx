@@ -56,7 +56,7 @@ describe('decideSpawn (the decision table)', () => {
   // DX-5595: slots held for woken sessions count as taken, and the refusal says so (not "already run")
   test('the held-slot refusal names the held slots and no freeing time', () => {
     const reason = denyReason(v({ budget: 3, subAgents: 2, reservedAgents: 1 }), 'reserved', null)
-    expect(reason).toContain('2 sub-agent(s) run on this account and 1 slot(s) are held')
+    expect(reason).toContain('2 sub-agent(s) run on this account and tickets wait ahead')
     expect(reason).not.toContain('within 60 seconds')
     expect(reason).toContain(PACED_STOP)
     expect(reason).not.toContain('already run')
@@ -334,7 +334,7 @@ describe('the agent.spawn hook', () => {
   test('a claim 50 Arms refused for held slots is worded as held slots, not as a full budget', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2, reserved_agents: 1 }) } })
     const r = await spawn($)
-    expect(r.deny).toMatch(/1 slot\(s\) are held for tickets ahead of this spawn/)
+    expect(r.deny).toMatch(/tickets wait ahead of this spawn for a free slot/)
     expect(r.deny).not.toMatch(/already run/)
     expect(d.claimsAllowed).toEqual([])
   })
@@ -1008,7 +1008,7 @@ describe('failures of the guard itself', () => {
     let started = false
     const r = await spawnGuard(env)(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
     expect(started).toBe(false)
-    expect(r.deny).toMatch(/1 sub-agent\(s\) run on this account and 1 slot\(s\) are held for tickets ahead of this spawn/)
+    expect(r.deny).toMatch(/1 sub-agent\(s\) run on this account and tickets wait ahead of this spawn for a free slot/)
     expect(r.deny).not.toMatch(/already run/)
   })
 
@@ -1091,7 +1091,7 @@ describe('failures of the guard itself', () => {
     }
     expect(await deny('budget')).toMatch(/1 sub-agent\(s\) already run on this account against budget 3/)
     expect(await deny('level')).toMatch(/this account is on pace/)
-    expect(await deny('reserved')).toMatch(/slot\(s\) are held for tickets ahead of this spawn/)
+    expect(await deny('reserved')).toMatch(/tickets wait ahead of this spawn for a free slot/)
   })
 
   test('a refused claim that names no valid cause fails closed as a failed claim', async () => {
@@ -1102,8 +1102,8 @@ describe('failures of the guard itself', () => {
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
       const denied = (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
       expect(denied).toMatch(/could not claim its slot.*without naming a valid cause/)
-      // a failed claim holds no ticket: no message will come, so the text never orders a pacing pause
-      expect(denied).toContain('Nothing is queued for this spawn and no message will come, so do not pause on pacing')
+      // a failed claim names no ticket to wait on, so the text never orders a pacing pause
+      expect(denied).toContain('This refusal names no ticket to wait on, so do not pause on pacing')
       expect(denied).not.toContain('waits_on')
     }
   })

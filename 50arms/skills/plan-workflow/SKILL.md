@@ -448,7 +448,7 @@ never counts one. The sub-agent count is 50 Arms' own and is live, one for the w
 (every session's sub-agents and the sub-agents of running worker dispatches). Each sub-agent
 spawn takes its slot from 50 Arms before it starts, so there is nothing for you to count or reserve. A spawn whose slot
 cannot be taken (50 Arms could not be reached or did not answer) is refused too, in the same
-`Usage pacing:` words, naming the failure.
+`Usage pacing:` words, naming the failure; do not pause on pacing then, start the spawn again once the dashboard answers.
 
 **When pacing stops you, pause on `pacing`.** A refused sub-agent spawn that is queued (it names its ticket), or the critical pacing stop: do not do the work yourself instead. Put
 any state not yet recorded on its card (an agent note), then call `PUT /api/plan-sessions/me/pause` with

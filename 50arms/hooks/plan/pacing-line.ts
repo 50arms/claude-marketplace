@@ -212,6 +212,7 @@ function peekPacing(nowMs: number): Pacing | null {
 // that is unreachable, or a server that never connected at all) and the spawn is REFUSED: an allowed
 // spawn there would be an agent nobody counted. Whether a session is outside pacing is a fact about the session, never
 // about the connection: a session that was signed in stays inside pacing when its server drops.
+// The claim route: POST takes a claim (the body carries the client token), DELETE gives one back by that token in the query.
 export const CLAIM_PATH = '/api/pacing/agents/claim'
 // how often a server that has not connected yet is looked for again, inside the claim's one PACING_READ_DEADLINE_MS
 export const CONNECT_POLL_MS = 500
@@ -324,6 +325,9 @@ export async function claimSlot(env: PacingEnv): Promise<Claim> {
     } catch {
       /* a reading that cannot be taken is sent without: the claim is judged on what 50 Arms already holds */
     }
+    const giveBack = (): void => {
+      void releaseClaim(env, clientToken)
+    }
     const late = `the spawn claim took longer than its ${PACING_READ_DEADLINE_MS} ms deadline`
     const reached = await reachDashboard(env, startedAt, late, () => {
       // sent while the call is pending (a deadline cut-off leaves it sent); an unreachable server took no claim
@@ -335,7 +339,7 @@ export async function claimSlot(env: PacingEnv): Promise<Claim> {
     })
     if (reached.kind === 'failed') {
       // the claim was sent and its answer never came: 50 Arms may have taken the slot, so the claim is given back by its token
-      if (sent) void releaseClaim(env, clientToken)
+      if (sent) giveBack()
       return { kind: 'failed', failure: reached.failure }
     }
     if (reached.kind === 'unloaded') return { kind: 'unknown' }
@@ -345,7 +349,7 @@ export async function claimSlot(env: PacingEnv): Promise<Claim> {
     if (!r.ok) return { kind: 'failed', failure: r.status === 0 ? errText(r) : `the spawn claim answered ${r.status}` }
     const claim = parseClaim(r.body, clientToken)
     // a claimed answer too malformed to use: 50 Arms took the slot, so it is given back by its token like a cut-off claim
-    if (claim.kind === 'failed' && r.body?.claimed === true) void releaseClaim(env, clientToken)
+    if (claim.kind === 'failed' && r.body?.claimed === true) giveBack()
     if ((claim.kind === 'claimed' || claim.kind === 'refused') && gen === generation) {
       cache = claim.pacing === null ? null : { pacing: claim.pacing, fetchedAt: startedAt }
       hasSucceeded = true
@@ -356,7 +360,7 @@ export async function claimSlot(env: PacingEnv): Promise<Claim> {
     }
     return claim
   } catch (err: any) {
-    if (sent) void releaseClaim(env, clientToken)
+    if (sent) giveBack()
     return { kind: 'failed', failure: String(err?.message ?? err) }
   }
 }
@@ -380,8 +384,8 @@ export function reportClaimFailure(env: PacingEnv, failure: string): void {
 // reportClaimFailure), never silently: an error answer, an unreachable server, a timeout or a throw. A signed-out answer and `{released:false}`
 // (a 200, normal) stay silent; a good give-back clears the slot, so the same failure after it is told again.
 export async function releaseClaim(env: PacingEnv, clientToken: string): Promise<void> {
-  // a give-back is of a `claimed` claim, one a spawn the host refused left, a claim the deadline cut off before its answer, or a claimed answer that
-  // was malformed. It does not always follow a claim that set hasSucceeded: a claim in flight across a session start
+  // A give-back is for a claim that was granted but never used: one whose spawn the host refused, one the deadline cut off before its answer came,
+  // or one whose claimed answer was malformed. It does not always follow a claim that set hasSucceeded: a claim in flight across a session start
   // (resetPacing) comes back `claimed` without writing the new session's state. Its give-back is harmless (50 Arms scopes deleteAgentClaim to the
   // session and answers released:false). One that crosses resetPacing itself writes and tells nothing, and its claim lapses in 50 Arms.
   const gen = generation
@@ -400,7 +404,7 @@ export async function releaseClaim(env: PacingEnv, clientToken: string): Promise
       lastReleaseError = null
       return
     }
-    toastOnce(env, 'release', 'Usage pacing could not give back a claimed slot, so a granted claim stays held until it lapses (60 s)', failure)
+    toastOnce(env, 'release', 'Usage pacing could not give back a claimed slot, so a slot it took stays held until it lapses (60 s)', failure)
   } catch {
     /* the claim lapses in 50 Arms */
   }
