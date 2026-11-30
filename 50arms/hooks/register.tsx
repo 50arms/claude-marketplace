@@ -4837,7 +4837,7 @@ async function readReadyCards($: any): Promise<ReadyRead> {
   const reviewable: ReviewableCard[] = []
   const briefs = await read($, agentBriefs)
   const running = await read($, runningAgents)
-  // a background sub-agent between turns (waiting on its own background task) is not running but still works its cards (CP-191)
+  // a background sub-agent between turns (waiting on its own background task) is not running but still works its cards
   const spawned = await read($, spawnedAgents)
   const waiting = Object.keys(briefs.byAgent).filter(id => spawned[id]?.background === true && !running.includes(id))
   for (const r of boards) {
@@ -4857,7 +4857,7 @@ async function readReadyCards($: any): Promise<ReadyRead> {
     else heldSkipped = idle.reason
   }
   // a ready card a running sub-agent of the session was briefed on is being worked: it is left out, and with every card left out the report says nothing
-  // a card whose plan review a sub-agent runs (a gate reviewer claims no card and makes no dispatch) is likewise left out (CP-191)
+  // a card whose plan review a sub-agent runs (a gate reviewer claims no card and makes no dispatch) is likewise left out
   const worked = briefedCards(briefs, running, waiting)
   return { kind: 'cards', cards: cards.filter(c => !worked.has(c.id)), reviewable: reviewable.filter(c => !worked.has(c.id)), held, heldSkipped }
 }
@@ -6160,7 +6160,7 @@ export const register: Register = (on, options) => {
     }
     return started
   })
-  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's (CP-191). `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
+  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
     if (typeof e.to === 'string' && e.to !== '') await update($, agentBriefs, cur => briefResumed(cur, e.to, e.text))
     return next(e)

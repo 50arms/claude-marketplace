@@ -20,7 +20,7 @@ export function detailPath(planId: number): string {
 // claimed it or between its tool calls, when the dashboard shows no activity on the card. The plugin sees a spawn's prompt (`agent.spawn`) but
 // not which agent id it gets, so each admitted spawn's card ids wait in `pending` (oldest first) and the next sub-agent start takes the oldest.
 export const BRIEF_PENDING_TTL_MS = 5 * 60_000
-// `resumed` holds the cards named by each agent's latest SendMessage resume (CP-191): a resume is no spawn, so its cards join the agent's brief here, replaced by the next resume.
+// `resumed` holds the cards named by each agent's latest SendMessage resume: a resume is no spawn, so its cards join the agent's brief here, replaced by the next resume.
 export type Briefs = { pending: { ids: string[]; at: number }[]; byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
 export const NO_BRIEFS: Briefs = { pending: [], byAgent: {}, resumed: {} }
 
@@ -40,7 +40,7 @@ export function briefSpawned(b: Briefs, prompt: unknown, now: number): Briefs {
   return { ...b, pending: [...fresh(b, now), { ids: cardIdsIn(prompt), at: now }] }
 }
 
-// A SendMessage to `to` (CP-191): the agent resumes on the cards its message names, which replace those of its earlier resume. A message naming no card changes nothing.
+// A SendMessage to `to`: the agent resumes on the cards its message names, which replace those of its earlier resume. A message naming no card changes nothing.
 export function briefResumed(b: Briefs, to: string, message: unknown): Briefs {
   const ids = cardIdsIn(message)
   return ids.length === 0 ? b : { ...b, resumed: { ...b.resumed, [to]: ids } }
