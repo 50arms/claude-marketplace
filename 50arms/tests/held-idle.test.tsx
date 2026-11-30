@@ -150,7 +150,6 @@ for (const surface of SURFACES) {
     })
 
     test('a sub-agent resumed by SendMessage works the card its message names, whether it was running or had ended (CP-191)', async ($, on) => {
-      on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
       const d = await started($, on)
       d.world.heldRows = [held('DX-1', null), held('DX-2', null)]
@@ -158,7 +157,7 @@ for (const surface of SURFACES) {
       await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' })
       await $.classic.SubagentStop({ agent_id: 'a1', agent_type: 'general-purpose', background_tasks: [] })
       await d.clock.advance(RECENT_BRIEF_MS)
-      await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'land DX-2 now' } as any)
+      await $.session.send({ to: 'a1', text: 'land DX-2 now' })
       await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' })
       expect((await $.classic.Stop(STOP)).block).toBe(reason('DX-1'))
     })

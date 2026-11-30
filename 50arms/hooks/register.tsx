@@ -6160,9 +6160,9 @@ export const register: Register = (on, options) => {
     }
     return started
   })
-  // a SendMessage resume is no spawn: the cards its message names are the resumed agent's (CP-191)
-  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
-    if (typeof e.to === 'string' && e.to !== '') await update($, agentBriefs, cur => briefResumed(cur, e.to, e.message))
+  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's (CP-191). `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
+  on('session.send', async ($, e, next) => {
+    if (typeof e.to === 'string' && e.to !== '') await update($, agentBriefs, cur => briefResumed(cur, e.to, e.text))
     return next(e)
   })
   on('classic.SubagentStart', onSubagentStart)
