@@ -108,6 +108,10 @@ describe('a step failed at its deadline', () => {
     await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE))).catch(() => undefined)
     expect(s.state().failed).toEqual(['session'])
     expect(s.toasts).toEqual([STARTUP_FAILURE_LINE.session])
+    const again: any = await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE))).catch(e => e)
+    expect(again).toBeInstanceOf(StartupFailure)
+    const real: any = await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error('set_session_title: a 500'))).catch(e => e)
+    expect(real).not.toBeInstanceOf(StartupFailure)
     expect(await s.ctl.whenUpInWindow('session', async () => 'ok')).toBe('ok')
     expect(s.state().failed).toEqual([])
   })
@@ -204,6 +208,12 @@ describe('a session start on the desktop while the app holds no state for it', (
     expect(await text(band)).toContain(STARTUP_FAILURE_LINE.session)
     expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.session)).toHaveLength(1)
     expect(TITLE_TOASTS(d)).toEqual([])
+    // the next load and prompt ask for the title sync again, past the window: the same failure is not told a second time
+    await $.command.run({ command: '50arms-plan' })
+    await $.classic.SubagentStart({ agent_id: 'late', agent_type: 'Explore' })
+    await d.clock.settle()
+    expect(TITLE_TOASTS(d)).toEqual([])
+    expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.session)).toHaveLength(1)
   })
 })
 

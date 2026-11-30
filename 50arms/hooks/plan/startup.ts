@@ -173,13 +173,19 @@ export function startupControl(io: StartupIo) {
       }
     },
     // `attempt`, waited for through `whenUp` while the start-up window is open (to the window's end). Past it the call is made once and a failure leaves the record alone (it is the
-    // caller's own action to tell), but a success still marks the step up, so a step that failed at the deadline is cleared by the first call that works after it.
+    // caller's own action to tell, except the step's own not-ready refusal once its failure is told: that is a StartupFailure, never a second toast), but a success still marks the step up, so a step that failed at the deadline is cleared by the first call that works after it.
     whenUpInWindow: async <T>(step: FailableStep, attempt: () => Promise<T>): Promise<T> => {
       const { startedAt } = await io.read()
       if (startedAt !== null && startupOpen(await io.now(), startedAt)) return ctl.whenUp(step, attempt, startedAt + STARTUP_DEADLINE_MS)
-      const got = await attempt()
-      await ctl.up(step)
-      return got
+      try {
+        const got = await attempt()
+        await ctl.up(step)
+        return got
+      } catch (err: any) {
+        // the step's own not-ready refusal after its failure was told is that same failure again: it is the StartupFailure `detach` drops, never a second toast
+        if (notReadyStep(String(err?.message ?? err)) === step && (await io.read()).failed.includes(step)) throw new StartupFailure(step)
+        throw err
+      }
     },
     // Waits until nothing is waited for or the window has closed: a step that reports a not-ready-yet fault asks this before it tells the person.
     untilSettled: async (): Promise<void> => {
