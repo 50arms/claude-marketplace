@@ -2,7 +2,7 @@ import type { PlanView } from '../../types'
 import { LOAD_DEADLINE_MS } from './config'
 import { isServerNotConnected } from './mcp'
 
-// CP-187 (DEC-3801): the one start-up state model, and the ONE owner of every start-up step. While a desktop session starts, the plugin's MCP tools, the desktop
+// the one start-up state model, and the ONE owner of every start-up step. While a desktop session starts, the plugin's MCP tools, the desktop
 // app's record of the session, the first dashboard answer and the sign-in come up at different moments. A call that meets a step not up yet WAITS for it
 // (`control.whenUp`, deadline STARTUP_DEADLINE_MS) and the band says what it waits for; only a step still down at the deadline is a failure: the band turns red with the
 // fix (STARTUP_FAILURE_LINE) and ONE toast says the same words. The state is a stored atom (`StartupState`); every writer goes through `startupControl`, so a step has
@@ -19,7 +19,7 @@ export const STARTUP_DEADLINE_MS = LOAD_DEADLINE_MS
 // how often a waiting call looks again
 export const STARTUP_POLL_MS = 1_000
 // An event-relay fault raised inside this window of a session start is held, then told if it is still true after it (operator, 2026-10-22: a relay fault
-// reaches the person as a toast; CP-187 holds that toast only while the session is still starting).
+// reaches the person as a toast; the start-up holds that toast only while the session is still starting).
 export const EVENTS_TOAST_GRACE_MS = 10_000
 
 // the band's words for a step: `waiting for <words>…`, `<words> did not come up`

@@ -43,7 +43,7 @@ export function renderBand(
   held: string | null = null,
   // the machine's registration while it is open: its link and claim code are drawn, and Sign in is not offered until the person accepts; null otherwise.
   shownRegistration: MachineRegistration | null = null,
-  // CP-187: what the start-up says (startup.ts `shownStatus`): a step the band waits for, or one down at its deadline; null once every step is up.
+  // what the start-up says (startup.ts `shownStatus`): a step the band waits for, or one down at its deadline; null once every step is up.
   start: StartupStatus | null = null,
 ): any {
   const { Box, Text, Button } = E
@@ -102,7 +102,7 @@ export function renderBand(
   const labelCols = columns === undefined || hasSvg ? undefined : bandLabelCols(columns, controls)
   const percent = viewPercent(v)
   // a lost connection is red (the label says Disconnected); a failed load and no plan are yellow; a loaded plan is green.
-  // CP-187: a step not up yet is yellow, never red (an unreachable view is then only waiting for the MCP tools); the one still down at its deadline is red and its second line says the fix
+  // a step not up yet is yellow, never red (an unreachable view is then only waiting for the MCP tools); the one still down at its deadline is red and its second line says the fix
   const waiting = start?.state === 'waiting'
   const failed = (v.phase === 'unreachable' && !waiting) || startFailed || signedOut || revoked
   const failureLine = start?.state === 'failed' && start.step !== 'sign-in' ? STARTUP_FAILURE_LINE[start.step] : null

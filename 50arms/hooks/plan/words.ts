@@ -155,7 +155,7 @@ function heldParts(v: PlanView, maxCols?: number): BandParts | null {
 
 // the band's whole label for a state that names no plan or card, else null (then the label is the held plan's or card's parts).
 function bandState(v: PlanView, start: StartupStatus | null): string | null {
-  // CP-187: a step down at its deadline names the step that did not come up (the MCP tools read Disconnected, below); a step not up yet names what the band waits for
+  // a step down at its deadline names the step that did not come up (the MCP tools read Disconnected, below); a step not up yet names what the band waits for
   if (start?.state === 'failed' && start.step !== 'mcp') return `${BRAND}: ${STEP_WORDS[start.step]} did not come up`
   if (start?.state === 'waiting') return `${BRAND}: waiting for ${STEP_WORDS[start.step]}…`
   // a session with no key reads signed out, in the operator's words, whatever it was connected to before.
@@ -168,7 +168,7 @@ function bandState(v: PlanView, start: StartupStatus | null): string | null {
   if (v.phase === 'unreachable') return `${BRAND}: Disconnected`
   // any other failed load keeps its reason (the toast's), and never says Disconnected: the session's key was not in question.
   if (v.phase === 'load-failed') return `${BRAND}: plan load failed (${v.error as string})` // always set with the phase
-  // CP-187: a band that is not ready yet names the step it waits for (the first load waits for the dashboard)
+  // a band that is not ready yet names the step it waits for (the first load waits for the dashboard)
   if (v.phase === 'loading' && !v.refreshedAt) return `${BRAND}: waiting for ${STEP_WORDS.dashboard}…`
   // a signed-in session the agent gate holds: no plan or card can be read until it holds a team agent
   if (v.agentBlock !== null) return `${BRAND}: ${AGENT_BLOCK_LABEL[v.agentBlock]}`

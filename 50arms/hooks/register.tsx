@@ -119,7 +119,7 @@ import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 // $.state atoms: the engine's scan reads an atom's plugin and key only from a const in the file that
 // uses it, so they are declared here, not in ./plan/config.
 const view = atom({ plugin: '50arms', key: 'view' } as const, EMPTY)
-// CP-187: the start-up step a call waits on, and the one still down at its deadline (startup.ts); laid over the view where the band draws
+// the start-up step a call waits on, and the one still down at its deadline (startup.ts); laid over the view where the band draws
 const startup = atom({ plugin: '50arms', key: 'startup' } as const, STARTUP_IDLE as StartupState)
 // the one owner of every start-up step (startup.ts): a load, a call and a sign-in all report through it
 const startupOf = ($: any) => startupControl({ read: () => read($, startup), update: change => update($, startup, change), toast: text => $.ui.toast(text), sleep: ms => $.clock.sleep(ms), now: () => $.clock.now() })
@@ -426,7 +426,7 @@ let permissionTickBusy = false
 // a dashboard call has succeeded in this session. Module state, cleared at every session start.
 let dashboardAnswered = false
 
-// CP-187 (DEC-3801): the start-up steps themselves are the `startup` atom (startup.ts). Module state is only what a reload may lose: `sessionUp`: the desktop app has answered a call
+// the start-up steps themselves are the `startup` atom (startup.ts). Module state is only what a reload may lose: `sessionUp`: the desktop app has answered a call
 // about this session, so its title sync need not wait. `titleSyncWaiting`: one title sync is already waiting for that, so another request adds nothing (it reads the latest view when it
 // runs). `eventsToastHeld`: one held event-relay toast is already waiting out the grace period.
 let sessionUp = false
@@ -552,7 +552,7 @@ async function applyLoaded($: any, loaded: any): Promise<void> {
     return named === null || origin === null ? base : { ...base, dashboardUrl: origin, connected: { id: named.id, ref: `PLAN-${named.id}`, name: named.name, dashboardUrl: origin } }
   })
   for (const t of told) $.ui.toast(t.slice(0, TOAST_ERROR_MAX))
-  // CP-187: what this load proves about the start-up steps (the MCP tools not connected yet or down at the deadline, the dashboard answering)
+  // what this load proves about the start-up steps (the MCP tools not connected yet or down at the deadline, the dashboard answering)
   await startupOf($).afterLoad(loaded.phase)
   // the app's title follows the count as each load lands, not only at the next prompt
   requestTitleSync($)
@@ -645,7 +645,7 @@ async function setAppTitle($: any, to: string): Promise<void> {
 }
 
 // One call to the desktop app's session server. The app holds no state for a session that has only just started and refuses every call of it until it does
-// ("Session state unavailable"): inside the start-up window the call waits for that step (CP-187) and a refusal past the deadline fails loudly; after it the call is made once, as any
+// ("Session state unavailable"): inside the start-up window the call waits for that step and a refusal past the deadline fails loudly; after it the call is made once, as any
 // other, and a refusal then is told by its caller. An answer at any time marks the session up, which clears a session step that failed at the deadline.
 async function desktopCall($: any, tool: string, args: object): Promise<any> {
   const got = await startupOf($).whenUpInWindow('session', async () => {
@@ -876,7 +876,7 @@ async function tellModelAwake($: any, text: string): Promise<void> {
 // that carries what the model was not told, never silence.
 async function tellEventToModel($: any, event: string, extra: Record<string, string>, mechanism: 'plugin.prompt' | 'plugin.context'): Promise<void> {
   let outcome = await tellEvent($, event, null, await hookBudget($), { extra, mechanisms: [mechanism] })
-  // CP-187: a text the bundle could not be read for, or a sign-in not made, while the start-up is still waiting for a step is that step not being up yet: wait for it, then tell once more
+  // a text the bundle could not be read for, or a sign-in not made, while the start-up is still waiting for a step is that step not being up yet: wait for it, then tell once more
   if (outcome.kind !== 'texts' && !(await startupOf($).settled())) {
     await startupOf($).untilSettled()
     outcome = await tellEvent($, event, null, await hookBudget($), { extra, mechanisms: [mechanism] })
@@ -960,7 +960,7 @@ async function watchCall($: any, args: object, ended: () => boolean, onFailure: 
   const startedAt = await $.clock.now()
   let r
   try {
-    // CP-187: inside the session start's window the plugin's server may not be connected yet: the call waits for it, through the one start-up record the load reports to. Past the
+    // inside the session start's window the plugin's server may not be connected yet: the call waits for it, through the one start-up record the load reports to. Past the
     // window a press that meets a server still down is the person's own action: it fails as it always did, every time, and the start-up record is not touched.
     r = await startupOf($).whenUpInWindow('mcp', () => $.mcp.call(SERVER, 'session_connect', args))
   } catch (err: any) {
@@ -1049,7 +1049,7 @@ async function accessEnded($: any, outcome: ToolOutcome): Promise<boolean> {
 // runs here, so the busy label never waits on reads that are not the action's own. The task's failures are shown, never swallowed: a
 // refresh reports its own load failures in the view, and anything it throws past that is a toast. Only the environment ending under
 // it escapes (settleDetached). `what` names the task in that toast.
-// CP-187: a failure toasts once until the same task succeeds again (an identical text never stacks), and a StartupFailure (a step still down at its deadline) was
+// a failure toasts once until the same task succeeds again (an identical text never stacks), and a StartupFailure (a step still down at its deadline) was
 // already told, with the band's line, where it was decided (the start-up record).
 const toldFailures = new Map<string, string>()
 function detach($: any, what: string, task: Promise<unknown>): void {
@@ -1196,7 +1196,7 @@ let signInGeneration = 0
 type SignInWatch = { args: object } & ({ byPress: true; wasSignedOut: boolean; forReadyLoop?: true } | { byPress: false; known: ApprovalRequest })
 
 async function watchSignIn($: any, watch: SignInWatch): Promise<void> {
-  // CP-187: the sign-in is a start-up step too: not up until the watch ends (a person approves it, so it has no deadline)
+  // the sign-in is a start-up step too: not up until the watch ends (a person approves it, so it has no deadline)
   await startupOf($).waiting('sign-in')
   try {
     await runSignInWatch($, watch)
@@ -2414,7 +2414,7 @@ async function onSessionStart($: any, e: any, next: any) {
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
-  // a new session starts with its start-up window open and nothing known up (CP-187): before any read below, so a fault one meets is held, not told at once
+  // a new session starts with its start-up window open and nothing known up: before any read below, so a fault one meets is held, not told at once
   sessionUp = false
   await startupOf($).begin()
   // no plan polling timer (the relay's events, the turns and the sub-agents refresh the view).
@@ -4462,7 +4462,7 @@ async function noteEventsWarning($: any): Promise<void> {
   if (!changed) return
   const reason = eventsReason(v, relayState)
   if (reason === null) return
-  // CP-187: a relay fault raised while the session is still starting is held for the rest of the grace period and told then if it is still true
+  // a relay fault raised while the session is still starting is held for the rest of the grace period and told then if it is still true
   const left = await startupOf($).graceLeft()
   if (left > 0) holdEventsToast($, left)
   else $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
@@ -4981,7 +4981,7 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
   try {
     const file = await compactionControl($)
     if (file.kind === 'bad') {
-      // CP-187: the control's session id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
+      // the control's session id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
       if (compactionFaultTold !== file.reason && (await startupOf($).settled())) {
         $.ui.toast(`Compaction control unreadable (${file.reason}): Claude Code's own automatic compaction applies until it is fixed.`)
         compactionFaultTold = file.reason
@@ -5449,7 +5449,7 @@ async function readChangeSignal($: any): Promise<ChangeSignal> {
   const live = relayStreams((await read($, relay)).phase)
   const signal = changeSignalOf(live, live ? await readBundleFile($) : { kind: 'absent' })
   const why = signal.kind === 'down' ? signal.why : null
-  // CP-187: the session's id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
+  // the session's id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
   if (why !== null && !(await startupOf($).settled())) return signal
   if (why !== null && why !== signalFaultTold) $.ui.toast(`The relay's session file cannot tell this session when its policies change, so the plugin asks 50 Arms every minute instead: ${why}`.slice(0, TOAST_ERROR_MAX))
   signalFaultTold = why
