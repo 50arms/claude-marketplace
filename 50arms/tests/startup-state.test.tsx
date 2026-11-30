@@ -99,6 +99,20 @@ describe('whenUp', () => {
   })
 })
 
+describe('a step failed at its deadline', () => {
+  test('is cleared by the first call that works after the window, and a failure after the window leaves the record alone', async () => {
+    const s = fakeStartup(startupBegun(0))
+    await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE))).catch(() => undefined)
+    expect(s.state().failed).toEqual(['session'])
+    expect(s.at()).toBeGreaterThanOrEqual(STARTUP_DEADLINE_MS)
+    await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE))).catch(() => undefined)
+    expect(s.state().failed).toEqual(['session'])
+    expect(s.toasts).toEqual([STARTUP_FAILURE_LINE.session])
+    expect(await s.ctl.whenUpInWindow('session', async () => 'ok')).toBe('ok')
+    expect(s.state().failed).toEqual([])
+  })
+})
+
 describe('what a load says about the steps', () => {
   test('the MCP tools not connected are waited for inside the window and failed once past it, by the same record the calls use', async () => {
     const s = fakeStartup(startupBegun(0))

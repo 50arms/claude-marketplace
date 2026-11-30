@@ -646,7 +646,7 @@ async function setAppTitle($: any, to: string): Promise<void> {
 
 // One call to the desktop app's session server. The app holds no state for a session that has only just started and refuses every call of it until it does
 // ("Session state unavailable"): inside the start-up window the call waits for that step (CP-187) and a refusal past the deadline fails loudly; after it the call is made once, as any
-// other. The first answer marks the session up.
+// other, and a refusal then is told by its caller. An answer at any time marks the session up, which clears a session step that failed at the deadline.
 async function desktopCall($: any, tool: string, args: object): Promise<any> {
   const got = await startupOf($).whenUpInWindow('session', async () => {
     const r = await $.mcp.call(DESKTOP_SESSION_SERVER, tool, args)

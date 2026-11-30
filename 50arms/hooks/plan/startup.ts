@@ -172,10 +172,14 @@ export function startupControl(io: StartupIo) {
         }
       }
     },
-    // `attempt`, waited for through `whenUp` while the start-up window is open (to the window's end); past it the call is made once, as the person's own action, and the record is not touched.
+    // `attempt`, waited for through `whenUp` while the start-up window is open (to the window's end). Past it the call is made once and a failure leaves the record alone (it is the
+    // caller's own action to tell), but a success still marks the step up, so a step that failed at the deadline is cleared by the first call that works after it.
     whenUpInWindow: async <T>(step: FailableStep, attempt: () => Promise<T>): Promise<T> => {
       const { startedAt } = await io.read()
-      return startedAt !== null && startupOpen(await io.now(), startedAt) ? ctl.whenUp(step, attempt, startedAt + STARTUP_DEADLINE_MS) : attempt()
+      if (startedAt !== null && startupOpen(await io.now(), startedAt)) return ctl.whenUp(step, attempt, startedAt + STARTUP_DEADLINE_MS)
+      const got = await attempt()
+      await ctl.up(step)
+      return got
     },
     // Waits until nothing is waited for or the window has closed: a step that reports a not-ready-yet fault asks this before it tells the person.
     untilSettled: async (): Promise<void> => {
