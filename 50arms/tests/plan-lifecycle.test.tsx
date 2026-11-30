@@ -3,7 +3,8 @@ import "./run-tests-with-npm-test.generated"
 // connects, and what one load reports.
 import { describe, expect } from 'claude-code/testing'
 
-import { DISCONNECT_GLYPH, LOAD_DEADLINE_MS, LOAD_ORPHAN_WAIT_MS, LOCK_STALE_MS, SERVER, NOT_CONNECTED_RETRY_MS } from '../hooks/plan/config'
+import { DISCONNECT_GLYPH, LOAD_DEADLINE_MS, LOAD_ORPHAN_WAIT_MS, LOCK_STALE_MS, SERVER } from '../hooks/plan/config'
+import { STARTUP_DEADLINE_MS, STARTUP_FAILURE_LINE, STARTUP_POLL_MS } from '../hooks/plan/startup'
 import { test, bandLabelOf, dashboard, expectRowCarries, needsYouBadgeOf, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -37,36 +38,37 @@ describe('session.end by reason', () => {
 })
 
 describe('the MCP server connects after session start', () => {
-  test('a failed first load is retried on a backoff and shows the plan once the server is there', async ($, on) => {
+  test('a first load that meets a server not up yet shows the band waiting for the MCP tools, and the plan once the server is there', async ($, on) => {
     const d = dashboard(on, { mcp: 'down' })
     await startSession($, d, 'desktop')
     const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', ...BAND })
-    expect(await text(band)).toContain('Disconnected')
+    expect(await text(band)).toContain('50 Arms: waiting for MCP tools…')
+    expect(await text(band)).not.toContain('Disconnected')
+    expect(await band.find({ key: 'sign-in' })).toBeUndefined()
     d.setMcp('up')
-    await d.clock.advance(2_000)
+    await d.clock.advance(STARTUP_POLL_MS)
     expect(await bandLabelOf(band)).toBe('PLAN-23 · 50 Arms plugin')
+    expect(d.toasts).toEqual([])
   })
 
-  test('the retries are bounded: one more load per wait, then the view settles on the error', async ($, on) => {
+  test('the wait is bounded by the start-up window: past it the band is Disconnected with the fix and ONE toast says the same words', async ($, on) => {
     const d = dashboard(on, { mcp: 'down' })
     await startSession($, d, 'desktop')
-    // each wait is advanced on its own, so no poll tick (the usage pacing's) can land inside the sequence
-    for (const wait of NOT_CONNECTED_RETRY_MS) await d.clock.advance(wait)
-    // DX-5232: the plan read is one path, so the relay's own probe retries are counted by apiCalls; the view's loads are counted apart (one gate claim each)
-    expect(d.viewClaims()).toBe(1 + NOT_CONNECTED_RETRY_MS.length)
+    await d.clock.advance(STARTUP_DEADLINE_MS)
+    const loads = d.viewClaims()
     await d.clock.advance(30_000)
-    expect(d.viewClaims()).toBe(1 + NOT_CONNECTED_RETRY_MS.length)
-    // the retries ran out: the reason is told once
-    expect(d.toasts.filter(t => t.startsWith('Plan load failed: '))).toHaveLength(1)
+    expect(d.viewClaims()).toBe(loads)
+    expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.mcp)).toHaveLength(1)
     const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', ...BAND })
     expect(await text(band)).toContain('Disconnected')
+    expect(await text(band)).toContain(STARTUP_FAILURE_LINE.mcp)
   })
 
   test('a first load that fails with any other error (a refusal, a 500) is not retried at session start', async ($, on) => {
     const d = dashboard(on, { sessionReadFails: true })
     await startSession($, d, 'desktop')
     expect(d.viewClaims()).toBe(1)
-    for (const wait of NOT_CONNECTED_RETRY_MS) await d.clock.advance(wait)
+    await d.clock.advance(STARTUP_DEADLINE_MS)
     expect(d.viewClaims()).toBe(1)
     expect(await text(await $.ui.mount({ plugin: '50arms', surface: 'desktop', ...BAND }))).toContain('plan load failed')
   })

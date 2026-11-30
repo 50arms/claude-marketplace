@@ -9,6 +9,7 @@ import type { Handlers } from './handlers'
 import { approvalsDrawn, bandHold, holdsAnything, holdsPlanOrCard } from './hold'
 import { mdLink } from './links'
 import { permissionBadge } from './permission'
+import { STARTUP_FAILURE_LINE, type FailableStep } from './startup'
 import { bandContent, bandLabelCols, bandNameText, needsYouBadge, signInOffered, viewPercent } from './words'
 
 // The controls' labels the width budget counts.
@@ -55,7 +56,8 @@ export function renderBand(
   const plan = v.connected
   // a failed load draws no (stale) needs-you count beside it.
   const loadFailed = v.phase === 'load-failed'
-  const badge = v.phase === 'unreachable' || loadFailed || v.phase === 'blocked' ? '' : needsYouBadge(v)
+  const startFailed = v.phase === 'start-failed'
+  const badge = v.phase === 'unreachable' || v.phase === 'starting' || startFailed || loadFailed || v.phase === 'blocked' ? '' : needsYouBadge(v)
   const permissionLabel = permission === null ? '' : permissionBadge(permission.count)
   // the label takes the columns the controls leave (`columns`: the band's width, absent where the surface does not
   // say, then the layout's truncation alone applies), so the full plan name shows and only an overflowing one is cut.
@@ -98,10 +100,13 @@ export function renderBand(
   const labelCols = columns === undefined || hasSvg ? undefined : bandLabelCols(columns, controls)
   const percent = viewPercent(v)
   // a lost connection is red (the label says Disconnected); a failed load and no plan are yellow; a loaded plan is green.
-  const failed = v.phase === 'unreachable' || signedOut || revoked
+  const failed = v.phase === 'unreachable' || startFailed || signedOut || revoked
+  // CP-187: a step not up yet is yellow, never red; the one still down at its deadline is red and its second line says the fix
+  const waiting = v.phase === 'starting' || v.waitingFor !== null
+  const failureLine = startFailed ? STARTUP_FAILURE_LINE[v.waitingFor as FailableStep] : v.phase === 'unreachable' ? STARTUP_FAILURE_LINE.mcp : null
   // auto mode blocking the plugin's calls is not a failure of the plan: yellow, with the sentence and fix on a line of its own (full width, wrapped)
   const blocked = v.phase === 'blocked'
-  const failedColor = failed ? DANGER : blocked || loadFailed ? WARNING : undefined
+  const failedColor = failed ? DANGER : blocked || loadFailed || waiting ? WARNING : undefined
   const indicator =
     percent === null ? (
       <Text color={failedColor ?? (plan === null ? WARNING : SUCCESS)}>●</Text>
@@ -160,11 +165,12 @@ export function renderBand(
       </Box>
     </Box>
   )
-  if (!blocked && held === null) return line
+  if (!blocked && held === null && failureLine === null) return line
   return (
     <Box key="band-blocked" flexDirection="column" minWidth={0}>
       {line}
       {blocked && <Text color={WARNING}>{BLOCKED_LINE}</Text>}
+      {failureLine !== null && <Text key="band-start-failure" color={DANGER}>{failureLine}</Text>}
       {held !== null && <Text key="band-held" color={WARNING}>{held}</Text>}
     </Box>
   )

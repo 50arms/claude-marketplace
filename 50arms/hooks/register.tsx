@@ -40,6 +40,8 @@ import { linkRefs } from './plan/card-links'
 import { settleDetached } from './plan/detached'
 import { renderFooter } from './plan/footer'
 import type { Handlers } from './plan/handlers'
+import { EVENTS_TOAST_GRACE_MS, STARTUP_DEADLINE_MS, STARTUP_FAILURE_LINE, STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, startupOpen, startupView, whenStepUp } from './plan/startup'
+import type { FailableStep, StartupDeps, StartupState } from './plan/startup'
 import { eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, type TitleActivity } from './plan/words'
 import {
   CALL_ERROR_MAX,
@@ -60,7 +62,6 @@ import {
   signInFailedToast,
   BLOCKED_LINE,
   SERVER,
-  NOT_CONNECTED_RETRY_MS,
   SERVER_POLL_MS,
   toolName,
   NOTE_MARKER,
@@ -118,6 +119,8 @@ import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 // $.state atoms: the engine's scan reads an atom's plugin and key only from a const in the file that
 // uses it, so they are declared here, not in ./plan/config.
 const view = atom({ plugin: '50arms', key: 'view' } as const, EMPTY)
+// CP-187: the start-up step a call waits on, and the one still down at its deadline (startup.ts); laid over the view where the band draws
+const startup = atom({ plugin: '50arms', key: 'startup' } as const, STARTUP_IDLE as StartupState)
 const gate = atom({ plugin: '50arms', key: 'gate' } as const, { inFlight: false, again: false, at: null } as RefreshGate)
 // the band is hidden for the session: its own atom, since refresh replaces `view` whole
 const dismissed = atom({ plugin: '50arms', key: 'dismissed' } as const, false)
@@ -421,6 +424,14 @@ let permissionTickBusy = false
 // a dashboard call has succeeded in this session. Module state, cleared at every session start.
 let dashboardAnswered = false
 
+// CP-187 (DEC-3801): the session's start-up state. `sessionStartedAt`: when this session's start ran (null before one, and after a reload of this module, which has no
+// window left to wait in). `sessionUp`: the desktop app has answered a call about this session, so its title sync need not wait. `titleSyncWaiting`: one title sync is
+// already waiting for that, so another request adds nothing (it reads the latest view when it runs).
+let sessionStartedAt: number | null = null
+let sessionUp = false
+let titleSyncWaiting = false
+let eventsToastHeld = false
+
 // One dashboard call through the session's own dashboard MCP server (the plugin's, SERVER, unless a caller names the one its session has: the pacing calls do, liveServer): same credential, same
 // x-danx-session-id header. EVERY call here is the plugin's background work, never the agent's own, so it carries
 // `background: true` (the MCP turns it into a request header): the dashboard keeps the session registered and live for it but does not take it as
@@ -509,7 +520,7 @@ async function storeOp($: any, call: StoreCall): Promise<any> {
 
 async function loadView($: any) {
   const refreshedAt = await isoNow($)
-  const loaded = await loadPlan((method, path, extra) => api($, method, path, extra), refreshedAt)
+  const loaded = await loadPlan((method, path, extra) => api($, method, path, extra), refreshedAt, startupOpen(await $.clock.now(), sessionStartedAt))
   // the band's links need the dashboard origin even when this load could not read it (signed out, a failed call, a
   // session just started): the last origin a plan list answered is kept in $.store (across sessions) and stands in for it.
   if (loaded.dashboardUrl !== null) {
@@ -534,6 +545,8 @@ async function applyLoaded($: any, loaded: any): Promise<void> {
   await update($, view, cur => {
     told = []
     if (loaded.phase === 'load-failed' && cur.phase !== 'load-failed') told.push(`Plan load failed: ${loaded.error}`)
+    // CP-187: the MCP tools never connected inside the start-up window: the band is red with the fix, and this one toast says the same words
+    if (loaded.phase === 'unreachable' && cur.phase === 'starting') told.push(STARTUP_FAILURE_LINE.mcp)
     if (loaded.needsYouError && cur.needsYouError !== loaded.needsYouError) told.push(`Plan cards unavailable: ${loaded.needsYouError}`)
     if (loaded.phase === 'ready') return loaded
     const base = { ...loaded, resumePlan: cur.connected?.id ?? cur.resumePlan }
@@ -541,7 +554,7 @@ async function applyLoaded($: any, loaded: any): Promise<void> {
   })
   for (const t of told) $.ui.toast(t.slice(0, TOAST_ERROR_MAX))
   // the app's title follows the count as each load lands, not only at the next prompt
-  detach($, 'The session title mark', syncTitleMark($))
+  requestTitleSync($)
   // a write path, never the draw: the events warning's reason is told on the change into it
   await noteEventsWarning($)
   // the view says which plan this session is on, so it says whether a relay runs and for which
@@ -576,7 +589,7 @@ async function failView($: any, error: string): Promise<void> {
     return { ...cur, phase: 'load-failed', error }
   })
   if (first) $.ui.toast(`Plan load failed: ${error}`.slice(0, TOAST_ERROR_MAX))
-  detach($, 'The session title mark', syncTitleMark($))
+  requestTitleSync($)
 }
 
 // The desktop app keeps its own session title, which a hook's `sessionTitle` (onTitle) does not reach: the app's own session server renames it.
@@ -616,16 +629,56 @@ function underTitleLock<T>(step: () => Promise<T>): Promise<T> {
 
 // the desktop app's title of this session, trimmed; null when it is empty or unreadable as a title
 async function readAppTitle($: any): Promise<string | null> {
-  const got = await $.mcp.call(DESKTOP_SESSION_SERVER, 'get_session', { session_id: 'self' })
-  if (got.isError) throw new Error(`get_session: ${mcpText(got)}`)
+  const got = await desktopCall($, 'get_session', { session_id: 'self' })
   const held = JSON.parse(mcpText(got))?.title
   return typeof held === 'string' && held.trim() !== '' ? held.trim() : null
 }
 
 async function setAppTitle($: any, to: string): Promise<void> {
-  const set = await $.mcp.call(DESKTOP_SESSION_SERVER, 'set_session_title', { session_id: 'self', title: to })
-  if (set.isError) throw new Error(`set_session_title: ${mcpText(set)}`)
+  await desktopCall($, 'set_session_title', { session_id: 'self', title: to })
   await rememberTitle($, to)
+}
+
+// One call to the desktop app's session server. The app holds no state for a session that has only just started and refuses every call of it until it does
+// ("Session state unavailable"): the call waits for that step (CP-187), and a refusal past the deadline fails loudly. The first answer marks the session up.
+async function desktopCall($: any, tool: string, args: object): Promise<any> {
+  const got = await whenStepUp(startupDeps($), 'session', async () => {
+    const r = await $.mcp.call(DESKTOP_SESSION_SERVER, tool, args)
+    if (r.isError) throw new Error(`${tool}: ${mcpText(r)}`)
+    return r
+  })
+  sessionUp = true
+  return got
+}
+
+// The start-up state's one writer: the step a call waits on, its coming up, and its failure (told once: the band's line as the toast).
+function startupDeps($: any): StartupDeps {
+  return {
+    sleep: ms => $.clock.sleep(ms),
+    now: () => $.clock.now(),
+    waiting: step => update($, startup, cur => (cur.waiting === step ? cur : { ...cur, waiting: step })),
+    up: step => update($, startup, cur => (cur.waiting === step || cur.failed === step ? { waiting: cur.waiting === step ? null : cur.waiting, failed: cur.failed === step ? null : cur.failed } : cur)),
+    failed: async (step: FailableStep) => {
+      let first = false
+      await update($, startup, cur => {
+        first = cur.failed !== step
+        return first ? { waiting: null, failed: step } : cur
+      })
+      if (first) $.ui.toast(STARTUP_FAILURE_LINE[step])
+    },
+  }
+}
+
+// The title sync is asked for by every load, prompt and relay change. Until the desktop app has answered about this session one waiting sync stands for
+// them all (it reads the latest view when it runs); after that each request runs.
+function requestTitleSync($: any): void {
+  if (!sessionUp) {
+    if (titleSyncWaiting) return
+    titleSyncWaiting = true
+    detach($, 'The session title mark', syncTitleMark($).finally(() => void (titleSyncWaiting = false)))
+    return
+  }
+  detach($, 'The session title mark', syncTitleMark($))
 }
 
 // the plugin's remembered title (the one a later sign-in sends to session_connect) is the app's latest, never a name from before a rename
@@ -673,7 +726,7 @@ async function onModelSetTitle($: any, e: any, next: any) {
     if (done.isError !== true && done.deny === undefined && typeof e.title === 'string') await rememberTitle($, e.title.trim())
     return done
   })
-  detach($, 'The session title mark', syncTitleMark($))
+  requestTitleSync($)
   return ran
 }
 
@@ -912,9 +965,11 @@ async function watchCall($: any, args: object, ended: () => boolean, onFailure: 
   const startedAt = await $.clock.now()
   let r
   try {
-    r = await $.mcp.call(SERVER, 'session_connect', args)
+    // CP-187: inside the session start's window the plugin's server may not be connected yet: the call waits for it (past the window it fails at once)
+    r = await whenStepUp(startupDeps($), 'mcp', () => $.mcp.call(SERVER, 'session_connect', args), sessionStartedAt === null ? startedAt : Math.max(startedAt, sessionStartedAt + STARTUP_DEADLINE_MS))
   } catch (err: any) {
-    if (!ended()) await onFailure(err)
+    // a StartupFailure was told where it was decided (startupDeps.failed): the band is red and one toast said it
+    if (!ended() && !(err instanceof StartupFailure)) await onFailure(err)
     return null
   }
   return ended() ? null : { r, startedAt }
@@ -998,8 +1053,19 @@ async function accessEnded($: any, outcome: ToolOutcome): Promise<boolean> {
 // runs here, so the busy label never waits on reads that are not the action's own. The task's failures are shown, never swallowed: a
 // refresh reports its own load failures in the view, and anything it throws past that is a toast. Only the environment ending under
 // it escapes (settleDetached). `what` names the task in that toast.
+// CP-187: a failure toasts once until the same task succeeds again (an identical text never stacks), and a StartupFailure (a step still down at its deadline) was
+// already told, with the band's line, where it was decided (startupDeps.failed).
+const toldFailures = new Map<string, string>()
 function detach($: any, what: string, task: Promise<unknown>): void {
-  void settleDetached(task).catch(err => $.ui.toast(`${what} failed: ${String(err?.message ?? err).slice(0, FAILURE_TOAST_MAX)}`))
+  void settleDetached(task)
+    .then(() => void toldFailures.delete(what))
+    .catch(err => {
+      if (err instanceof StartupFailure) return
+      const text = `${what} failed: ${String(err?.message ?? err).slice(0, FAILURE_TOAST_MAX)}`
+      if (toldFailures.get(what) === text) return
+      toldFailures.set(what, text)
+      $.ui.toast(text)
+    })
 }
 
 // a call the plugin raised itself failed: a classifier refusal is told in the person's words (cause and fix) and the view reloads to
@@ -1286,23 +1352,20 @@ function handlers($: any): Handlers {
 
 // ---- hooks ----------------------------------------------------------------
 
-// The first load can run before the plugin's MCP server connects. A view that failed on exactly that at session start is retried
-// after each wait in NOT_CONNECTED_RETRY_MS (on the clock, so a test moves it) and then left as the error.
-async function retryWhileNotConnected($: any): Promise<void> {
-  for (const wait of NOT_CONNECTED_RETRY_MS) {
+// The first load can run before the plugin's MCP server connects: the view is then `starting` (the band waits for the MCP tools). Each STARTUP_POLL_MS the
+// load is asked again, until the server is there or the start-up window closes; the load itself decides which (loadPlan `startupOpen`), and the view's change
+// from `starting` to `unreachable` tells the person once (applyLoaded).
+async function waitForMcp($: any): Promise<void> {
+  for (;;) {
+    if ((await read($, view)).phase !== 'starting') return
     try {
-      await $.clock.sleep(wait)
+      await $.clock.sleep(STARTUP_POLL_MS)
     } catch {
-      // the wait rejects when the plugin's environment is unloaded (a reload): the retries end with it
+      // the wait rejects when the plugin's environment is unloaded (a reload): the wait ends with it
       return
     }
-    const cur = await read($, view)
-    if (cur.phase !== 'unreachable') return
     await refresh($, true)
   }
-  // the retries ran out: the reason is told once, here (applyLoaded stays quiet while a retry may still connect)
-  const last = await read($, view)
-  if (last.phase === 'unreachable') $.ui.toast(`Plan load failed: ${last.error}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // v0.10.0 pinned a status line; the footer is the PLAN-NN button alone, so unpin anything an older loaded version left.
@@ -1434,7 +1497,7 @@ async function onMeasure($: any, e: any, next: any) {
 async function syncRelay($: any): Promise<void> {
   const v = await read($, view)
   // a blocked load says nothing of the key: the relay runs on, or is started by the watch, never stopped by it
-  if (v.phase === 'unreachable' || v.phase === 'load-failed' || v.phase === 'blocked' || (v.phase === 'loading' && v.connected === null)) return
+  if (v.phase === 'unreachable' || v.phase === 'starting' || v.phase === 'load-failed' || v.phase === 'blocked' || (v.phase === 'loading' && v.connected === null)) return
   // a ready view on no plan runs the relay for the session's own records (plan_id null); any other view (signed out, revoked) runs none
   if (!isSignedIn(v)) {
     relayHalted = null
@@ -1504,7 +1567,7 @@ async function watchRelayOnce($: any): Promise<RelayWatch> {
     startRelay($, null)
     return 'done'
   }
-  if (v.phase !== 'unreachable' && v.phase !== 'load-failed' && v.phase !== 'blocked' && v.phase !== 'loading') return 'done'
+  if (v.phase !== 'unreachable' && v.phase !== 'starting' && v.phase !== 'load-failed' && v.phase !== 'blocked' && v.phase !== 'loading') return 'done'
   const plan = await withinDeadline($, RELAY_READ_DEADLINE_MS, sessionPlan($), (): SessionPlan => ({ kind: 'failed', reason: DEADLINE_REASON }))
   // a run that started while the read was out is the newer word (a connect, a load)
   if (relayRun !== null) return 'done'
@@ -1772,7 +1835,7 @@ async function setRelay($: any, run: RelayRun, phase: RelayState['phase'], detai
   // the events warning follows the relay's state (a write path, never the draw)
   await noteEventsWarning($)
   // so does the title's connection mark (a stopped relay is a lost connection), on a change only: the relay writes its state every round
-  if (changed) detach($, 'The session title mark', syncTitleMark($))
+  if (changed) requestTitleSync($)
   return true
 }
 
@@ -2364,9 +2427,13 @@ async function onSessionStart($: any, e: any, next: any) {
   // a new session starts with no pacing state (never the previous session's last good answer) and reads the verdict now; later reads are a sub-agent start when the cache is a minute old, and every spawn
   resetPacing()
   dashboardAnswered = false
+  // a new session starts with its start-up window open and nothing known up (CP-187)
+  sessionStartedAt = await $.clock.now()
+  sessionUp = false
+  await update($, startup, () => STARTUP_IDLE)
   detach($, 'Usage pacing', primePacing($))
   detach($, 'Foreground lock timeout', applyForegroundLockTimeout($))
-  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => adoptThenAskReady($)).then(() => retryWhileNotConnected($)).then(() => adoptThenAskReady($)))
+  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => adoptThenAskReady($)).then(() => waitForMcp($)).then(() => adoptThenAskReady($)))
   // the relay does not wait for that load: it starts from the plan the session is on, and is looked for again while the read fails
   detach($, 'Plan event relay start', startRelayWhenKnown($))
   return next(e)
@@ -3325,7 +3392,7 @@ async function titleActivity($: any): Promise<TitleActivity> {
 // the main loop's turn started or ended: the hand and the waiting mark trade places only while Needs You is shown, so the title is
 // synced then and never on any other turn
 async function syncTitleOnTurn($: any): Promise<void> {
-  if (needsYouShown(await read($, view))) detach($, 'The session title mark', syncTitleMark($))
+  if (needsYouShown(await read($, view))) requestTitleSync($)
 }
 
 // a sub-agent started or ended: the running set changes, and the title is synced only when it crosses empty / not empty. An id that is not a
@@ -3338,7 +3405,7 @@ async function noteRunningAgent($: any, id: unknown, running: boolean): Promise<
     crossed = (cur.length === 0) !== (next.length === 0)
     return next
   })
-  if (crossed) detach($, 'The session title mark', syncTitleMark($))
+  if (crossed) requestTitleSync($)
 }
 
 async function onSubagentChange($: any, e: any, next: any, isStart: boolean) {
@@ -4372,7 +4439,7 @@ async function onTitle($: any, e: any, next: any) {
 // bound yet, so `$.mcp.call` throws there)
 async function onPromptTitle($: any, e: any, next: any) {
   const r = await onTitle($, e, next)
-  detach($, 'The session title mark', syncTitleMark($))
+  requestTitleSync($)
   return r
 }
 
@@ -4391,12 +4458,36 @@ async function noteEventsWarning($: any): Promise<void> {
   })
   if (!changed) return
   const reason = eventsReason(v, relayState)
-  if (reason !== null) $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
+  if (reason === null) return
+  // CP-187: a relay fault raised while the session is still starting is held for the rest of the grace period and told then if it is still true
+  const left = sessionStartedAt === null ? 0 : sessionStartedAt + EVENTS_TOAST_GRACE_MS - (await $.clock.now())
+  if (left > 0) holdEventsToast($, left)
+  else $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
+}
+
+// one held toast at a time: when the grace period has passed the warning the session carries NOW is told (never a stale one)
+function holdEventsToast($: any, left: number): void {
+  if (eventsToastHeld) return
+  eventsToastHeld = true
+  detach($, 'Events warning', (async () => {
+    try {
+      await $.clock.sleep(left)
+    } catch {
+      // the wait rejects when the plugin's environment is unloaded
+      return
+    } finally {
+      eventsToastHeld = false
+    }
+    const v: PlanView = await read($, view)
+    const relayState: RelayState = await read($, relay)
+    const reason = eventsWarning(v, relayState) === null ? null : eventsReason(v, relayState)
+    if (reason !== null) $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
+  })())
 }
 
 async function drawBand($: any, e: any, next: any) {
   if (e.props.hasSurvey) return next(e)
-  const v = await read($, view)
+  const v = startupView(await read($, view), await read($, startup))
   // a dismissed band draws nothing, whatever the connection (the footer button brings it back)
   if (await read($, dismissed)) return next(e)
   const permissions = await read($, permissionRequests)
@@ -4489,7 +4580,7 @@ function pacingEnv($: any) {
     sleep: (ms: number) => $.clock.sleep(ms),
     toast: (text: string) => $.ui.toast(text),
     // the hourglass is the title's: a change of the slot-refused state redraws it (desktop; a terminal's title follows at each prompt)
-    onSlotChange: () => detach($, 'The session title mark', syncTitleMark($)),
+    onSlotChange: () => requestTitleSync($),
   }
 }
 

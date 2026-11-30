@@ -1,4 +1,5 @@
 import type { PlanView, RelayState, StatusBreakdown } from '../../types'
+import { STEP_WORDS, type StartupStep } from './startup'
 import { BAND_CONTROL_CHROME_COLS, BAND_GAP_COLS, BAND_INDICATOR_COLS, BAND_NAME_MIN_COLS, BAND_SPARE_COLS, BRAND, DANGER, NO_AGENT_LABEL, LOAD_FAILED_LABEL, PROBLEM_GLYPH, SUCCESS, WARNING, SIGNED_OUT_LABEL, KEY_REVOKED_FOOTER, NO_EVENT_STATUS, BLOCKED_LABEL, keyRevokedLabel } from './config'
 
 // the band badge's label: a warning glyph and the number of plan cards waiting on a person, the same number the plan's Needs You tab
@@ -57,7 +58,7 @@ export function titleConnection(v: PlanView, relay: RelayState): 'up' | 'down' |
 // whether the title carries a Needs You mark (the hand or the waiting mark): exactly when the band draws its Needs You badge, which a failed
 // load hides
 export function needsYouShown(v: PlanView): boolean {
-  return v.phase !== 'unreachable' && v.phase !== 'load-failed' && v.phase !== 'blocked' && needsYouBadge(v) !== ''
+  return v.phase !== 'unreachable' && v.phase !== 'starting' && v.phase !== 'start-failed' && v.phase !== 'load-failed' && v.phase !== 'blocked' && needsYouBadge(v) !== ''
 }
 
 // Whether the band offers Sign in: always, while the session holds no working connection: signed out, the plugin's server unreachable, or the agent
@@ -99,7 +100,7 @@ function namedForConnection(title: string, v: PlanView): string {
 // (`paused`, which the load already left false for an expired one), else green when connected, else none. `title` is the title as the
 // app holds it, marks included or not; '' stays ''. While the view is still loading nothing is known yet, so the title is left as it is.
 export function sessionTitle(title: string, v: PlanView, relay: RelayState, activity: TitleActivity): string {
-  if (v.phase === 'loading') return title
+  if (v.phase === 'loading' || v.phase === 'starting') return title
   const marked = unmarkedTitle(title)
   const base = namedForConnection(marked, v)
   if (base === '') return base
@@ -162,7 +163,11 @@ function bandState(v: PlanView): string | null {
   if (v.phase === 'unreachable') return `${BRAND}: Disconnected`
   // any other failed load keeps its reason (the toast's), and never says Disconnected: the session's key was not in question.
   if (v.phase === 'load-failed') return `${BRAND}: plan load failed (${v.error as string})` // always set with the phase
-  if (v.phase === 'loading' && !v.refreshedAt) return `${BRAND}: loading…`
+  // CP-187: a band that is not ready yet names the step it waits for (the first load waits for the dashboard)
+  // `starting` and `start-failed` always carry their step
+  if (v.phase === 'start-failed') return `${BRAND}: ${STEP_WORDS[v.waitingFor as StartupStep]} did not start`
+  if (v.waitingFor !== null) return `${BRAND}: waiting for ${STEP_WORDS[v.waitingFor]}…`
+  if (v.phase === 'loading' && !v.refreshedAt) return `${BRAND}: waiting for ${STEP_WORDS.dashboard}…`
   // a signed-in session the agent gate holds: no plan or card can be read until it holds a team agent
   if (v.agentBlock !== null) return `${BRAND}: ${AGENT_BLOCK_LABEL[v.agentBlock]}`
   if (v.connected === null && v.card === null) return v.agent === null ? `${BRAND}: ${NOTHING_HELD}` : `${BRAND}${NAME_SEP}${v.agent.name}: ${NOTHING_HELD}`
@@ -224,7 +229,7 @@ export function viewPercent(v: PlanView): number | null {
 // their own words. The plan flips off when a plan-list load fails: that error view carries no connected plan (the session is read from
 // the same failed answer), so the footer cannot name one. An error built after the plan was read keeps it.
 export function footerLabel(v: PlanView): string | null {
-  if (v.phase === 'loading' && !(v.connected && v.refreshedAt)) return null
+  if ((v.phase === 'loading' && !(v.connected && v.refreshedAt)) || v.phase === 'starting') return null
   if (v.phase === 'signed-out') return SIGNED_OUT_LABEL
   if (v.phase === 'key-revoked') return KEY_REVOKED_FOOTER
   if (v.phase === 'blocked' && !v.connected) return BLOCKED_LABEL

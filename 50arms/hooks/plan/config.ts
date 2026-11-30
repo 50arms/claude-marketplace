@@ -59,9 +59,6 @@ export const LOAD_ORPHAN_WAIT_MS = 30_000
 export const LOCK_TAIL_MS = 10_000
 export const LOCK_STALE_MS = LOAD_DEADLINE_MS + LOAD_ORPHAN_WAIT_MS + LOCK_TAIL_MS
 
-// At session start the MCP server may not be connected yet: a first load that failed on exactly that is retried after
-// each of these waits (clock-driven) before the view settles on the error. (The relay's own start retries: RELAY_START_RETRY_MS.)
-export const NOT_CONNECTED_RETRY_MS = [2_000, 5_000, 15_000]
 // how often a session start looks for the plugin's own server in the session's tool list, until the start's deadline (CONTEXT_DEADLINE_MS)
 export const SERVER_POLL_MS = 500
 
@@ -95,6 +92,7 @@ export const EMPTY: PlanView = {
   readyRepo: null,
   readyLoopFault: null,
   phase: 'loading',
+  waitingFor: null,
   error: null,
   dashboardUrl: null,
   connected: null,

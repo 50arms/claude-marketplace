@@ -6,6 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { EMPTY } from '../hooks/plan/config'
 import { signInOffered } from '../hooks/plan/words'
+import { STARTUP_DEADLINE_MS } from '../hooks/plan/startup'
 import { test, APPROVAL_REQUIRED, APPROVAL_URL, CONFIRM_CODE, SURFACES, dashboard, forceRefresh, linksOf, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -35,6 +36,8 @@ for (const surface of SURFACES) {
     test('a plugin server that never connected (Disconnected) offers Sign in', async ($, on) => {
       const d = dashboard(on, { mcp: 'down' })
       await startSession($, d, surface)
+      // CP-187: inside the start-up window the server is only not up yet; the failed state is what is left once it closes
+      await d.clock.advance(STARTUP_DEADLINE_MS)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(await texts(band)).toContain('50 Arms: Disconnected')
       expect((await band.find({ key: 'sign-in' })).text).toBe('Sign in')
@@ -57,6 +60,8 @@ for (const surface of SURFACES) {
     test('Sign in on a Disconnected band does not send person_sign_in', async ($, on) => {
       const d = dashboard(on, { mcp: 'down' })
       await startSession($, d, surface)
+      // CP-187: inside the start-up window the server is only not up yet; the failed state is what is left once it closes
+      await d.clock.advance(STARTUP_DEADLINE_MS)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       d.setMcp('up')
       await band.press({ key: 'sign-in' })
@@ -87,6 +92,8 @@ for (const surface of SURFACES) {
     test('Sign in pressed on a Disconnected band asks the MCP to sign in, as it does signed out', async ($, on) => {
       const d = dashboard(on, { mcp: 'down' })
       await startSession($, d, surface)
+      // CP-187: inside the start-up window the server is only not up yet; the failed state is what is left once it closes
+      await d.clock.advance(STARTUP_DEADLINE_MS)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(connectCalls(d)).toHaveLength(0)
       d.setMcp('up')
