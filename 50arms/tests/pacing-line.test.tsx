@@ -195,16 +195,16 @@ describe('the claim answer, old and new', () => {
     expect(parseClaim({ ...figures, claimed: false, claim_id: null, refusal: 'budget', ticket: { id: '', place: 1, state: 'waiting' } }, TOKEN).kind).toBe('failed')
   })
 
-  // The answer 50 Arms really sends for a claim it queued, whole: the keys and types of its `AgentClaimResult` (`claimInQueue`, `answerOf`), seen on production when a
-  // capped account refused a spawn. The ticket id is the database's BIGINT read back as a JSON NUMBER (150), though 50 Arms types it as text: this answer was refused as malformed.
+  // The answer 50 Arms really sends for a claim it queued, whole: the keys and types of its `AgentClaimResult` (`claimInQueue`, `answerOf`), shaped like the one a
+  // capped account refused a spawn (the values here are invented). The ticket id is the database's BIGINT read back as a JSON NUMBER (150), though 50 Arms types it as text: this answer was refused as malformed.
   const QUEUED_ANSWER = {
-    account: 'uuid:eaeb88f8-89e6-409b-974d-e84212a9919a',
+    account: 'uuid:u1',
     label: null,
     level: 'on_pace',
     budget: 10,
-    resets_at: '2026-12-05T02:00:00.000Z',
-    main_agents: 8,
-    sub_agents: 22,
+    resets_at: '2026-10-08T12:00:00.000Z',
+    main_agents: 4,
+    sub_agents: 2,
     reserved_agents: 0,
     line: LINE,
     spend: null,
@@ -229,7 +229,7 @@ describe('the claim answer, old and new', () => {
   })
 
   test('a ticket id that is no positive whole number or non-empty text fails the claim', () => {
-    for (const id of [0, -3, 1.5, Number.NaN, null, undefined, true, {}, '']) {
+    for (const id of [0, -3, 1.5, 2 ** 53, Number.NaN, null, undefined, true, {}, '']) {
       expect(parseClaim({ ...QUEUED_ANSWER, ticket: { id, place: 1, state: 'waiting' } }, TOKEN).kind).toBe('failed')
     }
   })
