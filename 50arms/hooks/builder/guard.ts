@@ -1,17 +1,19 @@
 import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
 
-import { builderCardOf, declarationFailedReason, noWorktreeReason, worktreeGoneReason, type CardCommand } from './worktree'
+import { builderCardOf, declarationFailedReason, noCheckoutReason, worktreeFailedReason, type CardForm } from './worktree'
 
-// The `agent.spawn` guard of a builder start. It acts only on a start whose brief's first line is `work <card id>`, and only at the start: it never sees a later tool call of the
-// builder and restricts no path it reads or writes. It does fast work only (a spawn hook past 10 s is skipped with no error): it looks up the card's prepared worktree and rewrites the
-// start's `cwd` to it. It never makes the worktree and never runs the repo's command: that is the orchestrator's `prepare_builder_worktree` call, made before the launch. A start with none
-// prepared is refused with a reason naming that tool, and nothing falls back to the shared checkout. A repo that declares no card form is left as it is.
+// The `agent.spawn` guard of a builder start. It acts only on a start whose brief's first line is `work <card id>`, and only at the start: it never sees a later tool call of the builder and restricts no path
+// it reads or writes. It reads what the card's repo declares (the card's board names the repo); a repo that declares a card form makes the card's worktree with that command, in a checkout of that repo,
+// and the start's `cwd` is rewritten to the folder the command printed, so every tool of the builder runs there. A repo that declares none, or a dashboard that serves no such field, leaves the start as it is.
+// Nothing falls back to the shared checkout: a declaration that cannot be read, a session with no checkout of the repo and a failed command each refuse the start.
+export type Declared = Extract<CardForm, { kind: 'declared' }>
 export type BuilderEnv = {
-  // what the session's repo declares; throws when it cannot be read
-  declaration: () => Promise<CardCommand>
-  // the folder prepared for the card in this session, null when none
-  prepared: (card: string) => Promise<string | null>
-  exists: (path: string) => Promise<boolean>
+  // what the card's repo declares; throws when it cannot be read
+  declaration: (card: string) => Promise<CardForm>
+  // whether this session's folder is a checkout of that repo
+  hasCheckout: (form: Declared) => Promise<boolean>
+  // runs the declared command for the card in the session's checkout: the folder it printed, or why it made none
+  makeWorktree: (card: string, form: Declared) => Promise<{ path: string } | { error: string }>
 }
 
 export function builderGuard(env: BuilderEnv) {
@@ -19,16 +21,16 @@ export function builderGuard(env: BuilderEnv) {
     const card = builderCardOf(e.prompt)
     // a resumed or forked agent already has its folder, and a teammate runs in the session's: none of them is a builder start
     if (card === null || e.fork || e.resume !== undefined || e.isTeammate === true) return next(e)
-    let declared: CardCommand
+    let form: CardForm
     try {
-      declared = await env.declaration()
+      form = await env.declaration(card)
     } catch (err) {
       return { deny: declarationFailedReason(card, err instanceof Error ? err.message : String(err)) }
     }
-    if (declared.kind === 'none') return next(e)
-    const path = await env.prepared(card)
-    if (path === null) return { deny: noWorktreeReason(card) }
-    if (!(await env.exists(path))) return { deny: worktreeGoneReason(card, path) }
-    return next({ ...e, cwd: path })
+    if (form.kind === 'none') return next(e)
+    if (!(await env.hasCheckout(form))) return { deny: noCheckoutReason(card, form.repo) }
+    const made = await env.makeWorktree(card, form)
+    if ('error' in made) return { deny: worktreeFailedReason(card, made.error) }
+    return next({ ...e, cwd: made.path })
   }
 }

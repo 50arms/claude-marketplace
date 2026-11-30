@@ -1,10 +1,8 @@
-// A builder sub-agent starts inside its card's worktree. The worktree is made BEFORE the launch, by the orchestrator calling the plugin's
-// `prepare_builder_worktree` tool; the `agent.spawn` hook (guard.ts) only looks the prepared folder up and rewrites the start's `cwd`, because a spawn hook that runs past 10 s is skipped
-// with no error to the launcher (measured on the desktop build). The plugin names no command of its own: the repo declares one (`worktree_card_command` on its dashboard row), an argument list with
-// a `{card}` token that exits 0 and prints the worktree's absolute path as its last line, the contract `worktree_command` has for a branch job (ready/offer.ts `worktreePathOf`).
-// The pure part is here; every `$` call is in the hooks module.
-
-export const PREPARE_TOOL = 'prepare_builder_worktree'
+// A builder sub-agent starts inside its card's worktree. The `agent.spawn` guard (guard.ts) makes the worktree itself, at the start, with the command its card's repo declares: a process run
+// through `$` inside a spawn hook does not count against the hook's 10 s budget (measured on the desktop build: a 113 s `make add-worktree` finished and its `cwd` rewrite applied), so a repo's
+// real worktree setup fits. The plugin names no command of its own: the repo declares one (`worktree_card_command` on its dashboard row), an argument list with a `{card}` token that exits 0 and
+// prints the worktree's absolute path as its last line, the contract `worktree_command` has for a branch job (ready/offer.ts `worktreePathOf`). Running it again for a card that already has
+// its worktree prints the same path, so a second builder for the card re-enters it. The pure part is here; every `$` call is in the hooks module.
 
 // A builder's brief names its card on its first line: `work <card id>`. Any other start is not a builder start.
 export function builderCardOf(prompt: unknown): string | null {
@@ -14,43 +12,49 @@ export function builderCardOf(prompt: unknown): string | null {
   return m === null ? null : m[1]
 }
 
-// What a repo declares: nothing (its builder starts are left as they are), or the argument list that makes a card's worktree.
-export type CardCommand = { kind: 'none' } | { kind: 'declared'; template: string[] }
+// The board prefix of a card id (`ABC` of `ABC-12`)
+export const prefixOf = (card: string): string => card.slice(0, card.lastIndexOf('-'))
+
+// The repo of a card: its board's `repo_name`, from `GET /api/boards`, found by the board's `issue_prefix`. A prefix no board has is a failure, never a default repo.
+export function repoOfCard(boards: unknown, card: string): string {
+  if (!Array.isArray(boards)) throw new Error('bad_response: GET /api/boards answered no boards list')
+  const prefix = prefixOf(card)
+  const board = boards.find(b => b?.issue_prefix === prefix)
+  if (typeof board?.repo_name !== 'string' || board.repo_name === '') throw new Error(`no board of this team has the card prefix ${prefix}, so the repo of ${card} cannot be told`)
+  return board.repo_name
+}
+
+// What a card's repo declares: nothing (its builder starts are left as they are), or the argument list that makes a card's worktree, and the repo's GitHub remote that the session's checkout is matched with.
+export type CardForm = { kind: 'none' } | { kind: 'declared'; repo: string; template: string[]; remote: { owner: string; repo: string } | null }
+
+const isText = (x: unknown): x is string => typeof x === 'string' && x !== ''
 
 // The card form of the repo's worktree command, as `GET /api/repos/:repo` answers it. null is no declaration; anything else that is not an argument list naming `{card}` is a failure, never no declaration.
-export function cardCommandOf(row: unknown): CardCommand {
+export function cardFormOf(repo: string, row: unknown): CardForm {
   const declared = (row as { worktree_card_command?: unknown } | null)?.worktree_card_command
   if (declared === null) return { kind: 'none' }
-  const isText = (x: unknown): x is string => typeof x === 'string' && x !== ''
   if (!Array.isArray(declared) || declared.length === 0 || !declared.every(isText) || !declared.some(arg => arg.includes('{card}'))) {
     throw new Error('bad_response: the repo row answered no worktree_card_command (null, or an argument list naming {card})')
   }
-  return { kind: 'declared', template: declared }
+  const remote = (row as { github_remote?: { owner?: unknown; repo?: unknown } | null }).github_remote
+  return { kind: 'declared', repo, template: declared, remote: isText(remote?.owner) && isText(remote?.repo) ? { owner: remote.owner, repo: remote.repo } : null }
 }
+
+// A dashboard that does not serve `worktree_card_command` refuses the read: that dashboard knows no card form, which is a repo that declares none.
+export const isUnservedField = (status: number, body: unknown): boolean => status === 400 && String((body as { error?: unknown } | null)?.error ?? '').includes('unknown_field')
 
 export const cardArgv = (template: readonly string[], card: string): string[] => template.map(arg => arg.replaceAll('{card}', card))
 
-// The prepared worktrees of this session, by card, the newest PREPARED_KEPT. A card prepared again keeps its place as the newest.
-export type PreparedWorktrees = Record<string, string>
-export const PREPARED_KEPT = 50
-export function preparedWith(cur: PreparedWorktrees, card: string, path: string): PreparedWorktrees {
-  const { [card]: _replaced, ...rest } = cur
-  const entries = Object.entries({ ...rest, [card]: path })
-  return Object.fromEntries(entries.slice(Math.max(entries.length - PREPARED_KEPT, 0)))
-}
-
-// The refusals of a builder start. Each names the step that fixes it: the preparing tool.
-export const noWorktreeReason = (card: string) =>
-  `This builder start is refused: its card ${card} has no prepared worktree, and a builder must start inside its card's worktree, never the shared checkout. Call the 50arms plugin's ${PREPARE_TOOL} tool with {"card": "${card}"} (mcp__50arms__${PREPARE_TOOL}), then start the builder again.`
-export const worktreeGoneReason = (card: string, path: string) =>
-  `This builder start is refused: the prepared worktree of ${card} (${path}) is no longer there. Call the 50arms plugin's ${PREPARE_TOOL} tool with {"card": "${card}"} again, then start the builder again.`
+// The refusals of a builder start. Each says what failed; none starts the builder anywhere else.
+// Refusal (section 565 "Refusals" of the event-system plan): a builder start is fail-closed, so each of these refusals stays code.
 export const declarationFailedReason = (card: string, failure: string) =>
-  `This builder start is refused: the repo's card worktree declaration could not be read (${failure}), so it cannot be told whether ${card} needs a prepared worktree. Fix the cause, call the 50arms plugin's ${PREPARE_TOOL} tool with {"card": "${card}"}, then start the builder again.`
-
-// The tool's answers
-export const preparedText = (card: string, path: string) =>
-  `The worktree of ${card} is ready at ${path}. A builder started now with a brief whose first line is \`work ${card}\` starts inside it, so a command it runs with no path runs there. The worktree is never removed by this step.`
-export const nothingToPrepareText = (card: string) =>
-  `This repo declares no card worktree command, so ${card} has nothing to prepare: a builder start is left as it is.`
-export const badCardText = (given: unknown) => `${PREPARE_TOOL} takes {"card": "<card id>"}, such as ABC-12; it was given ${JSON.stringify(given)}.`
-export const isCardId = (x: unknown): x is string => typeof x === 'string' && /^[A-Z][A-Z0-9]*-[0-9]+$/.test(x)
+  `This builder start is refused: the card worktree declaration of ${card}'s repo could not be read (${failure}), so it cannot be told whether ${card} needs its own worktree, and a builder is never started in the shared checkout on a guess. Fix the cause and start the builder again.`
+// Refusal (section 565 "Refusals" of the event-system plan): no checkout of the card's repo, so no command can make its worktree; stays code.
+export const noCheckoutReason = (card: string, repo: string) =>
+  `This builder start is refused: ${card}'s repo (${repo}) declares a card worktree command, which runs in a checkout of that repo, and this session's folder is not one. Start the builder from a session opened in a checkout of ${repo}.`
+// Refusal (section 565 "Refusals" of the event-system plan): the repo's command failed or printed no path; stays code.
+export const worktreeFailedReason = (card: string, failure: string) =>
+  `This builder start is refused: the worktree of ${card} could not be made: ${failure}. A builder never starts in the shared checkout instead: fix the cause and start the builder again.`
+// Refusal (section 565 "Refusals" of the event-system plan): the guard itself failed or ran past its budget; stays code.
+export const guardFailedReason = (card: string) =>
+  `This builder start is refused: the check that starts ${card}'s builder in its own worktree failed or ran past its budget, so the builder is not started in the shared checkout. Start the builder again; if it keeps failing, tell the person.`

@@ -369,8 +369,6 @@ declare module 'claude-code' {
       queueJobTaking: { item_id: number; assignment_id: number } | null
       // the failures of a taken job already told to the model, one entry per job and error (the newest few): an identical failure of the same job at its next offer wakes the session no more.
       queueFailuresTold: { item_id: number; error: string }[]
-      // the worktrees the orchestrator prepared for its builders, by card id, the newest 50 (hooks/builder/worktree.ts): the agent.spawn guard rewrites a `work <card>` start's cwd to the card's folder.
-      builderWorktrees: Record<string, string>
       // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
       // the briefs of the sub-agents that ended in the last few minutes, with the epoch ms each ended; the held-idle Stop check counts their cards as worked for that long.
