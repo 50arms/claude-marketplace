@@ -488,7 +488,7 @@ describe('the agent.spawn hook', () => {
 
   test('a non-designer start on Sonnet with the last free slot is still downgraded, and a brief that names the designer profile only on a later line is not a designer', async ($, on) => {
     await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2 }) } })
-    expect((await spawn($, { prompt: 'work CP-1\ngate-designer CP-1', model: 'sonnet' })).model).toBe('haiku')
+    expect((await spawn($, { prompt: 'Review CP-1\ngate-designer CP-1', model: 'sonnet' })).model).toBe('haiku')
   })
 
   test('a non-designer start on Sonnet with room is started on Sonnet: the model rule only moves a tight start', async ($, on) => {
@@ -1137,7 +1137,8 @@ describe('a second session in the same process', () => {
 describe('what register wires', () => {
   test('agent.spawn carries the pacing guard, and no tool.call handler can carry it', () => {
     const wired: { event: string; matcher: unknown }[] = []
-    register(((event: string, ...rest: unknown[]) => void wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined })) as any, {} as any)
+    // the one agent.spawn hook has a catch (a builder start is refused when the guard throws), so `on` answers a registration that takes one
+    register(((event: string, ...rest: unknown[]) => (wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined }), { catch: () => undefined })) as any, {} as any)
     expect(wired.filter(w => w.event === 'agent.spawn')).toHaveLength(1)
     // every tool.call hook is matched to one dashboard tool, but the time stamp (DX-4234), which only adds context to a finished call and
     // answers its result as it came (context-stamp.test.tsx): the guard is no tool.call handler, so none can sit on a commit, push or card write

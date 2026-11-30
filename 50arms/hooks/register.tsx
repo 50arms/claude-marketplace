@@ -6197,17 +6197,11 @@ export const register: Register = (on, options) => {
   // only a sub-agent's requests (an agentId): the main loop's every streamed chunk would otherwise cross into the plugin for nothing
   on('turn.step', { agentId: /.+/ }, noteAgentStep)
   on('session.measure', onMeasure)
-  // a builder start runs in its card's worktree: made here, from the repo's declared command, ahead of the pacing claim. A throw or an overrun refuses a builder start, so it is never started in the shared checkout;
-  // any other start goes on to the pacing hook below as if this hook were not there
-  on('agent.spawn', ($, e, next) => builderGuard(builderEnv($))(e, next)).catch(($, e, next) => {
-    const card = builderCardOf(e.prompt)
-    if (card === null || next.called) return next(e)
-    return { deny: guardFailedReason(card) }
-  })
-  // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
+  // a builder start runs in its card's worktree: made here, from the repo's declared command, ahead of the pacing claim; usage pacing then denies or downgrades the spawn (never a tool call: saving work stays possible).
+  // The one hook has a catch: a throw or an overrun refuses a builder start, so it is never started in the shared checkout, and any other start goes on as it would had no hook run
   on('agent.spawn', async ($, e, next) => {
     const env = pacingEnv($)
-    const started = await spawnGuard(env)(e, next)
+    const started = await builderGuard(builderEnv($))(e, x => spawnGuard(env)(x, next))
     if (started.deny === undefined) {
       const now = await $.clock.now()
       await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
@@ -6226,6 +6220,10 @@ export const register: Register = (on, options) => {
       }
     }
     return started
+  }).catch(($, e, next) => {
+    const card = builderCardOf(e.prompt)
+    if (card === null || next.called) return next(e)
+    return { deny: guardFailedReason(card) }
   })
   on('classic.SubagentStart', onSubagentStart)
   on('classic.SubagentStop', onSubagentStop)

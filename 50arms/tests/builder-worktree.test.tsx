@@ -182,6 +182,7 @@ describe('the guard in a session', () => {
   })
 
   test('the repo is looked up with two card-level reads, never the boards list a session key may not view', async ($, on) => {
+    standIn(on)
     const d = dashboard(on)
     setup(d)
     await startSession($, d, 'desktop')
