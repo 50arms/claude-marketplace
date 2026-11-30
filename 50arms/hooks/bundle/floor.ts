@@ -41,7 +41,7 @@ export const HOLD_LINES: Record<HoldReason, string> = {
 // other event never passes a hold line through (`textsOf`), so this list is the only source of the moments a loading or hold line is told on.
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The moments the floor send lists a hold or loading line under (CP-196): `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
+// The moments the floor send lists a hold or loading line under: `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
 // texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
 export const REPORTED_ON = TOLD_ON.filter(e => e !== 'tool.before' && e !== 'prompt.submit')
 
