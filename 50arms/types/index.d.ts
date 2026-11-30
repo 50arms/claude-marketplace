@@ -45,7 +45,7 @@ export type ListenerStatus = { state: string; nextStep: string | null }
 export type PlanView = {
   // `loading` is both the first load (nothing known yet) and a connect answered with its numbers still pending (`connected` and `refreshedAt` set).
   phase: 'loading' | 'ready' | 'unreachable' | 'load-failed' | 'signed-out' | 'key-revoked' | 'blocked'
-  // `unreachable`: the plugin's own MCP server is not connected (yet): the band says Disconnected and offers Sign in, and the session-start retry waits it out.
+  // `unreachable`: the plugin's own MCP server is not connected (yet): the band says Disconnected and offers Sign in. The start-up model (hooks/plan/startup.ts), not the view, says whether that is a step not up yet (the band waits for the MCP tools) or one down at its deadline (Disconnected with the fix).
   // `load-failed`: any other failed load (an answer too large for the host, an error answer, one that cannot be read, a missed deadline): the band says so with the reason and offers no Sign in, since the session's key was never in question.
   error: string | null
   // the dashboard origin the band's links are built on: the one the plan list answered, else (a failed or signed-out load) the
@@ -338,6 +338,8 @@ declare module 'claude-code' {
       olderDashboardTold: boolean
       // the person was told, once, that the desktop's Browser pane is not reachable from the plugin (the plan tab is not kept open).
       browserMissingTold: boolean
+      // the session start-up record (hooks/plan/startup.ts `StartupState`): when it began, the steps waited on, the ones down at their deadline, and whether every step has been up once.
+      startup: { startedAt: number | null; waiting: Array<"mcp" | "session" | "dashboard" | "sign-in">; failed: Array<"mcp" | "session" | "dashboard">; over: boolean }
       // the leftover compaction-trigger variables of an older plugin version were cleared in this process (once; a later writer's value is never touched).
       leftoverArmingCleared: boolean
       // the percent CLAUDE_AUTOCOMPACT_PCT_OVERRIDE holds because the plugin armed it for the sub-agents (null: it armed none); the variable lives in the process, so a reload keeps both.

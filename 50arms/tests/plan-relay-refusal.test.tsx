@@ -5,6 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { toolName } from '../hooks/plan/config'
+import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
 import { ownServerCheck, raisedByPlugin } from '../hooks/relay/refusal'
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { blockedOrigin, optionDashboardUrl } from '../hooks/plan/origin'
@@ -35,6 +36,8 @@ for (const surface of SURFACES) {
       expect(relayPhase(d)).toBe('retrying')
       await bandSilent(band)
       // the whole sentence fits the toast (TOAST_ERROR_MAX), none of it cut
+      // CP-187: an events warning raised while the session starts is held for the grace period, then told
+      await d.clock.advance(EVENTS_TOAST_GRACE_MS)
       expect(d.toasts).toContain(`events: relay retrying. ${SAID}`)
       expect(d.toasts.join(' | ')).not.toMatch(RAW)
       expect(d.relay.told).toHaveLength(1)
