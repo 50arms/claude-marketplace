@@ -5,6 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { BACKOFF_MS } from '../hooks/relay/config'
+import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE } from '../hooks/relay/text'
 import { test, SURFACES, bandSilent, bandLabelOf, dashboard, eventsWarned, relayPhase, startSession } from './plan-kit'
 
@@ -37,6 +38,8 @@ for (const surface of SURFACES) {
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(relayPhase(d)).toBe('retrying')
       expect(eventsWarned(d)).toBe('events: relay retrying')
+      // CP-187: an events warning raised while the session starts is held for the grace period, then told
+      await d.clock.advance(EVENTS_TOAST_GRACE_MS)
       expect(d.toasts.some(t => t.startsWith('events: relay retrying'))).toBe(true)
       await bandSilent(band)
       await expectBandIntact(band)

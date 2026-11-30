@@ -46,14 +46,30 @@ test("the function hooks' time stamp is measured on prompt.submit only, a tool c
   assert.equal(totals.perTurnUnconditional, prompt[0].bytes);
 });
 
-test("a plugin with modules and no stamp.ts is an error row, never zero bytes (DX-4234)", () => {
+test("a plugin with modules and no stamp.ts is a zero-byte row of kind none, never absent and never an error (CP-188)", () => {
   const repo = fakeRepo({ modules: ["./register.tsx"] });
+  try {
+    const { rows, totals } = JSON.parse(execFileSync("node", [path.join(repo, "scripts", "measure-injection.mjs"), "--json"], { cwd: repo }).toString("utf8"));
+    assert.deepEqual(
+      rows.map((r) => ({ plugin: r.plugin, event: r.event, kind: r.kind, bytes: r.bytes, error: r.error })),
+      [{ plugin: "p", event: "none", kind: "none", bytes: 0, error: null }],
+    );
+    assert.equal(totals.perTurnUnconditional, 0);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a plugin whose stamp.ts cannot be run is an error row (DX-4234)", () => {
+  const repo = fakeRepo({ modules: ["./register.tsx"] });
+  mkdirSync(path.join(repo, "p", "hooks", "context"), { recursive: true });
+  writeFileSync(path.join(repo, "p", "hooks", "context", "stamp.ts"), "export const stamp = () => { throw new Error('broken stamp') }\n");
   try {
     const { rows } = JSON.parse(execFileSync("node", [path.join(repo, "scripts", "measure-injection.mjs"), "--json"], { cwd: repo }).toString("utf8"));
     assert.fail(`expected a non-zero exit, got rows ${JSON.stringify(rows)}`);
   } catch (err) {
     const { rows } = JSON.parse(err.stdout.toString("utf8"));
-    assert.ok(rows.length > 0 && rows.every((r) => r.error && /stamp.ts is missing/.test(r.error)), JSON.stringify(rows));
+    assert.ok(rows.length === 1 && rows[0].event === "prompt.submit" && rows[0].error, JSON.stringify(rows));
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

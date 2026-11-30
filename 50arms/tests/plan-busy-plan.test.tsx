@@ -4,6 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // server, a signed-out session or a revoked key never says Disconnected or offers Sign in.
 import { describe, expect } from 'claude-code/testing'
 
+import { STARTUP_DEADLINE_MS } from '../hooks/plan/startup'
 import { test, bandLabelOf, SURFACES, dashboard, startSession, woken } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -42,6 +43,8 @@ for (const surface of SURFACES) {
     test('a session whose plugin server is not connected still reads Disconnected and offers Sign in', async ($, on) => {
       const d = dashboard(on, { mcp: 'down' })
       await startSession($, d, surface)
+      // CP-187: inside the start-up window the server is only not up yet; the failed state is what is left once it closes
+      await d.clock.advance(STARTUP_DEADLINE_MS)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(await texts(band)).toContain('50 Arms: Disconnected')
       expect((await band.find({ key: 'sign-in' })).text).toBe('Sign in')
@@ -50,6 +53,8 @@ for (const surface of SURFACES) {
     test('a Sign in pressed while the session was never signed out tells the model nothing', async ($, on) => {
       const d = dashboard(on, { mcp: 'down' })
       await startSession($, d, surface)
+      // CP-187: inside the start-up window the server is only not up yet; the failed state is what is left once it closes
+      await d.clock.advance(STARTUP_DEADLINE_MS)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(await texts(band)).toContain('Disconnected')
       d.setMcp('up')

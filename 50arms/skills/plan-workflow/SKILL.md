@@ -260,7 +260,7 @@ From the plugin's relay (delivery itself):
 
 ## Records
 
-Changed fact → edit; no longer true → delete. Changing, dropping or replacing a decision a person stated always needs that person (mantra item 3); a record or section stating a person's decision changes only on their answer.
+Changed fact → edit; no longer true → delete. Changing, dropping or replacing a decision a person stated always needs that person (mantra item 3); a record or section stating a person's decision changes only on their answer or on words they already gave (a comment, an answer, their message in your session), cited as provenance. A refused edit of one is correct: leave the record as it is (a decision on a finished card is history nobody acts on) and, only when stuck and unsure, raise a problem asking a question, never one asking a person to make the refused edit.
 
 Record as you go, never in one batch at the end. Assume this session can end at any moment (a
 crash, a revoked key, a compaction) and may never sign back in: only the plan, its cards and
@@ -339,7 +339,7 @@ never stays active just to wait.
    cards?, expires_in_minutes?}`. `reason` is shown to the operator beside your session; `ends_when`
    says what would end the wait. `waits_on` is required, the event you wait for:
    - `pacing`: usage pacing refused your sub-agents (no slot to start one, the account over pace or at its
-     sub-agent budget). Ends when pacing lets the account start agents again.
+     sub-agent budget). Ends on the ticket-ready message from 50 Arms for its queued spawn, or on the critical stop's resume.
    - `person`: an open problem, an approval or any answer only a person gives (409
      `person_wait_without_problem` without an open problem on your plan or card: file it first).
    - `dependency`: other cards, their ids in `cards` (required); ends when every one is Done or
@@ -358,11 +358,7 @@ never stays active just to wait.
 
 While paused, the dashboard holds its nudges, plan-event digests and agent or machine events for
 you, and the plugin's own ready-cards reminder stays quiet. It ends when a person
-writes to you or acts on a card of yours (that message arrives at once), a critical usage-pacing
-stop, a usage-pacing change that lets your account start agents again while your pause waits on
-`pacing` (on pace, with no count cap or a budget above the sub-agents running; the message is delivered
-at once, so a pause taken after a pacing refusal needs no manual wake; a pause on any other cause
-holds that message), your own next dashboard call (the plugin's background reads do not count) other than the pause
+writes to you or acts on a card of yours (that message arrives at once), a critical usage-pacing stop, the ticket-ready message from 50 Arms for a queued spawn while your pause waits on `pacing` (it holds that ticket's slot for 10 minutes and is delivered at once, so a pause taken after a pacing refusal needs no manual wake; a pause on any other cause holds that message), your own next dashboard call (the plugin's background reads do not count) other than the pause
 calls themselves, your own `DELETE /api/plan-sessions/me/pause`, an `other` pause's expiry, or your session going
 silent.
 
@@ -440,11 +436,10 @@ sibling checkout. Remove each once `git status --porcelain` and `git cherry orig
 
 ## Usage pacing
 
-A pacing message (`Usage pacing for your Claude account changed: …`) or a spawn refused with
-`Usage pacing: …` states the level, the sub-agent budget of the whole account and the reset
-time; trust those numbers, never your own estimate. Never retry a refused spawn: it waits for the next pacing message. A pacing
-message that says sub-agents are free (`N of M sub-agents run now, K free`) means start the waiting work at once, whatever count an
-earlier refusal named; 50 Arms refuses the start itself if the slots are gone again.
+A spawn refused with `Usage pacing: …` states the level, the sub-agent budget of the whole account and the reset
+time; trust those numbers, never your own estimate. A refused spawn that is queued names its ticket (`ticket <id>, place <n>`): 50 Arms
+holds a slot for that ticket for 10 minutes once it is ready and messages this session then. Each spawn asks 50 Arms for a slot as it needs one;
+a spawn made while the session holds a ready ticket goes through at once. Those are the only pacing messages a session gets: the critical stop, the resume after a limit reset, and the ticket-ready message for its queued spawn.
 
 The budget is a strict cap on sub-agents: exactly that many sub-agents run on the account at
 once, never one more. Main threads (every session's own thread and each running worker
@@ -453,16 +448,15 @@ never counts one. The sub-agent count is 50 Arms' own and is live, one for the w
 (every session's sub-agents and the sub-agents of running worker dispatches). Each sub-agent
 spawn takes its slot from 50 Arms before it starts, so there is nothing for you to count or reserve. A spawn whose slot
 cannot be taken (50 Arms could not be reached or did not answer) is refused too, in the same
-`Usage pacing:` words, naming the failure.
+`Usage pacing:` words, naming the failure; do not pause on pacing then, start the spawn again once the dashboard answers.
 
-**When pacing stops you, pause on `pacing`.** A refused sub-agent spawn, or a pacing message saying the account is
-over pace, critical, or at its sub-agent budget: do not retry the spawn and do not do the work yourself instead. Put
+**When pacing stops you, pause on `pacing`.** A refused sub-agent spawn that is queued (it names its ticket), or the critical pacing stop: do not do the work yourself instead. Put
 any state not yet recorded on its card (an agent note), then call `PUT /api/plan-sessions/me/pause` with
-`waits_on: "pacing"` ("Pausing") and go idle. 50 Arms wakes you with the message that lets you continue (a slot it
-offered you is held for you for 60 seconds), and you then carry on where you were. A usage-pacing pause needs no manual wake.
+`waits_on: "pacing"` ("Pausing") and go idle. 50 Arms messages you when your queue ticket is ready (its slot is held for you for 10 minutes),
+and you then carry on where you were. A usage-pacing pause needs no manual wake.
 
-- **On pace**: carry on, and start any sub-agent work waiting on a slot now when the message says sub-agents are free. A spawn may be moved to haiku when the budget is nearly full, except a screen designer, which is never moved: a designer whose spawn runs below its floor (the higher of Opus and the model of the board's plan-design review grade, at that grade's effort; the model it names, else its agent type's own, and the agent type's effort) is refused, and the refusal names the cheapest of the plugin's own agent types that meets the floor: start it again on that type. A grade the plugin cannot read refuses the start.
-- **Over pace, or the budget full**: pause on `pacing` as above. Agents already running are left to finish.
+- **On pace**: carry on, and start any sub-agent work waiting on a slot now. A spawn may be moved to haiku when the budget is nearly full, except a screen designer, which is never moved: a designer whose spawn runs below its floor (the higher of Opus and the model of the board's plan-design review grade, at that grade's effort; the model it names, else its agent type's own, and the agent type's effort) is refused, and the refusal names the cheapest of the plugin's own agent types that meets the floor: start it again on that type. A grade the plugin cannot read refuses the start.
+- **A spawn refused and queued**: pause on `pacing` as above. Agents already running are left to finish.
 - **Critical**: pause as above after telling each running sub-agent to stop where it is and report back (pacing itself never refuses or pauses your main thread; only sub-agent spawns are refused); once told to continue, continue each with `SendMessage`.
 
 ## Liveness

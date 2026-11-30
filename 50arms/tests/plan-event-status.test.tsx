@@ -4,6 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { NO_EVENT_STATUS } from '../hooks/plan/config'
+import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
 import { test, LISTENER_STATES, eventsWarned, NEXT_STEP, SURFACES, dashboard, footerText, mountIndicator, startSession, forceRefresh } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -29,6 +30,8 @@ for (const surface of SURFACES) {
         await startSession($, d, surface)
         const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
         expect(eventsWarned(d)).toBe(`events: ${state}`)
+        // CP-187: an events warning raised while the session starts is held for the grace period, then told
+        await d.clock.advance(EVENTS_TOAST_GRACE_MS)
         expect(d.toasts).toContain(`events: ${state}. ${NEXT_STEP(state)}`)
         expect(await warning(band)).toBeUndefined()
       })
@@ -38,6 +41,8 @@ for (const surface of SURFACES) {
       const d = dashboard(on, { listener: 'Healthy' })
       await startSession($, d, surface)
       expect(eventsWarned(d)).toBe('events: Healthy')
+      // CP-187: an events warning raised while the session starts is held for the grace period, then told
+      await d.clock.advance(EVENTS_TOAST_GRACE_MS)
       expect(d.toasts).toContain(`events: Healthy. ${NEXT_STEP('Healthy')}`)
     })
 
@@ -113,6 +118,8 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       d.setListener('unattached')
       await Promise.all([forceRefresh($, d), forceRefresh($, d)])
+      // CP-187: an events warning raised while the session starts is held for the grace period, then told
+      await d.clock.advance(EVENTS_TOAST_GRACE_MS)
       expect(d.toasts.filter(t => t.startsWith('events: unattached'))).toEqual([`events: unattached. ${NEXT_STEP('unattached')}`])
     })
 
@@ -123,6 +130,8 @@ for (const surface of SURFACES) {
       const started = startSession($, d, surface)
       await Promise.all([started, forceRefresh($, d), forceRefresh($, d)])
       await d.clock.settle()
+      // CP-187: an events warning raised while the session starts is held for the grace period, then told
+      await d.clock.advance(EVENTS_TOAST_GRACE_MS)
       expect(d.toasts.filter(t => t.startsWith('events: relay stopped'))).toEqual(['events: relay stopped. Connect this session to a plan with session_connect'])
     })
 

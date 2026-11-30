@@ -48,8 +48,9 @@ export const USAGE_TICK_MS = 60_000
 // ... and the shortest cadence the plugin accepts from 50 Arms: a smaller one is a malformed answer, not a request to report in a loop.
 export const MIN_USAGE_TICK_MS = 5_000
 
-// EVERY plan load (the first and each refresh) answers within this or is shown as an error.
-export const LOAD_DEADLINE_MS = 30_000
+// EVERY plan load (the first and each refresh) answers within this or is shown as an error. It is also the start-up's one deadline (startup.ts STARTUP_DEADLINE_MS): a step is
+// waited for this long before it is a failure.
+export const LOAD_DEADLINE_MS = 35_000
 // ... and a load past its deadline is not left running beside the next: its refresh keeps the lock for up to this long more, applies the
 // answer if it comes in that time, and gives the call up after it.
 export const LOAD_ORPHAN_WAIT_MS = 30_000
@@ -59,9 +60,6 @@ export const LOAD_ORPHAN_WAIT_MS = 30_000
 export const LOCK_TAIL_MS = 10_000
 export const LOCK_STALE_MS = LOAD_DEADLINE_MS + LOAD_ORPHAN_WAIT_MS + LOCK_TAIL_MS
 
-// At session start the MCP server may not be connected yet: a first load that failed on exactly that is retried after
-// each of these waits (clock-driven) before the view settles on the error. (The relay's own start retries: RELAY_START_RETRY_MS.)
-export const NOT_CONNECTED_RETRY_MS = [2_000, 5_000, 15_000]
 // how often a session start looks for the plugin's own server in the session's tool list, until the start's deadline (CONTEXT_DEADLINE_MS)
 export const SERVER_POLL_MS = 500
 
