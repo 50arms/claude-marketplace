@@ -206,7 +206,7 @@ function peekPacing(nowMs: number): Pacing | null {
 }
 
 // the spawn claim. The budget is a STRICT cap and the one count lives in 50 Arms, so a spawn takes its slot there, atomically
-// (POST /api/pacing/agents/claim: the same body as the line plus {claimed, claim_id}); the plugin decides nothing from a count it holds.
+// (POST /api/pacing/agents/claim: the same body as the line plus the claim's answer: granted with a claim_id, or queued with a ticket);the plugin decides nothing from a count it holds.
 // `unknown`: 50 Arms sees no account to cap, or the session is signed out: allow, nothing claimed, because 50 Arms counts no agent of a session
 // it does not know. `failed`: the claim could not be made (deadline, error answer, malformed answer, a server of a session KNOWN to be signed in
 // that is unreachable, or a server that never connected at all) and the spawn is REFUSED: an allowed
@@ -400,7 +400,7 @@ export async function releaseClaim(env: PacingEnv, clientToken: string): Promise
       lastReleaseError = null
       return
     }
-    toastOnce(env, 'release', 'Usage pacing could not give back a claimed slot, so it stays held until it lapses (60 s)', failure)
+    toastOnce(env, 'release', 'Usage pacing could not give back a claimed slot, so a granted claim stays held until it lapses (60 s)', failure)
   } catch {
     /* the claim lapses in 50 Arms */
   }

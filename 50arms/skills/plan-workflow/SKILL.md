@@ -438,8 +438,8 @@ sibling checkout. Remove each once `git status --porcelain` and `git cherry orig
 
 A spawn refused with `Usage pacing: …` states the level, the sub-agent budget of the whole account and the reset
 time; trust those numbers, never your own estimate. A refused spawn that is queued names its ticket (`ticket <id>, place <n>`): 50 Arms
-holds a slot for that ticket and messages this session when it is ready, for 10 minutes. Each spawn asks 50 Arms for a slot as it needs one;
-a spawn made while the session holds a ready ticket goes through at once. Those are the only pacing messages a session gets: the critical stop, and the ticket-ready message for its queued spawn.
+holds a slot for that ticket for 10 minutes once it is ready and messages this session then. Each spawn asks 50 Arms for a slot as it needs one;
+a spawn made while the session holds a ready ticket goes through at once. Those are the only pacing messages a session gets: the critical stop, the resume after a limit reset (PLAN-164 RULE-3), and the ticket-ready message for its queued spawn.
 
 The budget is a strict cap on sub-agents: exactly that many sub-agents run on the account at
 once, never one more. Main threads (every session's own thread and each running worker

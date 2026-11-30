@@ -243,7 +243,8 @@ export function agentModelFailedReason(subagentType: string, failure: string): s
 export function claimFailedReason(failure: string): string {
   return (
     `${REFUSAL_PREFIX} the spawn could not claim its slot from 50 Arms (${failure}). The budget is a strict cap, so no sub-agent starts until the ` +
-    'claim can be made. Record any unrecorded state on the card it concerns, pause with waits_on "pacing", and try the spawn again when told to continue.'
+    'claim can be made. Nothing is queued for this spawn and no message will come, so do not pause on pacing: record any unrecorded state on the card it ' +
+    'concerns and start the spawn again once the dashboard answers.'
   )
 }
 
