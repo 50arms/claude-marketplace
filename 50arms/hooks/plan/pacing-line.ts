@@ -219,7 +219,7 @@ export const CONNECT_POLL_MS = 500
 // why 50 Arms refused the claim (its `refusalOf`): the server's judgment, worded as it is, never re-derived from figures that may have moved since
 export type RefusalCause = 'level' | 'budget' | 'reserved'
 const REFUSAL_CAUSES: readonly string[] = ['level', 'budget', 'reserved']
-// DX-8451 (DEC-3531, DEC-3538): the queue ticket a refused claim answers: its id, its place among the account's waiting tickets (1 is the front), or state
+// The queue ticket a refused claim answers: its id, its place among the account's waiting tickets (1 is the front), or state
 // `ready` for a ready ticket whose hold cannot be used now. Null when the answer names none (an answer of a server before the queue, or nothing queued).
 export type ClaimTicket = { id: string; place: number; state: 'waiting' | 'ready' }
 export type Claim =
@@ -235,7 +235,7 @@ function figuresAbsent(body: any): boolean {
   return body.level === null && body.line === null && body.reason === null
 }
 
-// The ticket an answer names: null when it names none (a server before DX-8451 has no `ticket` key), 'invalid' when the ticket is malformed.
+// The ticket an answer names: null when it names none (an older server has no `ticket` key), 'invalid' when the ticket is malformed.
 function ticketOf(body: any): ClaimTicket | null | 'invalid' {
   const t = body.ticket
   if (t === undefined || t === null) return null
@@ -311,7 +311,7 @@ export async function reachDashboard(env: PacingEnv, startedAt: number, late: st
 export async function claimSlot(env: PacingEnv): Promise<Claim> {
   // a claim still in flight across resetPacing (a new session start) must not write the new session's state
   const gen = generation
-  // DX-8451 (DEC-3533): this claim's client token; a claim the call gave up on is released by it
+  // This claim's client token; a claim the call gave up on is released by it
   const clientToken = newClaimToken()
   let sent = false
   try {

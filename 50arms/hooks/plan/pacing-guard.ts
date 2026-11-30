@@ -53,7 +53,7 @@ export function isTight(budget: number | null, running: number, reserved: number
 // What the plan-workflow skill quotes (see the header): the refusal the model reads starts with this.
 export const REFUSAL_PREFIX = 'Usage pacing:'
 
-// How long 50 Arms holds a slot for a queued ticket once it is ready (DX-8451, DEC-3538 v2); the refusal's ready-ticket wording names it.
+// How long 50 Arms holds a slot for a queued ticket once it is ready; the refusal's ready-ticket wording names it.
 const TICKET_HOLD_MINUTES = 10
 
 // What a paced session does: record its state on its card, pause on `pacing`, and wait; no work of its own. 50 Arms messages it when its queue ticket is ready.
@@ -297,7 +297,7 @@ export function spawnGuard(env: PacingEnv) {
     try {
       // a fork ignores `model`, so there is nothing to rewrite
       const started = await next(decision.kind === 'downgrade' && !e.fork ? { ...e, model: decision.model } : e)
-      // DX-8451 (DEC-3533): the host's refusal gives the claim back by its client token
+      // The host's refusal gives the claim back by its client token
       if (claim.kind === 'claimed' && started.deny !== undefined) await releaseClaim(env, claim.clientToken)
       return started
     } catch (err) {
