@@ -93,11 +93,13 @@ import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
 import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
-import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, raisedByPlugin, type ApiExtra, type Refusal } from './relay/refusal'
+import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, PLUGIN_NAME, isModelLeave, raisedByPlugin, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
+import { builderGuard } from './builder/guard'
+import { PREPARE_TOOL, badCardText, cardArgv, cardCommandOf, isCardId, nothingToPrepareText, preparedText, preparedWith, type CardCommand, type PreparedWorktrees } from './builder/worktree'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
 import type { TurnActivity } from './reports/turn-activity'
@@ -244,6 +246,8 @@ const behavior = atom({ plugin: '50arms', key: 'behavior' } as const, NO_BEHAVIO
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
 const queueJobTaking = atom({ plugin: '50arms', key: 'queueJobTaking' } as const, null as Offer | null)
 // the failures of a taken job already told to the model (ready/offer.ts, FailureTold): a repeat of the same job's identical failure wakes the session no more
+// the worktrees the orchestrator prepared for its builders, by card (builder/worktree.ts): the `agent.spawn` guard rewrites a `work <card>` start's cwd to the card's folder
+const builderWorktrees = atom({ plugin: '50arms', key: 'builderWorktrees' } as const, {} as PreparedWorktrees)
 const queueFailuresTold = atom({ plugin: '50arms', key: 'queueFailuresTold' } as const, [] as FailureTold[])
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
@@ -314,6 +318,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     ackInFlight: read($, ackInFlight),
     queueJobTaking: read($, queueJobTaking),
     queueFailuresTold: read($, queueFailuresTold),
+    builderWorktrees: read($, builderWorktrees),
     behavior: read($, behavior),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
@@ -380,6 +385,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, ackInFlight, () => carried.ackInFlight),
     update($, queueJobTaking, () => carried.queueJobTaking),
     update($, queueFailuresTold, () => carried.queueFailuresTold),
+    update($, builderWorktrees, () => carried.builderWorktrees),
     update($, behavior, () => carried.behavior),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
@@ -2417,6 +2423,7 @@ async function onSessionStart($: any, e: any, next: any) {
   await update($, machineRegistration, () => null)
   // a new session starts with its start-up window open and nothing known up: before any read below, so a fault one meets is held, not told at once
   sessionUp = false
+  cardCommandRead = null
   await startupOf($).begin()
   // no plan polling timer (the relay's events, the turns and the sub-agents refresh the view).
   startUsageTicker($, USAGE_TICK_MS)
@@ -4572,6 +4579,88 @@ async function ownAgentTypes($: any): Promise<{ type: string; model: string | nu
 }
 
 // the engine calls the pacing guard makes, as closures (the engine follows `$` only into a function in this file).
+// a builder start's worktree. The repo's card-form worktree command is read from its dashboard row; the read is bounded and kept for a minute, because the `agent.spawn` hook that asks
+// has a 10 s budget (a hook past it is skipped with no error to the launcher). A folder with no GitHub origin, or whose repo the team has not registered under a name its origin gives, declares none.
+const CARD_COMMAND_TTL_MS = 60_000
+const CARD_COMMAND_DEADLINE_MS = 4_000
+const CARD_ORIGIN_TIMEOUT_MS = 3_000
+let cardCommandRead: { at: number; value: CardCommand } | null = null
+
+async function lookUpCardCommand($: any): Promise<{ value: CardCommand } | { failure: string }> {
+  const out = await $.process.run(['git', 'remote', 'get-url', 'origin'], { cwd: await $.session.cwd(), timeoutMs: CARD_ORIGIN_TIMEOUT_MS })
+  if (out.exitCode !== 0) return { value: { kind: 'none' } }
+  const origin = parseGithubOrigin(String(out.stdout))
+  if (origin === null) return { value: { kind: 'none' } }
+  for (const candidate of repoNameCandidates(origin)) {
+    const one = await api($, 'GET', `/api/repos/${candidate}`, { query: { fields: { github_remote: true, worktree_card_command: true } } })
+    if (!one.ok) {
+      if (one.status === 404) continue
+      return { failure: errText(one) }
+    }
+    if (!remoteIs(one.body, origin)) continue
+    try {
+      return { value: cardCommandOf(one.body) }
+    } catch (err: any) {
+      return { failure: errMessage(err) }
+    }
+  }
+  return { value: { kind: 'none' } }
+}
+
+async function readCardCommand($: any): Promise<CardCommand> {
+  const now = await $.clock.now()
+  if (cardCommandRead !== null && now - cardCommandRead.at < CARD_COMMAND_TTL_MS) return cardCommandRead.value
+  const looked = await withinDeadline<{ value: CardCommand } | { failure: string }>($, CARD_COMMAND_DEADLINE_MS, lookUpCardCommand($), () => ({ failure: 'no answer within the hook deadline' }))
+  if ('failure' in looked) throw new Error(looked.failure)
+  cardCommandRead = { at: now, value: looked.value }
+  return looked.value
+}
+
+function builderEnv($: any) {
+  return {
+    declaration: () => readCardCommand($),
+    prepared: async (card: string) => (await read($, builderWorktrees))[card] ?? null,
+    exists: (path: string) => $.fs.exists(path),
+  }
+}
+
+// The orchestrator's call before a builder launch: it makes the card's worktree with the repo's own command and keeps its path for the `agent.spawn` guard. The command is run again for a card that already
+// has its worktree (it prints the same path), so a second builder for a card re-enters it. This step never removes a worktree: the repo's own owners do.
+async function onPrepareBuilderWorktree($: any, e: any) {
+  if (!isCardId(e.card)) return { deny: badCardText(e.card) }
+  let declared: CardCommand
+  try {
+    declared = await readCardCommand($)
+  } catch (err: any) {
+    return { deny: `the repo's card worktree declaration could not be read: ${errMessage(err)}` }
+  }
+  if (declared.kind === 'none') return { result: nothingToPrepareText(e.card) }
+  const argv = cardArgv(declared.template, e.card)
+  let run: { exitCode: number; stdout: string; stderr: string }
+  try {
+    const out = await $.process.run(argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
+    run = { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) }
+  } catch (err: any) {
+    return { deny: commandFailed(argv, errMessage(err)) }
+  }
+  const path = worktreePathOf(argv, run)
+  if ('error' in path) return { deny: path.error }
+  await update($, builderWorktrees, cur => preparedWith(cur, e.card, path.path))
+  return { result: preparedText(e.card, path.path) }
+}
+
+// declared at every session start (a reload runs it again: a name registered again is replaced)
+async function registerPrepareTool($: any, e: any, next: any) {
+  await $.tool.register({
+    name: PREPARE_TOOL,
+    description:
+      "Make a card's worktree before you start its builder sub-agent. Call it with {\"card\": \"<card id>\"} (such as ABC-12), then start the builder with a brief whose first line is `work <card id>`: the builder then runs inside that worktree, so a command with no path runs there and never in the shared checkout. A builder start with no prepared worktree is refused. It runs the repo's own card worktree command; a repo that declares none needs no call.",
+    inputSchema: { type: 'object', properties: { card: { type: 'string', description: 'The card id, such as ABC-12' } }, required: ['card'], additionalProperties: false },
+    isDeferred: false,
+  })
+  return next(e)
+}
+
 function pacingEnv($: any) {
   return {
     agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
@@ -6107,6 +6196,8 @@ let dashboardOption: string | undefined
 export const register: Register = (on, options) => {
   dashboardOption = optionDashboardUrl(options)
   on('session.start', onSessionStart)
+  on('session.start', registerPrepareTool)
+  on('tool.call', { tool: `mcp__${PLUGIN_NAME}__${PREPARE_TOOL}` }, onPrepareBuilderWorktree)
   on('session.attach', onSessionAttach)
   on('session.end', onSessionEnd)
   on('command.run', { command: COMMAND }, onCommand)
@@ -6134,7 +6225,8 @@ export const register: Register = (on, options) => {
   // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
   on('agent.spawn', async ($, e, next) => {
     const env = pacingEnv($)
-    const started = await spawnGuard(env)(e, next)
+    // a builder start is admitted (or refused) first and its cwd rewritten to the card's prepared worktree; the pacing claim comes only after it
+    const started = await builderGuard(builderEnv($))(e, x => spawnGuard(env)(x, next))
     if (started.deny === undefined) {
       const now = await $.clock.now()
       await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))

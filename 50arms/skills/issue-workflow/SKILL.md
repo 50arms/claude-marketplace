@@ -14,7 +14,7 @@ Creating a card: load `references/card-creation-and-reference.md` first. The typ
 
 | | Dispatched worker | Operator-session sub-agent |
 |---|---|---|
-| Worktree | prepared before you start | its own isolated worktree (Agent `isolation: "worktree"` or the repo's worktree command), never the shared checkout |
+| Worktree | prepared before you start | a builder's card worktree, which the orchestrator prepared before launching it and the plugin started it in: a command with no path runs there, so make none and name no path in every command; any other sub-agent works in its own isolated worktree (the repo's worktree command), never the shared checkout |
 | Claim | already claimed before you start — never send `pickup` | `pickup` with `manual:true` (below) |
 | Gates | your dispatch instructions carry them | Gates: run by the operator session, each in its own gate worker ("Gates" below) |
 | Merge + end | your dispatch instructions | push the card branch, report its tip SHA, stop; a lander lands it ("Delivery" below): push to the target branch (or open a pull request when "Delivery" below says so), then `complete` + retro |

@@ -389,8 +389,8 @@ person can clear is an open problem there too (see "Pausing").
 Delegate by agent profile and card: the brief's first line is `<profile> <CARD-ID>`, and
 the sub-agent's first call fetches that profile's instruction for the card, which is its whole
 task, so the brief repeats nothing the profile or the card says. Build a card with
-`Agent({subagent_type:"50arms:worker-<model>-<effort>", prompt:"work <CARD-ID>"})`. Add the worktree rule
-below only when the card wouldn't cover it. Set the card's build grade (`effort_level`) first, by how complex its hardest step is, never
+`Agent({subagent_type:"50arms:worker-<model>-<effort>", prompt:"work <CARD-ID>"})`. Before the launch, prepare the card's worktree: call the plugin's
+`mcp__50arms__prepare_builder_worktree` tool with `{"card": "<CARD-ID>"}` (it runs the repo's own card worktree command). The plugin then starts the builder inside that worktree, so the brief never tells it to make a worktree or to name a path in every command; a builder start with no prepared worktree is refused, naming the tool. A repo that declares no card worktree command needs no call. Set the card's build grade (`effort_level`) first, by how complex its hardest step is, never
 by how much work it is (issue-workflow's creation guide, § Build grade), then read the model and effort that grade means from the dashboard (the card read answers them) when you start the worker, and pick the
 `50arms:worker-<model>-<effort>` agent with that model and effort; never `general-purpose`. Story points decide process (a card, gates, splitting), never the agent grade.
 The builder only builds, at its card's build grade. You run each gate not yet `pass` through its own gate
@@ -429,7 +429,8 @@ cross-repo checks, a whole-change review) are dispatchable too. A review that ne
 reviewer runs from cards and plans only) starts as soon as it is pending, alongside builds, even while its card's
 build waits on a `depends_on` partner.
 
-Worktrees you create go under the repo's git-ignored `.claude/worktrees/<name>`, never a
+A builder's worktree stays after the builder ends: the card's gates, a fix round's builder and the landing still use it, and the repo's own cleanup removes it once the card is finished; you remove no builder's worktree and the plugin never does.
+Other worktrees you create go under the repo's git-ignored `.claude/worktrees/<name>`, never a
 sibling checkout. Remove each once `git status --porcelain` and `git cherry origin/main
 <branch>` are empty, delete its branch, and name what you removed.
 
