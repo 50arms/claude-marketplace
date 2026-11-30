@@ -23,8 +23,10 @@ The dispatched worker's own mechanics (how it ends, halts and merges) are in the
 
 ## Flow
 
-1. Read the card with its description, AC, comments, agent notes and dependencies; read the parent if
-   set; on a plan, read its architecture and note overlapping siblings.
+1. A sub-agent or dispatch whose instruction was fetched for a card (its agent profile's `instruction` route) already
+   holds the card and its plans: never read them again. A session that picked the card up itself reads it with its
+   description, AC, comments, agent notes and dependencies; reads the parent if set; and, on a plan, reads its
+   architecture and notes overlapping siblings.
    Any investigation that takes more than a few commands (understanding unread code,
    reproducing a bug, debugging a failing test, proving an idea works) goes to a foreground
    sub-agent; keep a single lookup inline and read directly only
@@ -36,7 +38,8 @@ The dispatched worker's own mechanics (how it ends, halts and merges) are in the
    ref and verdict, or, when its hypothesis waits on a person's approval, the ref and that it waits; brief the
    gathering again once the approval reaches you (`Explore` is read-only and cannot write one). Any other returns only its conclusion
    with file:line references: `Explore` to read, a `50arms:worker-*` agent to run things.
-2. Operator-session sub-agent: claim it before any work (below). Dispatched worker: skip this
+2. A session that picked the card up itself: claim it before any work (below). A dispatched worker, and a
+   sub-agent whose instruction was fetched for the card (that fetch registered it as the card's agent): skip this
    step, the card is already yours.
 3. Its PRE gates have passed ("Gates" below); build to the rules under
    "Building" below.
