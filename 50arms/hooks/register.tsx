@@ -652,7 +652,7 @@ async function desktopCall($: any, tool: string, args: object): Promise<any> {
     const r = await $.mcp.call(DESKTOP_SESSION_SERVER, tool, args)
     if (r.isError) throw new Error(`${tool}: ${mcpText(r)}`)
     return r
-  })
+  }, true)
   sessionUp = true
   return got
 }
@@ -689,6 +689,8 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<string
   try {
     await underTitleLock(() => setAppTitle($, exact))
   } catch (err) {
+    // a StartupFailure was told with the red band (the start-up record); a second toast for it would name the same failure
+    if (err instanceof StartupFailure) return null
     $.ui.toast(`Setting the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
     return null
   }

@@ -108,8 +108,11 @@ describe('a step failed at its deadline', () => {
     await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE))).catch(() => undefined)
     expect(s.state().failed).toEqual(['session'])
     expect(s.toasts).toEqual([STARTUP_FAILURE_LINE.session])
-    const again: any = await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE))).catch(e => e)
+    const again: any = await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE)), true).catch(e => e)
     expect(again).toBeInstanceOf(StartupFailure)
+    // a person's press keeps its own refusal, so its failure toast stays
+    const pressed: any = await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error(SESSION_STATE))).catch(e => e)
+    expect(pressed).not.toBeInstanceOf(StartupFailure)
     const real: any = await s.ctl.whenUpInWindow('session', async () => Promise.reject(new Error('set_session_title: a 500'))).catch(e => e)
     expect(real).not.toBeInstanceOf(StartupFailure)
     expect(await s.ctl.whenUpInWindow('session', async () => 'ok')).toBe('ok')
@@ -209,11 +212,28 @@ describe('a session start on the desktop while the app holds no state for it', (
     expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.session)).toHaveLength(1)
     expect(TITLE_TOASTS(d)).toEqual([])
     // the next load and prompt ask for the title sync again, past the window: the same failure is not told a second time
+    const refusedBefore = d.world.appSession.refused
     await $.command.run({ command: '50arms-plan' })
     await $.classic.SubagentStart({ agent_id: 'late', agent_type: 'Explore' })
     await d.clock.settle()
+    // the sync did ask the app again and was refused: the refusal is what is not told
+    expect(d.world.appSession.refused).toBeGreaterThan(refusedBefore)
     expect(TITLE_TOASTS(d)).toEqual([])
     expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.session)).toHaveLength(1)
+  })
+})
+
+describe('a Sign in press on an MCP step that failed at its deadline', () => {
+  test('still tells its own failure, as a press always did', async ($, on) => {
+    const d = dashboard(on, { mcp: 'down' })
+    await startSession($, d, 'desktop')
+    await d.clock.advance(STARTUP_DEADLINE_MS + STARTUP_POLL_MS)
+    expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.mcp)).toHaveLength(1)
+    const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', ...BAND })
+    await band.press({ key: 'sign-in' })
+    await d.clock.settle()
+    expect(d.toasts.filter(t => t.startsWith('Sign in failed'))).toHaveLength(1)
+    expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.mcp)).toHaveLength(1)
   })
 })
 

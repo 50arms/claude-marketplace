@@ -559,7 +559,7 @@ export function dashboard(
     // the desktop app's session server (`ccd_session_mgmt`) as the title mark reaches it: the app's title of this session and each title the
     // plugin set, in order
     // `afterRead`: one function per get_session, in order, run right after that read answered (the app is renamed between a reader's read and its write, as a model's set_session_title does)
-    appSession: { title: 'Tendai: PLAN-23 Agent mode', set: [] as string[], reads: 0, afterRead: [] as (() => void)[], failSet: undefined as string | undefined, setDelayMs: 0, unavailable: false },
+    appSession: { title: 'Tendai: PLAN-23 Agent mode', set: [] as string[], reads: 0, afterRead: [] as (() => void)[], failSet: undefined as string | undefined, setDelayMs: 0, unavailable: false, refused: 0 },
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
     connectors: { reconnects: [] as string[] },
     // DX-4233: the plugin server's tools the session lists (see toolListAnswer)
@@ -1303,6 +1303,7 @@ export function dashboard(
     if (e.server === 'ccd_session_mgmt') {
       const app = world.appSession
       // CP-187: the desktop app holds no state for a session that has only just started and refuses every call of it (Claude desktop 6.28899.6.0)
+      if (app.unavailable && e.tool === 'get_session') app.refused++
       if (app.unavailable) return { value: { content: [{ type: 'text', text: 'Session state unavailable; cannot verify tool permissions.' }], isError: true } }
       if (e.tool === 'get_session') app.reads++
       if (e.tool === 'get_session') {
