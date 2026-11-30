@@ -109,7 +109,7 @@ import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
 import { READY_CARDS_DEADLINE_MS, blockReason, issuesQuery, planOf, readyCardsOf, reviewReason, skippedLine } from './reports/ready-cards'
 import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefSpawned, briefedCards, workedCards, detailPath, heldIdleOf, heldIdleReason, heldSkippedLine } from './reports/held-idle'
+import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldIdleReason, heldSkippedLine } from './reports/held-idle'
 import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
 import { OLDER_DASHBOARD_LINE, PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
 import type { PauseRead } from './reports/pause'
@@ -4339,7 +4339,7 @@ async function onSubagentStop($: any, e: any, next: any) {
   const agent = id === null ? undefined : (await read($, spawnedAgents))[id]
   const by = announcedBy(agent)
   // read before the brief ends: it names the cards a foreground agent's finish carries
-  const cards = id === null || by !== 'stop' ? [] : ((await read($, agentBriefs)).byAgent[id] ?? [])
+  const cards = id === null || by !== 'stop' ? [] : (cardsOf(await read($, agentBriefs), id))
   // a background agent's brief stays until its final notice ends it: a stop is no end for it (it fires at every turn's end, and the agent may only be waiting on background work)
   if (id !== null && by !== 'notice') await endBrief($, id)
   // a foreground sub-agent's stop is its real end: a hold it still has is released and reported, its owed texts dropped. A background one's stop fires at every turn end while it lives; its real end is its final notice (finishNoticeLabel). An agent never recorded as spawned has no known end.
@@ -4366,7 +4366,7 @@ async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<Fin
   // the final notice is a background sub-agent's real end: its holds and owed texts end with it, a hold past the hold line reported
   await endAgentContext($, notice.taskId, true)
   if (!(await signedInWithAgent($))) return []
-  const cards = (await read($, agentBriefs)).byAgent[notice.taskId] ?? []
+  const cards = cardsOf(await read($, agentBriefs), notice.taskId)
   await endBrief($, notice.taskId)
   return [{ id: notice.taskId, label: finishedAgentLabel(notice.taskId, agent, cards) }]
 }
@@ -4835,6 +4835,11 @@ async function readReadyCards($: any): Promise<ReadyRead> {
   ])
   const cards: ReadyCard[] = []
   const reviewable: ReviewableCard[] = []
+  const briefs = await read($, agentBriefs)
+  const running = await read($, runningAgents)
+  // a background sub-agent between turns (waiting on its own background task) is not running but still works its cards (CP-191)
+  const spawned = await read($, spawnedAgents)
+  const waiting = Object.keys(briefs.byAgent).filter(id => spawned[id]?.background === true && !running.includes(id))
   for (const r of boards) {
     if (!r.ok) return { kind: 'failed', reason: errText(r) }
     const read = readyCardsOf(r.body)
@@ -4847,13 +4852,14 @@ async function readReadyCards($: any): Promise<ReadyRead> {
   let heldSkipped: string | null = null
   if (!detail.ok) heldSkipped = errText(detail)
   else {
-    const idle = heldIdleOf(detail.body, workedCards(await read($, agentBriefs), await read($, runningAgents), await read($, recentBriefs), await $.clock.now()))
+    const idle = heldIdleOf(detail.body, workedCards(briefs, running, await read($, recentBriefs), await $.clock.now(), waiting))
     if (idle.ok) held = idle.value
     else heldSkipped = idle.reason
   }
   // a ready card a running sub-agent of the session was briefed on is being worked: it is left out, and with every card left out the report says nothing
-  const worked = briefedCards(await read($, agentBriefs), await read($, runningAgents))
-  return { kind: 'cards', cards: cards.filter(c => !worked.has(c.id)), reviewable, held, heldSkipped }
+  // a card whose plan review a sub-agent runs (a gate reviewer claims no card and makes no dispatch) is likewise left out (CP-191)
+  const worked = briefedCards(briefs, running, waiting)
+  return { kind: 'cards', cards: cards.filter(c => !worked.has(c.id)), reviewable: reviewable.filter(c => !worked.has(c.id)), held, heldSkipped }
 }
 
 // the main session's stop. Reports the shells' ends, then blocks the stop once while the plan has ready cards nobody holds.
@@ -6153,6 +6159,11 @@ export const register: Register = (on, options) => {
       }
     }
     return started
+  })
+  // a SendMessage resume is no spawn: the cards its message names are the resumed agent's (CP-191)
+  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
+    if (typeof e.to === 'string' && e.to !== '') await update($, agentBriefs, cur => briefResumed(cur, e.to, e.message))
+    return next(e)
   })
   on('classic.SubagentStart', onSubagentStart)
   on('classic.SubagentStop', onSubagentStop)
