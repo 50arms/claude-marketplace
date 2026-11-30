@@ -338,6 +338,8 @@ declare module 'claude-code' {
       olderDashboardTold: boolean
       // the person was told, once, that the desktop's Browser pane is not reachable from the plugin (the plan tab is not kept open).
       browserMissingTold: boolean
+      // the session start-up record (hooks/plan/startup.ts `StartupState`): when it began, the steps waited on, the ones down at their deadline, and whether every step has been up once.
+      startup: { startedAt: number | null; waiting: Array<"mcp" | "session" | "dashboard" | "sign-in">; failed: Array<"mcp" | "session" | "dashboard">; over: boolean }
       // the leftover compaction-trigger variables of an older plugin version were cleared in this process (once; a later writer's value is never touched).
       leftoverArmingCleared: boolean
       // the percent CLAUDE_AUTOCOMPACT_PCT_OVERRIDE holds because the plugin armed it for the sub-agents (null: it armed none); the variable lives in the process, so a reload keeps both.
