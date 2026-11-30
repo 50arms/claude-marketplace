@@ -112,9 +112,9 @@ export function holdLine(hold: Hold, now: number): string {
 // What a context reads, ahead of the texts it was owed, beside the result of its next tool call once its bundle arrived.
 export const OWED_ARRIVED = '[50 ARMS] Your instructions from 50 Arms have arrived: read them before your next step.'
 
-// The report of a hold: `agent_id` is null for the main conversation. With `endedAt` once the hold has ended.
+// The report of a hold: `agent_id` is null for the main conversation. Its event is the kept moment of the context (CP-196), never the hook that began the hold (`hold.event` can name a retired moment). With `endedAt` once the hold has ended.
 export function holdReport(hold: Hold, agentId: string | null, pluginVersion: string, endedAt: string | null): Record<string, unknown> {
-  const item: Record<string, unknown> = { kind: 'hold', reason: hold.reason, event: hold.event, agent_id: agentId, plugin_version: pluginVersion, started_at: hold.startedAt }
+  const item: Record<string, unknown> = { kind: 'hold', reason: hold.reason, event: agentId === null ? 'session.start' : 'subagent.start', agent_id: agentId, plugin_version: pluginVersion, started_at: hold.startedAt }
   if (endedAt !== null) item.ended_at = endedAt
   return item
 }

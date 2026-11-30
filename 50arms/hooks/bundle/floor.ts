@@ -41,13 +41,9 @@ export const HOLD_LINES: Record<HoldReason, string> = {
 // other event never passes a hold line through (`textsOf`), so this list is the only source of the moments a loading or hold line is told on.
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The catalog events that name a reason of their own; the line is told under that event.
-const OWN_EVENT: Partial<Record<FloorReason, string>> = {
-  signed_out: 'signed_out',
-  dashboard_unreachable: 'dashboard.unreachable',
-  relay_broken: 'relay.broken',
-  key_revoked: 'key.revoked',
-}
+// The moments the floor send lists a hold or loading line under (CP-196): `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
+// texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
+export const REPORTED_ON = TOLD_ON.filter(e => e !== 'tool.before' && e !== 'prompt.submit')
 
 const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, loading: LOADING_LINE, ...HOLD_LINES }
 
@@ -67,21 +63,21 @@ export type NoticeReason =
   | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
 
 const NOTICES: { reason: NoticeReason; event: string; text: string }[] = [
-  { reason: 'relay_stopped', event: 'relay.broken', text: stoppedLine(slot('detail'), slot('fix')) },
-  { reason: 'relay_refused', event: 'relay.broken', text: refusedLine(slot('detail'), slot('fix')) },
-  { reason: 'relay_delayed', event: 'relay.broken', text: delayedLine(slot('message')) },
-  { reason: 'relay_stalled', event: 'relay.broken', text: stalledLine(slot('seconds')) },
-  { reason: 'revoke_note', event: 'key.revoked', text: revokeNote({ ended: true }) },
-  { reason: 'revoke_note_failed', event: 'key.revoked', text: revokeNote({ ended: false }) },
-  { reason: 'sign_in_note_no_target', event: 'signed_out', text: signInNote(null, true) },
-  { reason: 'sign_in_note_refused', event: 'signed_out', text: signInNote(slot('target'), false) },
-  { reason: 'sign_in_note_connected', event: 'signed_out', text: signInNote(slot('target'), true) },
-  { reason: 'sign_in_approved', event: 'signed_out', text: signInApprovedNote(slot('code'), slot('target')) },
-  { reason: 'sign_in_approved_no_target', event: 'signed_out', text: signInApprovedNote(slot('code'), null) },
-  { reason: 'sign_in_denied', event: 'signed_out', text: signInDeniedNote(slot('code')) },
-  { reason: 'sign_in_expired', event: 'signed_out', text: signInExpiredNote(slot('code')) },
-  { reason: 'permission_expired', event: 'key.revoked', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
-  { reason: 'report_failed', event: 'dashboard.unreachable', text: failureLine(slot('reason')) },
+  { reason: 'relay_stopped', event: 'session.start', text: stoppedLine(slot('detail'), slot('fix')) },
+  { reason: 'relay_refused', event: 'session.start', text: refusedLine(slot('detail'), slot('fix')) },
+  { reason: 'relay_delayed', event: 'session.start', text: delayedLine(slot('message')) },
+  { reason: 'relay_stalled', event: 'session.start', text: stalledLine(slot('seconds')) },
+  { reason: 'revoke_note', event: 'session.start', text: revokeNote({ ended: true }) },
+  { reason: 'revoke_note_failed', event: 'session.start', text: revokeNote({ ended: false }) },
+  { reason: 'sign_in_note_no_target', event: 'session.start', text: signInNote(null, true) },
+  { reason: 'sign_in_note_refused', event: 'session.start', text: signInNote(slot('target'), false) },
+  { reason: 'sign_in_note_connected', event: 'session.start', text: signInNote(slot('target'), true) },
+  { reason: 'sign_in_approved', event: 'session.start', text: signInApprovedNote(slot('code'), slot('target')) },
+  { reason: 'sign_in_approved_no_target', event: 'session.start', text: signInApprovedNote(slot('code'), null) },
+  { reason: 'sign_in_denied', event: 'session.start', text: signInDeniedNote(slot('code')) },
+  { reason: 'sign_in_expired', event: 'session.start', text: signInExpiredNote(slot('code')) },
+  { reason: 'permission_expired', event: 'session.start', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
+  { reason: 'report_failed', event: 'session.start', text: failureLine(slot('reason')) },
   { reason: 'foreground_lock', event: 'session.start', text: foregroundLockNotice(slot('reason')) },
   { reason: 'disk_check_failed', event: 'session.start', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', event: 'session.start', text: floorsUnavailableLine(slot('floors_path')) },
@@ -89,12 +85,10 @@ const NOTICES: { reason: NoticeReason; event: string; text: string }[] = [
 
 export type FloorLine = { reason: FloorReason | NoticeReason; event: string; text: string }
 
-// The whole set, one line per (reason, event): a reason with an event of its own under it, any other under each moment it is told on. Sent as PUT /api/plan-sessions/me/plugin-floor.
+// The whole set, one line per (reason, event): each reason under every moment in `REPORTED_ON`. Sent as PUT /api/plan-sessions/me/plugin-floor.
 export function floorLines(): FloorLine[] {
   const held = REASONS.flatMap(reason => {
-    const own = OWN_EVENT[reason]
-    const events: readonly string[] = own === undefined ? TOLD_ON : [own]
-    return events.map(event => ({ reason, event, text: TEXTS[reason] }))
+    return REPORTED_ON.map(event => ({ reason, event, text: TEXTS[reason] }))
   })
   return [...held, ...NOTICES]
 }

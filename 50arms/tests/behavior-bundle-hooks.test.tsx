@@ -75,6 +75,10 @@ for (const surface of SURFACES) {
       expect(sent.find(l => l.reason === 'disk_check_failed')!.text).toContain('{{slot:detail}}')
       // the set sent is the set the plugin holds, one line per (reason, event)
       expect(sent).toEqual(floorLines())
+      // CP-196: no line is reported under an event 50 Arms' catalog retires
+      const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
+      expect(sent.filter(l => RETIRED.includes(l.event))).toEqual([])
+      expect(sent).toHaveLength(72)
       expect(new Set(sent.map(l => `${l.reason}/${l.event}`)).size).toBe(sent.length)
     })
 
@@ -312,7 +316,7 @@ for (const surface of SURFACES) {
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
         await d.clock.settle()
-        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.bind'])
+        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.start'])
       })
 
       test('a role route that answers 426 holds the context with the plugin version to update to', async ($, on) => {
@@ -877,7 +881,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'tool.after', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect(holdsNow(d)).toEqual([])
         expect((await tool($)).deny).toBeUndefined()
@@ -930,7 +934,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.after_compaction', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect((await tool($)).deny).toBeUndefined()
       })

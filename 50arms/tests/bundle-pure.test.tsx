@@ -6,7 +6,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, roleQuery, requestedEndpointsQuery, rewindTold, startsNewContext } from '../hooks/bundle/bundle'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { HOLD_LINES, LOADING_LINE, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
+import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
@@ -313,12 +313,16 @@ describe('the floor', () => {
     expect(new Set(identities).size).toBe(identities.length)
     expect(lines.length).toBeLessThanOrEqual(100)
     for (const l of lines) expect([...l.text].length).toBeLessThanOrEqual(10_000)
-    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'signed_out', text: SIGN_IN_INVITATION })
-    expect(lines.find(l => l.reason === 'key_revoked')?.event).toBe('key.revoked')
-    expect(lines.find(l => l.reason === 'dashboard_unreachable')?.event).toBe('dashboard.unreachable')
-    expect(lines.find(l => l.reason === 'relay_broken')?.event).toBe('relay.broken')
-    expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...TOLD_ON])
+    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.start', text: SIGN_IN_INVITATION })
+    // CP-196: every reported event is one the catalog keeps; what an agent is told stays TOLD_ON
+    const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
+    expect(lines.filter(l => RETIRED.includes(l.event))).toEqual([])
+    expect(lines.filter(l => l.reason === 'key_revoked').map(l => l.event)).toEqual([...REPORTED_ON])
+    expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...REPORTED_ON])
+    expect(REPORTED_ON).toEqual(['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted'])
+    expect(lines).toHaveLength(72)
     expect(TOLD_ON).toContain('prompt.submit')
+    expect(TOLD_ON).toContain('tool.before')
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
   })
 
@@ -407,6 +411,12 @@ describe('holds', () => {
 
   test('the ready list is left only once the hold line starts, never during the loading window', () => {
     const hold = holdOn({}, 'main', failureOf(fail()), 'tool.before', 0).main!
+    // CP-196: the report names the context's kept event, whichever moment began the hold
+    for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
+      const h = holdOn({}, 'main', failureOf(fail()), began, 0).main!
+      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
+      expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
+    }
     expect(leavesReadyList(hold, 30_000)).toBe(false)
     expect(leavesReadyList(hold, RETRY_WINDOW_MS)).toBe(true)
     expect(leavesReadyList(undefined, RETRY_WINDOW_MS)).toBe(false)
@@ -414,6 +424,12 @@ describe('holds', () => {
 
   test('the hold report: open once the hold line starts, the end once released, with agent_id null for the main conversation', () => {
     const hold = holdOn({}, 'main', failureOf(fail()), 'tool.before', 0).main!
+    // CP-196: the report names the context's kept event, whichever moment began the hold
+    for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
+      const h = holdOn({}, 'main', failureOf(fail()), began, 0).main!
+      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
+      expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
+    }
     expect(reportStepOf(hold, 'loading', false)).toBe('none')
     expect(reportStepOf(hold, 'held', false)).toBe('open')
     expect(reportStepOf({ ...hold, reported: 'open' }, 'held', false)).toBe('none')
@@ -421,7 +437,7 @@ describe('holds', () => {
     // a hold that ended inside the loading window was never reported open and needs no report
     expect(reportStepOf(hold, 'loading', true)).toBe('none')
     const item = holdReport(hold, null, '0.17.167', null)
-    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'tool.before', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
+    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.start', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
     expect(holdReport(hold, 'a1', '0.17.167', '2026-01-01T00:00:00.000Z').ended_at).toBe('2026-01-01T00:00:00.000Z')
   })
 })
