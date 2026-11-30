@@ -4,7 +4,7 @@ import { builderCardOf, declarationFailedReason, noCheckoutReason, worktreeFaile
 
 // The `agent.spawn` guard of a builder start. It acts only on a start whose brief's first line is `work <card id>`, and only at the start: it never sees a later tool call of the builder and restricts no path
 // it reads or writes. It reads what the card's repo declares (the card's board names the repo); a repo that declares a card form makes the card's worktree with that command, in a checkout of that repo,
-// and the start's `cwd` is rewritten to the folder the command printed, so every tool of the builder runs there. A repo that declares none, or a dashboard that serves no such field, leaves the start as it is.
+// and the start's `cwd` is rewritten to the folder the command printed, so every tool of the builder runs there. A repo that declares none leaves the start as it is.
 // Nothing falls back to the shared checkout: a declaration that cannot be read, a session with no checkout of the repo and a failed command each refuse the start.
 export type Declared = Extract<CardForm, { kind: 'declared' }>
 export type BuilderEnv = {

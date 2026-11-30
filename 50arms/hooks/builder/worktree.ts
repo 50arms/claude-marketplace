@@ -12,16 +12,18 @@ export function builderCardOf(prompt: unknown): string | null {
   return m === null ? null : m[1]
 }
 
-// The board prefix of a card id (`ABC` of `ABC-12`)
-export const prefixOf = (card: string): string => card.slice(0, card.lastIndexOf('-'))
+// The repo of a card is its board's `repo_name`: the card's `board_id` (`GET /api/issues/<card>`) and the board's row (`GET /api/boards/<board_id>`). Both reads need only the permission to view cards,
+// where the boards list needs another one an agent's key does not have until a person approves it. An answer that names no board, or a board that names no repo, is a failure, never a default repo.
+export function boardIdOf(issue: unknown, card: string): number {
+  const id = (issue as { board_id?: unknown } | null)?.board_id
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new Error(`bad_response: the read of ${card} answered no board_id`)
+  return id
+}
 
-// The repo of a card: its board's `repo_name`, from `GET /api/boards`, found by the board's `issue_prefix`. A prefix no board has is a failure, never a default repo.
-export function repoOfCard(boards: unknown, card: string): string {
-  if (!Array.isArray(boards)) throw new Error('bad_response: GET /api/boards answered no boards list')
-  const prefix = prefixOf(card)
-  const board = boards.find(b => b?.issue_prefix === prefix)
-  if (typeof board?.repo_name !== 'string' || board.repo_name === '') throw new Error(`no board of this team has the card prefix ${prefix}, so the repo of ${card} cannot be told`)
-  return board.repo_name
+export function repoOfBoard(board: unknown, id: number): string {
+  const repo = (board as { repo_name?: unknown } | null)?.repo_name
+  if (typeof repo !== 'string' || repo === '') throw new Error(`bad_response: the read of board ${id} answered no repo_name`)
+  return repo
 }
 
 // What a card's repo declares: nothing (its builder starts are left as they are), or the argument list that makes a card's worktree, and the repo's GitHub remote that the session's checkout is matched with.
@@ -39,9 +41,6 @@ export function cardFormOf(repo: string, row: unknown): CardForm {
   const remote = (row as { github_remote?: { owner?: unknown; repo?: unknown } | null }).github_remote
   return { kind: 'declared', repo, template: declared, remote: isText(remote?.owner) && isText(remote?.repo) ? { owner: remote.owner, repo: remote.repo } : null }
 }
-
-// A dashboard that does not serve `worktree_card_command` refuses the read: that dashboard knows no card form, which is a repo that declares none.
-export const isUnservedField = (status: number, body: unknown): boolean => status === 400 && String((body as { error?: unknown } | null)?.error ?? '').includes('unknown_field')
 
 export const cardArgv = (template: readonly string[], card: string): string[] => template.map(arg => arg.replaceAll('{card}', card))
 

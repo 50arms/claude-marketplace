@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { builderGuard, type BuilderEnv } from '../hooks/builder/guard'
-import { builderCardOf, cardArgv, cardFormOf, declarationFailedReason, guardFailedReason, isUnservedField, noCheckoutReason, prefixOf, repoOfCard, worktreeFailedReason } from '../hooks/builder/worktree'
+import { boardIdOf, builderCardOf, cardArgv, cardFormOf, declarationFailedReason, guardFailedReason, noCheckoutReason, repoOfBoard, worktreeFailedReason } from '../hooks/builder/worktree'
 import { test, dashboard, startSession } from './plan-kit'
 
 const WORKTREE = '/work/repo/.claude/worktrees/CP-190'
@@ -27,19 +27,14 @@ describe('a builder brief', () => {
 })
 
 describe("a card's repo", () => {
-  const boards = [{ issue_prefix: 'CP', repo_name: 'claude-plugins' }, { issue_prefix: 'DX', repo_name: 'danxbot' }, { issue_prefix: 'AST', repo_name: 'danxbot' }]
-
-  test("is its board's repo, found by the card id's prefix", () => {
-    expect(prefixOf('CP-190')).toBe('CP')
-    expect(repoOfCard(boards, 'CP-190')).toBe('claude-plugins')
-    expect(repoOfCard(boards, 'DX-8549')).toBe('danxbot')
-    expect(repoOfCard(boards, 'AST-3')).toBe('danxbot')
+  test("is its board's repo: the card's board_id, then the board's repo_name", () => {
+    expect(boardIdOf({ id: 'CP-190', board_id: 9 }, 'CP-190')).toBe(9)
+    expect(repoOfBoard({ id: 9, repo_name: 'claude-plugins' }, 9)).toBe('claude-plugins')
   })
 
-  test('a prefix no board has, or an answer with no boards, is a failure, never a default repo', () => {
-    expect(() => repoOfCard(boards, 'ZZ-1')).toThrow('card prefix ZZ')
-    expect(() => repoOfCard(undefined, 'CP-1')).toThrow('bad_response')
-    expect(() => repoOfCard([{ issue_prefix: 'CP', repo_name: '' }], 'CP-1')).toThrow('card prefix CP')
+  test('an answer with no board, or a board with no repo, is a failure, never a default repo', () => {
+    for (const issue of [{}, null, { board_id: '9' }, { board_id: 0 }, { board_id: 1.5 }]) expect(() => boardIdOf(issue, 'CP-1')).toThrow('bad_response')
+    for (const board of [{}, null, { repo_name: '' }, { repo_name: 7 }]) expect(() => repoOfBoard(board, 9)).toThrow('bad_response')
   })
 })
 
@@ -55,13 +50,6 @@ describe("the repo's card form of its worktree command", () => {
     for (const row of [{}, null, { worktree_card_command: [] }, { worktree_card_command: ['make', 'add-worktree'] }, { worktree_card_command: ['make', ''] }, { worktree_card_command: 'make add-worktree ID={card}' }, { worktree_card_command: [3] }]) {
       expect(() => cardFormOf('app', row)).toThrow('bad_response')
     }
-  })
-
-  test('a dashboard that refuses the field as unknown serves no card form; any other refusal is not that', () => {
-    expect(isUnservedField(400, { error: 'unknown_field: worktree_card_command' })).toBe(true)
-    expect(isUnservedField(400, { error: 'bad_request' })).toBe(false)
-    expect(isUnservedField(500, { error: 'unknown_field' })).toBe(false)
-    expect(isUnservedField(404, null)).toBe(false)
   })
 })
 
@@ -122,7 +110,8 @@ describe('the guard in a session', () => {
   const GIT = { stdout: 'git@github.com:Acme/App.git\n' }
   // the team's two repos: `app` declares a card form, `other` declares none; the session's folder is a checkout of `app`
   const setup = (d: any, card: string[] | null = COMMAND) => {
-    d.world.boards = [{ issue_prefix: 'CP', repo_name: 'app' }, { issue_prefix: 'DX', repo_name: 'other' }]
+    d.world.boards = { 9: { repo_name: 'app' }, 5: { repo_name: 'other' } }
+    d.world.cardBoards = { 'CP-190': 9, 'DX-8549': 5 }
     d.world.repos = [
       { name: 'app', github_remote: REMOTE, worktree_card_command: card },
       { name: 'other', github_remote: { owner: 'acme', repo: 'other' }, worktree_card_command: null },
@@ -192,15 +181,24 @@ describe('the guard in a session', () => {
     expect(seen).toEqual([])
   })
 
-  test('a dashboard that does not serve the card form field leaves the start unchanged, never refused', async ($, on) => {
+  test('the repo is looked up with two card-level reads, never the boards list a session key may not view', async ($, on) => {
+    const d = dashboard(on)
+    setup(d)
+    await startSession($, d, 'desktop')
+    await spawn($, 'work CP-190')
+    const reads = d.api.filter((a: any) => a.method === 'GET' && /^\/api\/(issues\/CP-190|boards)/.test(a.path)).map((a: any) => a.path)
+    expect(reads).toEqual(['/api/issues/CP-190', '/api/boards/9'])
+  })
+
+  test('a repo row the dashboard does not answer fails loudly like any other fault: the start is refused, never passed on', async ($, on) => {
     const seen = standIn(on)
     const d = dashboard(on)
     setup(d)
-    d.world.cardFieldServed = false
+    d.world.reposAnswer = null
+    d.world.repos = []
     await startSession($, d, 'desktop')
-    expect((await spawn($, 'work CP-190')).deny).toBeUndefined()
-    expect(makeRuns(d)).toEqual([])
-    expect(seen.at(-1).cwd).toBeUndefined()
+    expect((await spawn($, 'work CP-190')).deny).toContain('declaration of CP-190')
+    expect(seen).toEqual([])
   })
 
   test('a repo row whose declaration is malformed refuses the start with the reason', async ($, on) => {
@@ -212,12 +210,12 @@ describe('the guard in a session', () => {
     expect(seen).toEqual([])
   })
 
-  test('a card whose prefix no board has refuses the start: the repo cannot be told', async ($, on) => {
+  test('a card the dashboard does not answer refuses the start: the repo cannot be told', async ($, on) => {
     const seen = standIn(on)
     const d = dashboard(on)
     setup(d)
     await startSession($, d, 'desktop')
-    expect((await spawn($, 'work ZZ-1')).deny).toContain('card prefix ZZ')
+    expect((await spawn($, 'work ZZ-1')).deny).toContain('declaration of ZZ-1')
     expect(seen).toEqual([])
   })
 

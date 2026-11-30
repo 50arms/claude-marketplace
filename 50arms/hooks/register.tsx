@@ -99,7 +99,7 @@ import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
 import { builderGuard, type Declared } from './builder/guard'
-import { builderCardOf, cardArgv, cardFormOf, guardFailedReason, isUnservedField, repoOfCard, type CardForm } from './builder/worktree'
+import { boardIdOf, builderCardOf, cardArgv, cardFormOf, guardFailedReason, repoOfBoard, type CardForm } from './builder/worktree'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
 import type { TurnActivity } from './reports/turn-activity'
@@ -2419,7 +2419,7 @@ async function onSessionStart($: any, e: any, next: any) {
   await update($, machineRegistration, () => null)
   // a new session starts with its start-up window open and nothing known up: before any read below, so a fault one meets is held, not told at once
   sessionUp = false
-  builderReads = { boards: null, forms: {} }
+  builderReads = { boards: {}, forms: {} }
   await startupOf($).begin()
   // no plan polling timer (the relay's events, the turns and the sub-agents refresh the view).
   startUsageTicker($, USAGE_TICK_MS)
@@ -4575,32 +4575,37 @@ async function ownAgentTypes($: any): Promise<{ type: string; model: string | nu
 }
 
 // the engine calls the pacing guard makes, as closures (the engine follows `$` only into a function in this file).
-// A builder start's worktree. The card's board names its repo (`GET /api/boards`, by the card id's prefix) and the repo's row names its card-form worktree command. Both reads are kept for a minute: a start that
-// finds them kept asks the dashboard nothing. A process run through `$` inside the `agent.spawn` hook does not count against the hook's 10 s budget, so the repo's real worktree command runs there.
+// A builder start's worktree. The card's board names its repo (the card's `board_id`, then the board's `repo_name`: two reads that need only the permission to view cards) and the repo's row names its
+// card-form worktree command. Each read is kept for a minute: a start that finds them kept asks the dashboard nothing. A process run through `$` inside the `agent.spawn` hook does not count against the
+// hook's 10 s budget, so the repo's real worktree command runs there.
 const BUILDER_READ_TTL_MS = 60_000
 const GIT_ORIGIN_TIMEOUT_MS = 5_000
-let builderReads: { boards: { at: number; rows: unknown } | null; forms: Record<string, { at: number; form: CardForm }> } = { boards: null, forms: {} }
+type Kept<T> = { at: number; value: T }
+let builderReads: { boards: Record<number, Kept<string>>; forms: Record<string, Kept<CardForm>> } = { boards: {}, forms: {} }
 
-async function readBoards($: any): Promise<unknown> {
+async function readRepoOfCard($: any, card: string): Promise<string> {
+  const issue = await api($, 'GET', `/api/issues/${card}`, { query: { fields: { board_id: true } } })
+  if (!issue.ok) throw new Error(errText(issue))
+  const id = boardIdOf(issue.body, card)
   const now = await $.clock.now()
-  if (builderReads.boards !== null && now - builderReads.boards.at < BUILDER_READ_TTL_MS) return builderReads.boards.rows
-  const boards = await api($, 'GET', '/api/boards')
-  if (!boards.ok) throw new Error(errText(boards))
-  builderReads.boards = { at: now, rows: boards.body?.boards }
-  return builderReads.boards.rows
+  const kept = builderReads.boards[id]
+  if (kept !== undefined && now - kept.at < BUILDER_READ_TTL_MS) return kept.value
+  const board = await api($, 'GET', `/api/boards/${id}`)
+  if (!board.ok) throw new Error(errText(board))
+  const repo = repoOfBoard(board.body, id)
+  builderReads.boards[id] = { at: now, value: repo }
+  return repo
 }
 
 async function readCardForm($: any, card: string): Promise<CardForm> {
-  const repo = repoOfCard(await readBoards($), card)
+  const repo = await readRepoOfCard($, card)
   const now = await $.clock.now()
   const kept = builderReads.forms[repo]
-  if (kept !== undefined && now - kept.at < BUILDER_READ_TTL_MS) return kept.form
+  if (kept !== undefined && now - kept.at < BUILDER_READ_TTL_MS) return kept.value
   const row = await api($, 'GET', `/api/repos/${repo}`, { query: { fields: { github_remote: true, worktree_card_command: true } } })
-  let form: CardForm
-  if (!row.ok && isUnservedField(row.status, row.body)) form = { kind: 'none' }
-  else if (!row.ok) throw new Error(errText(row))
-  else form = cardFormOf(repo, row.body)
-  builderReads.forms[repo] = { at: now, form }
+  if (!row.ok) throw new Error(errText(row))
+  const form = cardFormOf(repo, row.body)
+  builderReads.forms[repo] = { at: now, value: form }
   return form
 }
 

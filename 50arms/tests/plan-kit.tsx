@@ -473,9 +473,9 @@ export function dashboard(
     permissionAsks: 0,
     claimsByConnect: 0,
     reposAnswer: null as { status: number; body: any } | null,
-    // CP-190: the team's boards (GET /api/boards), and whether the dashboard serves `worktree_card_command` on a repo row (an older one answers 400 unknown_field)
-    boards: [] as { issue_prefix: string; repo_name: string }[],
-    cardFieldServed: true,
+    // CP-190: the team's boards by id (GET /api/boards/:id), and the board each card lives on (GET /api/issues/:id with board_id)
+    boards: {} as Record<number, { repo_name: string }>,
+    cardBoards: {} as Record<string, number>,
     repos: [] as { name: string; github_remote: { owner: string; repo: string } | null; worktree_card_command?: string[] | null }[],
     cardStatus: {} as Record<string, string>,
     // card id -> the acceptance-criteria counts GET /api/issues/<id> answers when `fields` names them (none seeded: a card with no criteria),
@@ -737,6 +737,8 @@ export function dashboard(
         ...(options.noInProgressTotal ? {} : { total: options.inProgressTotal ?? world.inProgress.length }),
       })
     }
+    const cardBoard = /^\/api\/issues\/([A-Z][A-Z0-9]*-[0-9]+)$/.exec(path)
+    if (method === 'GET' && cardBoard && query?.fields?.board_id === true && world.cardBoards[cardBoard[1]] !== undefined) return reply({ id: cardBoard[1], board_id: world.cardBoards[cardBoard[1]] })
     const issue = /^\/api\/issues\/([A-Z]+-\d+)$/.exec(path)
     if (method === 'GET' && issue && [options.cardFails ?? []].flat().includes(issue[1])) return reply({ error: 'boom' }, 500)
     if (method === 'GET' && issue && options.cardOversize === issue[1]) return text({ oversize: true })
@@ -846,10 +848,10 @@ export function dashboard(
       return scripted === undefined ? reply({ error: 'dispatch_queue_take_not_offered' }, 403) : reply(scripted.body, scripted.status ?? 200)
     }
     if (method === 'DELETE' && queueTake) return world.leaveReply === undefined ? reply({ id: Number(queueTake[1]) }) : reply(world.leaveReply.body, world.leaveReply.status)
-    if (method === 'GET' && path === '/api/boards') return reply({ boards: world.boards, total: world.boards.length })
+    const boardOne = /^\/api\/boards\/([0-9]+)$/.exec(path)
+    if (method === 'GET' && boardOne) return world.boards[Number(boardOne[1])] === undefined ? reply({ error: 'Not found' }, 404) : reply({ id: Number(boardOne[1]), ...world.boards[Number(boardOne[1])] })
     const repoOne = /^\/api\/repos\/([^/]+)$/.exec(path)
     if (method === 'GET' && repoOne) {
-      if (!world.cardFieldServed && query?.fields?.worktree_card_command === true) return reply({ error: 'unknown_field: worktree_card_command' }, 400)
       const row = world.repos.find(r => r.name === repoOne[1])
       return row === undefined ? reply({ error: 'Not found' }, 404) : reply(repoRow(row))
     }
