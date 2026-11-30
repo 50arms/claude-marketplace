@@ -7,7 +7,7 @@ import { EMPTY } from '../hooks/plan/config'
 import { EVENTS_TOAST_GRACE_MS, STARTUP_DEADLINE_MS, STARTUP_FAILURE_LINE, STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, afterLoad, notReadyStep, shownStatus, startupBegun, startupControl, startupOpen, startupSettled } from '../hooks/plan/startup'
 import type { StartupIo, StartupState } from '../hooks/plan/startup'
 import { bandLabel, signInOffered } from '../hooks/plan/words'
-import { test, dashboard, startSession } from './plan-kit'
+import { test, answerReportEvents, dashboard, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
 const text = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).join(' | ')
@@ -202,6 +202,7 @@ describe('a session start on the desktop while the app holds no state for it', (
   })
 
   test('a session the app never reports turns the band red with the fix and tells it in ONE toast with the same words', async ($, on) => {
+    answerReportEvents(on)
     const d = dashboard(on)
     d.setAppReady(false)
     await startSession($, d, 'desktop')
@@ -239,19 +240,24 @@ describe('a Sign in press on an MCP step that failed at its deadline', () => {
 
 describe('an identical failure toasts once until its task succeeds', () => {
   test('a title write the app refuses for a real reason toasts once however many syncs ask, and again after a success', async ($, on) => {
+    answerReportEvents(on)
     const d = dashboard(on)
     await startSession($, d, 'desktop')
     d.world.appSession.failSet = 'the app said no'
     for (let i = 0; i < 3; i++) {
+      // the app holds the title unmarked, so every sync has a write to make
+      d.world.appSession.title = 'Tendai: PLAN-23 Agent mode'
       await $.classic.SubagentStart({ agent_id: `a${i}`, agent_type: 'Explore' })
       await $.classic.SubagentStop({ agent_id: `a${i}`, agent_type: 'Explore' })
       await d.clock.settle()
     }
     expect(d.toasts.filter(t => t.includes('the app said no'))).toHaveLength(1)
     d.world.appSession.failSet = undefined
+    d.world.appSession.title = 'Tendai: PLAN-23 Agent mode'
     await $.classic.SubagentStart({ agent_id: 'ok', agent_type: 'Explore' })
     await d.clock.settle()
     d.world.appSession.failSet = 'the app said no'
+    d.world.appSession.title = 'Tendai: PLAN-23 Agent mode'
     await $.classic.SubagentStop({ agent_id: 'ok', agent_type: 'Explore' })
     await d.clock.settle()
     expect(d.toasts.filter(t => t.includes('the app said no'))).toHaveLength(2)

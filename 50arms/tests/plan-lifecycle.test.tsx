@@ -121,7 +121,7 @@ describe('the refresh lock and the busy list at a stale or new start', () => {
     // DX-4233: the deadline ends the load as an error shown now; the call that never settled still holds the lock, so a refresh in this window
     // starts no second load beside it
     await d.clock.advance(LOAD_DEADLINE_MS / 2 + 1_000)
-    expect(await text(band)).toContain('50 Arms: plan load failed')
+    expect(await text(band)).toContain('50 Arms: the dashboard did not come up')
     await ask($, d)
     expect(loadsOf(d)).toBe(1)
 
@@ -187,7 +187,7 @@ describe('the refresh lock and the busy list at a stale or new start', () => {
     await d.clock.settle()
     const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', ...BAND })
     await d.clock.advance(LOAD_DEADLINE_MS + 1_000)
-    expect(await text(band)).toContain('50 Arms: plan load failed')
+    expect(await text(band)).toContain('50 Arms: the dashboard did not come up')
     d.release()
     await d.clock.settle()
     expect(loadsOf(d)).toBe(1)
