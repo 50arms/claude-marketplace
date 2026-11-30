@@ -260,8 +260,8 @@ for (const surface of SURFACES) {
       const r = await notice($, FINAL('a1'))
       expect(r.drop).toBeUndefined()
       expect(finishesIn(r)).toEqual([toldFor('"Build the search box" (a1) (its brief named CP-15)')])
-      // the brief ended with the finish: a later notice for the same task (a resume that ends again) names no card
-      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build the search box" (a1)')])
+      // the brief stays with the agent (CP-138): a later notice for the same task (a resume that ends again) names the cards of its original brief
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build the search box" (a1) (its brief named CP-15)')])
     })
 
     test('an interim notice carries no finish, and neither does a notice for a task that is no sub-agent of this session', async ($, on) => {

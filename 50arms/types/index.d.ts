@@ -332,8 +332,6 @@ declare module 'claude-code' {
       desktopHosted: boolean
       // when the keepalive's current idle period began (epoch ms); null while no plan is followed. A reload of the hooks module resumes from it.
       idleSince: number | null
-      // the person was told, once, that this dashboard has no agent-pause route (a plugin newer than the dashboard).
-      olderDashboardTold: boolean
       // the person was told, once, that the desktop's Browser pane is not reachable from the plugin (the plan tab is not kept open).
       browserMissingTold: boolean
       // the session start-up record (hooks/plan/startup.ts `StartupState`): when it began, the steps waited on, the ones down at their deadline, and whether every step has been up once.
@@ -369,11 +367,10 @@ declare module 'claude-code' {
       queueFailuresTold: { item_id: number; error: string }[]
       // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
-      // the briefs of the sub-agents that ended in the last few minutes, with the epoch ms each ended; the held-idle Stop check counts their cards as worked for that long.
-      recentBriefs: { ids: string[]; at: number }[]
       // the interim sub-agent notices held back from the model, each with the task id it names and the epoch ms it was first held (see hooks/context/interim-notice.ts).
       heldNotices: { taskId: string; text: string; heldAt: number }[]
-      agentBriefs: { pending: { ids: string[]; at: number }[]; byAgent: Record<string, string[]> }
+      // the card ids each spawned sub-agent was briefed on, by agent id, and the cards of its latest SendMessage resume (see hooks/reports/briefs.ts); only the finish label of a sub-agent reads them.
+      agentBriefs: { byAgent: Record<string, string[]>; resumed: Record<string, string[]> }
       // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent), by agent id, the newest 200 (see hooks/context/record.ts).
       spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).

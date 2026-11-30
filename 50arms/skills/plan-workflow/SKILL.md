@@ -144,7 +144,10 @@ own card. Report goal by goal. Said "stop if X" → stop when X.
 **Your lane only.** Never monitor, investigate or unstick another plan's cards or another
 session unless the user asks. Their work goes to them as a card on the right plan
 (create it with `plan: null`, then `POST /api/plans/:id/cards`), readied, `depends_on` from
-your waiting card. Then wait. A new plan you write from the person's request is not yours
+your waiting card. That is a wait only while a live session holds that plan or that card. A card your
+cards wait on that sits on a plan with no session, or on no plan with no holder, is named in your
+open work: add a card on no plan to your plan and work it, and start a session for a plan that has
+none ("Starting a session"); if that is refused, open a problem on your waiting card. Then wait. A new plan you write from the person's request is not yours
 either: once it is written, it goes to a session of its own, and you go back to your own plan.
 The one exception: a red landing batch that holds a landing you wait on is yours to clear at
 once, whichever plan its cards are on (the orchestrator role text's "Landing a card").
@@ -173,7 +176,8 @@ call (no body). One you already acted on is only acknowledged, never acted on tw
 From the dashboard:
 
 - `has not made an MCP call …` → the dashboard's idle nudge: every card it names is workable by
-  its recorded state. Work it, or record why you can't: a problem, `depends_on`/`conflict_on`, a
+  its recorded state, in priority order; one that names cards waiting on it is outside your plan, and
+  nobody is working it. Work it, or record why you can't: a problem, `depends_on`/`conflict_on`, a
   block with the real reason, or `rollback_pickup`. A card it names as `Filed, not readied` was
   filed and never readied: ready it now (its order comes from `depends_on`), or open a problem on
   it when only a person can decide (or a design: mantra item 3). Never just ignore it. It is not sent while
@@ -356,7 +360,7 @@ never stays active just to wait.
    work undone.
 
 While paused, the dashboard holds its nudges, plan-event digests and agent or machine events for
-you, and the plugin's own ready-cards reminder stays quiet. It ends when a person
+you, and the plugin's own Stop check stays quiet. It ends when a person
 writes to you or acts on a card of yours (that message arrives at once), a critical usage-pacing stop, the ticket-ready message from 50 Arms for a queued spawn while your pause waits on `pacing` (it holds that ticket's slot for 10 minutes and is delivered at once, so a pause taken after a pacing refusal needs no manual wake; a pause on any other cause holds that message), your own next dashboard call (the plugin's background reads do not count) other than the pause
 calls themselves, your own `DELETE /api/plan-sessions/me/pause`, an `other` pause's expiry, or your session going
 silent.

@@ -602,13 +602,10 @@ export function dashboard(
     // DX-4508: this session's sub-agents as `$.agent.list()` answers them (the engine's own list), none by default
     agents: [] as { id: string; type: string; description: string; status: string; parentId?: string }[],
     titleSeen: undefined as string | undefined,
-    // DX-4235: the boards GET /api/plans/mine names for the session's plan, each board's ToDo card rows as GET /api/issues answers them
-    // (the ready-cards check), and a per-route override of a report or ready-cards answer (`<METHOD> <path>`): an error status (with
-    // its body), the engine's refusal (`deny`), or an answer that comes only after `delayMs` on the harness clock
-    planBoards: [7] as number[],
-    readyRows: {} as Record<string, unknown[]>,
-    // CP-34: the cards GET /api/plans/<id>/connected-session/detail answers as `detail.cards` (each with the `activity` on it now)
-    heldRows: [] as unknown[],
+    // CP-138 / DX-8593: what GET /api/plan-sessions/me/actionable-work answers (the Stop check's one read): `{state, items, text}`, nothing to act on by default.
+    // A per-route override of a report or Stop-check answer is `reportReplies` below (`<METHOD> <path>`): an error status (with its body), the engine's refusal (`deny`),
+    // or an answer that comes only after `delayMs` on the harness clock
+    actionableWork: { state: 'none', items: [], text: null } as { state: string; items: unknown[]; text: string | null },
     // DX-4997: what GET /api/plan-sessions/me/pause answers as `pause` (null, an agent pause, a usage pause)
     pause: null as unknown,
     // DX-5692: what GET /api/plan-sessions/me/owed-comments answers as `owedComments` (the comments the session still owes an answer)
@@ -1001,9 +998,7 @@ export function dashboard(
   // DX-5062: the calls an MCP in `strictKeys` mode (one older than the DX-5033 release) refused for carrying `background`
   const backgroundRefusals: string[] = []
   const replyToFileRefusals: string[] = []
-  // DX-4235: the fields every GET /api/issues row carries without being asked for (the issue resource's compact row)
-  const ISSUE_ROW_FIELDS = ['id', 'type', 'title', 'status', 'parent_id', 'priority', 'created_at', 'updated_at', 'assigned_agent', 'content_hash']
-  // DX-4235: the reports' calls and the ready-cards reads, in order, kept out of `calls` and `api` like the context reads (every suite that
+  // DX-4235: the reports' calls and the Stop check's read, in order, kept out of `calls` and `api` like the context reads (every suite that
   // counts a load's reads or a session's writes stays about its own subject)
   const reportCalls: { method: string; path: string; body?: any; query?: any; board?: string }[] = []
   // DX-5694: the turn activity sends, in order
@@ -1012,19 +1007,13 @@ export function dashboard(
   const sequence: string[] = []
   const isReportCall = (a: any) =>
     (a.method === 'POST' && a.path === '/api/plan-sessions/me/activity') ||
-    (a.method === 'GET' && (a.path === '/api/plans/mine' || (a.path === '/api/issues' && a.board !== undefined) || a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments' || /^\/api\/plans\/\d+\/connected-session\/detail$/.test(a.path)))
-  // ... answered as the real routes answer them (50 Arms plan-sessions-routes, plans/mine, the issues list)
+    (a.method === 'GET' && (a.path === '/api/plan-sessions/me/actionable-work' || a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments'))
+  // ... answered as the real routes answer them (50 Arms plan-sessions-routes)
   function reportAnswer(a: any) {
     if (a.path === '/api/plan-sessions/me/activity') return reply({ runningActivities: 1 })
     if (a.path === '/api/plan-sessions/me/pause') return reply({ pause: world.pause })
-    if (/\/connected-session\/detail$/.test(a.path)) return reply({ detail: { cards: world.heldRows } })
-    if (a.path === '/api/plan-sessions/me/owed-comments') return reply({ owedComments: world.owedComments })
-    if (a.path === '/api/plans/mine') return world.planId === null ? reply({ error: 'session_not_connected' }, 409) : reply({ id: world.planId, boards: world.planBoards })
-    // as the issues list answers: the always-returned row, plus only the fields the `fields` tree names
-    const rows = (world.readyRows[a.board] ?? []).map((row: any) =>
-      Object.fromEntries(Object.entries(row).filter(([key]) => ISSUE_ROW_FIELDS.includes(key) || a.query?.fields?.[key] === true)),
-    )
-    return reply({ issues: rows, total: rows.length })
+    if (a.path === '/api/plan-sessions/me/actionable-work') return reply(world.actionableWork)
+    return reply({ owedComments: world.owedComments })
   }
   const isContextRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/bundle'
   // the bundle: one attachment per old registry event (its text a test may set), the events a test adds or replaces by catalog key, `{version, unchanged: true}` for the known version, and a 426 below the floor

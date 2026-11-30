@@ -980,17 +980,17 @@ for (const surface of SURFACES) {
 
     describe('a held main conversation at a stop', () => {
       const STOP = { stop_hook_active: false, background_tasks: [] } as any
-      const READY_CARD = { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null }
+      const WORK = { state: 'work', items: [], text: 'You have 1 card to act on: DX-1 A card (start).' }
 
-      test('is never also told by a pick-up-cards block, and a stop never uses up the start texts it is owed: the next prompt tells them', async ($, on) => {
+      test('is never also told by the Stop block, and a stop never uses up the start texts it is owed: the next prompt tells them', async ($, on) => {
         const d = await started($, on)
         d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
         await firstPrompt($, 'startup')
-        d.world.readyRows[7] = [READY_CARD]
+        d.world.actionableWork = WORK
         expect((await $.classic.Stop(STOP))?.block).toBeUndefined()
         d.world.bundle.override = undefined
         await d.clock.advance(MIN)
-        // the bundle is back: the stop now blocks for the ready card, and the owed start texts are still owed
+        // the bundle is back: the stop now blocks for the work, and the owed start texts are still owed
         expect((await $.classic.Stop(STOP))?.block).toMatch(/DX-1/)
         const next = ((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]
         expect(next.join('\n')).toContain(EVENT_TEXT('session_start'))
@@ -1001,7 +1001,7 @@ for (const surface of SURFACES) {
         const d = await started($, on)
         d.world.bundle.events['turn.stop'] = bundleEvent('turn.stop', ['Agents running: {{slot:agent_list}}'], { id: 410, mechanism: 'plugin.stop_block', slots: ['agent_list'] })
         await firstPrompt($, 'startup')
-        d.world.readyRows[7] = [READY_CARD]
+        d.world.actionableWork = WORK
         const reads = d.reports.length
         const runs = d.runCalls.length
         expect((await $.classic.Stop(STOP))?.block).toContain('Agents running:')

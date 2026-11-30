@@ -107,12 +107,10 @@ import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVENESS_MS, agentRow, endedShe
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
-import { READY_CARDS_DEADLINE_MS, blockReason, issuesQuery, planOf, readyCardsOf, reviewReason, skippedLine } from './reports/ready-cards'
-import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldIdleReason, heldSkippedLine } from './reports/held-idle'
-import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
-import { OLDER_DASHBOARD_LINE, PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
-import type { PauseRead } from './reports/pause'
+import { ACTIONABLE_WORK_PATH, STOP_CHECK_DEADLINE_MS, skippedLine, stopCheckOf } from './reports/stop-check'
+import { NO_BRIEFS, briefEnded, briefResumed, briefSpawned, briefsDropped, cardsOf } from './reports/briefs'
+import type { Briefs } from './reports/briefs'
+import { PAUSE_PATH } from './reports/pause'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 
 // $.state atoms: the engine's scan reads an atom's plugin and key only from a const in the file that
@@ -195,8 +193,6 @@ const desktopHosted = atom({ plugin: '50arms', key: 'desktopHosted' } as const, 
 // when the current keepalive idle period began (epoch ms): the last main-loop turn end, or the start of the plan connection. A reload
 // of the module arms from it, so the period is not restarted by the reload; null while no plan is followed.
 const idleSince = atom({ plugin: '50arms', key: 'idleSince' } as const, null as number | null)
-// the person was told once that this dashboard has no agent-pause route (a plugin newer than the dashboard).
-const olderDashboardTold = atom({ plugin: '50arms', key: 'olderDashboardTold' } as const, false)
 // the person was told once that the Browser pane is not reachable from the plugin, so the plan tab is not kept open (a reload keeps it).
 const browserMissingTold = atom({ plugin: '50arms', key: 'browserMissingTold' } as const, false)
 // the leftover compaction-trigger variables an older plugin version armed were cleared in this process. $.state because the variables live in the process: a module reload keeps both.
@@ -232,10 +228,8 @@ const compacting = atom({ plugin: '50arms', key: 'compacting' } as const, { main
 const runningAgents = atom({ plugin: '50arms', key: 'runningAgents' } as const, [] as string[])
 // the reports' memory between events (see ReportState).
 const reports = atom({ plugin: '50arms', key: 'reports' } as const, { agents: {}, shells: [], planId: null } as ReportState)
-// the briefs of the sub-agents that ended in the last few minutes; the held-idle Stop check counts their cards as worked for that long (reports/held-idle.ts).
-const recentBriefs = atom({ plugin: '50arms', key: 'recentBriefs' } as const, NO_RECENT as RecentBriefs)
 // the relay's undelivered events, kept beside the module's own outbox (relay/outbox.ts says why): $.state outlives a reload of this module, the module variable does not.
-// the card ids each admitted sub-agent spawn was briefed on, claimed by the sub-agent that starts (reports/held-idle.ts); the held-idle Stop check counts a card a running sub-agent was briefed on as worked.
+// the card ids each admitted sub-agent spawn was briefed on, kept under the agent id the spawn answered with (reports/briefs.ts); only the finish label of a sub-agent reads them.
 const agentBriefs = atom({ plugin: '50arms', key: 'agentBriefs' } as const, NO_BRIEFS as Briefs)
 // what the plugin kept of each sub-agent when it spawned: its description, whether it runs in the background, whether the main loop spawned it (context/record.ts); the finish notice reads it.
 const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, {} as SpawnedAgents)
@@ -293,7 +287,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     endedSession: read($, endedSession),
     desktopHosted: read($, desktopHosted),
     idleSince: read($, idleSince),
-    olderDashboardTold: read($, olderDashboardTold),
     appVersion: read($, appVersion),
     browserMissingTold: read($, browserMissingTold),
     leftoverArmingCleared: read($, leftoverArmingCleared),
@@ -306,7 +299,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     compacting: read($, compacting),
     runningAgents: read($, runningAgents),
     reports: read($, reports),
-    recentBriefs: read($, recentBriefs),
     heldNotices: read($, heldNotices),
     agentBriefs: read($, agentBriefs),
     spawnedAgents: read($, spawnedAgents),
@@ -359,7 +351,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, endedSession, () => carried.endedSession),
     update($, desktopHosted, () => carried.desktopHosted),
     update($, idleSince, () => carried.idleSince),
-    update($, olderDashboardTold, () => carried.olderDashboardTold),
     update($, appVersion, () => carried.appVersion),
     update($, browserMissingTold, () => carried.browserMissingTold),
     update($, leftoverArmingCleared, () => carried.leftoverArmingCleared),
@@ -372,7 +363,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, compacting, () => carried.compacting),
     update($, runningAgents, () => carried.runningAgents),
     update($, reports, () => carried.reports),
-    update($, recentBriefs, () => carried.recentBriefs),
     update($, heldNotices, () => carried.heldNotices),
     update($, agentBriefs, () => carried.agentBriefs),
     update($, spawnedAgents, () => carried.spawnedAgents),
@@ -1698,27 +1688,6 @@ async function keepaliveWake($: any, wait: KeepaliveWait): Promise<void> {
   // often still down just after a wake, and a window measured from the period's start would have closed hours ago
   const deadline = wait.deadline ?? (now - wait.dueAt > KEEPALIVE_WAKE_CHECK_MS ? now : wait.dueAt) + KEEPALIVE_RETRY_WINDOW_MS
   await keepaliveAttempt($, wait.epoch, deadline)
-}
-
-// whether the session is in an unexpired agent pause (reports/pause.ts), by the one read that does not end it. Signed out, revoked, or
-// on no plan: `nothing` (the caller has nothing to check either). A dashboard without the route (404) is free too, told once, never silently. Any other
-// failure is returned, and the Stop check allows the stop.
-async function readAgentPause($: any): Promise<PauseRead> {
-  const r = await api($, 'GET', PAUSE_PATH)
-  if (isNothingToCheck(r)) return { kind: 'nothing' }
-  // a session that has made no dashboard call yet is not registered: it has no pause, and this is not an older dashboard
-  if (r.status === 404 && isUnregisteredSession(r.body)) return { kind: 'free' }
-  if (r.status === 404) {
-    let first = false
-    await update($, olderDashboardTold, cur => {
-      first = !cur
-      return true
-    })
-    if (first) $.ui.toast(OLDER_DASHBOARD_LINE)
-    return { kind: 'free' }
-  }
-  if (!r.ok) return { kind: 'failed', reason: errText(r) }
-  return pauseOf(r.body, await $.clock.now())
 }
 
 // What an attempt came to: the pane holds the plan page's tab (it was there, or has been opened again), the session is not on the desktop (nothing to
@@ -3412,6 +3381,11 @@ async function noteRunningAgent($: any, id: unknown, running: boolean): Promise<
   if (crossed) requestTitleSync($)
 }
 
+// a sub-agent the engine ends with a final task notice (a background agent the main loop spawned): its turn's end is no end for it
+async function endsAtNotice($: any, agentId: unknown): Promise<boolean> {
+  return typeof agentId === 'string' && announcedBy((await read($, spawnedAgents))[agentId]) === 'notice'
+}
+
 async function onSubagentChange($: any, e: any, next: any, isStart: boolean) {
   await noteTranscript($, e)
   const r = await next(e)
@@ -4272,10 +4246,6 @@ async function restoreStart($: any, start: NonNullable<PendingStart>): Promise<v
 // and, first, the registry's sub_agent_start text when its parent session is on a plan
 async function onSubagentStart($: any, e: any, next: any) {
   await noteRunningAgent($, e.agent_id, true)
-  if (typeof e.agent_id === 'string' && e.agent_id !== '') {
-    const now = await $.clock.now()
-    await update($, agentBriefs, cur => briefClaimed(cur, e.agent_id, now))
-  }
   const r = await onSubagentChange($, e, next, true)
   // its activity row opens
   detach($, '50 Arms activity report', reportSubagentStart($, e))
@@ -4284,11 +4254,8 @@ async function onSubagentStart($: any, e: any, next: any) {
   return withLine(started.reduce((acc, text) => withLine(acc, text), r), pacing)
 }
 
-// a sub-agent's brief ends; its cards stay worked for a few minutes (briefRecent)
+// a sub-agent ended: the cards of its latest resume are done with (its own brief stays, for a later resume)
 async function endBrief($: any, agentId: string) {
-  const now = await $.clock.now()
-  const briefs = await read($, agentBriefs)
-  await update($, recentBriefs, cur => briefRecent(cur, briefs, agentId, now))
   await update($, agentBriefs, cur => briefEnded(cur, agentId))
 }
 
@@ -4334,10 +4301,11 @@ async function onSubagentStop($: any, e: any, next: any) {
   if (verdict?.kind === 'refuse') return { ...(await next(e)), block: verdict.reason }
   // the third refusal in a row was spent: the stop goes through, and the person is told which run is left behind
   if (verdict?.kind === 'left_behind') $.ui.toast(leftBehindLine(verdict.runs))
-  await noteRunningAgent($, e.agent_id, false)
   const id = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null
   const agent = id === null ? undefined : (await read($, spawnedAgents))[id]
   const by = announcedBy(agent)
+  // a background agent's stop fires at every turn's end, and the agent may only be waiting on its own background work: it is still running until its final notice (finishNoticeLabel)
+  if (by !== 'notice') await noteRunningAgent($, e.agent_id, false)
   // read before the brief ends: it names the cards a foreground agent's finish carries
   const cards = id === null || by !== 'stop' ? [] : (cardsOf(await read($, agentBriefs), id))
   // a background agent's brief stays until its final notice ends it: a stop is no end for it (it fires at every turn's end, and the agent may only be waiting on background work)
@@ -4363,7 +4331,10 @@ async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<Fin
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
   if (announcedBy(agent) !== 'notice' || agent === undefined) return []
-  // the final notice is a background sub-agent's real end: its holds and owed texts end with it, a hold past the hold line reported
+  // the final notice is a background sub-agent's real end: it stops counting as running and its activity row closes (its turns' ends were no end, onTurnComplete), its holds and
+  // owed texts end with it, a hold past the hold line reported
+  detach($, '50 Arms activity report', reportSubagentEnd($, notice.taskId))
+  await noteRunningAgent($, notice.taskId, false)
   await endAgentContext($, notice.taskId, true)
   if (!(await signedInWithAgent($))) return []
   const cards = cardsOf(await read($, agentBriefs), notice.taskId)
@@ -4397,9 +4368,12 @@ async function onTurnComplete($: any, e: any, next: any) {
     else detach($, 'Ready list', syncReady($))
     await syncTitleOnTurn($)
   } else {
-    // a sub-agent's turn ended, cleanly or not: its activity row closes
-    detach($, '50 Arms activity report', reportSubagentEnd($, e.agentId))
-    await noteRunningAgent($, e.agentId, false)
+    // a sub-agent's turn ended, cleanly or not: its activity row closes, unless it is a background agent the engine will announce: it may only be waiting on its own background work
+    // (a test run, a Monitor), still running, and its final notice is its end (finishNoticeLabel)
+    if (!(await endsAtNotice($, e.agentId))) {
+      detach($, '50 Arms activity report', reportSubagentEnd($, e.agentId))
+      await noteRunningAgent($, e.agentId, false)
+    }
   }
   detach($, 'Plan refresh', refresh($))
   void watchRelay($)
@@ -4730,6 +4704,13 @@ function postActivity($: any, rows: ActivityChange[]): void {
   detach($, '50 Arms activity report', report($, 'activity', 'POST', ACTIVITY_PATH, { activities: rows }))
 }
 
+// a SendMessage reached `to`: when it is an agent this session spawned (an id, never a name the plugin cannot place) it runs again
+async function resumeAgent($: any, to: string): Promise<void> {
+  if ((await read($, spawnedAgents))[to] === undefined) return
+  await noteRunningAgent($, to, true)
+  detach($, '50 Arms activity report', reportSubagentStart($, { agent_id: to }))
+}
+
 // a sub-agent started: its row opens and it is remembered as running, its liveness clock starting now.
 async function reportSubagentStart($: any, e: any): Promise<void> {
   if (typeof e.agent_id !== 'string' || e.agent_id === '') return
@@ -4805,64 +4786,21 @@ async function reportShellEnds($: any, event: 'Stop' | 'SubagentStop', e: any): 
   postActivity($, ended.map(id => shellRow(id, null, now, now)))
 }
 
-// What the ready-cards read came to: the ready cards, nothing to say, or why it failed.
-type ReadyRead = { kind: 'cards'; cards: ReadyCard[]; reviewable: ReviewableCard[]; held: HeldCard[]; heldSkipped: string | null } | { kind: 'quiet' } | { kind: 'failed'; reason: string }
+// What the Stop check's read came to: the text to block with, nothing to say (quiet: the session holds no usable key, so its own tools say so; allow: the dashboard says
+// there is no work), or why the read failed.
+type StopVerdict = { kind: 'block'; text: string } | { kind: 'allow' } | { kind: 'quiet' } | { kind: 'failed'; reason: string }
 
-// the answers that end the read quietly, the ordinary ones for a session with nothing to check: it holds no usable key (signed
-// out, or a person revoked it: its own tools say so), or the dashboard has it on no plan (409 `session_not_connected`). Any other
-// refusal is a failure the person sees.
-function isNothingToCheck(r: Api): boolean {
-  return isSignedOut(r) || outcomeRevokedBy(r) !== null || (r.status === 409 && r.body?.error === 'session_not_connected')
+// The check's one read: what this session can act on now, as 50 Arms calculates it (reports/stop-check.ts). The read stamps nothing, so it neither ends the session's pause
+// nor moves its idle clock. A session that holds no usable key (signed out, or a person revoked it) has nothing to check: its own tools say so. Any other refusal is a failure
+// the person sees.
+async function readStopCheck($: any): Promise<StopVerdict> {
+  const r = await api($, 'GET', ACTIONABLE_WORK_PATH)
+  if (isSignedOut(r) || outcomeRevokedBy(r) !== null) return { kind: 'quiet' }
+  if (!r.ok) return { kind: 'failed', reason: errText(r) }
+  return stopCheckOf(r.body)
 }
 
-// the plan this session is on and its boards, then the plan's ToDo cards on each board (a plan can span boards; an issues read
-// names its board with the 50arms_api tool's own `board` argument).
-async function readReadyCards($: any): Promise<ReadyRead> {
-  // the pause is read FIRST, and while the session is in an agent pause neither card read is made: both carry the session header, so
-  // they would count as the agent's own dashboard call and end the pause (the pause read does not). The stop is allowed.
-  const pause = await readAgentPause($)
-  if (pause.kind === 'paused' || pause.kind === 'nothing') return { kind: 'quiet' }
-  if (pause.kind === 'failed') return { kind: 'failed', reason: pause.reason }
-  const mine = await api($, 'GET', '/api/plans/mine')
-  if (isNothingToCheck(mine)) return { kind: 'quiet' }
-  if (!mine.ok) return { kind: 'failed', reason: errText(mine) }
-  const plan = planOf(mine.body)
-  if (!plan.ok) return { kind: 'failed', reason: plan.reason }
-  const query = issuesQuery(plan.value.planId)
-  const [boards, detail] = await Promise.all([
-    Promise.all(plan.value.boards.map(board => api($, 'GET', '/api/issues', { board, query }))),
-    api($, 'GET', detailPath(plan.value.planId)),
-  ])
-  const cards: ReadyCard[] = []
-  const reviewable: ReviewableCard[] = []
-  const briefs = await read($, agentBriefs)
-  const running = await read($, runningAgents)
-  // a background sub-agent between turns (waiting on its own background task) is not running but still works its cards
-  const spawned = await read($, spawnedAgents)
-  const waiting = Object.keys(briefs.byAgent).filter(id => spawned[id]?.background === true && !running.includes(id))
-  for (const r of boards) {
-    if (!r.ok) return { kind: 'failed', reason: errText(r) }
-    const read = readyCardsOf(r.body)
-    if (!read.ok) return { kind: 'failed', reason: read.reason }
-    cards.push(...read.value.ready)
-    reviewable.push(...read.value.reviewable)
-  }
-  // the held-idle read fails open on its own (a dashboard without the route never costs the ready-cards check)
-  let held: HeldCard[] = []
-  let heldSkipped: string | null = null
-  if (!detail.ok) heldSkipped = errText(detail)
-  else {
-    const idle = heldIdleOf(detail.body, workedCards(briefs, running, await read($, recentBriefs), await $.clock.now(), waiting))
-    if (idle.ok) held = idle.value
-    else heldSkipped = idle.reason
-  }
-  // a ready card a running sub-agent of the session was briefed on is being worked: it is left out, and with every card left out the report says nothing
-  // a card whose plan review a sub-agent runs (a gate reviewer claims no card and makes no dispatch) is likewise left out
-  const worked = briefedCards(briefs, running, waiting)
-  return { kind: 'cards', cards: cards.filter(c => !worked.has(c.id)), reviewable: reviewable.filter(c => !worked.has(c.id)), held, heldSkipped }
-}
-
-// the main session's stop. Reports the shells' ends, then blocks the stop once while the plan has ready cards nobody holds.
+// the main session's stop. Reports the shells' ends, then blocks the stop once while 50 Arms says the session has work it can act on now.
 // Never on a stop the hook already forced (`stop_hook_active`, so it cannot loop), never on its own failure (one toast, the stop goes on),
 // and within one deadline over all its reads.
 async function onReportStop($: any, e: any, next: any) {
@@ -4873,23 +4811,20 @@ async function onReportStop($: any, e: any, next: any) {
   if (e.agent_id === undefined && (await read($, behavior)).holds[mainContext] !== undefined) return next(e)
   // the hook's one deadline starts here: the bundle's text for this stop and the slot reads it names end by it
   const budget = await hookBudget($)
-  const verdict: ReadyRead =
+  const verdict: StopVerdict =
     e.agent_id === undefined && e.stop_hook_active !== true
-      ? await withinDeadline($, READY_CARDS_DEADLINE_MS, readReadyCards($), () => ({ kind: 'failed', reason: `timeout: no answer within ${READY_CARDS_DEADLINE_MS / 1000} s` }))
+      ? await withinDeadline($, STOP_CHECK_DEADLINE_MS, readStopCheck($), () => ({ kind: 'failed', reason: `timeout: no answer within ${STOP_CHECK_DEADLINE_MS / 1000} s` }))
       : { kind: 'quiet' }
   const r = await next(e)
   if (verdict.kind === 'failed') $.ui.toast(skippedLine(verdict.reason))
-  if (verdict.kind === 'cards' && verdict.heldSkipped !== null) $.ui.toast(heldSkippedLine(verdict.heldSkipped))
-  // one block carries both reasons, each only when it has cards
-  const reasons = verdict.kind === 'cards' ? [...(verdict.held.length > 0 ? [heldIdleReason(verdict.held)] : []), ...(verdict.cards.length > 0 ? [blockReason(verdict.cards)] : []), ...(verdict.reviewable.length > 0 ? [reviewReason(verdict.reviewable)] : [])] : []
-  if (reasons.length === 0) return r
-  const own = reasons.join('\n\n')
-  // `turn.stop` is the moment ready cards or held work are idle (its catalog description): the bundle's texts for it join the plugin's own refusal, which they name as `next_step`. Never a stop that a Stop hook already
+  if (verdict.kind !== 'block') return r
+  const own = verdict.text
+  // `turn.stop` is the moment the session has work it can act on now (its catalog description): the bundle's texts for it join the plugin's own refusal, which they name as `next_step`. Never a stop that a Stop hook already
   // blocked (`stop_hook_active`), so no attached policy can keep a session from stopping
   if (e.agent_id !== undefined || e.stop_hook_active === true || !(await signedInWithAgent($))) return { ...r, block: own }
   // only the Stop block carries it: a text of another mechanism is never decided here, and a stop is no channel for the start texts a context is owed
   const told = await tellEvent($, 'turn.stop', null, budget, { extra: { next_step: own }, mechanisms: ['plugin.stop_block'] })
-  // a context that turned out held at this stop is told so beside its tool results, never by a pick-up-cards block
+  // a context that turned out held at this stop is told so beside its tool results, never by the block
   if (told.kind === 'held') return r
   return { ...r, block: [own, ...textsOf(told)].join('\n\n') }
 }
@@ -6142,10 +6077,9 @@ export const register: Register = (on, options) => {
     const env = pacingEnv($)
     const started = await spawnGuard(env)(e, next)
     if (started.deny === undefined) {
-      const now = await $.clock.now()
-      await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
-      // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs is kept under it
+      // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs, and its brief, are kept under it
       if (typeof started.agentId === 'string' && started.agentId !== '') {
+        await update($, agentBriefs, cur => briefSpawned(cur, started.agentId, e.prompt))
         const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
         const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent }
         let evicted: string[] = []
@@ -6155,14 +6089,19 @@ export const register: Register = (on, options) => {
           return after.agents
         })
         // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
+        await update($, agentBriefs, cur => briefsDropped(cur, evicted))
         for (const gone of evicted) await endAgentContext($, gone, false)
       }
     }
     return started
   })
-  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
+  // a SendMessage resume is no spawn and raises no SubagentStart: the cards its text names are the resumed agent's, and the agent runs again, so it counts as running (and its
+  // activity row opens again) until its next final notice. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
-    if (typeof e.to === 'string' && e.to !== '') await update($, agentBriefs, cur => briefResumed(cur, e.to, e.text))
+    if (typeof e.to === 'string' && e.to !== '') {
+      await update($, agentBriefs, cur => briefResumed(cur, e.to, e.text))
+      await resumeAgent($, e.to)
+    }
     return next(e)
   })
   on('classic.SubagentStart', onSubagentStart)

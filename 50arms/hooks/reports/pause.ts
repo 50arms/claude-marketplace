@@ -1,5 +1,5 @@
 // the agent pause, as the plugin's hooks read it. A session with nothing it can do tells 50 Arms so (`PUT` this path); while the pause
-// stands, the dashboard holds the machine's messages, so a hook that would cost the session a paid turn (the ready-cards Stop reminder) stays quiet.
+// stands, the dashboard holds the machine's messages, so a hook that would cost the session a paid turn stays quiet. (The Stop check no longer reads it: the dashboard answers `paused` on its own route, reports/stop-check.ts.)
 // (the plan-tab keepalive costs no turn any more, so it ignores the pause.) Pure: register.tsx makes the read and asks these functions what the answer means.
 
 // `GET` answers `{pause}`: null, the session's agent pause, or a usage-limit pause. The read stamps nothing and ends nothing: it is the ONE
@@ -24,16 +24,4 @@ export function pauseOf(body: unknown, now: number): PauseRead {
   const waitsOn = typeof p.waits_on === 'string' ? p.waits_on : null
   if (untimed) return { kind: 'paused', reason: p.reason, until: null, waitsOn }
   return until > now ? { kind: 'paused', reason: p.reason, until, waitsOn } : { kind: 'free' }
-}
-
-// A dashboard older than this plugin has no pause route (404). The hooks then behave as "not paused", and the person is told once.
-export const OLDER_DASHBOARD_LINE =
-  '50 Arms: this dashboard has no agent-pause route yet (GET /api/plan-sessions/me/pause answered 404), so reminders are not paused for you. ' +
-  'It starts working once the dashboard is updated.'
-
-// The 404 a session the dashboard has never seen answers (it made no dashboard call yet, so it has no pause and nothing is held for it). Matched by the
-// server's stable `message_id` (never its English sentence). Not the older-dashboard 404: that one carries no such id.
-export const UNREGISTERED_MESSAGE_ID = 'issuesDb.sessionNeverRegistered'
-export function isUnregisteredSession(body: unknown): boolean {
-  return (body as { message_id?: unknown } | null)?.message_id === UNREGISTERED_MESSAGE_ID
 }
