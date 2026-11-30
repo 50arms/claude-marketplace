@@ -117,8 +117,14 @@ describe('what a load says about the steps', () => {
     expect(afterLoad(up, 'unreachable', STARTUP_DEADLINE_MS + 1)).toBe(up)
   })
 
+  test('past the window a server not connected fails the step only while something waits on it', () => {
+    const quiet = afterLoad(startupBegun(0), 'unreachable', STARTUP_DEADLINE_MS)
+    expect(quiet.failed).toEqual([])
+    expect(afterLoad(afterLoad(startupBegun(0), 'unreachable', 1), 'unreachable', STARTUP_DEADLINE_MS).failed).toEqual(['mcp'])
+  })
+
   test('a step that comes up clears its failure, so the band is not left red once the server is back', () => {
-    const failed = afterLoad(startupBegun(0), 'unreachable', STARTUP_DEADLINE_MS)
+    const failed = afterLoad(afterLoad(startupBegun(0), 'unreachable', 1), 'unreachable', STARTUP_DEADLINE_MS)
     expect(failed.failed).toEqual(['mcp'])
     expect(afterLoad(failed, 'signed-out', STARTUP_DEADLINE_MS + 1).failed).toEqual([])
   })
@@ -129,7 +135,7 @@ describe('what the band says', () => {
     const waiting = startupBegun(0)
     expect(shownStatus(view('loading'), waiting)).toEqual({ step: 'dashboard', state: 'waiting' })
     expect(shownStatus(view('signed-out'), waiting)).toBeNull()
-    const failed = afterLoad(waiting, 'unreachable', STARTUP_DEADLINE_MS)
+    const failed = afterLoad(afterLoad(waiting, 'unreachable', 1), 'unreachable', STARTUP_DEADLINE_MS)
     expect(shownStatus(view('signed-out'), failed)).toEqual({ step: 'mcp', state: 'failed' })
   })
 

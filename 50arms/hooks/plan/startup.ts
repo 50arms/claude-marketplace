@@ -86,7 +86,9 @@ export const startupSettled = (s: StartupState, now: number): boolean => s.waiti
 export function afterLoad(s: StartupState, phase: PlanView['phase'], now: number): StartupState {
   if (phase !== 'unreachable') return stepUp(stepUp(s, 'mcp'), 'dashboard')
   if (s.over) return s
-  return startupOpen(now, s.startedAt) ? stepWaiting(s, 'mcp') : stepFailed(s, 'mcp')
+  if (startupOpen(now, s.startedAt)) return stepWaiting(s, 'mcp')
+  // past the window the step fails only if something was waiting on it: a server not connected with nothing waiting is the view's Disconnected, as on main
+  return s.waiting.includes('mcp') ? stepFailed(s, 'mcp') : s
 }
 
 // What the band says about the start-up: the earliest step down at its deadline, else the earliest step still waited for; null when every step is up.

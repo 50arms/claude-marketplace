@@ -480,7 +480,7 @@ async function wholeAnswer($: any, outcome: Api, askedForFile: boolean): Promise
 function failedCall(err: any): Api {
   const message = String(err?.message ?? err)
   // `unreachable` is the engine's "no such server" and nothing else: the plugin's own server is not connected (yet). The plan
-  // load carries it on its error view (`serverNotConnected`, which the session-start retry waits out); the pacing and usage readers
+  // load carries it on its error view (the start-up record then waits for the MCP tools, startup.ts `afterLoad`); the pacing and usage readers
   // stay quiet about it until a read has succeeded.
   const notConnected = isServerNotConnected(message)
   // a classifier refusal shows the person's sentence and fix wherever the error is shown (toasts, lines), never the engine's raw words; those are kept whole on `refusal` for the relay's start and the load's blocked view
@@ -645,9 +645,10 @@ async function setAppTitle($: any, to: string): Promise<void> {
 }
 
 // One call to the desktop app's session server. The app holds no state for a session that has only just started and refuses every call of it until it does
-// ("Session state unavailable"): the call waits for that step (CP-187), and a refusal past the deadline fails loudly. The first answer marks the session up.
+// ("Session state unavailable"): inside the start-up window the call waits for that step (CP-187) and a refusal past the deadline fails loudly; after it the call is made once, as any
+// other. The first answer marks the session up.
 async function desktopCall($: any, tool: string, args: object): Promise<any> {
-  const got = await startupOf($).whenUp('session', async () => {
+  const got = await startupOf($).whenUpInWindow('session', async () => {
     const r = await $.mcp.call(DESKTOP_SESSION_SERVER, tool, args)
     if (r.isError) throw new Error(`${tool}: ${mcpText(r)}`)
     return r
@@ -2411,6 +2412,9 @@ async function onSessionStart($: any, e: any, next: any) {
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
+  // a new session starts with its start-up window open and nothing known up (CP-187): before any read below, so a fault one meets is held, not told at once
+  sessionUp = false
+  await startupOf($).begin()
   // no plan polling timer (the relay's events, the turns and the sub-agents refresh the view).
   startUsageTicker($, USAGE_TICK_MS)
   // a reload starts with no compaction check: the sync below arms it again when the session is under the handshake (syncCompactionTicker)
@@ -2428,9 +2432,6 @@ async function onSessionStart($: any, e: any, next: any) {
   // a new session starts with no pacing state (never the previous session's last good answer) and reads the verdict now; later reads are a sub-agent start when the cache is a minute old, and every spawn
   resetPacing()
   dashboardAnswered = false
-  // a new session starts with its start-up window open and nothing known up (CP-187)
-  sessionUp = false
-  await startupOf($).begin()
   detach($, 'Usage pacing', primePacing($))
   detach($, 'Foreground lock timeout', applyForegroundLockTimeout($))
   detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => adoptThenAskReady($)).then(() => waitForMcp($)).then(() => adoptThenAskReady($)))
