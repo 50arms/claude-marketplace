@@ -4090,7 +4090,7 @@ async function owedStart($: any, event: string, failure: Failure): Promise<strin
   const at = await $.clock.now()
   let hold!: Hold
   await update($, behavior, cur => {
-    const holds = holdOn(cur.holds, mainContext, failure, event, at)
+    const holds = holdOn(cur.holds, mainContext, failure, at)
     hold = holds[mainContext] as Hold
     return { ...cur, holds, owed: owe(cur.owed, mainContext, event) }
   })
@@ -5702,7 +5702,7 @@ async function retryTick($: any): Promise<void> {
   if (!holds.some(h => phaseOf(h, now) === 'loading')) return
   const outcome = await fetchBundle($)
   // a failure during the window is kept as the newest reason of every hold
-  if (outcome.kind === 'failed') await update($, behavior, cur => ({ ...cur, holds: Object.fromEntries(Object.entries(cur.holds).map(([k, h]) => [k, holdOn({ [k]: h }, k, outcome.failure, h.event, now)[k] as Hold])) }))
+  if (outcome.kind === 'failed') await update($, behavior, cur => ({ ...cur, holds: Object.fromEntries(Object.entries(cur.holds).map(([k, h]) => [k, holdOn({ [k]: h }, k, outcome.failure, now)[k] as Hold])) }))
   keepRetrying($)
 }
 
@@ -5736,7 +5736,7 @@ async function leaveReadyWhenHeld($: any, hold: Hold | undefined, now: number): 
 
 type Ensured = { kind: 'ready'; bundle: Bundle } | { kind: 'signed-out' } | { kind: 'held'; hold: Hold }
 
-async function ensureBundle($: any, key: string, event: string, waitMs: number, budget: Budget): Promise<Ensured> {
+async function ensureBundle($: any, key: string, waitMs: number, budget: Budget): Promise<Ensured> {
   if ((await read($, behavior)).held === null) await loadCachedBundle($)
   const state = await read($, behavior)
   const now = await $.clock.now()
@@ -5756,19 +5756,19 @@ async function ensureBundle($: any, key: string, event: string, waitMs: number, 
   const outcome = budget.waited.outcome
   if (outcome === null) {
     const own = state.holds[key]
-    return holdContext($, key, event, own === undefined ? timeoutFailure(relayDown) : { reason: own.reason, detail: own.detail, values: own.values })
+    return holdContext($, key, own === undefined ? timeoutFailure(relayDown) : { reason: own.reason, detail: own.detail, values: own.values })
   }
   if (outcome.kind === 'ok') return { kind: 'ready', bundle: outcome.bundle }
   if (outcome.kind === 'signed-out') return { kind: 'signed-out' }
-  return holdContext($, key, event, outcome.failure)
+  return holdContext($, key, outcome.failure)
 }
 
 // An agent context with no current bundle: held with the failure (a new hold, or the standing one refreshed), kept asking for, and its report opened once the hold line starts.
-async function holdContext($: any, key: string, event: string, failure: Failure, undelivered = false, retell: Retell | null = null): Promise<{ kind: 'held'; hold: Hold }> {
+async function holdContext($: any, key: string, failure: Failure, undelivered = false, retell: Retell | null = null): Promise<{ kind: 'held'; hold: Hold }> {
   const at = await $.clock.now()
   let hold!: Hold
   await update($, behavior, cur => {
-    const holds = holdOn(cur.holds, key, failure, event, at, undelivered, retell)
+    const holds = holdOn(cur.holds, key, failure, at, undelivered, retell)
     hold = holds[key] as Hold
     return { ...cur, holds }
   })
@@ -5877,7 +5877,7 @@ async function requestedEndpoints($: any, budget: Budget): Promise<BundleCompute
 // The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then its loading or hold line, once per phase (`owes`: a start event, owed and told once a bundle arrives).
 async function tellEvent($: any, event: string, agentId: unknown, budget: Budget, moment: MomentIn = {}): Promise<EventOutcome> {
   const key = agentKeyOf(agentId)
-  const ensured = await ensureBundle($, key, event, moment.waitMs ?? BUNDLE_WAIT_MS, budget)
+  const ensured = await ensureBundle($, key, moment.waitMs ?? BUNDLE_WAIT_MS, budget)
   if (ensured.kind === 'signed-out') return { kind: 'signed-out' }
   if (ensured.kind === 'held') {
     if (moment.owes === true) await update($, behavior, cur => ({ ...cur, owed: owe(cur.owed, key, event) }))
@@ -5960,7 +5960,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     // an event no start owes (a tool or sub-agent stop text, a prompt's) is kept on the hold to be told again at the context's next tool call: no failed delivery is dropped
     const retell: Retell | null = taking === 'only' || moment.owes === true ? null : { event, matchers: moment.matchers ?? {}, extra: moment.extra ?? {}, mechanisms: moment.mechanisms === undefined ? null : [...moment.mechanisms] }
     const failure: Failure = err instanceof RoleFetchError ? err.failure : { reason: 'fetch_failed', detail: err.message.slice(0, CALL_ERROR_MAX), values: {} }
-    const held = await holdContext($, key, event, failure, true, retell)
+    const held = await holdContext($, key, failure, true, retell)
     return { kind: 'held', text: await holdNotice($, key, held.hold, await $.clock.now()) }
   }
   // reported only once the entries are delivered: a delivery whose file could not be written was never made
@@ -6006,7 +6006,7 @@ async function holdNotice($: any, key: string, hold: Hold, now: number): Promise
 async function noticeBeforeTool($: any, agentId: unknown, budget: Budget): Promise<string | null> {
   if (!(await signedInWithAgent($))) return null
   const key = agentKeyOf(agentId)
-  const ensured = await ensureBundle($, key, 'tool.before', BUNDLE_WAIT_MS, budget)
+  const ensured = await ensureBundle($, key, BUNDLE_WAIT_MS, budget)
   if (ensured.kind === 'held') return holdNotice($, key, ensured.hold, await $.clock.now())
   if (ensured.kind !== 'ready') return null
   const told: string[] = []

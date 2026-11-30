@@ -358,10 +358,10 @@ describe('holds', () => {
   test('a value the plugin does not know is left out of the hold line, so the line names it unknown', () => {
     const notConnected = failureOf(fail({ serverNotConnected: true }))
     expect(notConnected.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', notConnected, 'tool.before', 0).main!, RETRY_WINDOW_MS)).toContain('[unreachable_since unknown]')
+    expect(holdLine(holdOn({}, 'main', notConnected, 0).main!, RETRY_WINDOW_MS)).toContain('[unreachable_since unknown]')
     const noNeed = failureOf(fail({ status: 426, body: {} }))
     expect(noNeed.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', noNeed, 'tool.before', 0).main!, RETRY_WINDOW_MS)).toContain('[need_version unknown]')
+    expect(holdLine(holdOn({}, 'main', noNeed, 0).main!, RETRY_WINDOW_MS)).toContain('[need_version unknown]')
     expect(failureOf(fail({ status: 503, body: { error: 'dashboard_unreachable' } })).values).toEqual({})
   })
 
@@ -380,7 +380,7 @@ describe('holds', () => {
 
   test('the loading line for the first 2 minutes, then the hold line naming the reason and since when', () => {
     const f = failureOf(fail({ status: 426, body: { plugin: { need: '0.17.200' } } }))
-    const holds = holdOn({}, 'main', f, 'tool.before', 1_000)
+    const holds = holdOn({}, 'main', f, 1_000)
     const hold = holds.main!
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS - 1)).toBe('loading')
     expect(holdLine(hold, 1_000 + 30_000)).toContain('loading')
@@ -394,39 +394,33 @@ describe('holds', () => {
     expect(line).not.toMatch(/run no tool/)
   })
 
-  test('a later failure keeps the time the hold began and the event it began on', () => {
-    const a = holdOn({}, 'main', failureOf(fail()), 'tool.before', 1_000)
-    const b = holdOn(a, 'main', failureOf(fail({ keyRevoked: true })), 'prompt.submit', 50_000)
+  test('a later failure keeps the time the hold began', () => {
+    const a = holdOn({}, 'main', failureOf(fail()), 1_000)
+    const b = holdOn(a, 'main', failureOf(fail({ keyRevoked: true })), 50_000)
     expect(b.main?.since).toBe(1_000)
-    expect(b.main?.event).toBe('tool.before')
     expect(b.main?.reason).toBe('key_revoked')
   })
 
   test("one context's hold holds no other", () => {
-    const holds = holdOn({}, 'a1', failureOf(fail()), 'subagent.start', 1)
+    const holds = holdOn({}, 'a1', failureOf(fail()), 1)
     expect(holds.main).toBeUndefined()
     expect(release(holds, 'a1').ended?.reason).toBe('fetch_failed')
     expect(release(holds, 'main').ended).toBeNull()
   })
 
   test('the ready list is left only once the hold line starts, never during the loading window', () => {
-    const hold = holdOn({}, 'main', failureOf(fail()), 'tool.before', 0).main!
-    // CP-196: the report names the context's kept event, whichever moment began the hold
-    for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
-      const h = holdOn({}, 'main', failureOf(fail()), began, 0).main!
-      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
-      expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
-    }
+    const hold = holdOn({}, 'main', failureOf(fail()), 0).main!
     expect(leavesReadyList(hold, 30_000)).toBe(false)
     expect(leavesReadyList(hold, RETRY_WINDOW_MS)).toBe(true)
     expect(leavesReadyList(undefined, RETRY_WINDOW_MS)).toBe(false)
   })
 
   test('the hold report: open once the hold line starts, the end once released, with agent_id null for the main conversation', () => {
-    const hold = holdOn({}, 'main', failureOf(fail()), 'tool.before', 0).main!
+    const hold = holdOn({}, 'main', failureOf(fail()), 0).main!
     // CP-196: the report names the context's kept event, whichever moment began the hold
+    // a hold already persisted by 0.17.189 carries an `event` key of any retired moment: the report ignores it
     for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
-      const h = holdOn({}, 'main', failureOf(fail()), began, 0).main!
+      const h = { ...holdOn({}, 'main', failureOf(fail()), 0).main!, event: began }
       expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
       expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
     }
