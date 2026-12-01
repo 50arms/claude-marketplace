@@ -242,9 +242,9 @@ const agentBriefs = atom({ plugin: '50arms', key: 'agentBriefs' } as const, NO_B
 const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, {} as SpawnedAgents)
 // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (hooks/bundle/state.ts)
 const behavior = atom({ plugin: '50arms', key: 'behavior' } as const, NO_BEHAVIOR as Behavior)
-// the entries a hook could not fit within what one delivery carries (hooks/bundle/fit.ts), by agent context: told, in order and whole, by that context's next hook (CP-197)
+// the entries a hook could not fit within what one delivery carries (hooks/bundle/fit.ts), by agent context: told, in order and whole, by that context's next hook
 const overflow = atom({ plugin: '50arms', key: 'overflow' } as const, {} as Record<string, Item[]>)
-// CP-197: what the session holds, for the role (`plan:<id>`, `card:<ref>`, `none` after a leave), as the last accepted connect that changed it named it (the model's or the plugin's own: `noteHeld`), until the first `ready` load that
+// what the session holds, for the role (`plan:<id>`, `card:<ref>`, `none` after a leave), as the last accepted connect that changed it named it (the model's or the plugin's own: `noteHeld`), until the first `ready` load that
 // began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
 const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
@@ -322,7 +322,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     queueJobTaking: read($, queueJobTaking),
     queueFailuresTold: read($, queueFailuresTold),
     behavior: read($, behavior),
-    // CP-197: what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startsNewContext` in tellEvent)
+    // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startsNewContext` in tellEvent)
     overflow: read($, overflow),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
@@ -563,7 +563,7 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
     const base = { ...loaded, resumePlan: cur.connected?.id ?? cur.resumePlan }
     return named === null || origin === null ? base : { ...base, dashboardUrl: origin, connected: { id: named.id, ref: `PLAN-${named.id}`, name: named.name, dashboardUrl: origin } }
   })
-  // CP-197: a loaded view that began after the connect knows what the session holds, whatever it names (the server may have moved since): the connect's key is stale from here. Cleared only once that view is stored, so
+  // a loaded view that began after the connect knows what the session holds, whatever it names (the server may have moved since): the connect's key is stale from here. Cleared only once that view is stored, so
   // the role key never reads the view before it does; one conditional update, so a connect noted while this load ran (another token) is kept for the load that follows it
   if (loaded.phase === 'ready' && heldAtStart !== null) await update($, connectHeld, cur => (cur !== null && cur.token === heldAtStart.token ? null : cur))
   for (const t of told) $.ui.toast(t.slice(0, TOAST_ERROR_MAX))
@@ -768,7 +768,7 @@ async function refresh($: any, force = false): Promise<void> {
         // EVERY load (not only the first) is an error shown at LOAD_DEADLINE_MS, so a hung call does not hold the view's state or the relay's
         // start. The call itself is not abandoned to run beside the next load: this refresh keeps the lock for up to LOAD_ORPHAN_WAIT_MS more and
         // applies its answer if it comes then, so at most one load runs (through that wait; past it the call is given up).
-        // the connect this load began after (CP-197): only a load that began after it may clear it
+        // the connect this load began after: only a load that began after it may clear it
         const heldAtStart = await read($, connectHeld)
         const load = loadView($)
         let v = await withinDeadline($, LOAD_DEADLINE_MS, load, () => null)
@@ -3320,7 +3320,7 @@ async function onSessionConnect($: any, e: any, next: any) {
   // the plugin's own read of the machine's registration (watchRegistration) is no connect of the model's
   if (e.registration_only === true) return next(e)
   const target = connectTargetOf(e.target)
-  // CP-197: every connect's answer passes here first, the model's and the plugin's own (its title re-connect, Sign in, the band's), before the view refresh it starts: what it named is noted for the role key (`noteHeld`)
+  // every connect's answer passes here first, the model's and the plugin's own (its title re-connect, Sign in, the band's), before the view refresh it starts: what it named is noted for the role key (`noteHeld`)
   const noting = Object.assign(async (x: any) => {
     const answered = await next(x)
     await noteHeld($, e, target, answered)
@@ -3551,7 +3551,7 @@ async function noticeStartEntries($: any, pending: PendingStart, trigger: 'promp
   const behind = agent === MAIN_AGENT ? await appVersionNotice($, budget) : []
   const head = [...disk, ...behind]
   const start = pending === null ? [] : (await renderStart($, pending, budget)).flat()
-  // the role is an entry of its own, never joined with an event text (a connect reply that carried it whole has counted it told: `noteConnect`, CP-197)
+  // the role is an entry of its own, never joined with an event text (a connect reply that carried it whole has counted it told: `noteConnect`)
   const role = agent === MAIN_AGENT ? await roleEntries($, budget) : []
   return [...head, ...start].map(text => ({ text, role: false })).concat(role)
 }
@@ -3566,7 +3566,7 @@ async function roleKeyNow($: any): Promise<string> {
   return (await read($, connectHeld))?.key ?? roleKeyOf(await read($, view))
 }
 
-// CP-197: an accepted connect, the model's or the plugin's own, that changes what the session holds is noted as the role key (`connectHeld`), so a hook that runs before the view's refresh lands, or after it failed, finds the key the connect named.
+// an accepted connect, the model's or the plugin's own, that changes what the session holds is noted as the role key (`connectHeld`), so a hook that runs before the view's refresh lands, or after it failed, finds the key the connect named.
 // A connect that changes nothing (a re-connect to what the session already holds, as the plugin's title re-connect is; a sign-in or a watch with no target) never touches it. A leave holds nothing (`none`).
 async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any): Promise<void> {
   const answer = answerOf(ran)
@@ -3803,7 +3803,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
   const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
   const stopped = await subagentStopEntries($, budget, finished)
-  // what the prompt tells is fitted to what one delivery carries; the rest waits for the next hook (CP-197)
+  // what the prompt tells is fitted to what one delivery carries; the rest waits for the next hook
   const told = await fitContext($, MAIN_AGENT, [...asItems(bundled), ...entries, ...asItems(side), ...asItems(stopped)])
   return next({ ...e, context: [...(e.context ?? []), ...told.map(i => i.text)] })
 }
@@ -3902,7 +3902,7 @@ async function onToolStamp($: any, e: any, next: any) {
   const bundled = await toolBundleTexts($, e, budget)
   // a finished sub-agent's reminder to record its result is the MAIN session's, handed with its next action
   const stopped = e.agentId === undefined ? await subagentStopEntries($, budget) : []
-  // the model's own connect whose reply carries the role whole has told it (CP-197): it is not told again beside that very result, and the next hook finds it told
+  // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told
   const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
   const roleTold = connected.told
   const start = await noticeStartEntries($, e.agentId === undefined ? await takePendingStart($) : null, 'tool', e.agentId ?? MAIN_AGENT, budget)
@@ -4313,7 +4313,7 @@ async function resumeAfterCompaction($: any): Promise<void> {
   // a clear that left the session unconnected (the new conversation has no connection record): it is connected again to what it held, and told when that was refused
   const reconnectFailures = connected ? [] : await reconnectHeld($, owed)
   // the briefing is the bundle's texts for the start (the loading line when there is no bundle: the start is owed and told when one arrives); a start that said nothing starts no turn
-  // the groups are joined with a line break and the pieces of one text with nothing, so a cut at the limit is never given a break (CP-197)
+  // the groups are joined with a line break and the pieces of one text with nothing, so a cut at the limit is never given a break
   const briefing = (await renderStart($, start, await hookBudget($))).map(g => g.join('')).join('\n') || null
   if (briefing === null) return
   const text = reconnectFailures.length === 0 ? briefing : `${briefing}
@@ -5867,8 +5867,8 @@ type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[] } | { k
 // `owes`: a start event, owed and told once a bundle arrives. `owed`: what the call does with the owed start events (`settleOwed`): only a prompt (`with`) and the notice beside a tool call (`only`) tell them.
 // `mechanisms`: the mechanisms this hook can carry; a text of another is never decided, so it is neither counted told nor reported delivered.
 // `abandoned`: asked after the slots are filled, before anything is decided; true gives the event up with nothing counted told or reported.
-// `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (DX-8589, `entriesOf`).
-// `role`: the role a model's connect reply carried whole (`session.bind` only, CP-197): it is counted told and reported, never fetched, and no entry is rendered for it (the reply already carried it).
+// `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (`entriesOf`).
+// `role`: the role a model's connect reply carried whole (`session.bind` only): it is counted told and reported, never fetched, and no entry is rendered for it (the reply already carried it).
 type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; abandoned?: () => Promise<boolean>; role?: BundleComputed; subAgentStart?: boolean }
 
 // the slots the plugin owns, filled for the ones an event's texts name
@@ -5921,7 +5921,7 @@ async function renderEntries($: any, bundle: Bundle, event: string, deliveries: 
   const groups: number[] = []
   for (const entry of entriesOf(bundle, deliveries, subAgentStart)) {
     groups.push(entry.group)
-    // a text that cannot be told even split is told once as a line saying so and reported to the person: the session keeps working, nothing is held for it (PLAN-151 RULE-21)
+    // a text that cannot be told even split is told once as a line saying so and reported to the person: the session keeps working, nothing is held for it
     if (entry.unfit !== null) {
       rendered.push(unfitLine(event, entry.unfit))
       $.ui.toast(`50 Arms: a text of the "${event}" event is ${entry.unfit} characters, more than one delivery can carry, so it was not delivered.`.slice(0, TOAST_ERROR_MAX))
@@ -6096,7 +6096,7 @@ async function noticeBeforeTool($: any, agentId: unknown, budget: Budget): Promi
   if (ensured.kind !== 'ready') return []
   const told: Item[] = []
   // a text already told on this call is counted told and reported delivered, so a later failure answers with it and the hold line together, never the hold line alone.
-  // Each text is an entry of its own, never joined with another, so a retold role is split as any text is (CP-197)
+  // Each text is an entry of its own, never joined with another, so a retold role is split as any text is
   const withTold = (text: string | null): Item[] => {
     const all: Item[] = text === null ? told : [...told, { text, role: false }]
     if (all.length === 0) return []
@@ -6146,7 +6146,7 @@ async function dropOverflow($: any, keys: readonly string[]): Promise<void> {
   await update($, overflow, cur => Object.fromEntries(Object.entries(cur).filter(([k]) => !keys.includes(k))))
 }
 
-// a compaction or a clear of a context drops only the role from what it kept: the new conversation is told the role afresh, whole (CP-197)
+// a compaction or a clear of a context drops only the role from what it kept: the new conversation is told the role afresh, whole
 async function dropKeptRole($: any, key: string): Promise<void> {
   if (!((await read($, overflow))[key] ?? []).some(i => i.role)) return
   await update($, overflow, cur => {
@@ -6158,7 +6158,7 @@ async function dropKeptRole($: any, key: string): Promise<void> {
 
 const asItems = (texts: readonly string[]): Item[] => texts.map(text => ({ text, role: false }))
 
-// The model's own `session_connect` whose reply carries the session's role whole (`role` of the reply's envelope, DX-8589) has told it (CP-197): the role is counted told under the key the session holds now (`roleKeyNow`, which `noteHeld`
+// The model's own `session_connect` whose reply carries the session's role whole (`role` of the reply's envelope) has told it: the role is counted told under the key the session holds now (`roleKeyNow`, which `noteHeld`
 // set when this connect's answer came back) and reported as a `session.bind` delivery, as the plugin's own telling is, so the plugin tells no role at this moment or on its next hook. Only the model's own call counts: onToolStamp returns
 // before this for a call the plugin raised (its title re-connect, Sign in), whose result the model never sees. A reply with no role, or one cut short, changes nothing (the plugin tells the role by its own rule). True when the reply told the role.
 async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ told: boolean; notice: Item[] }> {
@@ -6172,7 +6172,7 @@ async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ to
     const key = await roleKeyNow($)
     await update($, behavior, cur => ({ ...cur, roleTold: key }))
   }
-  // a held bundle's loading or hold line leads the result, as the other hooks' notice does (CP-197)
+  // a held bundle's loading or hold line leads the result, as the other hooks' notice does
   return { told: true, notice: textsOrNotice(outcome).map(text => ({ text, role: false, lead: true })) }
 }
 
@@ -6318,7 +6318,7 @@ export const register: Register = (on, options) => {
   on('classic.Stop', onReportStop)
   on('prompt.submit', onPromptStamp)
   on('tool.call', onToolStamp)
-  // CP-197: registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
+  // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
   on('tool.call', { tool: toolName('session_connect') }, onSessionConnect)
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
