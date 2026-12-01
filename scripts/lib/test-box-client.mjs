@@ -31,9 +31,9 @@ export const AGENT_SHELL_ENV_NAMES = Object.freeze(["CLAUDE_CODE_SESSION_ID", "D
 
 /**
  * This repo's one suite as the box knows it (DEC-3942): its connected name, its name, the fixed memory room every run of it asks, and the cores it records. The room is never learned and never run again by the box, so it is set from a measured
- * whole-suite run's peak and changed only from another one.
+ * whole-suite run's peak and changed only from another one. 4608 is EV-540's: the whole suite peaked at 4073 MiB under a 4096 grant and 3922 MiB under 8192, plus about 13 percent.
  */
-export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", memoryMib: 4096, cores: 4 });
+export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", memoryMib: 4608, cores: 4 });
 
 /** An error whose message is the whole account for the person running `npm test`: no box, a refusal, a connection that ended. */
 export class BoxError extends Error {}
@@ -242,9 +242,9 @@ export async function endRun(connection, end) {
 
 /** A hold: the box's answer to a container's `GET .../hold`, held open for the run. `closed` settles when the box ends it (its grant ended). */
 export class Hold {
-  constructor(req, res) {
+  constructor(req, closed) {
     this.req = req;
-    this.closed = new Promise((resolve) => readLines(res, () => {}, resolve));
+    this.closed = closed;
   }
 
   destroy() {
@@ -254,7 +254,7 @@ export class Hold {
 
 /**
  * The hold a run's container opens before any test (DEC-3944): answered `held` only while the run's grant is live and `container` is the name it registered. Resolves with the open `Hold`; rejects with a `BoxError` naming the box's reason when
- * the box answers anything else or no box answers.
+ * the box answers anything else or no box answers. The response is read from its first byte by one reader, so a grant the box ends right behind its `held` line still settles `closed` (a second reader attached after the first line would miss an end that arrived with it).
  */
 export async function openHold({ host, port, runId, container }) {
   const { req, res } = await request({ host, port, method: "GET", path: externalHoldRoute(runId, container) });
@@ -263,30 +263,25 @@ export async function openHold({ host, port, runId, container }) {
     req.destroy();
     throw new BoxError(refusalOfStatus(res.statusCode, body));
   }
-  const first = await new Promise((resolve) => {
-    res.setEncoding("utf8");
-    let text = "";
-    const settle = (value) => {
-      res.off("data", onData);
-      resolve(value);
-    };
-    const onData = (chunk) => {
-      text += chunk;
-      if (text.includes("\n")) settle(text.slice(0, text.indexOf("\n")));
-    };
-    res.on("data", onData);
-    res.once("end", () => settle(text));
-    res.once("error", () => settle(text));
+  let firstSeen;
+  const first = new Promise((resolve) => {
+    firstSeen = resolve;
   });
-  let held = false;
-  try {
-    held = JSON.parse(first).t === "held";
-  } catch {
-    held = false;
-  }
-  if (!held) {
+  const closed = new Promise((resolve) =>
+    readLines(
+      res,
+      (line) => firstSeen(line),
+      () => {
+        firstSeen(null);
+        resolve();
+      },
+    ),
+  );
+  const line = await first;
+  if (line?.t !== "held") {
     req.destroy();
-    throw new BoxError(`the test box did not hold the run: ${first.trim().slice(0, 300) || "it ended the answer with no line"}`);
+    const said = line === null ? "" : (line.t === "malformed" ? line.line : JSON.stringify(line)).trim().slice(0, 300);
+    throw new BoxError(`the test box did not hold the run: ${said || "it ended the answer with no line"}`);
   }
-  return new Hold(req, res);
+  return new Hold(req, closed);
 }
