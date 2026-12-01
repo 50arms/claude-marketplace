@@ -8,7 +8,7 @@ import type { Behavior } from '../../types'
 export type { Behavior }
 
 
-export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, queue: EMPTY_QUEUE, floorLoud: false, roleTold: null }
+export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, queue: EMPTY_QUEUE, floorLoud: false, roleTold: null, partsTold: null }
 
 export const owe = (owed: Record<string, string[]>, key: string, event: string): Record<string, string[]> => {
   const list = owed[key] ?? []

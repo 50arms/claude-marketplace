@@ -7,7 +7,7 @@ import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
-import type { Bundle, BundleComputed, BundleFile, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
+import type { Bundle, BundleComputed, BundleFile, BundleRead, ChangeSignal, Decision, Delivery, Entry, RoleRead, Told } from './bundle/bundle'
 import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Retell } from './bundle/hold'
@@ -3581,7 +3581,7 @@ async function roleEntries($: any, budget: Budget): Promise<Item[]> {
   if (!(await signedInWithAgent($))) return []
   const key = await roleKeyNow($)
   const now = await read($, behavior)
-  if (now.roleTold === key) return []
+  if (now.roleTold === key && now.partsTold === key) return []
   // a role that failed is told again by the hold's retell, the one retry (the next tool call): this hook starts no fetch of its own
   if ((now.holds[mainContext]?.retell ?? []).some(r => r.event === BIND_EVENT)) return []
   const outcome = await tellEvent($, BIND_EVENT, null, budget)
@@ -3596,11 +3596,11 @@ class RoleFetchError extends BundleShapeError {
   }
 }
 
-// The role, fetched when `session.bind` is told: the answer's one computed entry, or none for a session on neither a plan nor a card. `api()` reads the reply file and checks it against the sha256 the answer names, so a body that fails
+// The role and the card's policy parts, fetched when `session.bind` is told: the answer's role (none for a session on neither a plan nor a card) and its parts. `api()` reads the reply file and checks it against the sha256 the answer names, so a body that fails
 // the check is a failed call. A fetch that fails or ends past the hook's deadline throws, and the caller holds the context.
-async function fetchRole($: any, budget: Budget): Promise<BundleComputed[]> {
+async function fetchRole($: any, budget: Budget): Promise<RoleRead> {
   let failure: Failure | null = null
-  const source = await boundedBy($, budget.deadlineAt, briefingSource<BundleComputed | null>(async () => {
+  const source = await boundedBy($, budget.deadlineAt, briefingSource<RoleRead>(async () => {
     const r = await api($, 'GET', ROLE_PATH, { query: roleQuery(await pluginVersion($)), reply_to_file: true })
     if (!r.ok) {
       failure = await answerFailure($, r, `role fetch (GET ${ROLE_PATH})`)
@@ -3612,7 +3612,7 @@ async function fetchRole($: any, budget: Budget): Promise<BundleComputed[]> {
     const message = `bad_response: the role could not be fetched (${source.reason.slice(0, CALL_ERROR_MAX)})`
     throw new RoleFetchError(message, failure ?? { reason: 'fetch_failed', detail: message, values: {} })
   }
-  return source.value === null ? [] : [source.value]
+  return source.value
 }
 
 // remember the app version a dashboard answer carried (`app_version`, which the MCP copies from the `X-50Arms-Version` header). It adds no request: only answers the session already got
@@ -5869,7 +5869,8 @@ type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[] } | { k
 // `abandoned`: asked after the slots are filled, before anything is decided; true gives the event up with nothing counted told or reported.
 // `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (DX-8589, `entriesOf`).
 // `role`: the role a model's connect reply carried whole (`session.bind` only, CP-197): it is counted told and reported, never fetched, and no entry is rendered for it (the reply already carried it).
-type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; abandoned?: () => Promise<boolean>; role?: BundleComputed; subAgentStart?: boolean }
+// `parts`: the card's policy parts the same reply carried whole (DX-8624), `[]` when the dashboard serves none; absent when the reply left them out, so this call claims neither them nor a fetch of them and the next hook tells them alone.
+type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; abandoned?: () => Promise<boolean>; role?: BundleComputed; parts?: readonly BundleComputed[]; subAgentStart?: boolean }
 
 // the slots the plugin owns, filled for the ones an event's texts name
 // Each source a slot needs is read only when a named slot needs it, and ends by `deadlineAt` (the hook's one deadline), a source cut off by it being a stated failure.
@@ -5952,6 +5953,12 @@ async function requestedEndpoints($: any, budget: Budget): Promise<BundleCompute
   return source.value === null ? [] : [source.value]
 }
 
+// The role and the card's policy parts a `session.bind` call tells (DX-8624): those a connect reply carried whole, else the role read's, each with its place (the role 0, part n n+1) so a part told alone is counted as it is told with the role.
+async function ownTexts($: any, budget: Budget, moment: MomentIn, roleWon: boolean, partsWon: boolean): Promise<{ computed: BundleComputed; place: number }[]> {
+  const read: RoleRead = moment.role === undefined ? await fetchRole($, budget) : { role: moment.role, parts: [...(moment.parts ?? [])] }
+  return [...(roleWon && read.role !== null ? [{ computed: read.role, place: 0 }] : []), ...(partsWon ? read.parts.map((computed, i) => ({ computed, place: i + 1 })) : [])]
+}
+
 // The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then its loading or hold line, once per phase (`owes`: a start event, owed and told once a bundle arrives).
 async function tellEvent($: any, event: string, agentId: unknown, budget: Budget, moment: MomentIn = {}): Promise<EventOutcome> {
   const key = agentKeyOf(agentId)
@@ -5973,31 +5980,32 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   const events = [...owed.map(o => ({ event: o, matchers: {} as Record<string, string>, mechanisms: null as readonly string[] | null })), ...(taking === 'only' ? [] : [{ event, matchers: moment.matchers ?? {}, mechanisms: moment.mechanisms ?? null }])]
   // a compaction or a clear of the main conversation starts it again: its role is told again (AC 76950)
   if (events.some(m => startsNewContext(m.event))) {
-    if (key === mainContext) await update($, behavior, cur => ({ ...cur, roleTold: null }))
+    if (key === mainContext) await update($, behavior, cur => ({ ...cur, roleTold: null, partsTold: null }))
     // what this context still waited to be told was counted told and reported delivered, so the new conversation is told it; only its role is dropped, since the role is told afresh, whole, to the new conversation
     await dropKeptRole($, key)
   }
   // The role is fetched when `session.bind` is told, and the key the main conversation holds is claimed before the fetch, so two hooks landing together (or a hook and a retell) fetch and tell it once.
-  // A role that is not delivered gives the claim back.
-  let roleClaim: { before: string | null } | null = null
+  // The card's policy parts are claimed on their own (DX-8624): a connect reply that carried the role and left the parts out has this call, at the next hook, tell the parts alone. A role or parts that are not delivered give their claim back.
+  const won = { role: false, parts: false, roleBefore: null as string | null, partsBefore: null as string | null }
   // the key is already told (or being told by another hook): this call delivers nothing, and still ends a hold that nothing keeps
   let roleLost = false
   if (event === BIND_EVENT && key === mainContext) {
     const roleKey = await roleKeyNow($)
-    const claim: { won: boolean; before: string | null } = { won: false, before: null }
+    // a connect reply that left the parts out claims nothing of them
+    const partsHere = moment.role === undefined || moment.parts !== undefined
     await update($, behavior, cur => {
-      if (cur.roleTold === roleKey) return cur
-      claim.won = true
-      claim.before = cur.roleTold
-      return { ...cur, roleTold: roleKey }
+      won.role = cur.roleTold !== roleKey
+      won.parts = partsHere && cur.partsTold !== roleKey
+      if (!won.role && !won.parts) return cur
+      won.roleBefore = cur.roleTold
+      won.partsBefore = cur.partsTold
+      return { ...cur, ...(won.role ? { roleTold: roleKey } : {}), ...(won.parts ? { partsTold: roleKey } : {}) }
     })
-    roleLost = !claim.won
-    if (claim.won) roleClaim = { before: claim.before }
+    roleLost = !won.role && !won.parts
   }
   const giveBackRole = async (): Promise<void> => {
-    if (roleClaim === null) return
-    const { before } = roleClaim
-    await update($, behavior, cur => ({ ...cur, roleTold: before }))
+    if (!won.role && !won.parts) return
+    await update($, behavior, cur => ({ ...cur, ...(won.role ? { roleTold: won.roleBefore } : {}), ...(won.parts ? { partsTold: won.partsBefore } : {}) }))
   }
   // what this call decided, so a call that delivers nothing (the lookup was given up, or a text could not be delivered) puts back what it counted told: the owed event is then told in full when the context is released
   let toldBefore: Told | null = null
@@ -6019,11 +6027,12 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
         return { kind: 'abandoned' }
       }
       // a compaction is followed by the session's requested endpoints, which only 50 Arms can build at this moment
-      const fetched = m.event === COMPACTION_EVENT ? await requestedEndpoints($, budget) : roleClaim !== null && m.event === BIND_EVENT ? (moment.role === undefined ? await fetchRole($, budget) : [moment.role]) : []
+      const fetched = m.event === COMPACTION_EVENT ? await requestedEndpoints($, budget) : []
+      const own = (won.role || won.parts) && m.event === BIND_EVENT ? await ownTexts($, budget, moment, won.role, won.parts) : []
       let decision!: Decision
       await update($, behavior, cur => {
         if (toldBefore === null) toldBefore = cur.told[key] ?? {}
-        decision = decide(bundle, { event: m.event, matchers: m.matchers, slots, card, mechanisms: m.mechanisms }, cur.told[key] ?? {}, fetched)
+        decision = decide(bundle, { event: m.event, matchers: m.matchers, slots, card, mechanisms: m.mechanisms }, cur.told[key] ?? {}, fetched, own)
         toldAfter = decision.told
         return { ...cur, told: { ...cur.told, [key]: decision.told } }
       })
@@ -6164,13 +6173,15 @@ const asItems = (texts: readonly string[]): Item[] => texts.map(text => ({ text,
 async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ told: boolean; notice: Item[] }> {
   if (e.tool !== toolName('session_connect') || e.disconnect === true) return { told: false, notice: [] }
   const answer = answerOf(r)
-  const role = answer.ok ? roleOfConnectReply({ role: answer.role }) : null
-  if (role === null) return { told: false, notice: [] }
-  const outcome = await tellEvent($, BIND_EVENT, null, budget, { role })
+  const carried = answer.ok ? roleOfConnectReply({ role: answer.role, card_policies_error: answer.cardPoliciesError }) : null
+  if (carried === null) return { told: false, notice: [] }
+  // the parts the reply carried whole are told with the role; left out (or cut), the next hook tells them alone, and a dashboard that serves none has none to tell
+  const parts = carried.parts.kind === 'whole' ? carried.parts.parts : carried.parts.kind === 'unserved' ? [] : undefined
+  const outcome = await tellEvent($, BIND_EVENT, null, budget, { role: carried.role, ...(parts === undefined ? {} : { parts }) })
   // no bundle to report it against (signed out, or the bundle is held): the model still has the role, so it is counted told, unreported
   if (outcome.kind !== 'texts') {
     const key = await roleKeyNow($)
-    await update($, behavior, cur => ({ ...cur, roleTold: key }))
+    await update($, behavior, cur => ({ ...cur, roleTold: key, ...(parts === undefined ? {} : { partsTold: key }) }))
   }
   // a held bundle's loading or hold line leads the result, as the other hooks' notice does (CP-197)
   return { told: true, notice: textsOrNotice(outcome).map(text => ({ text, role: false, lead: true })) }

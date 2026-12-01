@@ -159,9 +159,13 @@ export const ROLE_PATH = '/api/plan-sessions/me/role'
 export const ROLE_COMPUTED_KEY = 'role'
 export const roleQuery = (pluginVersion: string): Record<string, string> => ({ plugin_version: pluginVersion })
 
-// The body of a role read: `{computed}`, the one computed text of the session's role, or `computed: null` for a session on neither a plan nor a card (no role). Anything else is a BundleShapeError.
-export function readRoleBody(body: unknown): BundleComputed | null {
-  const o = record(body, 'role answer')
+// What a role read or a connect reply's `role` answers (DX-8624): the role (null for a session on neither a plan nor a card) and the card's Behavior Policies block as its own computed texts, `parts` (cut at policy boundaries; empty for a
+// plan session or a card with no block, and for a dashboard that does not serve them yet: the key is then absent).
+export type RoleRead = { role: BundleComputed | null; parts: BundleComputed[] }
+
+export const PARTS_KEY = 'card_policies'
+
+function roleComputedOf(o: Record<string, unknown>): BundleComputed | null {
   if (!Object.prototype.hasOwnProperty.call(o, 'computed')) shape('role answer has no computed (a text or null)')
   if (o.computed === null) return null
   const computed = computedOf(o.computed, 'computed')
@@ -169,19 +173,50 @@ export function readRoleBody(body: unknown): BundleComputed | null {
   return computed
 }
 
+// the parts a role answer lists: none when it has no `card_policies` (a dashboard that does not serve them)
+function partsOf(o: Record<string, unknown>): BundleComputed[] {
+  if (!Object.prototype.hasOwnProperty.call(o, PARTS_KEY)) return []
+  return list(o[PARTS_KEY], `role answer.${PARTS_KEY}`).map((p, i) => computedOf(p, `${PARTS_KEY}[${i}]`))
+}
+
+// The body of a role read: `{computed, card_policies}`. Anything else is a BundleShapeError.
+export function readRoleBody(body: unknown): RoleRead {
+  const o = record(body, 'role answer')
+  return { role: roleComputedOf(o), parts: partsOf(o) }
+}
+
+// What a `session_connect` reply says of the card's policy parts (`card_policies` of its `role`, or `card_policies_error` beside it, DX-8624): `whole` (every part complete: its text as long as its own `chars`), `left_out` (the dashboard left them out for the
+// reply's size, or a part is cut or cannot be read: the next hook tells them) or `unserved` (a dashboard that does not serve them: there are none to tell).
+export type ConnectParts = { kind: 'whole'; parts: BundleComputed[] } | { kind: 'left_out' } | { kind: 'unserved' }
+export type ConnectRole = { role: BundleComputed; parts: ConnectParts }
+
 // The role a `session_connect` reply carries (`role` of the reply's envelope, in the shape the role read answers: DX-8589), when it carries it WHOLE: the computed text with the characters it counts. Anything else (no role, a role that cannot be read, a text shorter
-// than its own count: a cut preview) is null, and the role is then told as it always was, by the next hook.
-export function roleOfConnectReply(body: unknown): BundleComputed | null {
-  const role = isRecord(body) ? body.role : undefined
-  if (role === undefined || role === null) return null
-  let computed: BundleComputed | null
+// than its own count: a cut preview) is null, and the role is then told as it always was, by the next hook. The policy parts are told or not on their own (`ConnectParts`), so a reply that carried the role whole and left the parts out has the next hook tell the parts alone.
+export function roleOfConnectReply(reply: unknown): ConnectRole | null {
+  const roleBody = isRecord(reply) ? reply.role : undefined
+  if (!isRecord(roleBody)) return null
+  let role: BundleComputed | null
   try {
-    computed = readRoleBody(role)
+    role = roleComputedOf(roleBody)
   } catch (err) {
     if (err instanceof BundleShapeError) return null
     throw err
   }
-  return computed !== null && length(computed.text) === computed.chars ? computed : null
+  if (role === null || length(role.text) !== role.chars) return null
+  return { role, parts: connectPartsOf(roleBody, (reply as Record<string, unknown>).card_policies_error) }
+}
+
+function connectPartsOf(roleBody: Record<string, unknown>, error: unknown): ConnectParts {
+  if (error !== undefined && error !== null) return { kind: 'left_out' }
+  if (!Object.prototype.hasOwnProperty.call(roleBody, PARTS_KEY)) return { kind: 'unserved' }
+  let parts: BundleComputed[]
+  try {
+    parts = partsOf(roleBody)
+  } catch (err) {
+    if (err instanceof BundleShapeError) return { kind: 'left_out' }
+    throw err
+  }
+  return parts.every(p => length(p.text) === p.chars) ? { kind: 'whole', parts } : { kind: 'left_out' }
 }
 
 // ---- when a held bundle may be used ----
@@ -295,6 +330,8 @@ export type Delivery = {
   rules: BundleRule[]
   computedKey: string | null
   missingSlots: string[]
+  // a text of its own group: never joined with another text of its mechanism (the role and each policy part, DX-8624)
+  own: boolean
 }
 
 export type Decision = { deliveries: Delivery[]; told: Told }
@@ -318,19 +355,20 @@ function noted(told: Told, key: string, frequency: Frequency, card: string | nul
   told[key] = frequency === 'once_per_session' || seen.includes(card ?? '') ? seen : [...seen, card ?? '']
 }
 
-function delivery(bundle: Bundle, event: BundleEvent, mechanism: string, parts: { text: string; chars: number; rules: BundleRule[] }[], attachmentIds: number[], computedKey: string | null, slots: Record<string, string>): Delivery {
+function delivery(bundle: Bundle, event: BundleEvent, mechanism: string, parts: { text: string; chars: number; rules: BundleRule[] }[], attachmentIds: number[], computedKey: string | null, slots: Record<string, string>, own = false): Delivery {
   const filled = fillSlots(parts.map(p => p.text).join('\n\n'), slots)
   const text = filled.missing.length === 0 ? filled.text : `${filled.text}\n${missingSlotsLine(event.event, filled.missing)}`
   mechanismOf(bundle, event, mechanism)
   const seen = new Set<string>()
   const rules = parts.flatMap(p => p.rules).filter(r => (seen.has(`${r.ref}@${r.content_hash}`) ? false : (seen.add(`${r.ref}@${r.content_hash}`), true)))
-  return { event: event.event, mechanism, text, chars: parts.reduce((n, p) => n + p.chars, 0), attachmentIds, rules, computedKey, missingSlots: filled.missing }
+  return { event: event.event, mechanism, text, chars: parts.reduce((n, p) => n + p.chars, 0), attachmentIds, rules, computedKey, missingSlots: filled.missing, own }
 }
 
 // What the moment delivers from the bundle, and what each context has now been told. A compaction or clear starts the context again BEFORE the event is decided, so a once-only text is told again after one.
 // Decisions are made one at a time by the caller (two hooks firing together never both deliver a once-only text): this function only reads `told` and returns the next.
 // `fetched`: computed texts the plugin fetched itself for this moment (the requested endpoints of a compaction), delivered like the event's own computed sections, after them.
-export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: readonly BundleComputed[] = []): Decision {
+// `own`: the session's role (place 0) and the card's policy parts (DX-8624, place 1 on), each a delivery of its own group (`entriesOf`) and counted told under its own place, so parts that share a key are never taken for one text.
+export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: readonly BundleComputed[] = [], own: readonly { computed: BundleComputed; place: number }[] = []): Decision {
   const event = bundle.events.find(e => e.event === moment.event)
   const base = startsNewContext(moment.event) ? NO_TOLD : told
   if (event === undefined) return { deliveries: [], told: base }
@@ -357,6 +395,12 @@ export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: read
     noted(next, key, c.frequency, moment.card)
     deliveries.push(delivery(bundle, event, c.mechanism, [{ text: c.text, chars: c.chars, rules: c.rules }], [], c.key, moment.slots))
   }
+  for (const { computed: c, place } of own) {
+    const key = `computed:${c.key}#${place}`
+    if (!carried(c.mechanism) || !applies(c.frequency, key, moment.card, next)) continue
+    noted(next, key, c.frequency, moment.card)
+    deliveries.push(delivery(bundle, event, c.mechanism, [{ text: c.text, chars: c.chars, rules: c.rules }], [], c.key, moment.slots, true))
+  }
   return { deliveries, told: next }
 }
 
@@ -369,7 +413,7 @@ export const PLUGIN_CONTEXT = 'plugin.context'
 export const ENTRY_MAX_CHARS = 99_000
 export const DELIVERY_MAX_CHARS = 132_000
 
-// What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry. The cap is the mechanism's, applied to that whole entry (never to a delivery, so
+// What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry (a delivery of its own, the role and each policy part, is an entry of its own). The cap is the mechanism's, applied to that whole entry (never to a delivery, so
 // three texts under the cap cannot add up past it). Over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence (`overCap` is set, the caller writes `text` to the file), except the
 // plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer (`pieces`). A text over
 // `DELIVERY_MAX_CHARS` cannot be told even split, so it is `unfit` (its length) and told as a line saying so, never as a part of it. `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
@@ -397,9 +441,19 @@ export function splitText(text: string, limit: number): string[] {
 // `subAgentStart`: the entries go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply instead of its own (DX-8589: the plugin context keeps 10,000 with a pointer there, the
 // settings-hook limit EV-455 never measured past). Everywhere else, and for a mechanism with no `sub_agent`, the mechanism's own.
 export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAgentStart = false): Entry[] {
-  const texts = new Map<string, string[]>()
-  for (const d of deliveries) texts.set(d.mechanism, [...(texts.get(d.mechanism) ?? []), d.text])
-  return [...texts].flatMap(([mechanism, parts], group): Entry[] => {
+  // the texts one entry is made of: the deliveries of one mechanism joined (the first of them places the entry), except a delivery of its own, which is an entry (a group) of its own
+  const units: { mechanism: string; parts: string[] }[] = []
+  const shared = new Map<string, { mechanism: string; parts: string[] }>()
+  for (const d of deliveries) {
+    const unit = d.own ? undefined : shared.get(d.mechanism)
+    if (unit !== undefined) unit.parts.push(d.text)
+    else {
+      const made = { mechanism: d.mechanism, parts: [d.text] }
+      units.push(made)
+      if (!d.own) shared.set(d.mechanism, made)
+    }
+  }
+  return units.flatMap(({ mechanism, parts }, group): Entry[] => {
     const text = parts.join('\n\n')
     const listed = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
     // a bundle read before DX-8589 has no `sub_agent`: none

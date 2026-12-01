@@ -585,6 +585,8 @@ export function dashboard(
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
     role: null as unknown,
+    // DX-8624: the card's policy parts the role read answers as `card_policies` (undefined: a dashboard that does not serve the key yet)
+    cardPolicies: undefined as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
     // DX-8226: the stand-in MCP answers a `reply_to_file` call inline instead of with the file form (a broken MCP), or names a sha256 that is not the file's
@@ -1054,7 +1056,7 @@ export function dashboard(
     const query = a.query ?? {}
     world.roleReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
     if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
-    return reply({ computed: world.role })
+    return reply({ computed: world.role, ...(world.cardPolicies === undefined ? {} : { card_policies: world.cardPolicies }) })
   }
   const isRequestedEndpointsRead =(a: any) => a.method === 'GET' && a.path === '/api/behavior-events/requested-endpoints'
   function requestedEndpointsAnswer(a: any) {

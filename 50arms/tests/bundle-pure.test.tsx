@@ -84,8 +84,11 @@ describe('reading a bundle answer', () => {
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed })).toEqual(computed)
-    expect(readRoleBody({ computed: null })).toBeNull()
+    expect(readRoleBody({ computed })).toEqual({ role: computed, parts: [] })
+    expect(readRoleBody({ computed: null })).toEqual({ role: null, parts: [] })
+    const part = { ...computed, key: 'card_policies', text: 'Part', chars: 4 }
+    expect(readRoleBody({ computed, card_policies: [part, part] })).toEqual({ role: computed, parts: [part, part] })
+    expect(() => readRoleBody({ computed, card_policies: 'text' })).toThrow(BundleShapeError)
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
     expect(roleQuery('0.17.170')).toEqual({ plugin_version: '0.17.170' })
@@ -599,7 +602,27 @@ describe('the role a connect reply carries (CP-197)', () => {
   const computed = (text: string, chars = [...text].length) => ({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] } })
 
   test('a reply whose role is read whole counts as the role told', () => {
-    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.text).toBe('Your role.')
+    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.role.text).toBe('Your role.')
+  })
+
+  test('the policy parts of a reply are whole, left out (an error, a cut or unreadable part) or not served (no key)', () => {
+    const part = (text: string, chars = [...text].length) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] })
+    const role = computed('Your role.')
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('A'), part('B')] } })?.parts).toEqual({ kind: 'whole', parts: [part('A'), part('B')] })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [] } })?.parts).toEqual({ kind: 'whole', parts: [] })
+    expect(roleOfConnectReply({ role })?.parts).toEqual({ kind: 'unserved' })
+    expect(roleOfConnectReply({ role, card_policies_error: 'too big' })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('cut', 50)] } })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: 'text' } })?.parts).toEqual({ kind: 'left_out' })
+  })
+
+  test('texts of their own group are never joined with another text of their mechanism, so the role and the parts over 132,000 are never the unfit line', () => {
+    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const own = ['role', 'part1', 'part2'].map((key, place) => ({ computed: { key, mechanism: 'plugin.context', frequency: 'every', text: 'x'.repeat(100_000), chars: 100_000, rules: [] }, place }))
+    const entries = entriesOf(b, decide(b, moment('session.bind'), {}, [], own).deliveries)
+    expect(entries.every(e => e.unfit === null)).toBe(true)
+    expect(entries.map(e => [...e.text].length)).toEqual([99_000, 1_000, 99_000, 1_000, 99_000, 1_000])
+    expect(new Set(entries.map(e => e.group)).size).toBe(3)
   })
 
   test('no role, a null role, a role that cannot be read and a role shorter than its own count (a cut preview) are none', () => {
