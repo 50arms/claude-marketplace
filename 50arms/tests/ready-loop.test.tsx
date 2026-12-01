@@ -1,18 +1,16 @@
 import "./run-tests-with-npm-test.generated"
-// CP-43 (PLAN-116 "The agent queue"): `/50arms:ready` signs a session in and joins the team's list of ready agents for its folder's repo. After its plan or card work the session clears
+// CP-43 (PLAN-116 "The agent queue"): `ready` signs a session in and joins the team's list of ready agents for its folder's repo. After its plan or card work the session clears
 // by handshake (DEC-359: 50 Arms asks, the session wraps up and says ready, 50 Arms releases the clear) and rejoins by itself. A person's Stop takes it off the list and says so.
 import { describe, expect } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
-import { READY_COMMAND, READY_TYPED, READY_DISCONNECTED, READY_REVOKED, READY_JOINING, READY_JUDGE_PROMPT, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PERMISSION_ENDED, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, READY_USAGE, CLEAR_SPENT_PREFIX, clearSpentKey, holdsWork, markAnswerOf, parseGithubOrigin, readyAdopted, readyJoined, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyRejoined, readyRevoked, readyWorkTaken, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
+import { joinWordOf, READY_DISCONNECTED, READY_REVOKED, READY_JOINING, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PERMISSION_ENDED, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, CLEAR_SPENT_PREFIX, clearSpentKey, holdsWork, markAnswerOf, parseGithubOrigin, readyAdopted, readyJoined, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyRejoined, readyRevoked, readyWorkTaken, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { LOCK_STALE_MS, SIGN_IN_MIN_ROUND_MS, toolName } from '../hooks/plan/config'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { NO_AGENT, signInStep } from '../hooks/plan/sign-in'
 import { connectToolOutcome, isSignedOut, textOutcome, toolOutcome } from '../hooks/plan/mcp'
 import { agentChangedText, leaveSession, takeLoadPauseReads, test, BAD_SESSION_ID, CLEARED_SESSION_ID, BAD_SESSION_ID_PATH, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, APPROVAL_URL, REGISTRATION_URL, DASHBOARD_URL, KEY_REVOKED_HALT, REVOKER, EVENT_TEXT, dashboard, linksOf, startSession, assertHoldsUsed, makeTest, answerEngineClear, engineClears } from './plan-kit'
-// CP-67: the name the engine gives the command a person types as /50arms:ready: the plugin's skill, under the plugin's name
-const TYPED_READY = '50arms:ready'
 
 const AGENT = { id: 6, name: 'Tendai', avatar_url: null }
 const REPO = 'acme-app'
@@ -144,7 +142,7 @@ describe('reading a folder repo, a session row and a clear file', () => {
       // every text builder is named ready*; a job, where one takes one, reads as no job here, and its words are what is checked
       else if (typeof value === 'function' && /^ready[A-Z]/.test(name)) texts.push((value as (...args: string[]) => string)('x', 'y'))
     }
-    expect(texts.filter(t => t.includes(`/${READY_TYPED}`)).length).toBeGreaterThan(10)
+    expect(texts.filter(t => t.includes('"ready"')).length).toBeGreaterThan(10)
     for (const text of texts) expect(text).not.toMatch(/danx/i)
   })
 
@@ -195,7 +193,7 @@ describe('the ready-agent loop', () => {
     return d
   }
   async function ready($: any, d: any) {
-    const answer = await $.command.run({ command: TYPED_READY })
+    const answer = await $.prompt.submit({ text: 'ready' })
     await d.clock.settle()
     return answer
   }
@@ -239,40 +237,30 @@ describe('the ready-agent loop', () => {
   }
   const readyDeletes = (d: any) => d.calls.filter((c: any) => c.tool === '50arms_api' && c.args.method === 'DELETE' && c.args.path === '/api/plan-sessions/me/ready').length
 
-  test("/50arms:ready, the skill's own command, joins the list for the repo of the folder", async ($, on) => {
+  test("the word ready joins the list for the repo of the folder", async ($, on) => {
     const d = await started($, on)
     const answer: any = await ready($, d)
-    expect(answer.text).toBe(READY_JOINING)
+    expect(answer.context).toContain(READY_JOINING)
     expect(d.world.readyMark).toBe(REPO)
     expect(d.toasts).toContain(readyJoined(REPO))
   })
 
-  test('the skill joins the list as the command does, tells the model the same line, and `off` leaves; any other tool or skill is left alone', async ($, on) => {
-    on('tool.call', () => ({ result: 'loaded' }) as any)
+  test("a person's `ready` joins the list and tells the model one line, `ready off` leaves; any other prompt is left alone", async ($, on) => {
     const d = await started($, on)
-    const other: any = await $.tool.call({ tool: 'Skill', skill: 'some-other-skill' } as any)
-    await d.clock.settle()
-    expect(d.world.readyMark).toBe(null)
-    expect(other.context ?? []).not.toContain(READY_JOINING)
-    const joined: any = await $.tool.call({ tool: 'Skill', skill: '50arms:ready' } as any)
+    for (const text of ['hello', 'ready to go', 'already ready']) {
+      const other: any = await $.prompt.submit({ text })
+      await d.clock.settle()
+      expect(d.world.readyMark).toBe(null)
+      expect(other.context ?? []).not.toContain(READY_JOINING)
+    }
+    const joined: any = await $.prompt.submit({ text: ' Ready. ' })
     await d.clock.settle()
     expect(joined.context).toContain(READY_JOINING)
     expect(d.world.readyMark).toBe(REPO)
-    const left: any = await $.tool.call({ tool: 'Skill', skill: '50arms:ready', args: 'off' } as any)
+    const left: any = await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
     expect(left.context).toContain(READY_OFF)
     expect(d.world.readyMark).toBe(null)
-  })
-
-  test("only the plugin's own ready skill joins: another plugin's `other:ready` and a bare `ready` leave the session off the list", async ($, on) => {
-    on('tool.call', () => ({ result: 'loaded' }) as any)
-    const d = await started($, on)
-    for (const skill of ['other:ready', 'ready']) {
-      const answer: any = await $.tool.call({ tool: 'Skill', skill } as any)
-      await d.clock.settle()
-      expect(answer.context ?? []).not.toContain(READY_JOINING)
-      expect(d.world.readyMark).toBe(null)
-    }
   })
 
   test('an unregistered machine: the ready sign-in keeps waiting for the person to register, then asks to sign in again by itself and joins', async ($, on) => {
@@ -316,7 +304,7 @@ describe('the ready-agent loop', () => {
     d.world.signedOut = 'signed-out'
     await ready($, d)
     expect((await linksOf(await $.ui.mount({ plugin: '50arms', surface: 'desktop', component: 'AbovePrompt', props: {} } as any))).map(l => l.href)).toContain(REGISTRATION_URL)
-    await $.command.run({ command: TYPED_READY, args: 'off' })
+    await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
     const reads = d.world.machine.calls.length
     await d.clock.advance(2 * 60_000)
@@ -342,10 +330,10 @@ describe('the ready-agent loop', () => {
     await d.clock.settle()
     await tick(d)
     expect(d.world.readyMark).toBe(REPO)
-    expect(d.relay.submitted).toEqual([])
+    expect(d.relay.submitted.filter((t: string) => joinWordOf(t) === null)).toEqual([])
   })
 
-  test('a first join that signs in and finds no agent free stays in the loop and says so once, and only /50arms:ready joins it when one frees', async ($, on) => {
+  test('a first join that signs in and finds no agent free stays in the loop and says so once, and only a person saying ready joins it when one frees', async ($, on) => {
     const d = await started($, on)
     d.world.signedOut = 'signed-out'
     d.world.signIn.answer = { text: JSON.stringify({ state: 'agent_limit_reached', instruction: 'Tell the person.' }) }
@@ -389,7 +377,7 @@ describe('the ready-agent loop', () => {
     // the team's list is out of this key's reach, and the join does not need it
     d.world.reposAnswer = { status: 403, body: { error: 'forbidden', permission: 'boards.view' } }
     await ready($, d)
-    expect(d.relay.submitted).toEqual([])
+    expect(d.relay.submitted.filter((t: string) => joinWordOf(t) === null)).toEqual([])
     expect(d.world.readyMark).toBe(REPO)
     expect(d.toasts.filter((t: string) => t.includes(APPROVAL_URL))).toEqual([])
   })
@@ -456,21 +444,21 @@ describe('the ready-agent loop', () => {
       await d.clock.settle()
       await tick(d)
       expect(d.world.readyMark).toBe('our-name')
-      expect(d.relay.submitted).toEqual([])
+      expect(d.relay.submitted.filter((t: string) => joinWordOf(t) === null)).toEqual([])
     })
 
-    test('/50arms:ready off takes its open request along: a later approval tells the model nothing', async ($, on) => {
+    test('ready off takes its open request along: a later approval tells the model nothing', async ($, on) => {
       const d = await started($, on)
       d.world.repos = CUSTOM
       d.world.reposAnswer = { status: 403, body: { error: 'forbidden', permission: 'boards.view' } }
       await ready($, d)
-      await $.command.run({ command: TYPED_READY, args: 'off' })
+      await $.prompt.submit({ text: 'ready off' })
       await d.clock.settle()
       d.world.permissionClaim = 'approved'
       d.world.permissionGranted = ['boards.view']
       await d.clock.advance(30_000)
       await d.clock.settle()
-      expect(d.relay.submitted).toEqual([])
+      expect(d.relay.submitted.filter((t: string) => joinWordOf(t) === null)).toEqual([])
     })
 
     test('approved with nothing granted leaves the list and says so', async ($, on) => {
@@ -495,7 +483,7 @@ describe('the ready-agent loop', () => {
       await d.clock.settle()
       expect(d.toasts).toContain(READY_PERMISSION_ENDED)
       expect(d.world.readyCleared).toBe(1)
-      expect(d.relay.submitted).toEqual([])
+      expect(d.relay.submitted.filter((t: string) => joinWordOf(t) === null)).toEqual([])
       d.world.reposAnswer = null
       await tick(d)
       expect(d.world.readyMarks).toEqual([])
@@ -514,17 +502,17 @@ describe('the ready-agent loop', () => {
       expect(d.toasts.filter((t: string) => t.includes('{"ok"'))).toEqual([])
     })
 
-    test('/50arms:ready off while an ask that will be refused is on its way: no toast and no second DELETE', async ($, on) => {
+    test('ready off while an ask that will be refused is on its way: no toast and no second DELETE', async ($, on) => {
       const d = await started($, on)
       d.world.repos = CUSTOM
       d.world.reposAnswer = { status: 403, body: { error: 'forbidden', permission: 'boards.view' } }
       d.world.permissionAskRefused = 'role_lacks_permission'
       let release!: () => void
       d.world.permissionAskHold = new Promise<void>(r => (release = r))
-      await $.command.run({ command: TYPED_READY })
+      await $.prompt.submit({ text: 'ready' })
       await d.clock.settle()
       d.world.permissionAskHold = null
-      await $.command.run({ command: TYPED_READY, args: 'off' })
+      await $.prompt.submit({ text: 'ready off' })
       await d.clock.settle()
       const cleared = d.world.readyCleared
       release()
@@ -543,17 +531,17 @@ describe('the ready-agent loop', () => {
       expect(d.world.readyCleared).toBe(1)
     })
 
-    test('/50arms:ready off while an ask that will throw is on its way: no toast and no second DELETE', async ($, on) => {
+    test('ready off while an ask that will throw is on its way: no toast and no second DELETE', async ($, on) => {
       const d = await started($, on)
       d.world.repos = CUSTOM
       d.world.reposAnswer = { status: 403, body: { error: 'forbidden', permission: 'boards.view' } }
       d.world.permissionAskDeny = 'request_permission is not available'
       let release!: () => void
       d.world.permissionAskHold = new Promise<void>(r => (release = r))
-      await $.command.run({ command: TYPED_READY })
+      await $.prompt.submit({ text: 'ready' })
       await d.clock.settle()
       d.world.permissionAskHold = null
-      await $.command.run({ command: TYPED_READY, args: 'off' })
+      await $.prompt.submit({ text: 'ready off' })
       await d.clock.settle()
       const cleared = d.world.readyCleared
       release()
@@ -562,16 +550,16 @@ describe('the ready-agent loop', () => {
       expect(d.toasts.filter((t: string) => t.includes('could not ask'))).toEqual([])
     })
 
-    test('/50arms:ready off while the ask is on its way: no link is drawn, and its grant tells the model nothing', async ($, on) => {
+    test('ready off while the ask is on its way: no link is drawn, and its grant tells the model nothing', async ($, on) => {
       const d = await started($, on)
       d.world.repos = CUSTOM
       d.world.reposAnswer = { status: 403, body: { error: 'forbidden', permission: 'boards.view' } }
       let release!: () => void
       d.world.permissionAskHold = new Promise<void>(r => (release = r))
-      await $.command.run({ command: TYPED_READY })
+      await $.prompt.submit({ text: 'ready' })
       await d.clock.settle()
       d.world.permissionAskHold = null
-      await $.command.run({ command: TYPED_READY, args: 'off' })
+      await $.prompt.submit({ text: 'ready off' })
       await d.clock.settle()
       release()
       await d.clock.settle()
@@ -580,7 +568,7 @@ describe('the ready-agent loop', () => {
       d.world.permissionGranted = ['boards.view']
       await d.clock.advance(30_000)
       await d.clock.settle()
-      expect(d.relay.submitted).toEqual([])
+      expect(d.relay.submitted.filter((t: string) => joinWordOf(t) === null)).toEqual([])
     })
 
     test('granted and the list still refuses: the role does not reach it, so it leaves the list and says so', async ($, on) => {
@@ -678,6 +666,9 @@ describe('the ready-agent loop', () => {
       d.world.agentGate = 'agent_not_held'
       d.world.agentClaim = { state: 'agent_needed', instruction: 'Ask a person to assign you an agent.' }
       await ready($, d)
+      // the person's own `ready` is a turn: what the loop tells the model waits behind it
+      await $.turn.complete({ ...TURN })
+      await d.clock.settle()
       await tick(d)
       await tick(d)
       expect(told(d, 'Ask a person to assign you an agent.')).toHaveLength(1)
@@ -697,6 +688,9 @@ describe('the ready-agent loop', () => {
       d.world.signedOut = 'signed-out'
       d.world.signIn.answer = { text: JSON.stringify({ state: 'agent_limit_reached', cap: 'member', limit: 1, held: 1, raised_by: 'a team owner or admin', instruction: 'No team agent is free. Tell the person.' }) }
       await ready($, d)
+      // the person's own `ready` is a turn: what the loop tells the model waits behind it
+      await $.turn.complete({ ...TURN })
+      await d.clock.settle()
       const sent = told(d, 'No team agent is free. Tell the person.')
       expect(sent).toHaveLength(1)
       expect(sent[0]).toContain('member')
@@ -1116,7 +1110,7 @@ describe('the ready-agent loop', () => {
       expect(d.clearRuns).toHaveLength(1)
     })
 
-    test('a shell started before /50arms:ready holds the clear too', async ($, on) => {
+    test('a shell started before ready holds the clear too', async ($, on) => {
       on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
       on('classic.Stop', () => ({}) as any)
       const d = await started($, on)
@@ -1318,7 +1312,7 @@ describe('the ready-agent loop', () => {
     }
   })
 
-  describe('a session that already holds work when /50arms:ready runs joins the loop with that work as its job (the dashboard keeps no loop for it until then)', () => {
+  describe('a session that already holds work when ready runs joins the loop with that work as its job (the dashboard keeps no loop for it until then)', () => {
     for (const [kind, hold, end, job] of [
       ['card', (d: any) => {
         d.world.card = CARD
@@ -1355,7 +1349,7 @@ describe('the ready-agent loop', () => {
       })
     }
 
-    test("after a person's Stop during a job ended the loop, /50arms:ready while the card is still held joins again on it, and clears and rejoins once it is released", async ($, on) => {
+    test("after a person's Stop during a job ended the loop, ready while the card is still held joins again on it, and clears and rejoins once it is released", async ($, on) => {
       const d = await started($, on)
       await ready($, d)
       handCard(d, 'In Progress')
@@ -1633,10 +1627,10 @@ describe('the ready-agent loop', () => {
     const d = await started($, on)
     let release!: () => void
     d.world.markHold = new Promise<void>(r => (release = r))
-    await $.command.run({ command: TYPED_READY })
+    await $.prompt.submit({ text: 'ready' })
     await d.clock.settle()
     d.world.markHold = null
-    await $.command.run({ command: TYPED_READY, args: 'off' })
+    await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
     release()
     await d.clock.settle()
@@ -1662,7 +1656,7 @@ describe('the ready-agent loop', () => {
       expect(d.world.agentGate).toBe(null)
       expect(d.world.readySteps).toEqual([])
       expect({ card: d.world.card?.id ?? null, plan: d.world.planId }).toEqual(expected)
-      expect(d.relay.submitted).toEqual([])
+      expect(d.relay.submitted.filter((t: string) => joinWordOf(t) === null)).toEqual([])
     })
   }
 
@@ -1721,7 +1715,7 @@ describe('the ready-agent loop', () => {
     await tick(d)
   }
   const offList = async ($: any, d: any) => {
-    await $.command.run({ command: TYPED_READY, args: 'off' })
+    await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
   }
   // a call held until the test releases it
@@ -1898,11 +1892,11 @@ describe('the ready-agent loop', () => {
     })
   })
 
-  test('off during a sign-in frees it: /50arms:ready after it signs in again, and the session joins', async ($, on) => {
+  test('off during a sign-in frees it: ready after it signs in again, and the session joins', async ($, on) => {
     const d = await started($, on)
     d.world.signedOut = 'signed-out'
     await ready($, d)
-    await $.command.run({ command: TYPED_READY, args: 'off' })
+    await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
     await d.clock.advance(60_000)
     await d.clock.settle()
@@ -1916,17 +1910,17 @@ describe('the ready-agent loop', () => {
     expect(d.world.readyMark).toBe(REPO)
   })
 
-  test('off, /50arms:ready, the old watch returning, off: the second off still ends the watch', async ($, on) => {
+  test('off, ready, the old watch returning, off: the second off still ends the watch', async ($, on) => {
     const d = await started($, on)
     d.world.signedOut = 'signed-out'
     await ready($, d)
-    await $.command.run({ command: TYPED_READY, args: 'off' })
+    await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
     await ready($, d)
     // the first watch was in its minimum round when it was ended: this ends its sleep, and it returns
     await d.clock.advance(SIGN_IN_MIN_ROUND_MS)
     await d.clock.settle()
-    await $.command.run({ command: TYPED_READY, args: 'off' })
+    await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
     await d.clock.advance(60_000)
     await d.clock.settle()
@@ -1940,13 +1934,13 @@ describe('the ready-agent loop', () => {
     expect((await linksOf(band)).map(l => l.href)).not.toContain(APPROVAL_URL)
   })
 
-  test('/50arms:ready off ends the sign-in it started: no more calls, no link, and a later denial reaches nobody', async ($, on) => {
+  test('ready off ends the sign-in it started: no more calls, no link, and a later denial reaches nobody', async ($, on) => {
     const d = await started($, on)
     d.world.signedOut = 'signed-out'
     await ready($, d)
     const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', component: 'AbovePrompt', props: {} } as any)
     expect((await linksOf(band)).map(l => l.href)).toContain(APPROVAL_URL)
-    await $.command.run({ command: TYPED_READY, args: 'off' })
+    await $.prompt.submit({ text: 'ready off' })
     await d.clock.settle()
     await d.clock.advance(60_000)
     await d.clock.settle()
@@ -2007,7 +2001,7 @@ describe('the ready-agent loop', () => {
       d.world.agentClaim = { state: 'agent_limit_reached', instruction: 'Ask a person.' }
     }
 
-    test('the first /50arms:ready with the gate already closed claims through session_connect, once', async ($, on) => {
+    test('the first ready with the gate already closed claims through session_connect, once', async ($, on) => {
       const d = await started($, on)
       refused(d)
       await ready($, d)
@@ -2036,7 +2030,7 @@ describe('the ready-agent loop', () => {
       expect(d.world.readyMark).toBe(null)
     })
 
-    test('/50arms:ready claims once, and a refusal is not tried again', async ($, on) => {
+    test('ready claims once, and a refusal is not tried again', async ($, on) => {
       const d = await started($, on)
       await ready($, d)
       refused(d)
@@ -2046,11 +2040,11 @@ describe('the ready-agent loop', () => {
       await tick(d)
       await tick(d)
       expect(d.world.claimsByConnect).toBe(1)
-      expect(d.toasts.some((t: string) => t.includes('every team agent is in use') && t.includes('run /50arms:ready'))).toBe(true)
+      expect(d.toasts.some((t: string) => t.includes('every team agent is in use') && t.includes('say "ready"'))).toBe(true)
       expect(d.world.readyMark).toBe(null)
     })
 
-    test('a person frees an agent and runs /50arms:ready: it joins at once', async ($, on) => {
+    test('a person frees an agent and runs ready: it joins at once', async ($, on) => {
       const d = await started($, on)
       await ready($, d)
       refused(d)
@@ -2060,7 +2054,7 @@ describe('the ready-agent loop', () => {
       expect(d.world.readyMark).toBe(REPO)
     })
 
-    test('with the key gone behind the gate, /50arms:ready shows the approval link on the band, in no toast', async ($, on) => {
+    test('with the key gone behind the gate, ready shows the approval link on the band, in no toast', async ($, on) => {
       const d = await started($, on)
       await ready($, d)
       refused(d)
@@ -2072,7 +2066,7 @@ describe('the ready-agent loop', () => {
       expect((await linksOf(band)).map(l => l.href)).toContain(APPROVAL_URL)
     })
 
-    test('/50arms:ready run again during an open approval keeps it: no second watch, and no word that no agent is free', async ($, on) => {
+    test('ready run again during an open approval keeps it: no second watch, and no word that no agent is free', async ($, on) => {
       const d = await started($, on)
       await ready($, d)
       refused(d)
@@ -2264,16 +2258,12 @@ describe('the ready-agent loop', () => {
       expect(d.personDisconnects).toHaveLength(1)
     })
 
-    test('/50arms:ready off leaves the list and the loop; any other word is only the usage', async ($, on) => {
+    test('ready off leaves the list and the loop', async ($, on) => {
       const d = await started($, on)
       await ready($, d)
-      const usage: any = await $.command.run({ command: TYPED_READY, args: 'sideways' })
+      const off: any = await $.prompt.submit({ text: 'ready off' })
       await d.clock.settle()
-      expect(usage.text).toBe(READY_USAGE)
-      expect(d.world.readyMark).toBe(REPO)
-      const off: any = await $.command.run({ command: TYPED_READY, args: 'off' })
-      await d.clock.settle()
-      expect(off.text).toBe(READY_OFF)
+      expect(off.context).toContain(READY_OFF)
       expect(d.world.readyMark).toBe(null)
       expect(d.world.readyCleared).toBe(1)
       await tick(d)
@@ -2334,7 +2324,7 @@ describe('the ready-agent loop', () => {
     return d
   }
 
-  test('/50arms:ready off while the /clear is held: the /clear runs, and no mark and no rejoin follow', async ($, on) => {
+  test('ready off while the /clear is held: the /clear runs, and no mark and no rejoin follow', async ($, on) => {
     await loopEndsDuringClear($, on, d => offList($, d))
   })
 
@@ -2441,7 +2431,7 @@ describe('the ready-agent loop', () => {
       expect(d.world.readyMarks).toEqual([])
     })
 
-    describe('a resumed session off the list is asked once to judge whether to rejoin', () => {
+    describe('a resumed session', () => {
       const resumed = async ($: any, on: any, setUp: (d: any) => void = () => {}) => {
         const d = dashboard(on, { connected: false })
         on('turn.complete', () => ({ text: 'done' }) as any)
@@ -2458,51 +2448,15 @@ describe('the ready-agent loop', () => {
         takeLoadPauseReads(d)
         return d
       }
-      const asked = (d: any) => d.relay.submitted.filter((t: string) => t.includes(READY_JUDGE_PROMPT)).length
-
-      test('a resume with no loop anywhere is prompted once, and a second look of the same session is not', async ($, on) => {
-        const d = await resumed($, on)
-        expect(asked(d)).toBe(1)
-        await tick(d)
-        await turnEnds($, d)
-        expect(asked(d)).toBe(1)
-      })
-
-      test('a new session (not a resume) is not prompted', async ($, on) => {
-        const fresh = await restarted($, on, () => {})
-        expect(asked(fresh)).toBe(0)
-      })
-
-      test('a resume whose row still holds the loop takes it up and is not prompted', async ($, on) => {
+      test('a resume whose row still holds the loop takes it up', async ($, on) => {
         const d = await resumed($, on, d => void (d.world.readyMark = REPO))
         expect(d.toasts).toContain(readyAdopted(REPO))
-        expect(asked(d)).toBe(0)
-      })
-
-      test('a session that left the list is never prompted again, on a later resume with no loop on its row', async ($, on) => {
-        const d = await resumed($, on, d => void (d.world.readyMark = REPO))
-        await $.command.run({ command: TYPED_READY, args: 'off' })
-        await d.clock.settle()
-        expect(d.world.readyMark).toBe(null)
-        await $.classic.SessionStart({ source: 'resume', cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
-        await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
-        await d.clock.settle()
-        expect(asked(d)).toBe(0)
-      })
-
-      test('a sub-agent that loads the skill does not put the main session on the list', async ($, on) => {
-        on('tool.call', () => ({ result: 'loaded' }) as any)
-        const d = await started($, on)
-        const r: any = await $.tool.call({ tool: 'Skill', skill: '50arms:ready', agentId: 'a1' } as any)
-        await d.clock.settle()
-        expect(d.world.readyMark).toBe(null)
-        expect(r.context ?? []).not.toContain(READY_JOINING)
       })
 
       test('a store that fails when the session leaves still ends the server loop first', async ($, on) => {
         const d = await resumed($, on, d => void (d.world.readyMark = REPO))
         d.relay.breakStore('store unavailable')
-        await $.command.run({ command: TYPED_READY, args: 'off' })
+        await $.prompt.submit({ text: 'ready off' })
         await d.clock.settle()
         expect(d.world.readyMark).toBe(null)
       })
