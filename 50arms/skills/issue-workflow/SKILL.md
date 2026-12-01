@@ -172,10 +172,11 @@ first, then end `failed`.
   that person in `made_by_user_id`; `agent` when you did), `provenance` (where the decision
   came from: for a person's decision, their own words quoted verbatim from a comment of theirs
   or your own session with them, so the server checks them; your reasoning for your own why;
-  the Evidence record it rests on. The route's served spec, `50arms_api_spec`, gives the body,
-  as it does for provenance you add later to a decision as it stands), `impact` and
-  `confidence` (confidence 5 for a person's decision unless they showed clear
-  uncertainty). A card's description holds the background of the ask: what it is and why, who
+  the Evidence record it rests on), and the decision's `impact` and `confidence` scores
+  (confidence 5 for a person's decision unless they showed clear uncertainty). Where the
+  scores go in the body (beside `provenance` or inside it) differs by server version:
+  `50arms_api_spec` gives the body, as it does for provenance you add later to a decision as
+  it stands, so send them where the served spec puts them. A card's description holds the background of the ask: what it is and why, who
   it is for, its timing and importance, and anything else a person needs to understand it. The
   solution lives in its AC and its decision records, and the card page lists every decision
   (its `DEC-<n>` ref and title) under the description, so the description never restates a
