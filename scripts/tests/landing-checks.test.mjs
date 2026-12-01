@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { filesWithCrlf, hasCrlf } from "../check-line-endings.mjs";
 import { validateModules } from "../check-hooks-modules.mjs";
 import { testArgsFor } from "../check-affected-tests.mjs";
-import { batchRange, CheckFault, FAULT_EXIT } from "../lib/landing-check.mjs";
+import { batchRange, CheckFailure, CheckFault, exitFor, FAULT_EXIT } from "../lib/landing-check.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "landing-checks-"));
@@ -91,4 +91,10 @@ test("package.json: land, lock-done and add-worktree run the one thin script", (
   const { scripts } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   for (const command of ["land", "lock-done", "add-worktree"]) assert.equal(scripts[command], `bash scripts/50arms-command.sh ${command}`);
   assert.ok(fs.existsSync(path.join(REPO_ROOT, "scripts", "50arms-command.sh")));
+});
+
+test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anything else is rethrown", () => {
+  assert.equal(exitFor("c", new CheckFault("npm cannot be run")), FAULT_EXIT);
+  assert.equal(exitFor("c", new CheckFailure("npm ci failed")), 1);
+  assert.throws(() => exitFor("c", new Error("bug")), /bug/);
 });

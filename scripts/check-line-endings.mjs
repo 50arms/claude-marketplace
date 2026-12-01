@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { batchRange, changedFiles, CheckFault, FAULT_EXIT } from "./lib/landing-check.mjs";
+import { batchRange, changedFiles, exitFor } from "./lib/landing-check.mjs";
 
 /** A file with a NUL in its first 8000 bytes is binary (git's own rule): its bytes are no line endings. */
 const BINARY_SNIFF_BYTES = 8000;
@@ -36,8 +36,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     process.exitCode = main();
   } catch (e) {
-    if (!(e instanceof CheckFault)) throw e;
-    console.error(`check-line-endings: no verdict: ${e.message}`);
-    process.exitCode = FAULT_EXIT;
+    process.exitCode = exitFor("check-line-endings", e);
   }
 }
