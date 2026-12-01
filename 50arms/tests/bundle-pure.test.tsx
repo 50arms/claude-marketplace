@@ -586,10 +586,10 @@ describe('the role a connect reply carries (CP-197)', () => {
 describe('what one hook tells together (CP-197)', () => {
   const item = (n: number, role = false) => ({ text: 'x'.repeat(n), role })
 
-  test('entries within the bound are all told, the kept ones first', () => {
+  test("entries within the bound are all told, this hook's own first and the kept ones after", () => {
     const kept = [{ text: 'kept', role: false }]
     const fresh = [{ text: 'fresh', role: false }]
-    expect(fitDelivery(kept, fresh, 100)).toEqual({ deliver: [...kept, ...fresh], keep: [] })
+    expect(fitDelivery(kept, fresh, 100)).toEqual({ deliver: [...fresh, ...kept], keep: [] })
   })
 
   test('over the bound with no role: the longest prefix that fits is told and the rest is kept, in order and whole', () => {
@@ -605,7 +605,7 @@ describe('what one hook tells together (CP-197)', () => {
     expect(first.deliver).toEqual(texts)
     expect(first.keep).toEqual(role)
     // the next hook has small texts of its own that still fit beside the role: told together, nothing passes the bound
-    expect(fitDelivery(first.keep, [item(10)], 150)).toEqual({ deliver: [...role, item(10)], keep: [] })
+    expect(fitDelivery(first.keep, [item(10)], 150)).toEqual({ deliver: [item(10), ...role], keep: [] })
     // ...and when they do not, the role is told alone and the texts wait: a role is deferred once, never starved
     const second = fitDelivery(first.keep, [item(60)], 150)
     expect(second.deliver).toEqual(role)

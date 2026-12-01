@@ -364,8 +364,8 @@ export const DELIVERY_MAX_CHARS = 132_000
 // What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry. The cap is the mechanism's, applied to that whole entry (never to a delivery, so
 // three texts under the cap cannot add up past it). Over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence (`overCap` is set, the caller writes `text` to the file), except the
 // plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer (`pieces`). A text over
-// `DELIVERY_MAX_CHARS` cannot be told even split, so it is `unfit` (its length) and told as a line saying so, never as a part of it.
-export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; unfit: number | null }
+// `DELIVERY_MAX_CHARS` cannot be told even split, so it is `unfit` (its length) and told as a line saying so, never as a part of it. `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
+export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; unfit: number | null; group: number }
 
 // `text` cut into consecutive pieces of at most `limit` characters whose concatenation is `text`: each cut at the last line break in its window (kept with the piece before it) when that is past the window's half, so a rule is not cut
 // mid-sentence between two entries, else at the limit. A cut never falls inside a surrogate pair: the count is in code points.
@@ -389,17 +389,17 @@ export function splitText(text: string, limit: number): string[] {
 export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[]): Entry[] {
   const texts = new Map<string, string[]>()
   for (const d of deliveries) texts.set(d.mechanism, [...(texts.get(d.mechanism) ?? []), d.text])
-  return [...texts].flatMap(([mechanism, parts]): Entry[] => {
+  return [...texts].flatMap(([mechanism, parts], group): Entry[] => {
     const text = parts.join('\n\n')
     const mech = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
     const fullChars = length(text)
     if (mechanism === PLUGIN_CONTEXT) {
-      if (fullChars > DELIVERY_MAX_CHARS) return [{ mechanism, text, overCap: null, unfit: fullChars }]
-      return splitText(text, Math.min(mech.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null }))
+      if (fullChars > DELIVERY_MAX_CHARS) return [{ mechanism, text, overCap: null, unfit: fullChars, group }]
+      return splitText(text, Math.min(mech.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null, group }))
     }
-    if (mech.cap === null || fullChars <= mech.cap) return [{ mechanism, text, overCap: null, unfit: null }]
+    if (mech.cap === null || fullChars <= mech.cap) return [{ mechanism, text, overCap: null, unfit: null, group }]
     if (mech.over_cap_pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
-    return [{ mechanism, text, overCap: { cap: mech.cap, pointer: mech.over_cap_pointer, fullChars }, unfit: null }]
+    return [{ mechanism, text, overCap: { cap: mech.cap, pointer: mech.over_cap_pointer, fullChars }, unfit: null, group }]
   })
 }
 

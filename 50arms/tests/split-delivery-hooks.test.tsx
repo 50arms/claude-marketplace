@@ -12,7 +12,9 @@ const BOUND = (d: any, cap: number | undefined = 10_000) => (d.world.bundle.even
 const lines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-23', title: 'Tendai: PLAN-23 a plan' } as any
 // the MCP's connect reply: the envelope with the role beside `body` (DX-8589 connectReplyWithRole)
-const envelope = (role: unknown) => JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23, planName: 'A plan' } }, ...(role === undefined ? {} : { role }) })
+const envelope = (role: unknown, planId = 23) => JSON.stringify({ ok: true, status: 200, body: { session: { planId, planName: 'A plan' } }, ...(role === undefined ? {} : { role }) })
+// a connect to a plan other than the one the stored view names (the kit's session is on PLAN-23), so the view differs from what the reply names until a refresh lands
+const MOVE = { ...CONNECT, target: 'PLAN-24' } as any
 
 for (const surface of SURFACES) {
   describe(`split delivery on ${surface}`, () => {
@@ -106,6 +108,66 @@ for (const surface of SURFACES) {
       const later = (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
       expect(later.some(c => c.startsWith('ROLE'))).toBe(false)
       expect(d.world.roleReads).toEqual([])
+    })
+
+    test('a connect that names another plan than the stored view: the next hooks run before the refresh lands (no settle) and tell no role, fetch none and leave the other texts for the next hook', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) }, 24)
+      const connected = (await $.tool.call(MOVE)) as any
+      const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+      const later = (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
+      expect([...(connected.context ?? []), ...next, ...later].some((c: string) => c.startsWith('ROLE'))).toBe(false)
+      expect(d.world.roleReads).toEqual([])
+    })
+
+    test('a connect that names another plan than the stored view, whose refresh fails: no hook tells or fetches the role, now or later', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      d.failList(true)
+      connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) }, 24)
+      await $.tool.call(MOVE)
+      await d.clock.settle()
+      for (let n = 0; n < 3; n++) {
+        const next = ((await $.prompt.submit({ text: `next ${n}` })).context ?? []) as string[]
+        expect(next.some(c => c.startsWith('ROLE'))).toBe(false)
+        expect((((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []).some((c: string) => c.startsWith('ROLE'))).toBe(false)
+      }
+      expect(d.world.roleReads).toEqual([])
+    })
+
+    test('a connect whose reply has no role, to another plan than the view names, tells the role once for the plan it named, not again when the view changes', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      connectReply = envelope(undefined, 24)
+      const connected = (await $.tool.call(MOVE)) as any
+      const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+      expect([...(connected.context ?? []), ...next].filter((c: string) => c.startsWith('ROLE'))).toEqual(['ROLE from the role route.'])
+      d.world.planId = 24
+      await d.clock.advance(120_000)
+      const after = ((await $.prompt.submit({ text: 'after' })).context ?? []) as string[]
+      expect(after.some(c => c.startsWith('ROLE'))).toBe(false)
+      expect(d.world.roleReads).toHaveLength(1)
+    })
+
+    test('a compaction replaces the conversation: the texts the old one still waited to be told are not told into the new one, and its role is told once', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      const role = lines('ROLE', 1_300)
+      d.world.role = ROLE(role)
+      d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', [lines('COMPACTED', 150)], { id: 330 })
+      await firstPrompt($, 'startup')
+      const first = await firstPrompt($, 'compact')
+      expect(first.context.some(c => c.startsWith('ROLE'))).toBe(false)
+      // a second compaction before the role was told: the kept role belongs to the conversation that is gone
+      await firstPrompt($, 'compact')
+      const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+      expect(next.filter(c => c.startsWith('ROLE')).join('')).toBe(role)
+      const again = ((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]
+      expect(again.some(c => c.startsWith('ROLE'))).toBe(false)
     })
 
     test('a connect reply whose role is cut short is no role told: the next hook tells it as always', async ($, on) => {

@@ -23,12 +23,12 @@ function prefixWithin(items: readonly Item[], limit: number): { taken: Item[]; l
 }
 
 // What the hook delivers now and what it keeps for the next one. `kept` are the entries an earlier hook could not fit, `fresh` this hook's own, in the order they come.
-// - Together within the bound: all of them, kept first.
+// - Together within the bound: all of them, this hook's own first (a prompt's texts begin with its time; the loading and hold lines lead), the kept ones after.
 // - Over it with no role among them: the longest prefix that fits.
 // - Over it with a fresh role (never kept before): everything else that fits now and the role in the next delivery, alone in it unless the next hook's own texts still fit beside it.
 // - Over it with a role already kept once: the role alone now, everything else after it. A role is deferred only once, so it is never starved by the texts of every hook.
 export function fitDelivery(kept: readonly Item[], fresh: readonly Item[], limit: number = DELIVERY_MAX_CHARS): { deliver: Item[]; keep: Item[] } {
-  const all = [...kept, ...fresh]
+  const all = [...fresh, ...kept]
   if (size(all) <= limit) return { deliver: all, keep: [] }
   const roles = all.filter(i => i.role)
   const others = all.filter(i => !i.role)
