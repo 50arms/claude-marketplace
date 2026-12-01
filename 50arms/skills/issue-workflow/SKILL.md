@@ -48,9 +48,8 @@ The dispatched worker's own mechanics (how it ends, halts and merges) are in the
    but not run, and let its POST gates judge it (step 5).
    Never run a type check, lint or build by hand, in any form (a make target, a bare compiler or linter, the script behind a target), as a builder, lander or reviewer or in a brief: the landing check runs them once per batch, and only the fixer of a red batch re-runs the checks that failed, fixing each forward, whatever made it fail, until every test the changes affect is green. A command's refusal to run one is the answer, never something to route around. A repo with no land command checks as "Delivery" says.
 5. Pass its POST gates ("Gates" below): a `fail` is fixed and pushed, again running no test, and the gate runs again.
-   Once every POST gate has passed (a card under 3 points carries none: once its code is done), run the tests the Testing behavior
-   policy names, once, on the final commit (a prose edit needs only the repo's text checks), then only the files that failed
-   until green, and push those fixes; a test fix made after the reviews needs no new review. A
+   Once every POST gate has passed (a card under 3 points carries none: once its code is done), run its tests as the Testing behavior policy
+   says (a prose edit needs only the repo's text checks), and push any fixes; a test fix made after the reviews needs no new review. A
    bug fix's test runs only there too: never first to see it fail, no pasted failure, no revert proof.
 6. End: a dispatched worker follows the end order its dispatch instructions give. An
    operator-session builder stops at its pushed card branch: it reports the tip SHA and ends,
