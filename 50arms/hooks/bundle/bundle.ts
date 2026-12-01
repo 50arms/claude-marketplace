@@ -98,7 +98,15 @@ function mechanismListed(v: unknown, where: string): BundleMechanism {
   if (!isString(mo.mechanism)) shape(`${where} has no mechanism`)
   const cap = mo.cap === null || mo.cap === undefined ? null : isCount(mo.cap) ? mo.cap : shape(`${where}.cap is not a count`)
   const pointer = mo.over_cap_pointer === null || mo.over_cap_pointer === undefined ? null : isString(mo.over_cap_pointer) ? mo.over_cap_pointer : shape(`${where}.over_cap_pointer is not text`)
-  return { mechanism: mo.mechanism, cap, over_cap_pointer: pointer }
+  // DX-8589's bundle names a sub-agent's first context's own cap and pointer; one served before it has no `sub_agent` (none: that context is served as the rest)
+  let subAgent: BundleMechanism['sub_agent'] = null
+  if (mo.sub_agent !== null && mo.sub_agent !== undefined) {
+    const so = record(mo.sub_agent, `${where}.sub_agent`)
+    if (!isCount(so.cap)) shape(`${where}.sub_agent.cap is not a count`)
+    const subPointer = so.over_cap_pointer === null || so.over_cap_pointer === undefined ? null : isString(so.over_cap_pointer) ? so.over_cap_pointer : shape(`${where}.sub_agent.over_cap_pointer is not text`)
+    subAgent = { cap: so.cap, over_cap_pointer: subPointer }
+  }
+  return { mechanism: mo.mechanism, cap, over_cap_pointer: pointer, sub_agent: subAgent }
 }
 
 function eventOf(v: unknown, where: string): BundleEvent {
@@ -386,20 +394,27 @@ export function splitText(text: string, limit: number): string[] {
   return pieces
 }
 
-export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[]): Entry[] {
+// `subAgentStart`: the entries go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply instead of its own (DX-8589: the plugin context keeps 10,000 with a pointer there, the
+// settings-hook limit EV-455 never measured past). Everywhere else, and for a mechanism with no `sub_agent`, the mechanism's own.
+export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAgentStart = false): Entry[] {
   const texts = new Map<string, string[]>()
   for (const d of deliveries) texts.set(d.mechanism, [...(texts.get(d.mechanism) ?? []), d.text])
   return [...texts].flatMap(([mechanism, parts], group): Entry[] => {
     const text = parts.join('\n\n')
-    const mech = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
+    const listed = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
+    // a bundle read before DX-8589 has no `sub_agent`: none
+    const sub = subAgentStart ? (listed.sub_agent ?? null) : null
     const fullChars = length(text)
-    if (mechanism === PLUGIN_CONTEXT) {
+    // the plugin context is split (a pointer today's bundle still names for it is ignored), unless a sub-agent's first context has a pointer of its own
+    if (mechanism === PLUGIN_CONTEXT && (sub === null || sub.over_cap_pointer === null)) {
       if (fullChars > DELIVERY_MAX_CHARS) return [{ mechanism, text, overCap: null, unfit: fullChars, group }]
-      return splitText(text, Math.min(mech.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null, group }))
+      return splitText(text, Math.min(sub?.cap ?? listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null, group }))
     }
-    if (mech.cap === null || fullChars <= mech.cap) return [{ mechanism, text, overCap: null, unfit: null, group }]
-    if (mech.over_cap_pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
-    return [{ mechanism, text, overCap: { cap: mech.cap, pointer: mech.over_cap_pointer, fullChars }, unfit: null, group }]
+    const cap = sub === null ? listed.cap : sub.cap
+    const pointer = sub === null ? listed.over_cap_pointer : sub.over_cap_pointer
+    if (cap === null || fullChars <= cap) return [{ mechanism, text, overCap: null, unfit: null, group }]
+    if (pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
+    return [{ mechanism, text, overCap: { cap, pointer, fullChars }, unfit: null, group }]
   })
 }
 

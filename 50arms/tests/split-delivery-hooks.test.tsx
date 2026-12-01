@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // as the role told, and a text no delivery can carry is told once and reported, never held. The kit's stand-in dashboard is `plan-kit.tsx`.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, firstPrompt, startSession } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
 
 const ROLE = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
 const BOUND = (d: any, cap: number | undefined = 10_000) => (d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], cap === undefined ? {} : { cap }))
@@ -12,7 +12,10 @@ const BOUND = (d: any, cap: number | undefined = 10_000) => (d.world.bundle.even
 const lines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-23', title: 'Tendai: PLAN-23 a plan' } as any
 // the MCP's connect reply: the envelope with the role beside `body` (DX-8589 connectReplyWithRole)
-const envelope = (role: unknown, planId = 23) => JSON.stringify({ ok: true, status: 200, body: { session: { planId, planName: 'A plan' } }, ...(role === undefined ? {} : { role }) })
+const envelope = (role: unknown, planId = 23, naming?: { status: string; title: string }) => JSON.stringify({ ok: true, status: 200, body: { session: { planId, planName: 'A plan' }, ...(naming === undefined ? {} : { naming }) }, ...(role === undefined ? {} : { role }) })
+// the dashboard's naming block for a session whose stored title does not name the plan yet: every first connect or move of a desktop session (danxbot session-connect-texts.ts)
+const NEEDED = { status: 'needed', title: 'Tendai: PLAN-24 another plan' }
+const isRole = (c: string) => c.startsWith('ROLE')
 // a connect to a plan other than the one the stored view names (the kit's session is on PLAN-23), so the view differs from what the reply names until a refresh lands
 const MOVE = { ...CONNECT, target: 'PLAN-24' } as any
 
@@ -26,12 +29,18 @@ for (const surface of SURFACES) {
       on('classic.SubagentStart', () => ({}) as any)
       on('classic.SubagentStop', () => ({}) as any)
       on('classic.Stop', () => ({}) as any)
-      on('tool.call', { tool: CONNECT.tool }, () => ({ result: {}, text: connectReply, isError: false }) as any)
+      let d: any
+      // the dashboard holds the plan the reply names from that moment on: a view loaded after the connect reads it
+      on('tool.call', { tool: CONNECT.tool }, () => {
+        d.world.planId = JSON.parse(connectReply).body.session.planId
+        return { result: {}, text: connectReply, isError: false } as any
+      })
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
-      const d = dashboard(on)
+      d = dashboard(on)
       await startSession($, d, surface)
       return d
     }
+    const toolContext = async ($: any, call: any = { tool: 'Bash', command: 'ls' }): Promise<string[]> => (((await $.tool.call(call)) as any).context ?? []) as string[]
 
     test('a role over the per-entry cap the bundle serves arrives as consecutive entries each within it, in order and whole: no file is written and no pointer is told', async ($, on) => {
       const d = await started($, on)
@@ -153,7 +162,7 @@ for (const surface of SURFACES) {
       expect(d.world.roleReads).toHaveLength(1)
     })
 
-    test('a compaction replaces the conversation: the texts the old one still waited to be told are not told into the new one, and its role is told once', async ($, on) => {
+    test('a compaction replaces the conversation: the role the old one still waited to be told is dropped, and the new one is told its role once, whole', async ($, on) => {
       const d = await started($, on)
       BOUND(d, 99_000)
       const role = lines('ROLE', 1_300)
@@ -198,6 +207,95 @@ for (const surface of SURFACES) {
       const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
       expect(next.some(c => c.includes('more than the 132000'))).toBe(false)
       expect(d.world.roleReads).toHaveLength(1)
+    })
+
+    // CP-197 code-architecture round 2: the dashboard answers `naming: needed` on every first connect or move of a desktop session, and the plugin then makes its own `session_connect` to the same target with the title
+    test('a connect whose answer asks for the thread title: the plugin\'s own title re-connect leaves the role key alone, so no hook before the refresh lands, nor after, tells or fetches the role', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      // the connect's view refresh is held before it stores the view, until the test lets it land
+      let land!: () => void
+      const landing = new Promise<void>(r => (land = r))
+      d.beforeNextWrite('view', () => landing)
+      connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) }, 24, NEEDED)
+      const connected = (await $.tool.call(MOVE)) as any
+      const before = [...(connected.context ?? []), ...(await toolContext($)), ...(await toolContext($))]
+      if (surface === 'desktop') expect(d.calls.filter((c: any) => c.tool === 'session_connect' && c.args.title === NEEDED.title)).toHaveLength(1)
+      land()
+      await d.clock.settle()
+      const after = [...(await toolContext($)), ...(((await $.prompt.submit({ text: 'after' })).context ?? []) as string[])]
+      expect([...before, ...after].some(isRole)).toBe(false)
+      expect(d.world.roleReads).toEqual([])
+    })
+
+    test('the same with a failed refresh: no hook tells or fetches the role while the view cannot load, nor once a later load lands', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      d.failList(true)
+      connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) }, 24, NEEDED)
+      const connected = (await $.tool.call(MOVE)) as any
+      await d.clock.settle()
+      if (surface === 'desktop') expect(d.calls.filter((c: any) => c.tool === 'session_connect' && c.args.title === NEEDED.title)).toHaveLength(1)
+      const told: string[] = [...(connected.context ?? [])]
+      for (let n = 0; n < 2; n++) {
+        told.push(...(await toolContext($)))
+        told.push(...(((await $.prompt.submit({ text: `next ${n}` })).context ?? []) as string[]))
+      }
+      // the dashboard answers again: the view loads the plan the connect named
+      d.failList(false)
+      await $.command.run({ command: '50arms-plan' })
+      await d.clock.settle()
+      told.push(...(await toolContext($)), ...(((await $.prompt.submit({ text: 'after' })).context ?? []) as string[]))
+      expect(told.some(isRole)).toBe(false)
+      expect(d.world.roleReads).toEqual([])
+    })
+
+    test('a connect reply that carries the role whole is reported as one session.bind delivery, so the delivery records keep the role', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      const role = lines('ROLE', 20)
+      const before = deliveredReports(d, 'session.bind').length
+      connectReply = envelope({ computed: ROLE(role) }, 24)
+      await $.tool.call(MOVE)
+      await d.clock.settle()
+      await toolContext($)
+      await d.clock.settle()
+      const reported = deliveredReports(d, 'session.bind').slice(before)
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toMatchObject({ mechanism: 'plugin.context', chars: [...role].length })
+    })
+
+    test('a connect reply that carries the role sends that hook\'s other entries with the next hook, whole and in order after that hook\'s own', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      d.world.bundle.events['tool.before'] = bundleEvent('tool.before', ['BEFORE text.'], { id: 340 })
+      d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['AFTER text.'], { id: 341, matcher: { tool_name: CONNECT.tool } })
+      connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) }, 24)
+      const connected = (await $.tool.call(MOVE)) as any
+      expect(((connected.context ?? []) as string[]).filter(c => c.endsWith(' text.'))).toEqual([])
+      const next = await toolContext($)
+      // the Bash call's own text first, then the connect's two in their order
+      expect(next.filter(c => c.endsWith(' text.'))).toEqual(['BEFORE text.', 'BEFORE text.', 'AFTER text.'])
+    })
+
+    test('entries kept before a compaction were counted told and reported delivered: the new conversation is told them, its role afresh', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      const kept = 'A'.repeat(70_000)
+      d.world.bundle.events['tool.before'] = bundleEvent('tool.before', ['B'.repeat(70_000)], { id: 342, matcher: { tool_command: 'big' } })
+      d.world.bundle.events['tool.after'] = bundleEvent('tool.after', [kept], { id: 343, matcher: { tool_command: 'big' } })
+      await firstPrompt($, 'startup')
+      const big = await toolContext($, { tool: 'Bash', command: 'big' })
+      expect(big.includes(kept)).toBe(false)
+      const compacted = await firstPrompt($, 'compact')
+      const after = [...compacted.context, ...(((await $.prompt.submit({ text: 'next' })).context ?? []) as string[])]
+      expect(after.filter(c => c === kept)).toHaveLength(1)
+      expect(after.filter(isRole)).toEqual(['ROLE from the role route.'])
     })
   })
 }

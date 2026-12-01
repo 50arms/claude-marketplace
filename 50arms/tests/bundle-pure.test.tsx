@@ -50,6 +50,19 @@ describe('reading a bundle answer', () => {
     }
   })
 
+  // DX-8589: the plugin context's own cap and pointer for a sub-agent's first context; a bundle served before it has none
+  test("reads a mechanism's sub_agent cap and pointer, none when it is absent or null, and refuses one with no count", () => {
+    const withSub = (sub: unknown) => ({ ...body, mechanisms: [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, ...(sub === undefined ? {} : { sub_agent: sub }) }] })
+    const read = (sub: unknown) => {
+      const r = readBundleBody(withSub(sub))
+      return r.kind === 'bundle' ? r.bundle.mechanisms[0]?.sub_agent : 'not a bundle'
+    }
+    expect(read({ cap: 10_000, over_cap_pointer: 'p' })).toEqual({ cap: 10_000, over_cap_pointer: 'p' })
+    expect(read(undefined)).toBeNull()
+    expect(read(null)).toBeNull()
+    expect(() => readBundleBody(withSub({ over_cap_pointer: 'p' }))).toThrow(/sub_agent.cap is not a count/)
+  })
+
   test('refuses an attachment that names a section the bundle does not list, and an event that names a mechanism it does not list', () => {
     expect(() => readBundleBody({ ...body, sections: {} })).toThrow(/names the section "s1", which the bundle does not list/)
     expect(() => readBundleBody({ ...body, mechanisms: [] })).toThrow(/names the mechanism "plugin.context", which the bundle does not list/)
@@ -547,6 +560,23 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     expect(entriesOf(high, decide(high, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
     const none = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: null, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
     expect(entriesOf(none, decide(none, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
+  })
+
+  // DX-8589: a sub-agent's first context keeps the settings-hook 10,000 with a pointer (`sub_agent`), every other entry of the mechanism is split within its 99,000
+  test("a sub-agent's first context uses the mechanism's sub_agent cap and pointer; every other hook, and a bundle with no sub_agent, splits", () => {
+    const big = 'q'.repeat(30_000)
+    const POINTER = 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.'
+    const served = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: POINTER } }, ...MECHANISMS.slice(1)])
+    const deliveries = decide(served, moment('subagent.start'), {}).deliveries
+    const [start] = entriesOf(served, deliveries, true)
+    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, unfit: null })
+    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, unfit: null, group: 0 }])
+    // a sub_agent with no pointer is split within its own cap
+    const split = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: null } }, ...MECHANISMS.slice(1)])
+    expect(entriesOf(split, decide(split, moment('subagent.start'), {}).deliveries, true).map(e => [...e.text].length)).toEqual([10_000, 10_000, 10_000])
+    // today's bundle (no sub_agent): a sub-agent's first context is split within the mechanism's cap, as before
+    const today = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 10_000, over_cap_pointer: POINTER }, ...MECHANISMS.slice(1)])
+    expect(entriesOf(today, decide(today, moment('subagent.start'), {}).deliveries, true).every(e => e.overCap === null && [...e.text].length <= 10_000)).toBe(true)
   })
 
   test('a text over what one delivery carries (132,000) cannot be told even split: it is unfit, never cut into entries', () => {

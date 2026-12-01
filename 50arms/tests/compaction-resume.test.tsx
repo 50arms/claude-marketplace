@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { relayLine, repeatLine } from '../hooks/relay/delivery'
-import { CLEARED_SESSION_ID, COMPACTED_MARK, EVENT_TEXT, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
+import { CLEARED_SESSION_ID, COMPACTED_MARK, EVENT_TEXT, SESSION_ID, SURFACES, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
@@ -67,6 +67,18 @@ for (const surface of SURFACES) {
       await $.classic.SessionStart({ ...COMPACT, session_id: CLEARED_SESSION_ID })
       await d.clock.settle()
       expect(resumes(d)).toHaveLength(1)
+    })
+
+    // CP-197: the briefing is split into entries within the plugin context mechanism's cap; the resume prompt is one text, so the pieces of one text are joined with nothing (a cut at the limit gets no line break)
+    test('a briefing split at the cap with no line break in reach comes back whole in the resume prompt', async ($, on) => {
+      const d = await started($, on)
+      d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], { cap: 10_000 })
+      const unbroken = 'X'.repeat(25_000)
+      d.world.eventText.after_compaction = unbroken
+      await restartMain($)
+      await d.clock.settle()
+      expect(resumes(d)).toHaveLength(1)
+      expect(resumes(d)[0]).toContain(unbroken)
     })
 
     test('each compaction gets its own single prompt', async ($, on) => {

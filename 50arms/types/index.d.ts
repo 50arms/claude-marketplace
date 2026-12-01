@@ -181,7 +181,8 @@ export type BundleSection = { label: string; kind: string; text: string; chars: 
 
 export type BundleAttachment = { attachment_id: number; mechanism: string; frequency: Frequency; matcher: Record<string, string> | null; section_ids: string[] }
 
-export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_pointer: string | null }
+// `sub_agent` (DX-8589): the cap and pointer of the mechanism's delivery into a sub-agent's first context (its SubagentStart hook) where they differ from the rest; null where they do not, and absent from a bundle served before DX-8589
+export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent?: { cap: number; over_cap_pointer: string | null } | null }
 
 export type BundleComputed = { key: string; mechanism: string; frequency: Frequency; text: string; chars: number; rules: BundleRule[] }
 

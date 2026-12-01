@@ -142,6 +142,40 @@ for (const surface of SURFACES) {
       expect(typeof holdReports(d)[0].ended_at).toBe('string')
     })
 
+    // DX-8589: the bundle serves the plugin context at 99,000 with no pointer, and a sub-agent's first context (its SubagentStart hook) at 10,000 with a pointer (`sub_agent`), a limit EV-455 never measured past
+    test("a sub-agent's first context uses the bundle's sub_agent cap and pointer: a start text over 10,000 is written to a file and pointed at", async ($, on) => {
+      const d = await started($, on)
+      const big = 'w'.repeat(30_000)
+      const start: any = bundleEvent('subagent.start', [big], { id: 300, cap: 99_000 })
+      start.mechanisms[0] = { mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' } }
+      d.world.bundle.events['subagent.start'] = start
+      await spawn($, 'a1')
+      const r: any = await startAgent($)
+      const told = (r.additionalContext ?? []).join('\n')
+      const file = /read (\/home\/u\/\.config\/danxbot\/behavior-text\/\S+\.txt)\./.exec(told)?.[1]
+      expect(file).toBeDefined()
+      expect(d.world.files[file as string]).toBe(big)
+      expect(told).not.toContain(big)
+    })
+
+    // CP-197: entries a sub-agent's hook could not fit within one delivery are kept for its next hook; its end leaves nothing to tell them to
+    test("a sub-agent's kept entries end with it: after its stop nothing kept is told under its id", async ($, on) => {
+      const d = await started($, on)
+      const kept = 'A'.repeat(95_000)
+      d.world.bundle.events['tool.before'] = bundleEvent('tool.before', ['B'.repeat(40_000)], { id: 350, matcher: { tool_command: 'big' } })
+      d.world.bundle.events['tool.after'] = bundleEvent('tool.after', [kept], { id: 351, matcher: { tool_command: 'big' } })
+      await spawn($, 'a1', { background: false })
+      await startAgent($)
+      const big = ((await $.tool.call({ tool: 'Bash', command: 'big', agentId: 'a1' } as any)) as any).context ?? []
+      // 40,000 + 95,000 pass what one delivery carries: the second waits for the agent's next hook
+      expect(big.includes('B'.repeat(40_000))).toBe(true)
+      expect(big.includes(kept)).toBe(false)
+      await stopAgent($)
+      await d.clock.settle()
+      const after = ((await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as any)) as any).context ?? []
+      expect(after.includes(kept)).toBe(false)
+    })
+
     test("a foreground sub-agent's stop is its real end: its hold and owed text are released and the hold, past the hold line, is reported with its end", async ($, on) => {
       const d = await started($, on)
       d.world.bundle.events['subagent.start'] = bundleEvent('subagent.start', ['w'.repeat(12_000)], { id: 300, mechanism: SAVED, cap: 10_000 })
