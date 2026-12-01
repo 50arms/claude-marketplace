@@ -32,7 +32,7 @@ for (const surface of SURFACES) {
       let d: any
       // the dashboard holds the plan the reply names from that moment on: a view loaded after the connect reads it
       on('tool.call', { tool: CONNECT.tool }, () => {
-        d.world.planId = JSON.parse(connectReply).body.session.planId
+        d.world.planId = JSON.parse(connectReply).body.session.planId ?? null
         return { result: {}, text: connectReply, isError: false } as any
       })
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
@@ -144,6 +144,21 @@ for (const surface of SURFACES) {
         expect(next.some(c => c.startsWith('ROLE'))).toBe(false)
         expect((((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []).some((c: string) => c.startsWith('ROLE'))).toBe(false)
       }
+      expect(d.world.roleReads).toEqual([])
+    })
+
+    test('a connect to a card typed in another case than the reply names it: the role is counted told under the card id the reply carries, so the view that names it never has it told again', async ($, on) => {
+      const d = await started($, on)
+      BOUND(d, 99_000)
+      d.world.role = ROLE('ROLE from the role route.')
+      d.world.card = { id: 'DX-77', title: 'One-off fix' }
+      connectReply = JSON.stringify({ ok: true, status: 200, body: { session: { cardId: 'DX-77' } }, role: { computed: ROLE(lines('ROLE', 20)) } })
+      const connected = (await $.tool.call({ tool: CONNECT.tool, target: 'dx-77' } as any)) as any
+      await d.clock.settle()
+      const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+      await d.clock.advance(120_000)
+      const after = ((await $.prompt.submit({ text: 'after' })).context ?? []) as string[]
+      expect([...(connected.context ?? []), ...next, ...after].some((c: string) => c.startsWith('ROLE'))).toBe(false)
       expect(d.world.roleReads).toEqual([])
     })
 

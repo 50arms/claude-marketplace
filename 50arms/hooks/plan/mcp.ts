@@ -26,6 +26,12 @@ export function connectedPlanOf(outcome: ToolOutcome): { id: number; name: strin
   return typeof session?.planId === 'number' ? { id: session.planId, name: typeof session.planName === 'string' ? session.planName : '' } : null
 }
 
+// the stand-alone card a session_connect answer says the session holds now (`session.cardId`, the card's own id, which can differ from the id the call typed: its case or board prefix); null for anything else (a refusal, a leave, a plan)
+export function connectedCardOf(outcome: ToolOutcome): string | null {
+  const cardId = outcome.ok ? outcome.body?.session?.cardId : undefined
+  return typeof cardId === 'string' && cardId !== '' ? cardId : null
+}
+
 // A tool's result as 50arms_api and session_connect word it: JSON text `{ok, status, body}` (pretty-printed),
 // where a server refusal is `ok: false` and is NEVER an error result. Only a thrown call is an error:
 // argument validation, an outdated MCP, a 5xx. So an `isError` result carries plain text, and anything

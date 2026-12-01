@@ -75,7 +75,7 @@ import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
 import { blockedOrigin, optionDashboardUrl } from './plan/origin'
 import type { Api } from './plan/load'
-import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
+import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
 import { holdKey } from './plan/hold'
@@ -3571,7 +3571,7 @@ async function roleKeyNow($: any): Promise<string> {
 async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any): Promise<void> {
   const answer = answerOf(ran)
   if (!answer.ok) return
-  const named = e.disconnect === true ? (target === null ? null : 'none') : target?.kind === 'card' ? `card:${target.ref}` : target?.kind === 'plan' ? `plan:${connectedPlanOf(answer)?.id ?? target.id}` : null
+  const named = e.disconnect === true ? (target === null ? null : 'none') : target?.kind === 'card' ? `card:${connectedCardOf(answer) ?? target.ref}` : target?.kind === 'plan' ? `plan:${connectedPlanOf(answer)?.id ?? target.id}` : null
   if (named === null || named === (await roleKeyNow($))) return
   const token = `${await $.clock.now()}:${Math.random().toString(36).slice(2)}`
   await update($, connectHeld, () => ({ key: named, token }))
@@ -3903,10 +3903,11 @@ async function onToolStamp($: any, e: any, next: any) {
   // a finished sub-agent's reminder to record its result is the MAIN session's, handed with its next action
   const stopped = e.agentId === undefined ? await subagentStopEntries($, budget) : []
   // the model's own connect whose reply carries the role whole has told it (CP-197): it is not told again beside that very result, and the next hook finds it told
-  const roleTold = e.agentId === undefined && (await noteConnect($, e, r, budget))
+  const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
+  const roleTold = connected.told
   const start = await noticeStartEntries($, e.agentId === undefined ? await takePendingStart($) : null, 'tool', e.agentId ?? MAIN_AGENT, budget)
   // what the call tells is fitted to what one delivery carries; the rest waits for the context's next hook. The loading and hold lines lead the result, as they always did
-  const told = await fitContext($, agentKeyOf(e.agentId), [...notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped)], roleTold)
+  const told = await fitContext($, agentKeyOf(e.agentId), [...notice, ...connected.notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped)], roleTold)
   return { ...r, context: [...told.filter(i => i.lead === true).map(i => i.text), ...(r.context ?? []), ...told.filter(i => i.lead !== true).map(i => i.text)] }
 }
 
@@ -6160,18 +6161,19 @@ const asItems = (texts: readonly string[]): Item[] => texts.map(text => ({ text,
 // The model's own `session_connect` whose reply carries the session's role whole (`role` of the reply's envelope, DX-8589) has told it (CP-197): the role is counted told under the key the session holds now (`roleKeyNow`, which `noteHeld`
 // set when this connect's answer came back) and reported as a `session.bind` delivery, as the plugin's own telling is, so the plugin tells no role at this moment or on its next hook. Only the model's own call counts: onToolStamp returns
 // before this for a call the plugin raised (its title re-connect, Sign in), whose result the model never sees. A reply with no role, or one cut short, changes nothing (the plugin tells the role by its own rule). True when the reply told the role.
-async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<boolean> {
-  if (e.tool !== toolName('session_connect') || e.disconnect === true) return false
+async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ told: boolean; notice: Item[] }> {
+  if (e.tool !== toolName('session_connect') || e.disconnect === true) return { told: false, notice: [] }
   const answer = answerOf(r)
   const role = answer.ok ? roleOfConnectReply({ role: answer.role }) : null
-  if (role === null) return false
+  if (role === null) return { told: false, notice: [] }
   const outcome = await tellEvent($, BIND_EVENT, null, budget, { role })
   // no bundle to report it against (signed out, or the bundle is held): the model still has the role, so it is counted told, unreported
   if (outcome.kind !== 'texts') {
     const key = await roleKeyNow($)
     await update($, behavior, cur => ({ ...cur, roleTold: key }))
   }
-  return true
+  // a held bundle's loading or hold line leads the result, as the other hooks' notice does (CP-197)
+  return { told: true, notice: textsOrNotice(outcome).map(text => ({ text, role: false, lead: true })) }
 }
 
 async function takeRetell($: any, key: string): Promise<Retell | null> {
