@@ -18,3 +18,14 @@ test('onToolStamp returns a plugin-raised call right after next(e), before toolR
   assert.ok(sent > guard && stamp > guard && reminder > guard, 'guard precedes toolResultSent, noticeStartEntries and subagentStopEntries')
   assert.ok(!body.slice(next + 'const r = await next(e)'.length, guard).replace(/\/\/.*\n/g, '').trim(), 'nothing but comments between')
 })
+
+// CP-197: the entries a hook could not fit within one delivery are kept for the context's next hook, and a connect reply's role is counted told, only on the MODEL's own call: the plugin's own calls (get_session, session_connect),
+// which run within seconds of every prompt, never use a delivery up (EV-455's last unverified point, EV-455 round 2 on DX-8589)
+test("onToolStamp drains the kept entries and counts a connect reply's role only after the plugin-raised guard, and the plugin's own call is told no notice", () => {
+  const guard = body.indexOf('if (raisedByPlugin(next.origin)) return r')
+  assert.ok(guard >= 0 && body.indexOf('fitContext(', guard) > guard, 'the fitContext that drains the kept entries follows the guard')
+  assert.ok(body.indexOf('noteConnectRole(') > guard, 'noteConnectRole follows the guard')
+  assert.match(body, /raisedByPlugin\(next\.origin\) \? \[\] : await noticeBeforeTool/)
+  // a deny can only be reached after the guard too
+  assert.ok(body.indexOf('fitContext(') > guard, 'no fitContext before the guard')
+})

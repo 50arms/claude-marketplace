@@ -161,6 +161,21 @@ export function readRoleBody(body: unknown): BundleComputed | null {
   return computed
 }
 
+// The role a `session_connect` reply carries (`role` of the reply's envelope, in the shape the role read answers: DX-8589), when it carries it WHOLE: the computed text with the characters it counts. Anything else (no role, a role that cannot be read, a text shorter
+// than its own count: a cut preview) is null, and the role is then told as it always was, by the next hook.
+export function roleOfConnectReply(body: unknown): BundleComputed | null {
+  const role = isRecord(body) ? body.role : undefined
+  if (role === undefined || role === null) return null
+  let computed: BundleComputed | null
+  try {
+    computed = readRoleBody(role)
+  } catch (err) {
+    if (err instanceof BundleShapeError) return null
+    throw err
+  }
+  return computed !== null && length(computed.text) === computed.chars ? computed : null
+}
+
 // ---- when a held bundle may be used ----
 
 // The relay writes the session file `behavior-bundle/<session id>.json` (`{v: 1, sessionId, version}`) naming the bundle's current version. A file the plugin cannot read is a failure the caller tells, never "no file".
@@ -337,22 +352,60 @@ export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: read
   return { deliveries, told: next }
 }
 
+// The mechanism whose entries are split, never saved to a file (CP-197): a plugin is a different kind of extension from a settings hook, and Claude Code delivers one of its context entries whole well past the
+// settings hook's 10,000 characters.
+export const PLUGIN_CONTEXT = 'plugin.context'
+
+// What Claude Code was MEASURED to deliver whole, on Claude Code 2.1.330, on a prompt and on a tool result (EV-455 round 2 on DX-8589): one context entry up to 99,000 characters (B28, B33) and the entries of one delivery together up to 132,000 (B36, B37; a cut
+// lies somewhere between 140,000 and 210,000). The documented 100,000 and 200,000 are not what was measured and are not used. Counted in characters (code points), as EV-455 counted them, never bytes.
+export const ENTRY_MAX_CHARS = 99_000
+export const DELIVERY_MAX_CHARS = 132_000
+
 // What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry. The cap is the mechanism's, applied to that whole entry (never to a delivery, so
-// three texts under the cap cannot add up past it): over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence. `overCap` is set then; the caller writes `text` to the file.
-export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null }
+// three texts under the cap cannot add up past it). Over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence (`overCap` is set, the caller writes `text` to the file), except the
+// plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer (`pieces`). A text over
+// `DELIVERY_MAX_CHARS` cannot be told even split, so it is `unfit` (its length) and told as a line saying so, never as a part of it.
+export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; unfit: number | null }
+
+// `text` cut into consecutive pieces of at most `limit` characters whose concatenation is `text`: each cut at the last line break in its window (kept with the piece before it) when that is past the window's half, so a rule is not cut
+// mid-sentence between two entries, else at the limit. A cut never falls inside a surrogate pair: the count is in code points.
+export function splitText(text: string, limit: number): string[] {
+  const points = [...text]
+  if (points.length <= limit) return [text]
+  const pieces: string[] = []
+  for (let at = 0; at < points.length; ) {
+    const end = Math.min(at + limit, points.length)
+    let cut = end
+    if (end < points.length) {
+      const lastBreak = points.lastIndexOf('\n', end - 1)
+      if (lastBreak >= at + limit / 2) cut = lastBreak + 1
+    }
+    pieces.push(points.slice(at, cut).join(''))
+    at = cut
+  }
+  return pieces
+}
 
 export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[]): Entry[] {
   const texts = new Map<string, string[]>()
   for (const d of deliveries) texts.set(d.mechanism, [...(texts.get(d.mechanism) ?? []), d.text])
-  return [...texts].map(([mechanism, parts]) => {
+  return [...texts].flatMap(([mechanism, parts]): Entry[] => {
     const text = parts.join('\n\n')
     const mech = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
     const fullChars = length(text)
-    if (mech.cap === null || fullChars <= mech.cap) return { mechanism, text, overCap: null }
+    if (mechanism === PLUGIN_CONTEXT) {
+      if (fullChars > DELIVERY_MAX_CHARS) return [{ mechanism, text, overCap: null, unfit: fullChars }]
+      return splitText(text, Math.min(mech.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null }))
+    }
+    if (mech.cap === null || fullChars <= mech.cap) return [{ mechanism, text, overCap: null, unfit: null }]
     if (mech.over_cap_pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
-    return { mechanism, text, overCap: { cap: mech.cap, pointer: mech.over_cap_pointer, fullChars } }
+    return [{ mechanism, text, overCap: { cap: mech.cap, pointer: mech.over_cap_pointer, fullChars }, unfit: null }]
   })
 }
+
+// The line an `unfit` text is told as, once: the agent is told what was not delivered and to tell the person, and keeps working (PLAN-151 RULE-21: nothing is held for it).
+export const unfitLine = (event: string, chars: number): string =>
+  `⚠ 50 Arms: a text of the "${event}" event is ${chars} characters, more than the ${DELIVERY_MAX_CHARS} one delivery can carry, so it was not delivered. Tell the person, then keep working.`
 
 // The text an over-cap entry tells: the bundle's pointer sentence with the length and the file the full text was written to.
 export const pointerText = (e: Entry, file: string): string => {
