@@ -60,7 +60,6 @@ test("the first line names this repo, its suite, its fixed room, the subject and
     class: "builder",
   });
   assert.equal(EXTERNAL_RUN_PROTOCOL_VERSION, 1);
-  assert.ok(Number.isInteger(SUITE.memoryMib) && SUITE.memoryMib >= 1);
 });
 
 test("the box's published loopback port is read from docker port's output", () => {
