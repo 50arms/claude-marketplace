@@ -1,11 +1,12 @@
 import "../../50arms/tests/designated-test-container.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { containerRunArgs } from "../lib/container-run-args.mjs";
+import { APP, containerRunArgs } from "../lib/container-run-args.mjs";
+import { buildUstar } from "../lib/ustar.mjs";
 
 // CP-192: the box's grant and the run it belongs to, which every container's arguments carry.
 const GRANT = { memoryMib: 3000, queuedSeconds: 1, cpuset: "0-3" };
@@ -48,6 +49,44 @@ test("the bootstrap with a bad archive on stdin fails and never reaches the hold
   const r = spawnSync("bash", ["-c", ...args.slice(args.indexOf("-c") + 1)], { cwd: dir, input: "this is not a tar archive\n".repeat(100), encoding: "utf8" });
   assert.notEqual(r.status, 0);
   assert.equal(existsSync(marker), false);
+});
+
+// CP-192: what the bootstrap runs first, by running it. A valid archive of stub scripts is unpacked and the bootstrap command executed as the container would: the hold stub logs, then runs the command it is given (as the real one does once
+// the box holds the run), and the entry stub logs. A bootstrap that went straight to the entry script, an unadmitted run, would log only the entry.
+function bootstrapLog(t, rewrite = (command) => command) {
+  const dir = mkdtempSync(join(tmpdir(), "cp192-bootstrap-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "log");
+  const holdStub = [
+    'import { appendFileSync } from "node:fs";',
+    'import { spawnSync } from "node:child_process";',
+    'appendFileSync(process.env.LOG, "hold\\n");',
+    "process.exit(spawnSync(process.argv[2], process.argv.slice(3), { stdio: \"inherit\" }).status);",
+    "",
+  ].join("\n");
+  const entryStub = ["#!/bin/bash", 'echo "entry $*" >> "$LOG"', ""].join("\n");
+  const archive = buildUstar(
+    [
+      { path: "scripts/test-container-hold.mjs", mode: 0o644, content: Buffer.from(holdStub), mtime: 1_700_000_000 },
+      { path: "scripts/test-container-entry.sh", mode: 0o755, content: Buffer.from(entryStub), mtime: 1_700_000_000 },
+    ],
+    { uid: process.getuid(), gid: process.getgid() },
+  );
+  const args = argsOf("n", ["a.test.mjs"]);
+  const [command, ...positional] = args.slice(args.indexOf("-c") + 1);
+  const unpackedHere = rewrite(command).replace(`-C ${APP}`, `-C ${dir}`);
+  const r = spawnSync("bash", ["-c", unpackedHere, ...positional], { cwd: dir, input: archive, encoding: "utf8", env: { ...process.env, LOG: log } });
+  assert.equal(r.status, 0, r.stderr);
+  return readFileSync(log, "utf8").split("\n").filter(Boolean);
+}
+
+test("the bootstrap runs the box's hold first, and the hold runs the entry script with the test files", (t) => {
+  assert.deepEqual(bootstrapLog(t), ["hold", "entry a.test.mjs"]);
+});
+
+test("a bootstrap that goes straight to the entry script, with no hold, is told apart: its log has no hold", (t) => {
+  const withoutHold = bootstrapLog(t, (command) => command.replace("node scripts/test-container-hold.mjs ", ""));
+  assert.deepEqual(withoutHold, ["entry a.test.mjs"]);
 });
 
 // CP-192 (DEC-3938, DEC-3944): the container runs only under the box's grant.
