@@ -57,6 +57,18 @@ export const readyAdopted = (repo: string) => `This session is still in the read
 export const readyRevoked = (by: string) => `This session left the ready list: ${by} revoked its access.`
 export const readyJoined = (repo: string) => `Waiting on the ready list for ${repo}.`
 export const readyRejoined = (repo: string) => `Job finished: this session cleared and is back on the ready list for ${repo}.`
+// The model lines 50 Arms knows, cheapest first, and the efforts it takes (CP-204, DX-8653): the mark carries the line the session runs and the effort it runs at, so the queue offers a card only to a session at or above its grade.
+export const MODEL_LINES = ['haiku', 'sonnet', 'opus', 'fable'] as const
+export type ModelLine = (typeof MODEL_LINES)[number]
+export const READY_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+// The line a model name (an alias or a full id such as `claude-opus-4-1`) belongs to; null for one 50 Arms has no line for.
+export const modelLineOf = (model: unknown): ModelLine | null => (typeof model === 'string' ? (MODEL_LINES.find(l => model.toLowerCase().includes(l)) ?? null) : null)
+// The effort level a hook input names, or null when it names none 50 Arms knows (a model without effort support names none).
+export const effortOf = (level: unknown): string | null => (typeof level === 'string' && (READY_EFFORTS as readonly string[]).includes(level) ? level : null)
+// The body of every mark: the repo, the model line and, when the session has one, its effort.
+export const markBodyOf = (repo: string, line: ModelLine, effort: string | null) => ({ repo, model: line, ...(effort === null ? {} : { effort }) })
+export const readyModelUnknown = (model: unknown) =>
+  `This session left the ready list: it runs the model ${JSON.stringify(model)}, which is none of the model lines 50 Arms hands work to (${MODEL_LINES.join(', ')}). Switch the model with /model, then run /${READY_TYPED} to rejoin.`
 export const readyFailed = (what: string, why: string) => `Ready list: ${what} failed (${why}). It tries again in a minute.`
 
 // One record per session id in $.store: this session has had its one prompt to judge whether it belongs on the list, or has left the list, so it is not asked again

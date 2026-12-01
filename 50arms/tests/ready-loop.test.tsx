@@ -27,6 +27,24 @@ const CARD = { id: 'DX-77', title: 'A held card' }
 // the route whose answer carries the server's ready loop on every look
 const ME = 'GET /api/plan-sessions/me'
 
+describe('the model line and effort a mark carries (CP-204)', () => {
+  test('a model name belongs to the line it contains, and one with none is no line', () => {
+    expect(readyLoopModule.modelLineOf('claude-opus-4-1')).toBe('opus')
+    expect(readyLoopModule.modelLineOf('Sonnet')).toBe('sonnet')
+    expect(readyLoopModule.modelLineOf('claude-haiku-4-5')).toBe('haiku')
+    expect(readyLoopModule.modelLineOf('claude-fable-1')).toBe('fable')
+    expect(readyLoopModule.modelLineOf('gpt-5')).toBeNull()
+    expect(readyLoopModule.modelLineOf(undefined)).toBeNull()
+  })
+
+  test('the mark body carries the effort only when the session has one', () => {
+    expect(readyLoopModule.markBodyOf('r', 'opus', 'high')).toEqual({ repo: 'r', model: 'opus', effort: 'high' })
+    expect(readyLoopModule.markBodyOf('r', 'opus', null)).toEqual({ repo: 'r', model: 'opus' })
+    expect(readyLoopModule.effortOf('xhigh')).toBe('xhigh')
+    expect(readyLoopModule.effortOf('turbo')).toBeNull()
+  })
+})
+
 describe('reading a folder repo, a session row and a clear file', () => {
   test('every GitHub origin form gives the owner and repo; any other host gives none', () => {
     const want = { owner: 'acme', repo: 'app' }
@@ -612,6 +630,22 @@ describe('the ready-agent loop', () => {
     await tick(d)
     expect(d.toasts.filter((t: string) => t.includes('answered no session field'))).toHaveLength(1)
     expect(d.world.readyMarks).toEqual([])
+  })
+
+  test('every mark carries the model line the session runs now, and a changed model reaches the dashboard with the next mark (CP-204)', async ($, on) => {
+    const d = await started($, on)
+    d.world.model = 'claude-opus-4-1'
+    await ready($, d)
+    expect(d.world.readyMarkBodies.at(-1)).toMatchObject({ repo: REPO, model: 'opus' })
+    expect(d.world.readyMarkBodies.at(-1).effort).toBeUndefined()
+  })
+
+  test('a session on a model no line of 50 Arms names does not join, and says why (CP-204)', async ($, on) => {
+    const d = await started($, on)
+    d.world.model = 'gpt-5'
+    await ready($, d)
+    expect(d.world.readyMarks).toEqual([])
+    expect(d.toasts.some((t: string) => t.includes('which is none of the model lines'))).toBe(true)
   })
 
   test('a session row with no session field is a failure told once, never a claim of an agent', async ($, on) => {

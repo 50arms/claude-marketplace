@@ -31,7 +31,7 @@ import { machineRegisteredNote, registrationFailedToast, registrationOf, registr
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
-import { CLEAR_SPENT_PREFIX, READY_DISCONNECTED, READY_JOINING, READY_JUDGE_PROMPT, READY_JUDGED_PREFIX, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PATH, READY_PERMISSION_ENDED, READY_REPOS_PAGE, READY_REVOKED, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_SKILL, READY_STOPPED, READY_TICK_MS, READY_USAGE, READY_RELAY_OLDER, REPOS_PERMISSION, REPOS_PERMISSION_REASON, clearSpentKey, holdsWork, joiningLoop, markAnswerOf, parseGithubOrigin, readyAdopted, readyAgentRefusalNote, readyFailed, readyJoined, readyJudgedKey, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyNoAgentYet, readyPermissionRefused, readyRejoined, readyRevoked, readyWorkTaken, remoteIs, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { CLEAR_SPENT_PREFIX, READY_DISCONNECTED, READY_JOINING, READY_JUDGE_PROMPT, READY_JUDGED_PREFIX, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PATH, READY_PERMISSION_ENDED, READY_REPOS_PAGE, READY_REVOKED, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_SKILL, READY_STOPPED, READY_TICK_MS, READY_USAGE, READY_RELAY_OLDER, effortOf, modelLineOf, markBodyOf, readyModelUnknown, REPOS_PERMISSION, REPOS_PERMISSION_REASON, clearSpentKey, holdsWork, joiningLoop, markAnswerOf, parseGithubOrigin, readyAdopted, readyAgentRefusalNote, readyFailed, readyJoined, readyJudgedKey, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyNoAgentYet, readyPermissionRefused, readyRejoined, readyRevoked, readyWorkTaken, remoteIs, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { GithubOrigin, MarkAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, settle } from './plan/permission'
@@ -149,6 +149,8 @@ const measuredAt = atom({ plugin: '50arms', key: 'measuredAt' } as const, null a
 // the plan event relay's state (what the events warning is built from). And the main loop's turn (TurnState).
 const relay = atom({ plugin: '50arms', key: 'relay' } as const, RELAY_OFF as RelayState)
 // the session's place in the ready-agent loop. $.state, so a module reload keeps it; a new process starts without, and takes the loop up again from the mark or the dashboard loop its row still holds (adoptReadyMark).
+// the effort the main loop last ran at (from the classic hook inputs, which carry it); null until one has. $.state and carried across a /clear, since the rejoin's mark follows it before any tool call.
+const mainEffort = atom({ plugin: '50arms', key: 'mainEffort' } as const, null as string | null)
 const readyLoop = atom({ plugin: '50arms', key: 'readyLoop' } as const, null as ReadyLoop | null)
 // Each stopping sub-agent's refusals in a row (reports/bg-wait-guard.ts), per `<session>-<agent>`; an entry goes once its stop goes through. $.state, so a module reload keeps the count.
 const bgWaitCounts = atom({ plugin: '50arms', key: 'bgWaitCounts' } as const, {} as BgWaitCounts)
@@ -276,6 +278,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     measuredAt: read($, measuredAt),
     relay: read($, relay),
     readyLoop: read($, readyLoop),
+    mainEffort: read($, mainEffort),
     readyShells: read($, readyShells),
     bgWaitCounts: read($, bgWaitCounts),
     eventsWarned: read($, eventsWarned),
@@ -342,6 +345,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, measuredAt, () => carried.measuredAt),
     update($, relay, () => carried.relay),
     update($, readyLoop, () => carried.readyLoop),
+    update($, mainEffort, () => carried.mainEffort),
     update($, readyShells, () => carried.readyShells),
     update($, bgWaitCounts, () => carried.bgWaitCounts),
     update($, eventsWarned, () => carried.eventsWarned),
@@ -3130,7 +3134,14 @@ async function markReady($: any, token: LookToken): Promise<boolean> {
   if (before === null) return false
   const repo = before.repo ?? (await readyRepo($, token))
   if (repo === null || (await read($, readyLoop)) === null) return false
-  const r = await api($, 'PUT', READY_PATH, { body: { repo } })
+  // CP-204: the model is read afresh on every mark (a person can change it while the session waits); one that is none of the lines 50 Arms knows leaves the list
+  const model = await $.session.model()
+  const line = modelLineOf(model)
+  if (line === null) {
+    await leaveReady($, readyModelUnknown(model))
+    return false
+  }
+  const r = await api($, 'PUT', READY_PATH, { body: markBodyOf(repo, line, await read($, mainEffort)) })
   await lookGoesOn($, token, 'take-back')
   if (await readyAccessStop($, r)) return false
   // the person left while the mark was on its way: it must not stay
@@ -4865,7 +4876,15 @@ async function readReadyCards($: any): Promise<ReadyRead> {
 // the main session's stop. Reports the shells' ends, then blocks the stop once while the plan has ready cards nobody holds.
 // Never on a stop the hook already forced (`stop_hook_active`, so it cannot loop), never on its own failure (one toast, the stop goes on),
 // and within one deadline over all its reads.
+// CP-204: the main loop's effort, noted from any classic hook input that carries it (a sub-agent's input names its own agent_id and says nothing of the main loop's).
+async function noteMainEffort($: any, e: any, next: any) {
+  const level = e.agent_id === undefined ? effortOf(e.effort?.level) : null
+  if (level !== null) await update($, mainEffort, () => level)
+  return next(e)
+}
+
 async function onReportStop($: any, e: any, next: any) {
+  if (e.agent_id === undefined && effortOf(e.effort?.level) !== null) await noteMainEffort($, e, async (x: any) => x)
   // the shell-end report runs in every plan state: off, it forgets what the reports owe (reportShellEnds)
   detach($, '50 Arms shell-end report', reportShellEnds($, 'Stop', e))
   if ((await reportingState($)) === 'off') return next(e)
@@ -6170,6 +6189,7 @@ export const register: Register = (on, options) => {
   on('classic.SessionStart', onClassicSessionStart)
   // the shells' ends and the ready-cards check
   on('classic.Stop', onReportStop)
+  on('classic.PreToolUse', noteMainEffort)
   on('prompt.submit', onPromptStamp)
   on('tool.call', onToolStamp)
   on('classic.UserPromptSubmit', onPromptTitle)

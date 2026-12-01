@@ -301,6 +301,8 @@ declare module 'claude-code' {
       turn: TurnState
       // the session's place in the ready-agent loop (see ReadyLoop); null when it is not in it
       readyLoop: ReadyLoop | null
+      // the effort the main loop last ran at (CP-204), sent with every ready mark; null until a hook input has named one
+      mainEffort: string | null
       // the background shells the session started and the engine still lists as running: the ready loop's clear waits for them
       readyShells: string[]
       // Each stopping sub-agent's refusals in a row by the background-wait guard (see Counts in hooks/reports/bg-wait-guard.ts), per `<session>-<agent>`.

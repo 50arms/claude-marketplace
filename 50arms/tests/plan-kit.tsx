@@ -450,6 +450,8 @@ export function dashboard(
     loseAgentAtMark: false,
     agentClaim: null as object | null,
     readyMarks: [] as string[],
+    // CP-204: the whole body of every ready mark (repo, model, effort)
+    readyMarkBodies: [] as any[],
     readyCleared: 0,
     // what happens between the session's look and its mark: the card it took, a hold of the write
     cardAtMark: null as { id: string; title: string } | null,
@@ -614,6 +616,8 @@ export function dashboard(
     // DX-5692: what GET /api/plan-sessions/me/owed-comments answers as `owedComments` (the comments the session still owes an answer)
     owedComments: [] as unknown[],
     reportReplies: {} as Record<string, { status?: number; body?: unknown; deny?: string; delayMs?: number }>,
+    // CP-204: the model `$.session.model()` answers
+    model: 'claude-sonnet-5-5' as string,
     // DX-4993: the context `$.session.usage()` answers (tokens now, the model's window): none by default, a session before its first response
     context: {} as { tokens?: number; window?: number },
     // DX-4993: files on the fixture's disk by path (the compaction control the relay writes), as `$.fs.exists` / `$.fs.read` see them
@@ -764,6 +768,7 @@ export function dashboard(
     // CP-43: the ready list (50 Arms DX-6610, plan-sessions-routes handleMarkReady / handleClearReady) and the team's repos
     if (method === 'PUT' && path === '/api/plan-sessions/me/ready') {
       world.readyMarks.push(body.repo)
+      world.readyMarkBodies.push(body)
       if (world.markRefusal !== null) return reply(world.markRefusal.body, world.markRefusal.status)
       // the agent lapses between the session's look and its mark: from here the hold gate refuses every gated route
       if (world.loseAgentAtMark) {
@@ -1782,6 +1787,8 @@ export function dashboard(
     if (v === 'throws') return { deny: 'no version reading' } as any
     return { value: { version: v.base ?? 'custom-build', ...(v.base === undefined ? {} : { base: v.base }) } } as any
   })
+  // CP-204: the main loop's model, as `$.session.model()` answers it
+  on('session.model', () => ({ value: world.model }) as any)
   // DX-4336: what the harness knows of the account's windows
   on('session.usage', () => (options.usageReadFails === undefined ? { value: { startedAt: 0, context: world.context, rateLimits: world.rateLimits } } : { deny: options.usageReadFails }) as any)
   on('ui.toast', (_$: any, e: any) => {
