@@ -39,7 +39,7 @@ This is the session's one dashboard server: a connected repo declares no dashboa
 
 ## Tests
 
-`npm test` runs the whole suite inside a Linux Docker container (it needs Docker): the node suites, then the plugin's function-hook tests (`claude plugin test 50arms`). `npm test -- 50arms/tests/capture-screenshot.test.mjs 50arms/tests/plan-band.test.tsx` runs named files. A test file run any other way refuses and names this command. `scripts/publish.sh` runs the same command before it bumps.
+`npm test` runs the whole suite inside a Linux Docker container (it needs Docker): the node suites, then the plugin's function-hook tests (`claude plugin test 50arms`). `npm test -- 50arms/tests/capture-screenshot.test.mjs 50arms/tests/plan-band.test.tsx` runs named files. A test file run any other way refuses and names this command. `scripts/publish.sh` runs the same command before it bumps. The machine's test box admits every run: `npm test` asks it for room first and starts no container without its grant, so it needs the box running (CLAUDE.md).
 
 ## Editing a plugin — MANDATORY version bump
 
