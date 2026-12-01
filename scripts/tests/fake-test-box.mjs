@@ -5,10 +5,10 @@ import http from "node:http";
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Starts a fake box on a loopback port. `behavior` is what it does with a run: `grant` (a status line, then the grant), `wait` (a status line, never a grant), `refuse` (a refusal at once) or `old` (404: a box from before the entry).
+ * Starts a fake box on a loopback port. `behavior` is what it does with a run: `grant` (a status line, then the grant), `wait` (a status line, never a grant), `refuse` (a refusal at once) or `old` (404: a box from before the entry). `holdEndsWithHeld` makes a hold's answer end in the same write as its `held` line, as a grant that ended just before the hold opened does.
  * Answers `{port, runs, endGrant(runId), close()}`; `runs` is by run id: `{first, container, grantLive, end, cancelled, holds, response}` as the run has gone so far.
  */
-export async function fakeBox({ behavior = "grant", grant = { memoryMib: 3000, queuedSeconds: 1.5, cpuset: "0-3" } } = {}) {
+export async function fakeBox({ behavior = "grant", holdEndsWithHeld = false, grant = { memoryMib: 3000, queuedSeconds: 1.5, cpuset: "0-3" } } = {}) {
   const runs = new Map();
   const sockets = new Set();
   const server = http.createServer((req, res) => {
@@ -38,6 +38,11 @@ export async function fakeBox({ behavior = "grant", grant = { memoryMib: 3000, q
       return;
     }
     res.writeHead(200, { "content-type": "application/x-ndjson" });
+    if (holdEndsWithHeld) {
+      res.end(`${JSON.stringify({ t: "held" })}
+`);
+      return;
+    }
     line(res, { t: "held" });
     state.holds.push(res);
   }

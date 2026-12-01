@@ -164,6 +164,17 @@ test("the hold opens only for the registered container, and closes when the gran
   await until("the hold to close", () => closed);
 });
 
+test("a hold the box ends in the same write as its held line still closes", async (t) => {
+  const box = await withBox(t, { holdEndsWithHeld: true });
+  const runId = randomUUID();
+  const connection = await openRun({ host: "127.0.0.1", port: box.port, runId, first: firstLineOf(SUBJECT) });
+  await awaitGrant(connection, () => {});
+  await registerContainer(connection, "claude-plugins-test-1-2");
+  const hold = await openHold({ host: "127.0.0.1", port: box.port, runId, container: "claude-plugins-test-1-2" });
+  const outcome = await Promise.race([hold.closed.then(() => "closed"), new Promise((resolve) => setTimeout(() => resolve("still open"), 2000))]);
+  assert.equal(outcome, "closed");
+});
+
 test("a hold for a run the box never saw is refused with its reason", async (t) => {
   const box = await withBox(t);
   await assert.rejects(openHold({ host: "127.0.0.1", port: box.port, runId: randomUUID(), container: "c" }), (error) => error instanceof BoxError && error.message.includes("409") && error.message.includes("never asked"));
