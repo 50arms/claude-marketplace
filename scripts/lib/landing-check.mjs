@@ -15,6 +15,22 @@ export const HEAD_ENV = "DANX_BATTERY_HEAD";
 /** A check that could not run (no verdict): thrown by a check, ends the process with FAULT_EXIT. */
 export class CheckFault extends Error {}
 
+/** A check that ran and found the batch wrong: thrown by a check, ends the process with exit 1 and the message. */
+export class CheckFailure extends Error {}
+
+/** Ends the process the way `error` says: FAULT_EXIT for a fault, 1 for a failure; anything else is a bug of the check and is rethrown. */
+export function exitFor(name, error) {
+  if (error instanceof CheckFault) {
+    console.error(`${name}: no verdict: ${error.message}`);
+    return FAULT_EXIT;
+  }
+  if (error instanceof CheckFailure) {
+    console.error(`${name}: failed: ${error.message}`);
+    return 1;
+  }
+  throw error;
+}
+
 const GIT_OUTPUT_MAX_BYTES = 256 * 1024 * 1024;
 
 /** The batch's base and head from the environment; a check run without them has no batch to judge, which is a fault, never a pass. */
@@ -45,9 +61,16 @@ export function run(root, command, args, options = {}) {
   return r.status;
 }
 
-/** The runner's worktree is clean, so a check that needs the repo's dependencies readies them itself, from the lockfile and with no install scripts. */
+const NPM_SHELL = process.platform === "win32";
+
+/**
+ * The runner's worktree is clean, so a check that needs the repo's dependencies readies them itself, from the lockfile and with no install scripts.
+ * No npm is a fault of the machine (no verdict); an install that fails with npm present is the batch's own package.json or lockfile being wrong,
+ * so it is a failed check naming the install failure.
+ */
 export function ensureDependencies(root) {
   if (fs.existsSync(path.join(root, "node_modules", "js-yaml"))) return;
-  const status = run(root, "npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { shell: process.platform === "win32" });
-  if (status !== 0) throw new CheckFault(`npm ci failed (exit ${status}), so the repo's dependencies are not installed`);
+  if (run(root, "npm", ["--version"], { stdio: "ignore", shell: NPM_SHELL }) !== 0) throw new CheckFault("npm cannot be run, so the repo's dependencies cannot be installed");
+  const status = run(root, "npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], { shell: NPM_SHELL });
+  if (status !== 0) throw new CheckFailure(`npm ci failed (exit ${status}): the batch's package.json and package-lock.json cannot be installed (npm's output is above)`);
 }

@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CheckFault, FAULT_EXIT, run } from "./lib/landing-check.mjs";
+import { CheckFault, run, exitFor } from "./lib/landing-check.mjs";
 import { pluginsWithModules } from "./lib/plugins-with-modules.mjs";
 
 /** Whether `command` can be started at all (its `--version` answers, whatever the answer). */
@@ -34,8 +34,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
     process.exitCode = validateModules(root, process.env.CLAUDE_BIN || "claude");
   } catch (e) {
-    if (!(e instanceof CheckFault)) throw e;
-    console.error(`check-hooks-modules: no verdict: ${e.message}`);
-    process.exitCode = FAULT_EXIT;
+    process.exitCode = exitFor("check-hooks-modules", e);
   }
 }
