@@ -98,7 +98,7 @@ function mechanismListed(v: unknown, where: string): BundleMechanism {
   if (!isString(mo.mechanism)) shape(`${where} has no mechanism`)
   const cap = mo.cap === null || mo.cap === undefined ? null : isCount(mo.cap) ? mo.cap : shape(`${where}.cap is not a count`)
   const pointer = mo.over_cap_pointer === null || mo.over_cap_pointer === undefined ? null : isString(mo.over_cap_pointer) ? mo.over_cap_pointer : shape(`${where}.over_cap_pointer is not text`)
-  // DX-8589's bundle names a sub-agent's first context's own cap and pointer; one served before it has no `sub_agent` (none: that context is served as the rest)
+  // A newer bundle names a sub-agent's first context's own cap and pointer; one served before it has no `sub_agent` (none: that context is served as the rest)
   let subAgent: BundleMechanism['sub_agent'] = null
   if (mo.sub_agent !== null && mo.sub_agent !== undefined) {
     const so = record(mo.sub_agent, `${where}.sub_agent`)
@@ -159,7 +159,7 @@ export const ROLE_PATH = '/api/plan-sessions/me/role'
 export const ROLE_COMPUTED_KEY = 'role'
 export const roleQuery = (pluginVersion: string): Record<string, string> => ({ plugin_version: pluginVersion })
 
-// What a role read or a connect reply's `role` answers (DX-8624): the role (null for a session on neither a plan nor a card) and the card's Behavior Policies block as its own computed texts, `parts` (cut at policy boundaries; empty for a
+// What a role read or a connect reply's `role` answers: the role (null for a session on neither a plan nor a card) and the card's Behavior Policies block as its own computed texts, `parts` (cut at policy boundaries; empty for a
 // plan session or a card with no block, and for a dashboard that does not serve them yet: the key is then absent).
 export type RoleRead = { role: BundleComputed | null; parts: BundleComputed[] }
 
@@ -185,12 +185,12 @@ export function readRoleBody(body: unknown): RoleRead {
   return { role: roleComputedOf(o), parts: partsOf(o) }
 }
 
-// What a `session_connect` reply says of the card's policy parts (`card_policies` of its `role`, or `card_policies_error` beside it, DX-8624): `whole` (every part complete: its text as long as its own `chars`), `left_out` (the dashboard left them out for the
+// What a `session_connect` reply says of the card's policy parts (`card_policies` of its `role`, or `card_policies_error` beside it): `whole` (every part complete: its text as long as its own `chars`), `left_out` (the dashboard left them out for the
 // reply's size, or a part is cut or cannot be read: the next hook tells them) or `unserved` (a dashboard that does not serve them: there are none to tell).
 export type ConnectParts = { kind: 'whole'; parts: BundleComputed[] } | { kind: 'left_out' } | { kind: 'unserved' }
 export type ConnectRole = { role: BundleComputed; parts: ConnectParts }
 
-// The role a `session_connect` reply carries (`role` of the reply's envelope, in the shape the role read answers: DX-8589), when it carries it WHOLE: the computed text with the characters it counts. Anything else (no role, a role that cannot be read, a text shorter
+// The role a `session_connect` reply carries (`role` of the reply's envelope, in the shape the role read answers), when it carries it WHOLE: the computed text with the characters it counts. Anything else (no role, a role that cannot be read, a text shorter
 // than its own count: a cut preview) is null, and the role is then told as it always was, by the next hook. The policy parts are told or not on their own (`ConnectParts`), so a reply that carried the role whole and left the parts out has the next hook tell the parts alone.
 export function roleOfConnectReply(reply: unknown): ConnectRole | null {
   const roleBody = isRecord(reply) ? reply.role : undefined
@@ -330,7 +330,7 @@ export type Delivery = {
   rules: BundleRule[]
   computedKey: string | null
   missingSlots: string[]
-  // a text of its own group: never joined with another text of its mechanism (the role and each policy part, DX-8624)
+  // a text of its own group: never joined with another text of its mechanism (the role and each policy part)
   own: boolean
 }
 
@@ -367,7 +367,7 @@ function delivery(bundle: Bundle, event: BundleEvent, mechanism: string, parts: 
 // What the moment delivers from the bundle, and what each context has now been told. A compaction or clear starts the context again BEFORE the event is decided, so a once-only text is told again after one.
 // Decisions are made one at a time by the caller (two hooks firing together never both deliver a once-only text): this function only reads `told` and returns the next.
 // `fetched`: computed texts the plugin fetched itself for this moment (the requested endpoints of a compaction), delivered like the event's own computed sections, after them.
-// `own`: the session's role (place 0) and the card's policy parts (DX-8624, place 1 on), each a delivery of its own group (`entriesOf`) and counted told under its own place, so parts that share a key are never taken for one text.
+// `own`: the session's role (place 0) and the card's policy parts (place 1 on), each a delivery of its own group (`entriesOf`) and counted told under its own place, so parts that share a key are never taken for one text.
 export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: readonly BundleComputed[] = [], own: readonly { computed: BundleComputed; place: number }[] = []): Decision {
   const event = bundle.events.find(e => e.event === moment.event)
   const base = startsNewContext(moment.event) ? NO_TOLD : told
@@ -404,11 +404,11 @@ export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: read
   return { deliveries, told: next }
 }
 
-// The mechanism whose entries are split, never saved to a file (CP-197): a plugin is a different kind of extension from a settings hook, and Claude Code delivers one of its context entries whole well past the
+// The mechanism whose entries are split, never saved to a file: a plugin is a different kind of extension from a settings hook, and Claude Code delivers one of its context entries whole well past the
 // settings hook's 10,000 characters.
 export const PLUGIN_CONTEXT = 'plugin.context'
 
-// What Claude Code was MEASURED to deliver whole, on Claude Code 2.1.330, on a prompt and on a tool result (EV-455 round 2 on DX-8589): one context entry up to 99,000 characters (B28, B33) and the entries of one delivery together up to 132,000 (B36, B37; a cut
+// What Claude Code was MEASURED to deliver whole, on Claude Code 2.1.330, on a prompt and on a tool result: one context entry up to 99,000 characters and the entries of one delivery together up to 132,000 (B36, B37; a cut
 // lies somewhere between 140,000 and 210,000). The documented 100,000 and 200,000 are not what was measured and are not used. Counted in characters (code points), as EV-455 counted them, never bytes.
 export const ENTRY_MAX_CHARS = 99_000
 export const DELIVERY_MAX_CHARS = 132_000
@@ -438,8 +438,8 @@ export function splitText(text: string, limit: number): string[] {
   return pieces
 }
 
-// `subAgentStart`: the entries go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply instead of its own (DX-8589: the plugin context keeps 10,000 with a pointer there, the
-// settings-hook limit EV-455 never measured past). Everywhere else, and for a mechanism with no `sub_agent`, the mechanism's own.
+// `subAgentStart`: the entries go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply instead of its own (the plugin context keeps 10,000 with a pointer there, the
+// settings-hook limit never measured past). Everywhere else, and for a mechanism with no `sub_agent`, the mechanism's own.
 export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAgentStart = false): Entry[] {
   // the texts one entry is made of: the deliveries of one mechanism joined (the first of them places the entry), except a delivery of its own, which is an entry (a group) of its own
   const units: { mechanism: string; parts: string[] }[] = []
@@ -456,7 +456,7 @@ export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAg
   return units.flatMap(({ mechanism, parts }, group): Entry[] => {
     const text = parts.join('\n\n')
     const listed = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
-    // a bundle read before DX-8589 has no `sub_agent`: none
+    // an older bundle has no `sub_agent`: none
     const sub = subAgentStart ? (listed.sub_agent ?? null) : null
     const fullChars = length(text)
     // the plugin context is split (a pointer today's bundle still names for it is ignored), unless a sub-agent's first context has a pointer of its own
@@ -472,7 +472,7 @@ export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAg
   })
 }
 
-// The line an `unfit` text is told as, once: the agent is told what was not delivered and to tell the person, and keeps working (PLAN-151 RULE-21: nothing is held for it).
+// The line an `unfit` text is told as, once: the agent is told what was not delivered and to tell the person, and keeps working (nothing is held for it).
 export const unfitLine = (event: string, chars: number): string =>
   `⚠ 50 Arms: a text of the "${event}" event is ${chars} characters, more than the ${DELIVERY_MAX_CHARS} one delivery can carry, so it was not delivered. Tell the person, then keep working.`
 

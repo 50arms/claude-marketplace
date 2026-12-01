@@ -181,7 +181,7 @@ export type BundleSection = { label: string; kind: string; text: string; chars: 
 
 export type BundleAttachment = { attachment_id: number; mechanism: string; frequency: Frequency; matcher: Record<string, string> | null; section_ids: string[] }
 
-// `sub_agent` (DX-8589): the cap and pointer of the mechanism's delivery into a sub-agent's first context (its SubagentStart hook) where they differ from the rest; null where they do not, and absent from a bundle served before DX-8589
+// `sub_agent`: the cap and pointer of the mechanism's delivery into a sub-agent's first context (its SubagentStart hook) where they differ from the rest; null where they do not, and absent from a bundle served by an older server
 export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent?: { cap: number; over_cap_pointer: string | null } | null }
 
 export type BundleComputed = { key: string; mechanism: string; frequency: Frequency; text: string; chars: number; rules: BundleRule[] }
@@ -263,7 +263,7 @@ export type Behavior = {
   floorLoud: boolean
   // the role the main conversation was last told (`session.bind`): `plan:<id>`, `card:<id>` or `none`; null before it was told one and after each compaction or clear of it
   roleTold: string | null
-  // the same key for the card's policy parts (DX-8624): told with the role, or alone when a connect reply carried the role and left the parts out; null before they were told and after each compaction or clear
+  // the same key for the card's policy parts: told with the role, or alone when a connect reply carried the role and left the parts out; null before they were told and after each compaction or clear
   partsTold: string | null
 }
 

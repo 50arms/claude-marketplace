@@ -1,10 +1,10 @@
-// What one hook may tell together (CP-197). Claude Code was measured to deliver the entries of one delivery whole up to `DELIVERY_MAX_CHARS` together (EV-455 round 2 on DX-8589), so the entries a hook would add are fitted to
+// What one hook may tell together. Claude Code was measured to deliver the entries of one delivery whole up to `DELIVERY_MAX_CHARS` together, so the entries a hook would add are fitted to
 // that bound: what does not fit is kept, in order and whole, and told by the context's next hook. Nothing is dropped and nothing is joined past the bound.
 // Pure: the one place that reads and writes the kept entries is `fitContext` in register.tsx.
 
 import { DELIVERY_MAX_CHARS } from './bundle'
 
-// An entry a hook adds to the model's context. `role` marks an entry of the session's role or of the card's policy parts (DX-8624): those are the texts big enough to need a delivery of their own. `lead` marks a loading or hold line, which leads a tool result.
+// An entry a hook adds to the model's context. `role` marks an entry of the session's role or of the card's policy parts: those are the texts big enough to need a delivery of their own. `lead` marks a loading or hold line, which leads a tool result.
 export type Item = { text: string; role: boolean; lead?: boolean }
 
 const size = (items: readonly Item[]): number => items.reduce((n, i) => n + [...i.text].length, 0)
