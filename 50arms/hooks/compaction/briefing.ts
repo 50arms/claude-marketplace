@@ -1,17 +1,21 @@
-// What a session's start after a compaction or a clear fills into the bundle's texts: the live data only the machine knows (the comments still owed an answer, the plan, the cards in
-// flight, the sub-agents still running, the work not yet pushed), each the value of one slot. The words around a value are the bundle's. Pure: register.tsx reads each source (the plan
+// What a session's start after a compaction or a clear fills into the bundle's texts: the live data only the machine knows (the comments still owed an answer, the plan, the plan's open cards,
+// the sub-agents still running, the work not yet pushed), each the value of one slot. The words around a value are the bundle's. Pure: register.tsx reads each source (the plan
 // view, the engine's agent list, git) and hands it here; a source that could not be read arrives as a failure with its reason, never as an empty one.
 
 export type Source<T> = { ok: true; value: T } | { ok: false; reason: string }
 
-export type BriefingCard = { id: string; title: string }
+// One open card of the session's plan, as the briefing words it. What holds it (unmet `depends_on` ids, open problems, a blocked stamp, an agent already on it) is how the reader tells the workable cards from the held ones.
+export type BriefingCard = { id: string; title: string; waitingOn: string[]; openProblems: number; blocked: boolean; agent: string | null }
+// The plan's open cards as the plan read answered them (highest priority first): the rows it returned, and the plan's true count of open cards (more than the rows when the read was cut).
+export type BriefingCards = { cards: BriefingCard[]; total: number }
 export type BriefingAgent = { id: string; type: string; description: string }
 export type GitState = { branch: string | null; changed: number; ahead: number | null; upstream: string | null }
 
 // One person comment the agent still owes an answer, as GET /api/plan-sessions/me/owed-comments (the dashboard's `OwedComment`) hands it over. Only the fields the briefing words.
 export type OwedComment = { cardId: string; cardTitle: string; commentId: number; author: { name: string }; excerpt: { text: string }; state: 'sent' | 'seen'; waitedMs: number }
 
-const CARDS_SHOWN = 8
+// The plan's open cards the briefing lists, then the rest counted. A plan with 25 open cards and none In Progress once read as "none", so the list is the full work list, not the In Progress bucket.
+export const CARDS_SHOWN = 25
 const AGENTS_SHOWN = 8
 const REASON_MAX = 120
 
@@ -58,13 +62,28 @@ export function owedListSlot(owed: Source<OwedComment[]>): string {
   return owed.value.map(c => `${c.cardId} ${oneLine(c.cardTitle, TITLE_MAX)}, comment ${c.commentId} from ${oneLine(c.author.name, AUTHOR_MAX)} [${OWED_STATE_LABEL[c.state]}, waiting ${waitedText(c.waitedMs)}]: "${oneLine(c.excerpt.text, EXCERPT_MAX)}"`).join('; ')
 }
 
-// The `card_list` slot: the cards in flight on the session's plan.
-export function cardListSlot(cards: Source<BriefingCard[]>): string {
+// What holds one card: an empty list is a card nothing holds, so a sub-agent can start on it.
+function cardHolds(c: BriefingCard): string[] {
+  const holds: string[] = []
+  if (c.waitingOn.length > 0) holds.push(`waiting on ${c.waitingOn.join(', ')}`)
+  if (c.openProblems > 0) holds.push(c.openProblems === 1 ? 'open problem' : `${c.openProblems} open problems`)
+  if (c.blocked) holds.push('blocked')
+  if (c.agent !== null) holds.push(`assigned to ${oneLine(c.agent, AUTHOR_MAX)}`)
+  return holds
+}
+
+// The `card_list` slot: the plan's full work list, every card not yet Done or Cancelled, highest priority first, the first CARDS_SHOWN with what holds each, then the true count of the rest.
+// A read that failed is said as a failure, never as "none".
+export function cardListSlot(cards: Source<BriefingCards>): string {
   if (!cards.ok) return `not known (${oneLine(cards.reason, REASON_MAX)})`
-  if (cards.value.length === 0) return 'none on your plan'
-  const shown = cards.value.slice(0, CARDS_SHOWN).map(c => `${c.id} ${oneLine(c.title, 60)}`)
-  const more = cards.value.length - shown.length
-  return `${shown.join('; ')}${more > 0 ? `, and ${more} more` : ''}`
+  const { cards: rows, total } = cards.value
+  if (total === 0) return 'none open on your plan'
+  const shown = rows.slice(0, CARDS_SHOWN).map(c => {
+    const holds = cardHolds(c)
+    return `${c.id} ${oneLine(c.title, 60)}${holds.length > 0 ? ` [${holds.join('; ')}]` : ''}`
+  })
+  const more = total - shown.length
+  return `${total} open: ${shown.join('; ')}${more > 0 ? `, and ${more} more` : ''}`
 }
 
 // The `agent_list` slot: the sub-agents still running (they carry on through a compaction).

@@ -20,6 +20,7 @@ Decide this yourself, without waiting to be told. Lean towards yes.
   first and do what they answer.
 - The work is unrelated to 50 Arms (a chat about something else, a one-off question): stay off
   the list and load nothing.
+- This session holds a plan or a card (`session_connect`): stay off the list; it is that work's own session.
 - The person left the list on purpose (`/50arms:ready off`, or a Stop): stay off.
 
 A session that restarted and is off the list is asked once to make this call; make it then, and

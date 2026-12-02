@@ -87,8 +87,8 @@ for (const surface of SURFACES) {
       const d = await started($, on, { connected: false })
       d.world.restart.json = { notice: 'This session replaced one on PLAN-23; 3 events wait.' }
       const r = await firstPrompt($, 'startup')
-      expect(r.startLines).toEqual([`${EVENT_TEXT('session_start')}
-This session replaced one on PLAN-23; 3 events wait.`])
+      // one entry per text (CP-197): the event text, then the notice, never joined into one
+      expect(r.startLines).toEqual([EVENT_TEXT('session_start'), 'This session replaced one on PLAN-23; 3 events wait.'])
       expect(d.restartCalls).toEqual([{}])
     })
 

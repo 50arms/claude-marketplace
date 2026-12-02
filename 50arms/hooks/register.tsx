@@ -5,7 +5,8 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleQuery, startsNewContext } from './bundle/bundle'
+import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
+import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
 import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
@@ -23,8 +24,8 @@ import type { HeldNotice, TaskNotice } from './context/interim-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
 import type { DiskEnv, HostKind } from './context/disk'
 import { APP_VERSION_FILE, checkoutBehind, versionFaultLine } from './context/app-version'
-import { COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
-import type { BriefingAgent, BriefingCard, GitState, OwedComment, Source } from './compaction/briefing'
+import { CARDS_SHOWN, COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
+import type { BriefingAgent, BriefingCard, BriefingCards, GitState, OwedComment, Source } from './compaction/briefing'
 import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, RELAY_OLDER_NOTICE, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, parseControlFile, readyRelease, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict } from './compaction/control'
 import type { AgentSize, AgentVerdict, ControlFile, Verdict } from './compaction/control'
 import { machineRegisteredNote, registrationFailedToast, registrationOf, registrationShownNote, registrationStep } from './plan/registration'
@@ -74,9 +75,9 @@ import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
 import { blockedOrigin, optionDashboardUrl } from './plan/origin'
 import type { Api } from './plan/load'
-import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
+import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, releaseFailureToast, revokeFailure } from './plan/agent'
-import { connectTargetOf, planTarget } from './plan/target'
+import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
 import { holdKey } from './plan/hold'
 import type { BandHold } from './plan/hold'
 import type { ToolOutcome } from './plan/mcp'
@@ -242,6 +243,11 @@ const agentBriefs = atom({ plugin: '50arms', key: 'agentBriefs' } as const, NO_B
 const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, {} as SpawnedAgents)
 // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (hooks/bundle/state.ts)
 const behavior = atom({ plugin: '50arms', key: 'behavior' } as const, NO_BEHAVIOR as Behavior)
+// the entries a hook could not fit within what one delivery carries (hooks/bundle/fit.ts), by agent context: told, in order and whole, by that context's next hook
+const overflow = atom({ plugin: '50arms', key: 'overflow' } as const, {} as Record<string, Item[]>)
+// what the session holds, for the role (`plan:<id>`, `card:<ref>`, `none` after a leave), as the last accepted connect that changed it named it (the model's or the plugin's own: `noteHeld`), until the first `ready` load that
+// began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
+const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
 const queueJobTaking = atom({ plugin: '50arms', key: 'queueJobTaking' } as const, null as Offer | null)
 // the failures of a taken job already told to the model (ready/offer.ts, FailureTold): a repeat of the same job's identical failure wakes the session no more
@@ -269,6 +275,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     title: read($, title),
     startup: read($, startup),
     modelPlan: read($, modelPlan),
+    connectHeld: read($, connectHeld),
     signInRequest: read($, signInRequest),
     machineRegistration: read($, machineRegistration),
     permissionRequests: read($, permissionRequests),
@@ -316,6 +323,8 @@ async function carryAcrossConversation($: any): Promise<void> {
     queueJobTaking: read($, queueJobTaking),
     queueFailuresTold: read($, queueFailuresTold),
     behavior: read($, behavior),
+    // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startsNewContext` in tellEvent)
+    overflow: read($, overflow),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
 }
@@ -335,6 +344,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, title, () => carried.title),
     update($, startup, () => carried.startup),
     update($, modelPlan, () => carried.modelPlan),
+    update($, connectHeld, () => carried.connectHeld),
     update($, signInRequest, () => carried.signInRequest),
     update($, machineRegistration, () => carried.machineRegistration),
     update($, permissionRequests, () => carried.permissionRequests),
@@ -382,6 +392,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, queueJobTaking, () => carried.queueJobTaking),
     update($, queueFailuresTold, () => carried.queueFailuresTold),
     update($, behavior, () => carried.behavior),
+    update($, overflow, () => carried.overflow),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
@@ -536,7 +547,7 @@ async function loadView($: any) {
 
 // the plan the session was on is kept through every view that does not know it (a failed load, a signed-out one) for Sign in to ask
 // for again; a loaded view knows its own.
-async function applyLoaded($: any, loaded: any): Promise<void> {
+async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; token: string } | null): Promise<void> {
   // each failure is told once, on the load that makes it appear; the change is decided inside the update, so overlapping loads toast once
   let told: string[] = []
   // the plan the model's own session_connect named stands in for what the refused reads could not say
@@ -553,6 +564,9 @@ async function applyLoaded($: any, loaded: any): Promise<void> {
     const base = { ...loaded, resumePlan: cur.connected?.id ?? cur.resumePlan }
     return named === null || origin === null ? base : { ...base, dashboardUrl: origin, connected: { id: named.id, ref: `PLAN-${named.id}`, name: named.name, dashboardUrl: origin } }
   })
+  // a loaded view that began after the connect knows what the session holds, whatever it names (the server may have moved since): the connect's key is stale from here. Cleared only once that view is stored, so
+  // the role key never reads the view before it does; one conditional update, so a connect noted while this load ran (another token) is kept for the load that follows it
+  if (loaded.phase === 'ready' && heldAtStart !== null) await update($, connectHeld, cur => (cur !== null && cur.token === heldAtStart.token ? null : cur))
   for (const t of told) $.ui.toast(t.slice(0, TOAST_ERROR_MAX))
   // what this load proves about the start-up steps (the MCP tools not connected yet or down at the deadline, the dashboard answering)
   await startupOf($).afterLoad(loaded.phase)
@@ -755,13 +769,15 @@ async function refresh($: any, force = false): Promise<void> {
         // EVERY load (not only the first) is an error shown at LOAD_DEADLINE_MS, so a hung call does not hold the view's state or the relay's
         // start. The call itself is not abandoned to run beside the next load: this refresh keeps the lock for up to LOAD_ORPHAN_WAIT_MS more and
         // applies its answer if it comes then, so at most one load runs (through that wait; past it the call is given up).
+        // the connect this load began after: only a load that began after it may clear it
+        const heldAtStart = await read($, connectHeld)
         const load = loadView($)
         let v = await withinDeadline($, LOAD_DEADLINE_MS, load, () => null)
         if (v === null) {
           await failView($, `the plan did not load within ${LOAD_DEADLINE_MS / 1000}s`, true)
           v = await withinDeadline($, LOAD_ORPHAN_WAIT_MS, load, () => null)
         }
-        if (v !== null) await applyLoaded($, v)
+        if (v !== null) await applyLoaded($, v, heldAtStart)
       } catch (err: any) {
         await failView($, String(err?.message ?? err))
       }
@@ -2431,6 +2447,7 @@ async function onSessionStart($: any, e: any, next: any) {
   // a new process or a reload cannot have a write in flight: no key claimed before it is still held
   await update($, busy, () => [])
   await update($, modelPlan, () => null)
+  await update($, connectHeld, () => null)
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
@@ -2546,6 +2563,7 @@ async function onSessionEnd($: any, e: any, next: any) {
     // another conversation: its sub-agents and transcript are not this one's
     // nor is the plan its model named
     await update($, modelPlan, () => null)
+    await update($, connectHeld, () => null)
     await update($, transcript, () => null)
     await update($, runningAgents, () => [])
     // last, so what this hook wrote is carried with the rest (the new conversation's start refreshes the view, restoreCarried)
@@ -3214,6 +3232,8 @@ async function askReadyJudgement($: any): Promise<void> {
   if (lastStartSource !== 'resume' || (await read($, readyLoop)) !== null) return
   const loaded = await read($, view)
   if (!isSignedIn(loaded) || loaded.readyRepo !== null || loaded.readyLoopFault !== null) return
+  // a session that holds a plan or a card is that work's orchestrator or worker, never a ready agent: the list would hand it unrelated queued work
+  if (loaded.connected !== null || loaded.card !== null) return
   if ((await storeOp($, { op: 'get', key: readyJudgedKey(String(await $.session.id())) })) != null) return
   await markReadyJudged($)
   await tellModelAwake($, READY_JUDGE_PROMPT)
@@ -3321,7 +3341,13 @@ async function onSessionConnect($: any, e: any, next: any) {
   // the plugin's own read of the machine's registration (watchRegistration) is no connect of the model's
   if (e.registration_only === true) return next(e)
   const target = connectTargetOf(e.target)
-  let ran = target?.kind === 'card' ? await afterCardConnect($, e, next) : await afterPlanConnect($, e, next, target)
+  // every connect's answer passes here first, the model's and the plugin's own (its title re-connect, Sign in, the band's), before the view refresh it starts: what it named is noted for the role key (`noteHeld`)
+  const noting = Object.assign(async (x: any) => {
+    const answered = await next(x)
+    await noteHeld($, e, target, answered)
+    return answered
+  }, { origin: next.origin })
+  let ran = target?.kind === 'card' ? await afterCardConnect($, e, noting) : await afterPlanConnect($, e, noting, target)
   await noteDashboardVersion($, answerOf(ran).appVersion)
   // the model's own leave of a plan or card, accepted, is a natural break (a pause never is: the dashboard always gives it an expiry); the band's Disconnect (the plugin's own call) is a person's press and clears nothing
   if (isModelLeave(e, target, next.origin)) {
@@ -3506,14 +3532,30 @@ async function takeEndedSession($: any): Promise<string | null> {
 // A pending session start is told once: the next prompt or tool result, whichever comes first, carries its line beside the stamp (a start with no
 // prompt coming, such as a compaction in the middle of a turn, reaches the model on the next tool result). It is gone once taken, so work that throws is one warning line here, never a rejected hook that
 // would lose the time stamp beside it.
-async function renderStart($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<string | null> {
+// A start's texts as groups: the pieces of one text together (a long text is cut into pieces, `entriesOf`), so the resume prompt joins a group's pieces with nothing and the groups with a line break.
+type Texts = string[][]
+
+async function renderStart($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<Texts> {
   try {
     return await sessionContext($, start, budget)
   } catch (err: any) {
     // a start that could not be read is no start told: the context is held with the failure and the start owed (the floor's loading line), never a line of the plugin's own
     const event = startEventOf(start)
-    return event === null || !(await signedInWithAgent($)) ? null : owedStart($, event, { reason: 'fetch_failed', detail: `reading what this start carries failed (${String(err?.message ?? err).slice(0, CALL_ERROR_MAX)})`, values: {} })
+    return event === null || !(await signedInWithAgent($)) ? [] : asGroups(await owedStart($, event, { reason: 'fetch_failed', detail: `reading what this start carries failed (${String(err?.message ?? err).slice(0, CALL_ERROR_MAX)})`, values: {} }))
   }
+}
+
+const asGroups = (line: string | null): Texts => (line === null ? [] : [[line]])
+
+// the groups of an outcome's texts (a held context's line is one text of one piece)
+function groupsOf(outcome: EventOutcome): Texts {
+  if (outcome.kind !== 'texts') return asGroups(textsOrNotice(outcome)[0] ?? null)
+  const groups: Texts = []
+  outcome.entries.forEach((text, i) => {
+    if (i > 0 && outcome.groups[i] === outcome.groups[i - 1]) groups[groups.length - 1]!.push(text)
+    else groups.push([text])
+  })
+  return groups
 }
 
 // A conversation the plugin's own /clear opened (the ready loop's, or a compaction by clear) is fresh: it is told what a new session is told. Any other start is told by its source.
@@ -3524,15 +3566,15 @@ const startEventOf = (start: NonNullable<PendingStart>): string | null => (start
 // the entries a hook adds to the model's context: the disk notice, the checkout-behind notice and, when there is one, the session start line. The time stamp is no entry of the
 // plugin's: it is the `clock_time` slot of the bundle's `prompt.submit` texts (AC 72124).
 // The start is TAKEN by the hook (`takePendingStart`) before the start's own slow reads, in the one order of arrival, so two hooks landing together (a fresh desktop session's first prompt runs the hook twice) never both tell it.
-async function noticeStartEntries($: any, pending: PendingStart, trigger: 'prompt' | 'tool', agent: string, budget: Budget): Promise<string[]> {
+async function noticeStartEntries($: any, pending: PendingStart, trigger: 'prompt' | 'tool', agent: string, budget: Budget): Promise<Item[]> {
   const disk = await diskEntries($, trigger, agent, budget)
   // only the main agent is told its checkout is behind (the plugin knows the session's folder, never a sub-agent's own)
   const behind = agent === MAIN_AGENT ? await appVersionNotice($, budget) : []
   const head = [...disk, ...behind]
-  const start = pending === null ? null : await renderStart($, pending, budget)
-  // the role is an entry of its own, never joined with an event text
+  const start = pending === null ? [] : (await renderStart($, pending, budget)).flat()
+  // the role is an entry of its own, never joined with an event text (a connect reply that carried it whole has counted it told: `noteConnect`)
   const role = agent === MAIN_AGENT ? await roleEntries($, budget) : []
-  return [...head, ...(start === null ? [] : [start]), ...role]
+  return [...head, ...start].map(text => ({ text, role: false })).concat(role)
 }
 
 // The session's role: fetched from the dashboard (`GET /api/plan-sessions/me/role`, as a file) and told as the `session.bind` event, to the main conversation once per role it holds (a plan, a card, or neither),
@@ -3540,16 +3582,32 @@ async function noticeStartEntries($: any, pending: PendingStart, trigger: 'promp
 const BIND_EVENT = 'session.bind'
 const roleKeyOf = (v: { card: { id: unknown } | null; connected: { id: unknown } | null }): string => (v.card !== null ? `card:${v.card.id}` : v.connected !== null ? `plan:${v.connected.id}` : 'none')
 
-async function roleEntries($: any, budget: Budget): Promise<string[]> {
+// What the session holds, for the role: what the last connect that changed it named (`connectHeld`) until a load that began after it lands, else the stored view's. The claim of a role and every later comparison read this one key.
+async function roleKeyNow($: any): Promise<string> {
+  return (await read($, connectHeld))?.key ?? roleKeyOf(await read($, view))
+}
+
+// an accepted connect, the model's or the plugin's own, that changes what the session holds is noted as the role key (`connectHeld`), so a hook that runs before the view's refresh lands, or after it failed, finds the key the connect named.
+// A connect that changes nothing (a re-connect to what the session already holds, as the plugin's title re-connect is; a sign-in or a watch with no target) never touches it. A leave holds nothing (`none`).
+async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any): Promise<void> {
+  const answer = answerOf(ran)
+  if (!answer.ok) return
+  const named = e.disconnect === true ? (target === null ? null : 'none') : target?.kind === 'card' ? `card:${connectedCardOf(answer) ?? target.ref}` : target?.kind === 'plan' ? `plan:${connectedPlanOf(answer)?.id ?? target.id}` : null
+  if (named === null || named === (await roleKeyNow($))) return
+  const token = `${await $.clock.now()}:${Math.random().toString(36).slice(2)}`
+  await update($, connectHeld, () => ({ key: named, token }))
+}
+
+async function roleEntries($: any, budget: Budget): Promise<Item[]> {
   if (!(await signedInWithAgent($))) return []
-  const key = roleKeyOf(await read($, view))
+  const key = await roleKeyNow($)
   const now = await read($, behavior)
   if (now.roleTold === key) return []
   // a role that failed is told again by the hold's retell, the one retry (the next tool call): this hook starts no fetch of its own
   if ((now.holds[mainContext]?.retell ?? []).some(r => r.event === BIND_EVENT)) return []
   const outcome = await tellEvent($, BIND_EVENT, null, budget)
   // a role that could not be fetched holds the context: the hook tells the loading or hold line once, and the next tool call fetches it again
-  return textsOrNotice(outcome)
+  return outcome.kind === 'texts' ? outcome.entries.map(text => ({ text, role: true })) : textsOrNotice(outcome).map(text => ({ text, role: false }))
 }
 
 // A role fetch that failed: a text that cannot be delivered, held with the failure it met (a 426 names the version to update to).
@@ -3765,7 +3823,10 @@ async function onPromptStamp($: any, e: any, next: any) {
   const entries = await noticeStartEntries($, pending, 'prompt', MAIN_AGENT, budget)
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
   const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
-  return next({ ...e, context: [...(e.context ?? []), ...bundled, ...entries, ...side, ...(await subagentStopEntries($, budget, finished))] })
+  const stopped = await subagentStopEntries($, budget, finished)
+  // what the prompt tells is fitted to what one delivery carries; the rest waits for the next hook
+  const told = await fitContext($, MAIN_AGENT, [...asItems(bundled), ...entries, ...asItems(side), ...asItems(stopped)])
+  return next({ ...e, context: [...(e.context ?? []), ...told.map(i => i.text)] })
 }
 
 // An interim sub-agent notice (the sub-agent ended a turn with a command of its own still running) is kept from the model: it notifies again with its
@@ -3834,7 +3895,7 @@ async function toolBundleTexts($: any, e: any, budget: Budget): Promise<string[]
 async function onToolStamp($: any, e: any, next: any) {
   const budget = await hookBudget($)
   // dan, 2026-11-28: every call runs. A held context is told so beside the result (noticeBeforeTool), never refused; the plugin's own calls are told nothing
-  const notice = raisedByPlugin(next.origin) ? null : await noticeBeforeTool($, e.agentId, budget)
+  const notice = raisedByPlugin(next.origin) ? [] : await noticeBeforeTool($, e.agentId, budget)
   const r = await next(e)
   // a plugin's own `$.mcp.call` (this one's dashboard reads) is raised as a `tool.call` too, with no agentId. Its result goes to the plugin,
   // never the model, so the start text or a reminder put beside it is lost. The signal is the
@@ -3852,14 +3913,23 @@ async function onToolStamp($: any, e: any, next: any) {
   detach($, '50 Arms activity report', reportShellStart($, e, r))
   if (e.agentId !== undefined) detach($, '50 Arms activity report', reportSubagentAlive($, e.agentId))
   // a call another hook or the person denied still carries the notice, which was counted told
-  if (r.deny !== undefined) return notice === null ? r : { ...r, deny: `${r.deny}\n\n${notice}` }
+  if (r.deny !== undefined) {
+    const told = await fitContext($, agentKeyOf(e.agentId), notice)
+    return told.length === 0 ? r : { ...r, deny: `${r.deny}\n\n${told.map(i => i.text).join('\n\n')}` }
+  }
   // a sub-agent's compaction briefs that sub-agent, in its own tool result
   const briefing = e.agentId === undefined ? null : await takeAgentBriefing($, e.agentId, budget)
   // what the bundle tells at this call: the tool events (matched by the tool, its command and its path) and, for a skill, the skill's own
   const bundled = await toolBundleTexts($, e, budget)
   // a finished sub-agent's reminder to record its result is the MAIN session's, handed with its next action
   const stopped = e.agentId === undefined ? await subagentStopEntries($, budget) : []
-  return { ...r, context: [...(notice === null ? [] : [notice]), ...(r.context ?? []), ...(await noticeStartEntries($, e.agentId === undefined ? await takePendingStart($) : null, 'tool', e.agentId ?? MAIN_AGENT, budget)), ...(briefing === null ? [] : [briefing]), ...bundled, ...stopped] }
+  // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told
+  const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
+  const roleTold = connected.told
+  const start = await noticeStartEntries($, e.agentId === undefined ? await takePendingStart($) : null, 'tool', e.agentId ?? MAIN_AGENT, budget)
+  // what the call tells is fitted to what one delivery carries; the rest waits for the context's next hook. The loading and hold lines lead the result, as they always did
+  const told = await fitContext($, agentKeyOf(e.agentId), [...notice, ...connected.notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped)], roleTold)
+  return { ...r, context: [...told.filter(i => i.lead === true).map(i => i.text), ...(r.context ?? []), ...told.filter(i => i.lead !== true).map(i => i.text)] }
 }
 
 // what the dashboard says of this session's plan. `signed-out`: the session holds no usable key (never approved, or lapsed): a session start gives it the one sign-in invitation. `silent`:
@@ -4029,7 +4099,7 @@ async function restartNotice($: any, asked: RestartAsk): Promise<string | null> 
 }
 
 // What the plugin's own reads of a session start came to: the line to tell, or that the restart notice is to be asked next.
-type StartReads = { line: string | null; askRestart: boolean }
+type StartReads = { lines: Texts; askRestart: boolean }
 
 // A /clear: it has no event text, and it is a restart only when the session it ended was on a plan (that session's connection record is on disk),
 // which is also what names the predecessor to the server. Any other clear is quiet, the server is never asked.
@@ -4046,10 +4116,10 @@ async function clearNotice($: any, start: NonNullable<PendingStart>, deadlineAt:
 // the plan read finds signed in is told the event text, on a plan or not; one on no plan then also asks the restart notice. Whatever fails before
 // the plan read answers, a session KNOWN to be on a plan (its record on disk) is told in one warning line; any other stays silent and, on a start
 // or resume, still asks the restart notice, which is the server's own lookup and needs neither the dashboard read nor a key.
-async function sessionContext($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<string | null> {
+async function sessionContext($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<Texts> {
   const event = startEventOf(start)
   // a clear a person typed is told the after-clear texts and, when it ended a session on a plan, the restart notice
-  const clear = start.source === 'clear' && !isFreshStart(start) ? await clearNotice($, start, budget.deadlineAt) : null
+  const clear = asGroups(start.source === 'clear' && !isFreshStart(start) ? await clearNotice($, start, budget.deadlineAt) : null)
   if (event === null) return clear
   const deadlineAt = budget.deadlineAt
   const connected = await isPlanConnected($, start.sessionId)
@@ -4064,10 +4134,10 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     return owedStart($, event, failure)
   }
   // a start the plugin cannot read for: a session known to be signed in has no bundle for this context, so the start is owed and the context held (the loading line); any other stays silent
-  const fault = async (failure: Failure): Promise<StartReads> => ({ line: connected || (await signedInWithAgent($)) ? await oweOnce(failure) : null, askRestart: !connected && askRestart })
+  const fault = async (failure: Failure): Promise<StartReads> => ({ lines: asGroups(connected || (await signedInWithAgent($)) ? await oweOnce(failure) : null), askRestart: !connected && askRestart })
   const server = await serverState($, deadlineAt)
   if (server === 'unloaded') return clear
-  if (server === 'not-yet') return joined([(await fault(fetchFailureOf({ status: 0, body: {}, serverNotConnected: true, classifierRefused: false, keyRevoked: false, staleMcp: false, relayDown: await relayDownOf($) }))).line, clear])
+  if (server === 'not-yet') return [...(await fault(fetchFailureOf({ status: 0, body: {}, serverNotConnected: true, classifierRefused: false, keyRevoked: false, staleMcp: false, relayDown: await relayDownOf($) }))).lines, ...clear]
   // set when the deadline passes: the reads then go on in the background and tell nothing, since their texts would be used up with nobody to read them
   let expired = false
   const reads = async (): Promise<StartReads | null> => {
@@ -4077,19 +4147,19 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     // the bundle read waits only for what is left of the deadline: a lookup that ended after it would decide the start (count its once-only texts told) with no hook left to show them
     const left = deadlineAt - (await $.clock.now())
     // the plan read has said the session is signed in: a start given up from here, in time or late, is owed on that answer, whatever the view or the connection record say (`fault` owes only on those); the flag says whether the fallback already did
-    const gaveUp = async (): Promise<StartReads | null> => ({ line: await oweOnce(timeoutFailure(await relayDownOf($))), askRestart: false })
+    const gaveUp = async (): Promise<StartReads | null> => ({ lines: asGroups(await oweOnce(timeoutFailure(await relayDownOf($)))), askRestart: false })
     const signedIn = plan.kind === 'connected' || plan.kind === 'not-connected'
     if (expired || left <= 0) return signedIn ? gaveUp() : null
     if (signedIn) {
       // the bundle's texts for this start; a session on no plan also asks the restart notice, if it replaced one that was on a plan
       const outcome = await tellEvent($, event, null, budget, { owes: true, waitMs: left, abandoned: async () => expired || deadlineAt - (await $.clock.now()) <= 0 })
       if (outcome.kind === 'abandoned') return gaveUp()
-      return { line: textsOrNotice(outcome).join('\n') || null, askRestart: plan.kind === 'not-connected' && askRestart }
+      return { lines: groupsOf(outcome), askRestart: plan.kind === 'not-connected' && askRestart }
     }
     if (plan.kind === 'failed') return fault({ reason: 'fetch_failed', detail: `the session could not be read (${plan.reason.slice(0, CALL_ERROR_MAX)})`, values: {} })
     // a signed-out resume is the one a restart leaves without a key: the notice is for it. A signed-out startup carries the one invitation to sign in and nothing else: no notice, no lookup, no failure line
-    if (plan.kind === 'signed-out') return start.source === 'startup' ? { line: SIGN_IN_INVITATION, askRestart: false } : { line: null, askRestart }
-    return { line: null, askRestart }
+    if (plan.kind === 'signed-out') return start.source === 'startup' ? { lines: [[SIGN_IN_INVITATION]], askRestart: false } : { lines: [], askRestart }
+    return { lines: [], askRestart }
   }
   // `null`: the deadline passed, whether its timer fired first or a read ended after it
   const done = await withinDeadline<StartReads | null>($, Math.max(deadlineAt - (await $.clock.now()), 0), reads(), () => {
@@ -4097,12 +4167,10 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     return null
   })
   // reads that outlast the hook's deadline: the start is owed and the context held (AC 72591), never dropped; no restart notice, which has its own 8 s
-  if (done === null) return joined([(await fault(timeoutFailure(await relayDownOf($)))).line, clear])
+  if (done === null) return [...(await fault(timeoutFailure(await relayDownOf($)))).lines, ...clear]
   const notice = done.askRestart ? await restartNotice($, restartAsk(start)) : null
-  return joined([done.line, notice, clear])
+  return [...done.lines, ...asGroups(notice), ...clear]
 }
-
-const joined = (lines: (string | null)[]): string | null => lines.filter((l): l is string => l !== null).join('\n') || null
 
 // A start the plugin could not read for: the context is held with the failure, the start is owed, and the line told is the loading line (once per phase).
 async function owedStart($: any, event: string, failure: Failure): Promise<string | null> {
@@ -4266,7 +4334,8 @@ async function resumeAfterCompaction($: any): Promise<void> {
   // a clear that left the session unconnected (the new conversation has no connection record): it is connected again to what it held, and told when that was refused
   const reconnectFailures = connected ? [] : await reconnectHeld($, owed)
   // the briefing is the bundle's texts for the start (the loading line when there is no bundle: the start is owed and told when one arrives); a start that said nothing starts no turn
-  const briefing = await renderStart($, start, await hookBudget($))
+  // the groups are joined with a line break and the pieces of one text with nothing, so a cut at the limit is never given a break
+  const briefing = (await renderStart($, start, await hookBudget($))).map(g => g.join('')).join('\n') || null
   if (briefing === null) return
   const text = reconnectFailures.length === 0 ? briefing : `${briefing}
 The clear left you unconnected and reconnecting failed (${reconnectFailures.join('; ')}): call session_connect for what you held first.`
@@ -4298,7 +4367,7 @@ async function onSubagentStart($: any, e: any, next: any) {
   const r = await onSubagentChange($, e, next, true)
   // its activity row opens
   detach($, '50 Arms activity report', reportSubagentStart($, e))
-  const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($), { owes: true, extra: { sub_agent_id: String(e.agent_id), profile: String(e.agent_type ?? ''), ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
+  const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($), { owes: true, subAgentStart: true, extra: { sub_agent_id: String(e.agent_id), profile: String(e.agent_type ?? ''), ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
   const pacing = await pacingLine(pacingEnv($))
   return withLine(started.reduce((acc, text) => withLine(acc, text), r), pacing)
 }
@@ -5813,12 +5882,15 @@ async function openHoldReport($: any, key: string, hold: Hold, now: number): Pro
 // ---- telling an event ----
 
 // `held`: the context has no current bundle; `text` is its loading or hold line, null once that phase was already told (holdNotice)
-type EventOutcome = { kind: 'texts'; entries: string[] } | { kind: 'signed-out' } | { kind: 'held'; text: string | null } | { kind: 'abandoned' }
+// `groups`: the number of the text each entry was cut from (the entries of one group are pieces of one text)
+type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[] } | { kind: 'signed-out' } | { kind: 'held'; text: string | null } | { kind: 'abandoned' }
 
 // `owes`: a start event, owed and told once a bundle arrives. `owed`: what the call does with the owed start events (`settleOwed`): only a prompt (`with`) and the notice beside a tool call (`only`) tell them.
 // `mechanisms`: the mechanisms this hook can carry; a text of another is never decided, so it is neither counted told nor reported delivered.
 // `abandoned`: asked after the slots are filled, before anything is decided; true gives the event up with nothing counted told or reported.
-type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; abandoned?: () => Promise<boolean> }
+// `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (`entriesOf`).
+// `role`: the role a model's connect reply carried whole (`session.bind` only): it is counted told and reported, never fetched, and no entry is rendered for it (the reply already carried it).
+type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; abandoned?: () => Promise<boolean>; role?: BundleComputed; subAgentStart?: boolean }
 
 // the slots the plugin owns, filled for the ones an event's texts name
 // Each source a slot needs is read only when a named slot needs it, and ends by `deadlineAt` (the hook's one deadline), a source cut off by it being a stated failure.
@@ -5839,7 +5911,7 @@ async function slotsOf($: any, event: string, names: string[], extra: Record<str
     if (has('plan_id')) slots.plan_id = planIdSlot(plan)
     if (has('plan_name')) slots.plan_name = planNameSlot(plan)
   }
-  if (has('card_list')) slots.card_list = cardListSlot(await cardsSource($))
+  if (has('card_list')) slots.card_list = cardListSlot(await cardsSource($, deadlineAt))
   if (has('agent_list')) slots.agent_list = agentListSlot(await agentsSource($))
   if (has('git_status')) slots.git_status = gitStatusSlot(await gitSource($))
   if (has('disk_free')) {
@@ -5864,10 +5936,18 @@ async function carrierFile($: any, event: string, entry: Entry): Promise<string>
   return path
 }
 
-// What a hook tells, one entry per mechanism (`entriesOf`): the text itself, or, over the mechanism's cap, the pointer to the file holding it. A text whose file cannot be written was not delivered: the context is held (the caller's catch), never told a warning in its place.
-async function renderEntries($: any, bundle: Bundle, event: string, deliveries: readonly Delivery[]): Promise<string[]> {
+// What a hook tells, one entry per mechanism (`entriesOf`): the text itself (the plugin context mechanism's split into entries within its cap, never a file) or, for another mechanism over its cap, the pointer to the file holding it. A text whose file cannot be written was not delivered: the context is held (the caller's catch), never told a warning in its place.
+async function renderEntries($: any, bundle: Bundle, event: string, deliveries: readonly Delivery[], subAgentStart: boolean): Promise<{ entries: string[]; groups: number[] }> {
   const rendered: string[] = []
-  for (const entry of entriesOf(bundle, deliveries)) {
+  const groups: number[] = []
+  for (const entry of entriesOf(bundle, deliveries, subAgentStart)) {
+    groups.push(entry.group)
+    // a text that cannot be told even split is told once as a line saying so and reported to the person: the session keeps working, nothing is held for it
+    if (entry.unfit !== null) {
+      rendered.push(unfitLine(event, entry.unfit))
+      $.ui.toast(`50 Arms: a text of the "${event}" event is ${entry.unfit} characters, more than one delivery can carry, so it was not delivered.`.slice(0, TOAST_ERROR_MAX))
+      continue
+    }
     if (entry.overCap === null) {
       rendered.push(entry.text)
       continue
@@ -5878,7 +5958,7 @@ async function renderEntries($: any, bundle: Bundle, event: string, deliveries: 
       throw new BundleShapeError(`bad_response: a text of the "${event}" event (${entry.overCap.fullChars} characters) is over what ${entry.mechanism} carries and could not be saved to a file (${errMessage(err).slice(0, CALL_ERROR_MAX)})`)
     }
   }
-  return rendered
+  return { entries: rendered, groups }
 }
 
 // The session's requested endpoints, fetched when a compaction is told (`GET /api/behavior-events/requested-endpoints`, built by 50 Arms at that moment, never part of the bundle) and, like the bundle, only as a file. None read: `[]`.
@@ -5913,14 +5993,18 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   })
   const events = [...owed.map(o => ({ event: o, matchers: {} as Record<string, string>, mechanisms: null as readonly string[] | null })), ...(taking === 'only' ? [] : [{ event, matchers: moment.matchers ?? {}, mechanisms: moment.mechanisms ?? null }])]
   // a compaction or a clear of the main conversation starts it again: its role is told again (AC 76950)
-  if (key === mainContext && events.some(m => startsNewContext(m.event))) await update($, behavior, cur => ({ ...cur, roleTold: null }))
+  if (events.some(m => startsNewContext(m.event))) {
+    if (key === mainContext) await update($, behavior, cur => ({ ...cur, roleTold: null }))
+    // what this context still waited to be told was counted told and reported delivered, so the new conversation is told it; only its role is dropped, since the role is told afresh, whole, to the new conversation
+    await dropKeptRole($, key)
+  }
   // The role is fetched when `session.bind` is told, and the key the main conversation holds is claimed before the fetch, so two hooks landing together (or a hook and a retell) fetch and tell it once.
   // A role that is not delivered gives the claim back.
   let roleClaim: { before: string | null } | null = null
   // the key is already told (or being told by another hook): this call delivers nothing, and still ends a hold that nothing keeps
   let roleLost = false
   if (event === BIND_EVENT && key === mainContext) {
-    const roleKey = roleKeyOf(await read($, view))
+    const roleKey = await roleKeyNow($)
     const claim: { won: boolean; before: string | null } = { won: false, before: null }
     await update($, behavior, cur => {
       if (cur.roleTold === roleKey) return cur
@@ -5945,7 +6029,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     await update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, after) } }))
   }
   const made: { d: Delivery; at: number }[] = []
-  let rendered: string[]
+  let rendered: { entries: string[]; groups: number[] }
   try {
     for (const m of roleLost ? events.filter(e => e.event !== event) : events) {
       const slots = await slotsOf($, m.event, namedSlots(bundle, m.event), m.event === event ? moment.extra ?? {} : {}, budget.deadlineAt)
@@ -5956,7 +6040,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
         return { kind: 'abandoned' }
       }
       // a compaction is followed by the session's requested endpoints, which only 50 Arms can build at this moment
-      const fetched = m.event === COMPACTION_EVENT ? await requestedEndpoints($, budget) : roleClaim !== null && m.event === BIND_EVENT ? await fetchRole($, budget) : []
+      const fetched = m.event === COMPACTION_EVENT ? await requestedEndpoints($, budget) : roleClaim !== null && m.event === BIND_EVENT ? (moment.role === undefined ? await fetchRole($, budget) : [moment.role]) : []
       let decision!: Decision
       await update($, behavior, cur => {
         if (toldBefore === null) toldBefore = cur.told[key] ?? {}
@@ -5967,7 +6051,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
       const at = await $.clock.now()
       for (const d of decision.deliveries) made.push({ d, at })
     }
-    rendered = await renderEntries($, bundle, event, made.map(x => x.d))
+    rendered = moment.role === undefined ? await renderEntries($, bundle, event, made.map(x => x.d), moment.subAgentStart === true) : { entries: [], groups: [] }
   } catch (err: any) {
     await giveBackRole()
     if (!(err instanceof BundleShapeError)) throw err
@@ -5995,8 +6079,8 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   })
   const after = await read($, behavior)
   if (after.holds[key]?.undelivered === true && after.owed[key] === undefined && after.holds[key]?.retell === undefined) await releaseHolds($, [key], await $.clock.now(), await pluginVersion($), cur => cur, true)
-  if (rendered.length > 0) detach($, 'Reporting what the plugin delivered', flushReports($))
-  return { kind: 'texts', entries: rendered }
+  if (made.length > 0) detach($, 'Reporting what the plugin delivered', flushReports($))
+  return { kind: 'texts', entries: rendered.entries, groups: rendered.groups }
 }
 
 // the texts an event told a hook that carries them as context
@@ -6022,31 +6106,95 @@ async function holdNotice($: any, key: string, hold: Hold, now: number): Promise
 // What a context reads beside the result of its next tool call, which always runs: the loading or hold line when it is held (once per phase), and a context whose owed start texts
 // just arrived reads them there. It tells the owed events, and the events whose delivery failed and that no start owes (the hold's `retell`), one at a time with the moment they failed on;
 // the tool event's own texts are told with the call's result too.
-async function noticeBeforeTool($: any, agentId: unknown, budget: Budget): Promise<string | null> {
-  if (!(await signedInWithAgent($))) return null
+async function noticeBeforeTool($: any, agentId: unknown, budget: Budget): Promise<Item[]> {
+  if (!(await signedInWithAgent($))) return []
   const key = agentKeyOf(agentId)
   const ensured = await ensureBundle($, key, BUNDLE_WAIT_MS, budget)
-  if (ensured.kind === 'held') return holdNotice($, key, ensured.hold, await $.clock.now())
-  if (ensured.kind !== 'ready') return null
-  const told: string[] = []
-  // a text already told on this call is counted told and reported delivered, so a later failure answers with it and the hold line together, never the hold line alone
-  const withTold = (text: string | null): string | null => {
-    const all = text === null ? told : [...told, text]
-    if (all.length === 0) return null
-    return told.length === 0 ? all.join('\n\n') : `${OWED_ARRIVED}\n\n${all.join('\n\n')}`
+  if (ensured.kind === 'held') {
+    const line = await holdNotice($, key, ensured.hold, await $.clock.now())
+    return line === null ? [] : [{ text: line, role: false, lead: true }]
+  }
+  if (ensured.kind !== 'ready') return []
+  const told: Item[] = []
+  // a text already told on this call is counted told and reported delivered, so a later failure answers with it and the hold line together, never the hold line alone.
+  // Each text is an entry of its own, never joined with another, so a retold role is split as any text is
+  const withTold = (text: string | null): Item[] => {
+    const all: Item[] = text === null ? told : [...told, { text, role: false }]
+    if (all.length === 0) return []
+    return (told.length === 0 ? all : [{ text: OWED_ARRIVED, role: false }, ...all]).map(i => ({ ...i, lead: true }))
   }
   if ((await read($, behavior)).owed[key] !== undefined) {
     const outcome = await tellEvent($, 'tool.before', agentId, budget, { owed: 'only' })
     if (outcome.kind === 'held') return withTold(outcome.text)
-    if (outcome.kind === 'texts') told.push(...outcome.entries)
+    if (outcome.kind === 'texts') told.push(...outcome.entries.map(text => ({ text, role: false })))
   }
   // each is taken off the hold before it is told, so a failure puts back only itself and the ones not yet tried stay
   for (let again = await takeRetell($, key); again !== null; again = await takeRetell($, key)) {
     const outcome = await tellEvent($, again.event, agentId, budget, { matchers: again.matchers, extra: again.extra, ...(again.mechanisms === null ? {} : { mechanisms: again.mechanisms }) })
     if (outcome.kind === 'held') return withTold(outcome.text)
-    if (outcome.kind === 'texts') told.push(...outcome.entries)
+    if (outcome.kind === 'texts') told.push(...outcome.entries.map(text => ({ text, role: again.event === BIND_EVENT })))
   }
   return withTold(null)
+}
+
+// The entries a hook adds to a context, fitted to what one delivery carries (hooks/bundle/fit.ts): this hook's own entries come first (a prompt's texts begin with its time stamp), then the entries an earlier hook of this context could not fit, and what does not fit now is kept for the next hook, in order and whole.
+// The read and the write are one update, so two hooks landing together never tell an entry twice.
+// `deferAll`: nothing is told now, all of it waits for the next hook (the model's connect whose reply carries the role whole: that result is already large and how much one result and the plugin's entries may carry together is unmeasured, so its other entries ride the next hook).
+async function fitContext($: any, key: string, fresh: readonly Item[], deferAll = false): Promise<Item[]> {
+  if (deferAll) {
+    if (fresh.length > 0) await update($, overflow, cur => ({ ...cur, [key]: [...(cur[key] ?? []), ...fresh] }))
+    return []
+  }
+  // nothing kept and nothing to keep: no write (the atom is only written while entries wait)
+  if ((await read($, overflow))[key] === undefined) {
+    const fitted = fitDelivery([], fresh)
+    if (fitted.keep.length === 0) return fitted.deliver
+  }
+  let delivered: Item[] = []
+  await update($, overflow, cur => {
+    const fitted = fitDelivery(cur[key] ?? [], fresh)
+    delivered = fitted.deliver
+    const { [key]: _was, ...rest } = cur
+    return fitted.keep.length === 0 ? rest : { ...rest, [key]: fitted.keep }
+  })
+  return delivered
+}
+
+// the entries kept for these contexts end with them: a sub-agent that ended (nothing is left to tell them to)
+async function dropOverflow($: any, keys: readonly string[]): Promise<void> {
+  const kept = await read($, overflow)
+  if (!keys.some(k => kept[k] !== undefined)) return
+  await update($, overflow, cur => Object.fromEntries(Object.entries(cur).filter(([k]) => !keys.includes(k))))
+}
+
+// a compaction or a clear of a context drops only the role from what it kept: the new conversation is told the role afresh, whole
+async function dropKeptRole($: any, key: string): Promise<void> {
+  if (!((await read($, overflow))[key] ?? []).some(i => i.role)) return
+  await update($, overflow, cur => {
+    const { [key]: was, ...rest } = cur
+    const left = (was ?? []).filter(i => !i.role)
+    return left.length === 0 ? rest : { ...rest, [key]: left }
+  })
+}
+
+const asItems = (texts: readonly string[]): Item[] => texts.map(text => ({ text, role: false }))
+
+// The model's own `session_connect` whose reply carries the session's role whole (`role` of the reply's envelope) has told it: the role is counted told under the key the session holds now (`roleKeyNow`, which `noteHeld`
+// set when this connect's answer came back) and reported as a `session.bind` delivery, as the plugin's own telling is, so the plugin tells no role at this moment or on its next hook. Only the model's own call counts: onToolStamp returns
+// before this for a call the plugin raised (its title re-connect, Sign in), whose result the model never sees. A reply with no role, or one cut short, changes nothing (the plugin tells the role by its own rule). True when the reply told the role.
+async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ told: boolean; notice: Item[] }> {
+  if (e.tool !== toolName('session_connect') || e.disconnect === true) return { told: false, notice: [] }
+  const answer = answerOf(r)
+  const role = answer.ok ? roleOfConnectReply({ role: answer.role }) : null
+  if (role === null) return { told: false, notice: [] }
+  const outcome = await tellEvent($, BIND_EVENT, null, budget, { role })
+  // no bundle to report it against (signed out, or the bundle is held): the model still has the role, so it is counted told, unreported
+  if (outcome.kind !== 'texts') {
+    const key = await roleKeyNow($)
+    await update($, behavior, cur => ({ ...cur, roleTold: key }))
+  }
+  // a held bundle's loading or hold line leads the result, as the other hooks' notice does
+  return { told: true, notice: textsOrNotice(outcome).map(text => ({ text, role: false, lead: true })) }
 }
 
 async function takeRetell($: any, key: string): Promise<Retell | null> {
@@ -6072,6 +6220,7 @@ async function endAgentContext($: any, agentId: string, withChildren: boolean): 
     const owed = Object.fromEntries(Object.entries(cur.owed).filter(([key]) => !ending.includes(key)))
     return { ...cur, owed }
   }, true)
+  await dropOverflow($, ending)
 }
 
 // the sources of the live data a start after a compaction or a clear fills in, one function each so a slot reads only what it names
@@ -6092,10 +6241,29 @@ const owedSource = ($: any, deadlineAt: number): Promise<Source<OwedComment[]>> 
     return list
   }))
 
-const cardsSource = async ($: any): Promise<Source<BriefingCard[]>> => {
-  const v = await read($, view)
-  return { ok: true, value: v.inProgress.map(c => ({ id: c.id, title: c.title })) }
-}
+// The plan's FULL work list for the briefing: every card on the plan not yet Done or Cancelled (the issues list leaves closed cards out of its default answer and counts them in `closed_excluded`),
+// highest priority first, the first CARDS_SHOWN rows with what holds each, and `total` the plan's true count. Never the In Progress bucket alone: a plan with open cards and none In Progress read as "none on your plan".
+// A plan the session is not on has no list ("none open"); a failed read, a missing total or a malformed row is a stated failure, never a short list.
+const cardsSource = ($: any, deadlineAt: number): Promise<Source<BriefingCards>> =>
+  boundedBy($, deadlineAt, briefingSource<BriefingCards>(async () => {
+    const connected = (await read($, view)).connected
+    if (connected === null) return { cards: [], total: 0 }
+    const r = await api($, 'GET', '/api/issues', { query: { filter: { plan_id: connected.id }, sort: 'priority', order: 'desc', limit: CARDS_SHOWN, fields: { waiting_on_dep_ids: true, open_problem_count: true, assigned_agent_name: true, blocked: true } } })
+    if (!r.ok) throw new Error(errText(r))
+    const rows = r.body?.issues
+    if (!Array.isArray(rows) || typeof r.body.total !== 'number') throw new Error(`bad_response: GET /api/issues (the open cards of PLAN-${connected.id}) answered no issues list with a numeric total: cannot tell whether the list is complete`)
+    const bad = rows.findIndex(c => typeof c?.id !== 'string' || typeof c.title !== 'string' || typeof c.open_problem_count !== 'number' || c.waiting_on_dep_ids === null || typeof c.waiting_on_dep_ids !== 'object')
+    if (bad !== -1) throw new Error(`bad_response: GET /api/issues row ${bad} is not an open card with its holds`)
+    const cards: BriefingCard[] = rows.map(c => ({
+      id: c.id,
+      title: c.title,
+      waitingOn: Object.keys(c.waiting_on_dep_ids),
+      openProblems: c.open_problem_count,
+      blocked: c.blocked !== null && c.blocked !== undefined,
+      agent: typeof c.assigned_agent_name === 'string' ? c.assigned_agent_name : typeof c.assigned_agent === 'string' ? c.assigned_agent : null,
+    }))
+    return { cards, total: r.body.total }
+  }))
 
 // the engine's own list and a local `git status` (with its own time limit) are not dashboard reads: they keep their own limits and never share the hook's deadline
 const agentsSource = ($: any): Promise<Source<BriefingAgent[]>> =>
@@ -6141,7 +6309,6 @@ export const register: Register = (on, options) => {
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
   // the second answer is a TEMPORARY dual name, removed with its tests once installs have moved: the person's allow rule for the old server key still covers the platform tools
   on('tool.check', ($, e, next) => ownServerCheck(e, Object.assign((x: any) => legacyRuleCheck(x, next, () => readLegacySettings($)), { origin: next.origin })))
-  on('tool.call', { tool: toolName('session_connect') }, onSessionConnect)
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
   on('tool.call', { tool: toolName('50arms_api') }, onAckCall)
@@ -6191,6 +6358,8 @@ export const register: Register = (on, options) => {
   on('classic.Stop', onReportStop)
   on('prompt.submit', onPromptStamp)
   on('tool.call', onToolStamp)
+  // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
+  on('tool.call', { tool: toolName('session_connect') }, onSessionConnect)
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
   on('ui.render', { component: 'SessionMode' }, drawSessionMode)

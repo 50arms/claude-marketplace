@@ -55,11 +55,11 @@ export const EVENT_TEXT = (event: string) => `The ${event} text.`
 export const COMPACTED_MARK = 'Your conversation was just compacted'
 export const CLEARED_MARK = 'Your conversation was just cleared'
 export const BRIEFING_SLOTS = ['owed_list', 'plan_id', 'plan_name', 'card_list', 'agent_list', 'git_status']
-export const BRIEFING_TEMPLATE = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: {{slot:owed_list}}. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Cards in flight on your plan: {{slot:card_list}}. Read each card before you act on it. Sub-agents running: {{slot:agent_list}}. Work not pushed, {{slot:git_status}}.`
-export const CLEARED_TEMPLATE = `[50 ARMS] ${CLEARED_MARK}. Read each card before you act on it. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Cards in flight on your plan: {{slot:card_list}}.`
+export const BRIEFING_TEMPLATE = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: {{slot:owed_list}}. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Open cards on your plan: {{slot:card_list}}. Start a sub-agent on every card nothing holds, and read each card before you act on it. Sub-agents running: {{slot:agent_list}}. Work not pushed, {{slot:git_status}}.`
+export const CLEARED_TEMPLATE = `[50 ARMS] ${CLEARED_MARK}. Read each card before you act on it. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Open cards on your plan: {{slot:card_list}}.`
 export const SUB_BRIEFING_TEMPLATE = `[50 ARMS] ${COMPACTED_MARK}. You are sub-agent {{slot:sub_agent_id}} ({{slot:sub_agent_name}}).`
 export const SUB_BRIEFING = (id: string, name: string) => `[50 ARMS] ${COMPACTED_MARK}. You are sub-agent ${id} (${name}).`
-export const DEFAULT_BRIEFING = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: none. Your plan is PLAN-23 50 Arms plugin. Cards in flight on your plan: DX-9 In flight card. Read each card before you act on it. Sub-agents running: none running. Work not pushed, in the session's own checkout (branch main): no uncommitted changes, nothing unpushed.`
+export const DEFAULT_BRIEFING = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: none. Your plan is PLAN-23 50 Arms plugin. Open cards on your plan: 1 open: DX-9 In flight card. Start a sub-agent on every card nothing holds, and read each card before you act on it. Sub-agents running: none running. Work not pushed, in the session's own checkout (branch main): no uncommitted changes, nothing unpushed.`
 export const TOLD = (event: string) => (event === 'after_compaction' ? `${EVENT_TEXT(event)}
 
 ${DEFAULT_BRIEFING}` : EVENT_TEXT(event))
@@ -345,6 +345,8 @@ export function dashboard(
     // the in-progress bucket: how many cards it has, whether its call fails or answers no total, and whether the card has an agent
     inProgressTotal?: number
     inProgressFails?: boolean
+    // the briefing's work-list read (the issues list with no status filter) answers 500, while the In Progress read of the plan load answers
+    workListFails?: boolean
     noInProgressTotal?: boolean
     // session_connect {disconnect: true}: the leave works (default), or the server refuses it a given way
     // ('rejected' is a THROWN call, the only error result; 'noLeftPlan' is a 200 without leftPlan)
@@ -515,6 +517,8 @@ export function dashboard(
     afterExists: undefined as ((path: string) => void) | undefined,
     listener: (options.listener === undefined ? 'healthy' : options.listener) as string | null,
     inProgress: [{ id: 'DX-9', title: 'In flight card' }] as { id: string; title: string }[],
+    // the plan's other open cards (ToDo, Backlog, Review...) the issues list answers when it is not filtered to In Progress, highest priority first after the In Progress ones; `holds` is what the `fields` tree asks for of each
+    otherOpen: [] as { id: string; title: string; waitingOn?: string[]; openProblems?: number; blocked?: boolean; agent?: string }[],
     planId: options.connected === false ? (null as number | null) : 23,
     // DX-5554: the team agent the session signs in as (GET /api/plan-sessions/me `session.agent`), and the stand-alone card it holds instead of a plan
     // (`session.card_id` / `card_title`); neither by default. A session with none of a plan, a card and an agent has no session row (`session: null`).
@@ -729,9 +733,20 @@ export function dashboard(
     // CP-135: the In Progress cards come from the issues list (the compact row, about 0.5 KB each), with the plan and status as its filter; the plan's card-list route answers whole rows (about 4.6 KB each: 14 cards went over the host's limit)
     if (method === 'GET' && path === '/api/issues' && query?.filter?.plan_id !== undefined) {
       if (options.inProgressFails) return reply({ error: 'in-progress boom' }, 500)
+      // the In Progress read filters on the status; the briefing's work-list read does not (the issues list leaves closed cards out by itself)
+      const wholeList = query.filter.status_derived === undefined
+      if (wholeList && options.workListFails) return reply({ error: 'work-list boom' }, 500)
+      const all = wholeList ? [...world.inProgress, ...world.otherOpen] : world.inProgress
+      const row = (c: any) => ({
+        id: c.id, type: 'Story', title: c.title, status: world.inProgress.includes(c) ? 'In Progress' : 'ToDo', parent_id: null, priority: 4, rev: 1, created_at: 1, updated_at: 1, assigned_agent: c.agent === undefined ? null : `agent-${c.agent}`, content_hash: 'h'.repeat(64),
+        ...(query.fields?.assigned_agent_name ? { assigned_agent_name: c.agent ?? null } : {}),
+        ...(query.fields?.open_problem_count ? { open_problem_count: c.openProblems ?? 0 } : {}),
+        ...(query.fields?.waiting_on_dep_ids ? { waiting_on_dep_ids: Object.fromEntries((c.waitingOn ?? []).map((id: string, i: number) => [id, 1000 + i])) } : {}),
+        ...(query.fields?.blocked ? { blocked: c.blocked ? { at: 1, reason: 'held' } : null } : {}),
+      })
       return reply({
-        issues: world.inProgress.slice(0, query.limit).map(c => ({ id: c.id, type: 'Story', title: c.title, status: 'In Progress', parent_id: null, priority: 4, rev: 1, created_at: 1, updated_at: 1, assigned_agent: null, content_hash: 'h'.repeat(64) })),
-        ...(options.noInProgressTotal ? {} : { total: options.inProgressTotal ?? world.inProgress.length }),
+        issues: all.slice(0, query.limit).map(row),
+        ...(options.noInProgressTotal ? {} : { total: wholeList ? all.length : (options.inProgressTotal ?? world.inProgress.length) }),
       })
     }
     const issue = /^\/api\/issues\/([A-Z]+-\d+)$/.exec(path)
