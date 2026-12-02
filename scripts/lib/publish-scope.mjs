@@ -22,7 +22,7 @@ const PROSE = /\.(md|txt)$/;
 const SHARED = [
   /^package(-lock)?\.json$/, // the dependencies every test loads
   /^Dockerfile\.test$/, // the container every test runs in
-  /^scripts\/(test-|lib\/(container-run-args|ustar))/, // the runner that builds and starts that container
+  /^scripts\/(test-|lib\/(container-run-args|ustar|test-box))/, // the runner that builds and starts that container
   /\/hooks\/hooks\.json$/, // which hook modules load at all
   /\/hooks\/register\.tsx$/, // every hook is registered here, and every hook test starts a session through it
   /\/tests\/(plan-kit|designated-test-container|fixtures\/)/, // the helpers and data the hook tests share

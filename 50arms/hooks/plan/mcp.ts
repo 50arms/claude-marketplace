@@ -26,13 +26,20 @@ export function connectedPlanOf(outcome: ToolOutcome): { id: number; name: strin
   return typeof session?.planId === 'number' ? { id: session.planId, name: typeof session.planName === 'string' ? session.planName : '' } : null
 }
 
+// the stand-alone card a session_connect answer says the session holds now (`session.cardId`, the card's own id, which can differ from the id the call typed: its case or board prefix); null for anything else (a refusal, a leave, a plan)
+export function connectedCardOf(outcome: ToolOutcome): string | null {
+  const cardId = outcome.ok ? outcome.body?.session?.cardId : undefined
+  return typeof cardId === 'string' && cardId !== '' ? cardId : null
+}
+
 // A tool's result as 50arms_api and session_connect word it: JSON text `{ok, status, body}` (pretty-printed),
 // where a server refusal is `ok: false` and is NEVER an error result. Only a thrown call is an error:
 // argument validation, an outdated MCP, a 5xx. So an `isError` result carries plain text, and anything
 // that is not an envelope is a failure here, never a success.
 // `replyFile` and `replySha256`: the MCP sent 50arms_api's answer as a file (the call asked for one with `reply_to_file`, or the answer was over the MCP's 40,000-character inline limit: `{ok, status, reply_file: {path, sha256, ...}}` and no `body`); `body` is then undefined until a reader reads that file and checks it against the sha256.
 // `appVersion`: the dashboard's app version, which the MCP copies from the `X-50Arms-Version` response header into the envelope's `app_version`; absent when the answer has none or a value that is no `major.minor.patch`.
-export type ToolOutcome = { ok: boolean; status: number; body: any; replyFile?: string; replySha256?: string; appVersion?: string }
+// `role`: the session's role a connect reply carries beside its `body` (`connectReplyWithRole`), as the reply gave it; absent when the reply has none.
+export type ToolOutcome = { ok: boolean; status: number; body: any; replyFile?: string; replySha256?: string; appVersion?: string; role?: unknown }
 
 // An MCP tool result's envelope: api() and the band's session_connect calls use it.
 export function toolOutcome(r: any): ToolOutcome {
@@ -71,7 +78,7 @@ export function textOutcome(text: string, isError: boolean): ToolOutcome {
     const sha = typeof parsed.reply_file.sha256 === 'string' ? { replySha256: parsed.reply_file.sha256 } : {}
     return { ok: parsed.ok, status, body: undefined, replyFile: parsed.reply_file.path, ...sha, ...version }
   }
-  return { ok: parsed.ok, status, body: parsed.body, ...version }
+  return { ok: parsed.ok, status, body: parsed.body, ...version, ...(parsed.role === undefined ? {} : { role: parsed.role }) }
 }
 
 // What a refusal says: the server's own message (or error), and for plan_mismatch which plan the

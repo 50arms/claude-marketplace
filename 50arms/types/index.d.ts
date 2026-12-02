@@ -181,7 +181,8 @@ export type BundleSection = { label: string; kind: string; text: string; chars: 
 
 export type BundleAttachment = { attachment_id: number; mechanism: string; frequency: Frequency; matcher: Record<string, string> | null; section_ids: string[] }
 
-export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_pointer: string | null }
+// `sub_agent`: the cap and pointer of the mechanism's delivery into a sub-agent's first context (its SubagentStart hook) where they differ from the rest; null where they do not, and absent from a bundle served by an older server
+export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent?: { cap: number; over_cap_pointer: string | null } | null }
 
 export type BundleComputed = { key: string; mechanism: string; frequency: Frequency; text: string; chars: number; rules: BundleRule[] }
 
@@ -378,6 +379,10 @@ declare module 'claude-code' {
       spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
+      // the entries a hook could not fit within what one delivery carries, by agent context: told, in order and whole, by that context's next hook (see hooks/bundle/fit.ts).
+      overflow: Record<string, { text: string; role: boolean; lead?: boolean }[]>
+      // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
+      connectHeld: { key: string; token: string } | null
     }
   }
 }
