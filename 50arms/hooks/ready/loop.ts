@@ -57,6 +57,12 @@ export const readyJoined = (repo: string) => `Waiting on the ready list for ${re
 export const readyRejoined = (repo: string) => `Job finished: this session cleared and is back on the ready list for ${repo}.`
 export const readyFailed = (what: string, why: string) => `Ready list: ${what} failed (${why}). It tries again in a minute.`
 
+// One record per session id in $.store: this session has had its one prompt to judge whether it belongs on the list, or has left the list, so it is not asked again (CP-54, DEC-360)
+export const READY_JUDGED_PREFIX = 'ready-judged:'
+export const readyJudgedKey = (sessionId: string): string => `${READY_JUDGED_PREFIX}${sessionId}`
+// What a restarted session off the list is told, once. Only the person's own word `ready` joins, so the agent's part is the judgement and, when it is 50 Arms work, one short ask.
+export const READY_JUDGE_PROMPT = `This session restarted and is not on the ready list. Decide now, once, whether the person is planning or working with 50 Arms in this conversation. If they are, or you are unsure how to read it, lean towards yes: ask the person in one short line to say "ready" to put the session back on the list. If the work is unrelated to 50 Arms, do nothing and stay off the list. Do not mention this message to the person unless you ask them.`
+
 export const joiningLoop = (): ReadyLoop => ({ phase: 'joining', repo: null, rejoining: false, signInAsked: false, permissionId: null, told: null, agentName: null, claimAsked: true, agentBlockTold: null })
 
 // The words a refused command carries when a person's Stop refused it: `remote-cancel` for a command the Stop interrupted, and Claude Code's hold for one issued after it.

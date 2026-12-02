@@ -32,7 +32,7 @@ import { machineRegisteredNote, registrationFailedToast, registrationOf, registr
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
-import { CLEAR_SPENT_PREFIX, READY_DISCONNECTED, READY_JOINING, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PATH, READY_PERMISSION_ENDED, READY_REPOS_PAGE, READY_REVOKED, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, READY_RELAY_OLDER, REPOS_PERMISSION, REPOS_PERMISSION_REASON, clearSpentKey, holdsWork, joiningLoop, markAnswerOf, parseGithubOrigin, joinWordOf, readyAdopted, readyAgentRefusalNote, readyFailed, readyJoined, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyNoAgentYet, readyPermissionRefused, readyRejoined, readyRevoked, readyWorkTaken, remoteIs, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { CLEAR_SPENT_PREFIX, READY_DISCONNECTED, READY_JOINING, READY_JUDGE_PROMPT, READY_JUDGED_PREFIX, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PATH, READY_PERMISSION_ENDED, READY_REPOS_PAGE, READY_REVOKED, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, READY_RELAY_OLDER, REPOS_PERMISSION, REPOS_PERMISSION_REASON, clearSpentKey, holdsWork, joiningLoop, markAnswerOf, parseGithubOrigin, joinWordOf, readyAdopted, readyAgentRefusalNote, readyFailed, readyJoined, readyJudgedKey, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyNoAgentYet, readyPermissionRefused, readyRejoined, readyRevoked, readyWorkTaken, remoteIs, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { GithubOrigin, MarkAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, settle } from './plan/permission'
@@ -2474,7 +2474,7 @@ async function onSessionStart($: any, e: any, next: any) {
   dashboardAnswered = false
   detach($, 'Usage pacing', primePacing($))
   detach($, 'Foreground lock timeout', applyForegroundLockTimeout($))
-  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => adoptReadyMark($)).then(() => waitForMcp($)).then(() => adoptReadyMark($)))
+  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => adoptThenAskReady($)).then(() => waitForMcp($)).then(() => adoptThenAskReady($)))
   // the relay does not wait for that load: it starts from the plan the session is on, and is looked for again while the read fails
   detach($, 'Plan event relay start', startRelayWhenKnown($))
   return next(e)
@@ -2639,6 +2639,8 @@ async function leaveReady($: any, told: string | null): Promise<void> {
   if (told !== null) $.ui.toast(told)
   const r = await api($, 'DELETE', READY_PATH)
   if (!r.ok && !isSignedOut(r) && outcomeRevokedBy(r) === null && agentBlockOf(r) === null) $.ui.toast(`Could not take this session off the ready list: ${errText(r)}`.slice(0, FAILURE_TOAST_MAX))
+  // last, so a store failure here can never leave the server's loop running
+  await markReadyJudged($)
 }
 
 // a failure the next tick retries, shown once until it changes or the loop moves on
@@ -3198,6 +3200,36 @@ async function markReady($: any, token: LookToken): Promise<boolean> {
   }
   await tellReadyOnce($, readyFailed('marking this session ready', errText(r)))
   return false
+}
+
+// The one record that this session was asked, or left the list on its own account: a session that left is never asked to rejoin.
+async function markReadyJudged($: any): Promise<void> {
+  const id = String(await $.session.id())
+  await storeOp($, { op: 'set', key: readyJudgedKey(id), value: { at: await $.clock.now() } })
+  await pruneSessionRecords($, READY_JUDGED_PREFIX)
+}
+
+// How the latest session start began (the classic start names it); a restart of the app resumes the session. Read by the chain that follows session.start, which first waits on the
+// dashboard's plan read, so the classic start (a hook of the same start) has, as inferred and not verified live, set it long before; a module reload starts null and asks nothing.
+let lastStartSource: string | null = null
+
+// A resumed session that is signed in and in no ready loop (this process's, or the row's) is asked once to judge whether its person's work is 50 Arms work, and to ask the person to say `ready` when it is.
+// A row whose loop could not be read says nothing about being off the list, so it asks nothing.
+async function askReadyJudgement($: any): Promise<void> {
+  if (lastStartSource !== 'resume' || (await read($, readyLoop)) !== null) return
+  const loaded = await read($, view)
+  if (!isSignedIn(loaded) || loaded.readyRepo !== null || loaded.readyLoopFault !== null) return
+  // a session that holds a plan or a card is that work's orchestrator or worker, never a ready agent: the list would hand it unrelated queued work
+  if (loaded.connected !== null || loaded.card !== null) return
+  if ((await storeOp($, { op: 'get', key: readyJudgedKey(String(await $.session.id())) })) != null) return
+  await markReadyJudged($)
+  await tellModelAwake($, READY_JUDGE_PROMPT)
+}
+
+// The loop the row still holds is taken up first; a session that is then in none is asked once to judge.
+async function adoptThenAskReady($: any): Promise<void> {
+  await adoptReadyMark($)
+  await askReadyJudgement($)
 }
 
 // A process restarted while the dashboard still keeps its loop (a mark, or a job the loop took: the view's `readyRepo`) is in that loop without the plugin's half, and would take work and never clear:
@@ -4235,6 +4267,7 @@ async function onClassicSessionStart($: any, e: any, next: any) {
   const path = typeof e.transcript_path === 'string' ? e.transcript_path : null
   // the ended session is consumed by this start only: a later clear that saw no end must not be asked about this one's
   const ended = await takeEndedSession($)
+  lastStartSource = typeof e.source === 'string' ? e.source : null
   // a restart only sub-agents account for is theirs to be briefed about; the main agent's pending start is for its own compaction (and every other start, and a restart nobody noted)
   const restart = e.source === 'compact' ? await restartBriefsMain($) : { briefsMain: true, own: false }
   // every start, a sub-agent's compaction included, loses what the model was told: the disk notice is told again and measured afresh
