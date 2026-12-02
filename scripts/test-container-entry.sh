@@ -60,6 +60,10 @@ elif [ ${#tsx[@]} -gt 0 ]; then
     for named in "${tsx[@]}"; do [ "$existing" = "$named" ] && keep=1; done
     [ "$keep" -eq 1 ] || rm "$existing"
   done < <(find "${plugins[@]}" -name '*.test.tsx')
-  for plugin in "${plugins[@]}"; do claude plugin test "$plugin" || status=$?; done
+  # CP-208: a plugin none of whose tests were named has none left, and `claude plugin test` fails on a plugin with no test file
+  for plugin in "${plugins[@]}"; do
+    [ -n "$(find "$plugin" -name '*.test.tsx' -print -quit)" ] || continue
+    claude plugin test "$plugin" || status=$?
+  done
 fi
 exit "$status"

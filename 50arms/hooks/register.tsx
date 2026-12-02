@@ -24,8 +24,8 @@ import type { HeldNotice, TaskNotice } from './context/interim-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
 import type { DiskEnv, HostKind } from './context/disk'
 import { APP_VERSION_FILE, checkoutBehind, versionFaultLine } from './context/app-version'
-import { COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
-import type { BriefingAgent, BriefingCard, GitState, OwedComment, Source } from './compaction/briefing'
+import { CARDS_SHOWN, COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
+import type { BriefingAgent, BriefingCard, BriefingCards, GitState, OwedComment, Source } from './compaction/briefing'
 import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, RELAY_OLDER_NOTICE, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, parseControlFile, readyRelease, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict } from './compaction/control'
 import type { AgentSize, AgentVerdict, ControlFile, Verdict } from './compaction/control'
 import { machineRegisteredNote, registrationFailedToast, registrationOf, registrationShownNote, registrationStep } from './plan/registration'
@@ -3213,6 +3213,8 @@ async function askReadyJudgement($: any): Promise<void> {
   if (lastStartSource !== 'resume' || (await read($, readyLoop)) !== null) return
   const loaded = await read($, view)
   if (!isSignedIn(loaded) || loaded.readyRepo !== null || loaded.readyLoopFault !== null) return
+  // a session that holds a plan or a card is that work's orchestrator or worker, never a ready agent: the list would hand it unrelated queued work
+  if (loaded.connected !== null || loaded.card !== null) return
   if ((await storeOp($, { op: 'get', key: readyJudgedKey(String(await $.session.id())) })) != null) return
   await markReadyJudged($)
   await tellModelAwake($, READY_JUDGE_PROMPT)
@@ -5890,7 +5892,7 @@ async function slotsOf($: any, event: string, names: string[], extra: Record<str
     if (has('plan_id')) slots.plan_id = planIdSlot(plan)
     if (has('plan_name')) slots.plan_name = planNameSlot(plan)
   }
-  if (has('card_list')) slots.card_list = cardListSlot(await cardsSource($))
+  if (has('card_list')) slots.card_list = cardListSlot(await cardsSource($, deadlineAt))
   if (has('agent_list')) slots.agent_list = agentListSlot(await agentsSource($))
   if (has('git_status')) slots.git_status = gitStatusSlot(await gitSource($))
   if (has('disk_free')) {
@@ -6220,10 +6222,29 @@ const owedSource = ($: any, deadlineAt: number): Promise<Source<OwedComment[]>> 
     return list
   }))
 
-const cardsSource = async ($: any): Promise<Source<BriefingCard[]>> => {
-  const v = await read($, view)
-  return { ok: true, value: v.inProgress.map(c => ({ id: c.id, title: c.title })) }
-}
+// The plan's FULL work list for the briefing: every card on the plan not yet Done or Cancelled (the issues list leaves closed cards out of its default answer and counts them in `closed_excluded`),
+// highest priority first, the first CARDS_SHOWN rows with what holds each, and `total` the plan's true count. Never the In Progress bucket alone: a plan with open cards and none In Progress read as "none on your plan".
+// A plan the session is not on has no list ("none open"); a failed read, a missing total or a malformed row is a stated failure, never a short list.
+const cardsSource = ($: any, deadlineAt: number): Promise<Source<BriefingCards>> =>
+  boundedBy($, deadlineAt, briefingSource<BriefingCards>(async () => {
+    const connected = (await read($, view)).connected
+    if (connected === null) return { cards: [], total: 0 }
+    const r = await api($, 'GET', '/api/issues', { query: { filter: { plan_id: connected.id }, sort: 'priority', order: 'desc', limit: CARDS_SHOWN, fields: { waiting_on_dep_ids: true, open_problem_count: true, assigned_agent_name: true, blocked: true } } })
+    if (!r.ok) throw new Error(errText(r))
+    const rows = r.body?.issues
+    if (!Array.isArray(rows) || typeof r.body.total !== 'number') throw new Error(`bad_response: GET /api/issues (the open cards of PLAN-${connected.id}) answered no issues list with a numeric total: cannot tell whether the list is complete`)
+    const bad = rows.findIndex(c => typeof c?.id !== 'string' || typeof c.title !== 'string' || typeof c.open_problem_count !== 'number' || c.waiting_on_dep_ids === null || typeof c.waiting_on_dep_ids !== 'object')
+    if (bad !== -1) throw new Error(`bad_response: GET /api/issues row ${bad} is not an open card with its holds`)
+    const cards: BriefingCard[] = rows.map(c => ({
+      id: c.id,
+      title: c.title,
+      waitingOn: Object.keys(c.waiting_on_dep_ids),
+      openProblems: c.open_problem_count,
+      blocked: c.blocked !== null && c.blocked !== undefined,
+      agent: typeof c.assigned_agent_name === 'string' ? c.assigned_agent_name : typeof c.assigned_agent === 'string' ? c.assigned_agent : null,
+    }))
+    return { cards, total: r.body.total }
+  }))
 
 // the engine's own list and a local `git status` (with its own time limit) are not dashboard reads: they keep their own limits and never share the hook's deadline
 const agentsSource = ($: any): Promise<Source<BriefingAgent[]>> =>
