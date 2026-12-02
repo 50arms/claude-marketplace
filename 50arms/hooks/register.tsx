@@ -2195,7 +2195,8 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
   if (live !== null && heldForInput(failure)) await settleStep($, 'showing the held events', () => setRelay($, live, 'held', HELD_FOR_INPUT_NOTICE))
   else if (live !== null) await settleStep($, 'telling the session the events are delayed', () => relayFailed($, live, 'retrying', failure, delayedLine(failure)))
   // CP-184: the dashboard is told the session waits for its person (every refusal renews the count and reason; the log of each refused retry is these reports)
-  if (heldForInput(failure)) await settleStep($, 'reporting the relay hold', () => reportRelayHold($, failure))
+  // detached: a refused or hung report must never delay the backoff that lifts the hold (the event's re-delivery)
+  if (heldForInput(failure)) detach($, 'Relay hold report', reportRelayHold($, failure))
   // a session held by a person's Stop can take no work, so it must not wait on the list
   if (heldForInput(failure)) await settleStep($, 'taking the session off the ready list', async () => {
     if ((await read($, readyLoop)) !== null) await leaveReady($, READY_STOPPED)

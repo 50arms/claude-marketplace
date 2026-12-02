@@ -645,6 +645,22 @@ for (const surface of SURFACES) {
       expect(d.relayHolds[d.relayHolds.length - 1]).toEqual({ held: false })
     })
 
+    // CP-184: a refused or hung hold report never delays or drops the event's delivery
+    for (const answer of [{ status: 403 }, { status: 404 }, { holdMs: 3_600_000 }]) {
+      test(`a relay-hold report that is ${JSON.stringify(answer)} leaves the held event delivered on its backoff`, async ($, on) => {
+        const d = dashboard(on)
+        await startSession($, d, surface)
+        d.answerRelayHold(answer)
+        d.relay.dropPrompts('the session was stopped and nobody has sent input since')
+        d.relay.push({ cursor: 'c1', text: 'digest' })
+        await d.clock.settle()
+        expect(d.relayHolds).toHaveLength(1)
+        d.relay.acceptPrompts()
+        await d.clock.advance(BACKOFF_MS[0] + 1_000)
+        expect(d.relay.delivered.map(x => x.text)).toEqual(['[50 Arms plan event] digest'])
+      })
+    }
+
     test('a refusal that is not a Stop reports no hold', async ($, on) => {
       const d = dashboard(on)
       await startSession($, d, surface)
