@@ -100,6 +100,7 @@ import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
+import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
 import type { TurnActivity } from './reports/turn-activity'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
@@ -2173,6 +2174,7 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
       live.told = null
       await setRelay($, live, 'streaming', null)
     }
+    await settleStep($, 'reporting the relay hold cleared', () => clearRelayHold($))
     return
   }
   // a run on another plan has left this event behind with its plan
@@ -2192,12 +2194,30 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
   // reads nothing until then and would get each repeat at once when it resumes
   if (live !== null && heldForInput(failure)) await settleStep($, 'showing the held events', () => setRelay($, live, 'held', HELD_FOR_INPUT_NOTICE))
   else if (live !== null) await settleStep($, 'telling the session the events are delayed', () => relayFailed($, live, 'retrying', failure, delayedLine(failure)))
+  // the dashboard is told the session waits for its person (every refusal renews the count and reason; the log of each refused retry is these reports)
+  // detached: a refused or hung report must never delay the backoff that lifts the hold (the event's re-delivery)
+  if (heldForInput(failure)) detach($, 'Relay hold report', reportRelayHold($, failure))
   // a session held by a person's Stop can take no work, so it must not wait on the list
   if (heldForInput(failure)) await settleStep($, 'taking the session off the ready list', async () => {
     if ((await read($, readyLoop)) !== null) await leaveReady($, READY_STOPPED)
   })
   await backoff
   releaseHeldNow($, held)
+}
+
+// when this hold began (its first refusal), null while the relay is not held for input. Sent with every report so the dashboard keeps the start.
+let relayHoldSince: number | null = null
+
+async function reportRelayHold($: any, reason: string): Promise<void> {
+  const now = await $.clock.now()
+  relayHoldSince ??= now
+  await report($, 'relay hold', 'PUT', RELAY_HOLD_PATH, relayHoldBody(relayHoldSince, outbox.length, reason))
+}
+
+async function clearRelayHold($: any): Promise<void> {
+  if (relayHoldSince === null) return
+  relayHoldSince = null
+  await report($, 'relay hold', 'PUT', RELAY_HOLD_PATH, relayHoldClearBody())
 }
 
 // The hold of a put-back event ends: it is issued again (a move to another plan dropped it while it waited, then nothing is left to issue).
