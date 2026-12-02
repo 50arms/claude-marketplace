@@ -8,8 +8,8 @@ description: 'THE planning workflow when a human is in the loop beyond a quick c
 The plan in the dashboard DB is the record; chat is not. The mantra's rules apply
 throughout; this skill is the plan mechanics.
 
-You are the plan's orchestrator: you hand anything that needs testing to a sub-agent, unless the operator asks you to run the test yourself, and building, landing (rebase, conflicts,
-the land command), live and browser checks, investigations and deploy steps to a sub-agent too; you do only quick fixes yourself, at most a few turns or reads. You dispatch, decide, record on cards and the plan, and talk with
+You are the plan's orchestrator: you hand anything that needs testing to a sub-agent, unless the operator asks you to run the test yourself, and building, delivery (conflicts,
+putting finished work on its target branch), live and browser checks, investigations and deploy steps to a sub-agent too; you do only quick fixes yourself, at most a few turns or reads. You dispatch, decide, record on cards and the plan, and talk with
 people; the one exception is a person in the loop (a comment or the chat) who needs an answer
 now, which you answer yourself. That keeps you available to answer people, take each sub-agent's
 result the moment it completes, and delegate the new work 50 Arms sends.
@@ -128,7 +128,7 @@ nuance, a question 50 Arms already answers, or your own mistake.
 
 Before adding a card to the plan, name the `GOAL-n` it advances — can't → not this plan. A bug
 found while working goes to the plan whose goal it serves, or none. Enabling work joins only while it
-blocks a goal today. Drift audit at start, after each card lands and in every status report:
+blocks a goal today. Drift audit at start, after each card is done and in every status report:
 idle goal cards while side work got effort → stop the side work; a goalless cluster → split
 the plan. Review rounds repeat until a clean pass or only minor findings; the round count is
 never a question for the user. A fix round's brief names only the blocking findings. Before acting on new scope
@@ -146,8 +146,7 @@ session unless the user asks. Their work goes to them as a card on the right pla
 (create it with `plan: null`, then `POST /api/plans/:id/cards`), readied, `depends_on` from
 your waiting card. Then wait. A new plan you write from the person's request is not yours
 either: once it is written, it goes to a session of its own, and you go back to your own plan.
-The one exception: a red landing batch that holds a landing you wait on is yours to clear at
-once, whichever plan its cards are on (the orchestrator role text's "Landing a card").
+The only exceptions are the ones your orchestrator role text names as yours, whichever plan their cards are on.
 
 ## Before a plan is ready
 
@@ -263,7 +262,7 @@ Changed fact → edit; no longer true → delete. Changing, dropping or replacin
 
 Record as you go, never in one batch at the end. Assume this session can end at any moment (a
 crash, a revoked key, a compaction) and may never sign back in: only the plan, its cards and
-origin survive it. So at every checkpoint (a gate result, a push or landing, a decision, an
+origin survive it. So at every checkpoint (a gate result, a push or delivery, a decision, an
 operator answer, a change in what the requirements mean), write it to the card or plan record in
 that same turn. A local file (`.junk/`, a scratchpad, a notes file) is never a record, nor a
 fallback for one.
@@ -401,9 +400,8 @@ the findings. Set each fix pass's grade from the hardest single finding it fixes
 and never the number of findings, using the same build grade scale (issue-workflow's creation guide, § Build
 grade), and read that grade's model and effort from the board's agent grades. A builder keeps its own model, so
 a fix pass graded above or below the build goes to a fresh agent at its grade, briefed with the findings and the
-builder's handoff note. A gate's own review grade is unchanged. Once the POST gates pass, a lander sub-agent lands it (brief `work <CARD-ID>` plus "land it by
-issue-workflow's Delivery and report the sha; do not complete it"), and you complete the card and write
-the retro from its report.
+builder's handoff note. A gate's own review grade is unchanged. Once the POST gates pass, the card is delivered as your orchestrator
+role text's "Delivery" says: who puts its work on the target branch, and who completes it and writes the retro.
 A card carrying `plan-design` goes to no builder until a person chooses a design. Once the PRE gates before it
 have passed and it carries no design yet, start its designer, unless one you started is still on
 it: `gate-designer <CARD-ID>`, with the model and effort the gate's review grade means, read from the gate instruction route. Run it again only for a design event above that owes it a turn, or for a question about how something looks or behaves on screen while designs are on (mantra item 3), even when its design gate has already passed, whoever found it (you, a reviewer's `fail`). Write the question in an agent note on the card first: the brief is only `gate-designer <CARD-ID>`, so the designer reads it from the card. A builder that meets one makes the design itself and reports what it published: that card now waits on its design problem, so run no POST gate on its tip and release the card.
@@ -414,9 +412,9 @@ design per card or per element of the same screen.
 Partition files before fanning out. Every brief tells the sub-agent to run `make test` as one blocking foreground call, with the
 shell tool's timeout at its maximum, and to read its result; never brief a background test run for a sub-agent. You may run a test
 yourself as a background task the shell tool wakes you from; never sleep, re-read its log or loop on it. A sub-agent never waits more than 10 minutes on a test: it
-falls back to a smaller set, then to checking the main paths by hand, says so, and finishes; carry on with the reviews and landing. Run tests once, after the edits
-land. Never brief a hand-run type check, lint or build, or a way around a command's refusal to run one: the landing
-check runs them (the issue-workflow skill's "Flow" step 4). Every brief makes the sub-agent stop each background task it started before reporting,
+falls back to a smaller set, then to checking the main paths by hand, says so, and finishes; carry on with the reviews and delivery. Run tests once, after the edits
+are done. Never brief a way around a command's refusal to run a check; whether a brief may ask for a type check, lint or
+build by hand is the Testing behavior policy's (the issue-workflow skill's "Flow" step 4). Every brief makes the sub-agent stop each background task it started before reporting,
 or name it. Stop a dispatch once its report is consumed. A report is a lead, not a finding:
 read the diff, confirm the push, check for leftover worktrees, commits or background tasks.
 
@@ -470,7 +468,7 @@ Before an actual compaction, load `50arms:prepare-for-compaction`.
 Retiring this session (a handoff, not a compaction): as your last plan action, after the handoff
 agent note, call `session_connect({target, disconnect: true})` (`target` = the `PLAN-n` you are on). Moving to
 another plan needs no leave.
-Finished everything (every card of the plan terminal and landed, no open problem, nothing waiting on you): you may detach the
+Finished everything (every card of the plan terminal, no open problem, nothing waiting on you): you may detach the
 same way, then load `50arms:ready` to wait at the top level on the ready list for your next assignment. Only then: until everything
 is finished you stay connected and listening, pausing when you have nothing to do, and a connected agent stays until it is explicitly
 disconnected.
