@@ -2442,8 +2442,8 @@ describe('the ready-agent loop', () => {
     })
 
     describe('a resumed session off the list is asked once to judge whether to rejoin', () => {
-      const resumed = async ($: any, on: any, setUp: (d: any) => void = () => {}) => {
-        const d = dashboard(on, { connected: false })
+      const resumed = async ($: any, on: any, setUp: (d: any) => void = () => {}, connected = false) => {
+        const d = dashboard(on, { connected })
         on('turn.complete', () => ({ text: 'done' }) as any)
         on('classic.SessionStart', () => ({}) as any)
         d.world.agent = AGENT
@@ -2466,6 +2466,18 @@ describe('the ready-agent loop', () => {
         await tick(d)
         await turnEnds($, d)
         expect(asked(d)).toBe(1)
+      })
+
+      test('a resumed session that holds a plan is not prompted', async ($, on) => {
+        const d = await resumed($, on, () => {}, true)
+        expect(asked(d)).toBe(0)
+      })
+
+      test('a resumed session that holds a card is not prompted', async ($, on) => {
+        const d = await resumed($, on, d => {
+          d.world.plansBody = { dashboard_url: DASHBOARD_URL, session: { session_id: OWN_SESSION.session_id, plan_id: null, card_id: CARD.id, card_title: CARD.title, agent: AGENT, ready: null }, ready_loop: null }
+        })
+        expect(asked(d)).toBe(0)
       })
 
       test('a new session (not a resume) is not prompted', async ($, on) => {

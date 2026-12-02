@@ -3195,6 +3195,8 @@ async function askReadyJudgement($: any): Promise<void> {
   if (lastStartSource !== 'resume' || (await read($, readyLoop)) !== null) return
   const loaded = await read($, view)
   if (!isSignedIn(loaded) || loaded.readyRepo !== null || loaded.readyLoopFault !== null) return
+  // a session that holds a plan or a card is that work's orchestrator or worker, never a ready agent: the list would hand it unrelated queued work
+  if (loaded.connected !== null || loaded.card !== null) return
   if ((await storeOp($, { op: 'get', key: readyJudgedKey(String(await $.session.id())) })) != null) return
   await markReadyJudged($)
   await tellModelAwake($, READY_JUDGE_PROMPT)
