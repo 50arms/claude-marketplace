@@ -379,6 +379,10 @@ declare module 'claude-code' {
       spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
+      // the entries a hook could not fit within what one delivery carries, by agent context: told, in order and whole, by that context's next hook (see hooks/bundle/fit.ts).
+      overflow: Record<string, { text: string; role: boolean; lead?: boolean }[]>
+      // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
+      connectHeld: { key: string; token: string } | null
     }
   }
 }
