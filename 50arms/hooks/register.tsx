@@ -3338,15 +3338,9 @@ async function folderRepoError($: any, repo: string | null): Promise<string | nu
 }
 
 // a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`, DX-9096): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
-// before the model reads the answer. A refused accept (any answer but ok) runs nothing.
+// before the model reads the answer (onAckCall, the one handler of `50arms_api`). A refused accept (any answer but ok) runs nothing.
 const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/accept$/
-async function onFixJobAccept($: any, e: any, next: any) {
-  const ran = await next(e)
-  if (raisedByPlugin(next.origin) || String(e.method).toUpperCase() !== 'POST' || !FIX_JOB_ACCEPT_PATH.test(String(e.path))) return ran
-  const answer = answerOf(ran)
-  if (!answer.ok) return ran
-  return withJobWorktree($, ran, { body: (await wholeAnswer($, answer, false)).body })
-}
+const isFixJobAccept = (e: any): boolean => String(e.method).toUpperCase() === 'POST' && FIX_JOB_ACCEPT_PATH.test(String(e.path))
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
 // (no page is opened by the plugin); never a toast.
@@ -3391,7 +3385,9 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
-  return named === null ? ran : withNamedNote(ran, named)
+  const told = named === null ? ran : withNamedNote(ran, named)
+  if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin)) return told
+  return withJobWorktree($, told, { body: (await wholeAnswer($, answer, false)).body })
 }
 
 // what the session is doing now, for its title's mark: any sub-agent running, and the main loop's turn
@@ -6275,7 +6271,6 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
   on('tool.call', { tool: toolName('50arms_api') }, onAckCall)
-  on('tool.call', { tool: toolName('50arms_api') }, onFixJobAccept)
   on('turn.start', onTurnStart)
   on('turn.complete', onTurnComplete)
   // an automatic compaction is held while the session is under the handshake; the agent's ready starts /compact itself (startReadyCompaction)
