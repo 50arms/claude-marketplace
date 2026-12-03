@@ -78,6 +78,7 @@ import type { Api } from './plan/load'
 import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
+import { subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
 import { holdKey } from './plan/hold'
 import type { BandHold } from './plan/hold'
 import type { ToolOutcome } from './plan/mcp'
@@ -3218,6 +3219,9 @@ const signedInAnswer = (ran: any): boolean => signInStep({ content: [{ type: 'te
 // The model's `session_connect` (one tool for a plan, a card, or only a sign-in; `target` says which): show what it settled at once. A signed-out session's `approval_required`
 // answer draws the approval link and the code in the band, for any target; the plan page is not opened (there is no connection to show yet).
 async function onSessionConnect($: any, e: any, next: any) {
+  // CP-217: a sub-agent's connect is refused before it is sent, so it cannot move the session it works for
+  const refused = subagentSessionConnectRefusal(e, next)
+  if (refused !== null) return { deny: refused }
   // the plugin's own read of the machine's registration (watchRegistration) is no connect of the model's
   if (e.registration_only === true) return next(e)
   const target = connectTargetOf(e.target)
@@ -3334,6 +3338,9 @@ async function showPermissionRequest($: any, request: PermissionRequest) {
 // the session acknowledged an event (POST /api/plan-sessions/me/events/<N>/ack): it is no longer in flight. A refusal comes back as a normal result with
 // ok:false (a 400 is not an error result), so success is the envelope's ok, never the absence of isError.
 async function onAckCall($: any, e: any, next: any) {
+  // CP-217: the connect route reached through `50arms_api` is the same move as `session_connect`
+  const refused = subagentApiConnectRefusal(e, next)
+  if (refused !== null) return { deny: refused }
   const ran = await next(e)
   // the session's own card or plan write reaches it as no plan event (the relay hears other members' writes), so the band and the title's
   // Needs You mark re-read the plan the moment the write lands, never at the turn's end
