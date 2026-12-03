@@ -2546,9 +2546,9 @@ describe('the ready-agent loop', () => {
       })
 
       test('a model that leaves the list for work that is not 50 Arms ends the loop, so the tick does not mark the session again', async ($, on) => {
+        on('tool.call', { tool: API }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: {} }), isError: false }) as any)
         const d = await resumed($, on)
         expect(d.world.readyMark).toBe(REPO)
-        on('tool.call', { tool: API }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: {} }), isError: false }) as any)
         await $.tool.call({ tool: API, method: 'DELETE', path: '/api/plan-sessions/me/ready' } as any)
         await d.clock.settle()
         d.world.readyMarks.length = 0
