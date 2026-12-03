@@ -4753,7 +4753,7 @@ function cardTypeEnv($: any): CardTypeEnv {
     statusOf: async (card: string) => {
       const r = await api($, 'GET', `/api/issues/${card}`)
       if (!r.ok) throw new Error(errText(r))
-      const status = r.body?.status ?? r.body?.issue?.status
+      const status = r.body?.status
       if (typeof status !== 'string') throw new Error('bad_response: the card read carried no status')
       return status
     },
@@ -6452,9 +6452,11 @@ export const register: Register = (on, options) => {
     const card = buildStartCardOf(e, await roleKeyNow($))
     return card === null ? next(e) : { deny: cardTypeFailedReason(card) }
   })
-  // a build start's own Agent call: its card's type is registered again and offered while the call goes on; the type is hidden from every other offer (the model's list included),
-  // but for a resume of an agent of it
-  on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next))
+  // a build start's own Agent call: its card's type is registered again and offered until the spawn it becomes has started; the type is hidden from every other offer (the model's list
+  // included), but for a resume of an agent of it. The hook has a `.catch`: a throw or an overrun refuses a build start with its cause, and any other call goes on
+  on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next)).catch(($, e, next) =>
+    next.called ? next(e) : cardTypes.onAgentCallFailed(cardTypeEnv($), e as any, next.error, next),
+  )
   on('agent.offer', async ($, e, next) => {
     const offered = cardTypes.offered(e.agent, e.agentId !== undefined)
     return offered === null ? next(e) : { isOffered: offered }

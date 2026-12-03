@@ -1137,7 +1137,7 @@ describe('a second session in the same process', () => {
 describe('what register wires', () => {
   test('agent.spawn carries the pacing guard, and no tool.call handler can carry it', () => {
     const wired: { event: string; matcher: unknown }[] = []
-    // the one agent.spawn hook has a catch (a builder start is refused when the guard throws), so `on` answers a registration that takes one
+    // the one agent.spawn hook and the Agent tool.call hook have a catch (a builder start is refused when either throws), so `on` answers a registration that takes one
     register(((event: string, ...rest: unknown[]) => (wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined }), { catch: () => undefined })) as any, {} as any)
     expect(wired.filter(w => w.event === 'agent.spawn')).toHaveLength(1)
     // every tool.call hook is matched to one dashboard tool, but the time stamp (DX-4234), which only adds context to a finished call and
@@ -1149,7 +1149,7 @@ describe('what register wires', () => {
     const toolOf = (w: { matcher: unknown }) => (w.matcher as { tool?: string })?.tool ?? ''
     // `Write` and `Skill` are the two other tools: onHandoffWrite and onReadySkill are pass-throughs that only append context after `next` (the skill's, only when the ready skill loads), so the guard never sits on them
     // CP-93: the desktop's `set_session_title` is the third: onModelSetTitle holds the title lock around the model's rename, a tool that writes no commit, push or card
-    // CP-200: `Agent` is the fourth: the card type's hook registers a build start's card type and offers it while that call runs; it acts on no other call and an Agent call writes no commit, push or card
+    // CP-200: `Agent` is the fourth: the card type's hook registers a build start's card type and offers it until that call's spawn has started; it acts on no other call and an Agent call writes no commit, push or card
     for (const w of matched.filter(w => !/__50arms_api$/.test(toolOf(w)) && toolOf(w) !== 'Write' && toolOf(w) !== 'Skill' && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title' && toolOf(w) !== 'Agent')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
     expect(matched.filter(w => toolOf(w) === 'Agent')).toHaveLength(1)
     expect(wired.filter(w => w.event === 'agent.offer')).toHaveLength(1)

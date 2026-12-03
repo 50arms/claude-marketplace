@@ -1,12 +1,12 @@
 import "./run-tests-with-npm-test.generated"
 // CP-200 (AC 95937, 95938; EV-603, EV-624): a card orchestrator's build sub-agent starts as its card's own agent type, registered in the engine's memory, whose system prompt is the plugin's
-// base text and the `work` profile's instruction for the card. The type is offered only while that build start's own Agent call runs (EV-624: a type never offered cannot be a rewrite's
-// target, one always offered joins the orchestrator's list), the start is rewritten to it, and the call's model and effort stand. Each registration replaces the card's type and removes
+// base text and the `work` profile's instruction for the card. The type is offered only from that build start's own Agent call until its spawn has started (EV-624: a type never offered
+// cannot be a rewrite's target, one always offered joins the orchestrator's list), the start is rewritten to it, and the call's model and effort stand. Each registration replaces the card's type and removes
 // the types of Done or Cancelled cards; every type ends with the session.
 import { describe, expect } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, cardTypeName, cardTypeSpec, instructionFailedReason, modelAndEffortReason, notPreparedReason, registerFailedReason, startOfCall, type CardTypeEnv, type CardTypeSpec } from '../hooks/builder/card-type'
+import { CardTypes, cardTypeCallFailedReason, cardTypeName, cardTypeSpec, instructionFailedReason, modelAndEffortReason, notPreparedReason, registerFailedReason, startOfCall, type CardTypeEnv, type CardTypeSpec } from '../hooks/builder/card-type'
 import { test } from './plan-kit'
 
 const HELD = 'card:CP-200'
@@ -104,18 +104,64 @@ describe('a build start', () => {
     expect(world.disposed).toEqual([])
   })
 
-  test('two build starts of one card at once: the type stays offered until the last of their calls ends', async () => {
+  test('two build starts of one card at once: the type stays offered until the last of their spawns has started', async () => {
     const types = new CardTypes()
     const { env } = envOf()
     let release!: () => void
     const held = new Promise<void>(r => (release = r))
-    const first = types.onAgentCall(env, call(), async () => (await held, { ok: 1 }))
+    const first = types.onAgentCall(env, call({ prompt: 'Build item A.' }), async () => (await held, { ok: 1 }))
     const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
-    await types.onAgentCall(env, call(), engine(types, env, seen))
+    await types.onAgentCall(env, call({ prompt: 'Build item B.' }), engine(types, env, seen))
+    // B's own spawn closed B's hold; A has not spawned, so the type is still offered to it
     expect(types.offered(TYPE, false)).toBe(true)
     release()
     await first
     expect(types.offered(TYPE, false)).toBe(false)
+  })
+
+  test('is no longer offered once its spawn has started, though its call (a foreground start) runs on', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    let end!: () => void
+    const run = new Promise<void>(r => (end = r))
+    const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    const spawnIt = engine(types, env, seen)
+    const call1 = types.onAgentCall(env, call(), async e => {
+      await spawnIt(e)
+      expect(types.offered(TYPE, false)).toBe(false)
+      await run
+      return { ok: 1 }
+    })
+    await new Promise(r => setTimeout(r, 0))
+    expect(seen.offered).toEqual([true])
+    expect(types.offered(TYPE, false)).toBe(false)
+    // the sub-agent of it can still be resumed
+    expect(types.offered(TYPE, true)).toBe(true)
+    end()
+    await call1
+    expect(types.offered(TYPE, false)).toBe(false)
+  })
+
+  test('whose call ends with no spawn releases its offer with the call', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    await types.onAgentCall(env, call(), async () => ({ deny: 'refused beneath' }))
+    expect(types.offered(TYPE, false)).toBe(false)
+  })
+
+  test('whose Agent call hook failed is refused with the cause, and a call that is no build start goes on', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    const passed: any[] = []
+    const next = async (e: any) => (passed.push(e), { ok: true })
+    const threw = await types.onAgentCallFailed(env, call(), { kind: 'throw', message: 'roleKey blew up' }, next)
+    expect(threw.deny).toBe(cardTypeCallFailedReason('CP-200', 'roleKey blew up'))
+    const late = await types.onAgentCallFailed(env, call(), { kind: 'timeout' }, next)
+    expect(late.deny).toBe(cardTypeCallFailedReason('CP-200', 'it ran past its budget'))
+    expect(passed).toEqual([])
+    const other = call({ subagent_type: 'Explore' })
+    expect(await types.onAgentCallFailed(env, other, { kind: 'throw', message: 'x' }, next)).toEqual({ ok: true })
+    expect(passed).toEqual([other])
   })
 
   test('that names no model or no effort in its call is refused before anything is read', async () => {
@@ -226,6 +272,34 @@ describe('the types a session holds', () => {
     expect(out.deny).toBeUndefined()
     expect(world.warned).toEqual(['The agent type of card CP-1 was kept: its status could not be read (boom 500).'])
     expect(types.offered('50arms:card-cp-1', true)).toBe(true)
+  })
+
+  test('a finished card whose type the engine fails to drop keeps it hidden, the fault is told, and the build start goes on', async () => {
+    const types = new CardTypes()
+    const status: Record<string, string> = { 'CP-1': 'In Progress' }
+    const { env, world } = envOf({}, status)
+    let failing = true
+    const failDrop = (card: string): CardTypeEnv => ({
+      ...env,
+      roleKey: async () => `card:${card}`,
+      register: async spec => {
+        const agent = `50arms:${spec.name}`
+        return { agent, dispose: async () => (failing && agent === '50arms:card-cp-1' ? Promise.reject(new Error('engine busy')) : void world.disposed.push(agent)) }
+      },
+    })
+    await types.onAgentCall(failDrop('CP-1'), call(), engine(types, failDrop('CP-1'), { offered: [], spawned: [] }))
+    status['CP-1'] = 'Done'
+    const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    const out = await types.onAgentCall(failDrop('CP-200'), call(), engine(types, failDrop('CP-200'), seen))
+    expect(out.deny).toBeUndefined()
+    expect(seen.spawned[0].subagentType).toBe(TYPE)
+    expect(world.warned).toEqual(['The agent type of finished card CP-1 was kept: the engine could not drop it (engine busy).'])
+    // still held and still hidden from the list; dropped by the next registration once the engine can
+    expect(types.offered('50arms:card-cp-1', false)).toBe(false)
+    failing = false
+    await types.onAgentCall(failDrop('CP-200'), call(), engine(types, failDrop('CP-200'), seen))
+    expect(world.disposed).toEqual(['50arms:card-cp-1'])
+    expect(types.offered('50arms:card-cp-1', false)).toBeNull()
   })
 
   test('every type ends with the session', async () => {
