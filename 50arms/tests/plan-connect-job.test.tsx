@@ -240,7 +240,8 @@ ${WORKTREE_PATH}
       const r = await accept($, d)
       expect(said(r)).toContain('exited 2')
       expect(said(r)).toContain('fatal: origin has no commit abc123')
-      expect(said(r)).toContain('The accept stands')
+      expect(said(r)).toContain(`POST /api/dispatch-queue/fix-jobs/${CARD}/give-back`)
+      expect(said(r)).toContain('accept the job again')
       expect(said(await accept($, d))).toBe('')
     })
 
@@ -264,6 +265,7 @@ ${WORKTREE_PATH}
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('Flytedesk/other-repo, not the danxbot checkout')
       expect(said(r)).toContain('Do not brief a sub-agent')
+      expect(said(r)).toContain(`fix-jobs/${CARD}/give-back`)
     })
 
     test('another path of 50arms_api is untouched', async ($, on) => {

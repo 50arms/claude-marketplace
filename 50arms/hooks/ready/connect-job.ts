@@ -70,9 +70,9 @@ export function worktreeReadyLine(itemId: number, path: string, worktree: Worktr
 }
 
 // The line it gains when the worktree could not be made. The job stays held by this session: the connect, not the plugin, holds it.
-export function worktreeFailedLine(itemId: number | null, error: string, how: 'connect' | 'accept' = 'connect'): string {
+export function worktreeFailedLine(itemId: number | null, error: string, how: 'connect' | { accept: string } = 'connect'): string {
   const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
-  if (how === 'accept') return `The plugin could not prepare ${job}'s worktree: ${error}. The accept stands and nothing was handed back: this session still holds the job beside its plan. Do not brief a sub-agent to fix it here. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry; if this folder is not the job's repo, tell the person that the fix must be made from a session in that repo's checkout.`
+  if (how !== 'connect') return `The plugin could not prepare ${job}'s worktree: ${error}. Do not brief a sub-agent to fix it here. This session still holds the job beside its plan. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry (a repeat accept answers the same job and writes nothing). Otherwise, or when this folder is not the job's repo, give the job back with \`POST /api/dispatch-queue/fix-jobs/${how.accept}/give-back\` through 50arms_api so another session can take it, and tell the person what failed.`
   return `The plugin could not prepare ${job}'s worktree: ${error}. This session still holds the job; nothing was handed back. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and call session_connect with the same target again to retry; otherwise tell the person what failed.`
 }
 

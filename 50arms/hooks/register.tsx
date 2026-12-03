@@ -3281,7 +3281,7 @@ const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
 // A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
 // path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
 // answer with no fix job, or for a message dispatch, passes as it is.
-async function withJobWorktree($: any, ran: any, accepted: { body: any } | null = null): Promise<any> {
+async function withJobWorktree($: any, ran: any, accepted: { body: any; card: string } | null = null): Promise<any> {
   const outcome = answerOf(ran)
   if (!outcome.ok) return ran
   const body = accepted === null ? outcome.body : accepted.body
@@ -3317,7 +3317,7 @@ async function withJobWorktree($: any, ran: any, accepted: { body: any } | null 
     first = !failureWasTold(cur, itemId, told)
     return first ? withFailureTold(cur, itemId, told) : cur
   })
-  return first ? line(worktreeFailedLine(itemId, error, accepted === null ? 'connect' : 'accept')) : ran
+  return first ? line(worktreeFailedLine(itemId, error, accepted === null ? 'connect' : { accept: accepted.card })) : ran
 }
 
 // Whether the session's folder is the checkout of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
@@ -3339,7 +3339,7 @@ async function folderRepoError($: any, repo: string | null): Promise<string | nu
 
 // a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`, DX-9096): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
 // before the model reads the answer (onAckCall, the one handler of `50arms_api`). A refused accept (any answer but ok) runs nothing.
-const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/accept$/
+const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/([^/]+)\/accept$/
 const isFixJobAccept = (e: any): boolean => String(e.method).toUpperCase() === 'POST' && FIX_JOB_ACCEPT_PATH.test(String(e.path))
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
@@ -3387,7 +3387,7 @@ async function onAckCall($: any, e: any, next: any) {
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
   const told = named === null ? ran : withNamedNote(ran, named)
   if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin)) return told
-  return withJobWorktree($, told, { body: (await wholeAnswer($, answer, false)).body })
+  return withJobWorktree($, told, { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] })
 }
 
 // what the session is doing now, for its title's mark: any sub-agent running, and the main loop's turn
