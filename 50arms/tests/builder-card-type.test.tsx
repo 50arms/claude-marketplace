@@ -193,6 +193,30 @@ describe('a build start', () => {
     expect(types.offered(TYPE, false)).toBe(false)
   })
 
+  test('whose call carries no tool_use_id throws before any type is made or hold set, and the hook catch refuses it naming that cause', async () => {
+    const types = new CardTypes()
+    const { env, world } = envOf()
+    const passed: any[] = []
+    const next = async (e: any) => (passed.push(e), {})
+    for (const noId of [undefined, '', 7]) {
+      const e = call({ tool_use_id: noId })
+      let thrown: unknown
+      try {
+        await types.onAgentCall(env, e, next)
+      } catch (err) {
+        thrown = err
+      }
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toBe('the Agent call carries no tool_use_id')
+      const refused = await types.onAgentCallFailed(env, e, { kind: 'throw', message: (thrown as Error).message }, next)
+      expect(refused.deny).toBe(cardTypeCallFailedReason('CP-200', 'the Agent call carries no tool_use_id'))
+    }
+    expect(world.reads).toEqual([])
+    expect(world.registered).toEqual([])
+    expect(passed).toEqual([])
+    expect(types.offered(TYPE, false)).toBeNull()
+  })
+
   test('whose Agent call hook failed is refused with the cause, and a call that is no build start goes on', async () => {
     const types = new CardTypes()
     const { env } = envOf()

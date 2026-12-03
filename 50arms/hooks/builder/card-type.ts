@@ -102,6 +102,8 @@ export class CardTypes {
     const start = startOfCall(e)
     const card = buildStartCardOf(start, await env.roleKey())
     if (card === null) return next(e)
+    // the engine gives every tool call its id; a build start without one has nothing to key its hold by, so it throws here and the hook's `.catch` refuses it naming this cause
+    if (start.tool_use_id === '') throw new Error('the Agent call carries no tool_use_id')
     const missing = [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
     if (missing.length > 0) return { deny: modelAndEffortReason(card, missing) }
     const made = await this.prepare(env, card)
