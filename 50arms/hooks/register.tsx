@@ -3216,6 +3216,20 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
 // whether a tool answer shows the session signed in, as the sign-in watch reads it (signInStep)
 const signedInAnswer = (ran: any): boolean => signInStep({ content: [{ type: 'text', text: typeof ran.text === 'string' ? ran.text : '' }] }).kind === 'done'
 
+// CP-217: the hooks below name a function (the hooks module compiles only a function literal or the name of one), so each guarded handler is declared here
+const guardedApiCall = refusingSubagentMove(subagentApiConnectRefusal, onAckCall)
+const guardedOldNamedApiCall = refusingSubagentMove(subagentApiConnectRefusal, ($, e, next) => next(e))
+const guardedConnectCall = refusingSubagentMove(subagentSessionConnectRefusal, onSessionConnect)
+function onApiCall($: any, e: any, next: any) {
+  return guardedApiCall($, e, next)
+}
+function onOldNamedApiCall($: any, e: any, next: any) {
+  return guardedOldNamedApiCall($, e, next)
+}
+function onConnectCall($: any, e: any, next: any) {
+  return guardedConnectCall($, e, next)
+}
+
 // The model's `session_connect` (one tool for a plan, a card, or only a sign-in; `target` says which): show what it settled at once. A signed-out session's `approval_required`
 // answer draws the approval link and the code in the band, for any target; the plan page is not opened (there is no connection to show yet).
 async function onSessionConnect($: any, e: any, next: any) {
@@ -6243,8 +6257,8 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
   // CP-217: a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect`, by `50arms_api`, and by its old name `danxbot_api`,
   // which the running MCP still serves with the same handler until DX-6864 removes the alias (remove this registration with it)
-  on('tool.call', { tool: toolName('50arms_api') }, refusingSubagentMove(subagentApiConnectRefusal, onAckCall))
-  on('tool.call', { tool: toolName('danxbot_api') }, refusingSubagentMove(subagentApiConnectRefusal, ($, e, next) => next(e)))
+  on('tool.call', { tool: toolName('50arms_api') }, onApiCall)
+  on('tool.call', { tool: toolName('danxbot_api') }, onOldNamedApiCall)
   on('turn.start', onTurnStart)
   on('turn.complete', onTurnComplete)
   // an automatic compaction is held while the session is under the handshake; the agent's ready starts /compact itself (startReadyCompaction)
@@ -6292,7 +6306,7 @@ export const register: Register = (on, options) => {
   on('prompt.submit', onPromptStamp)
   on('tool.call', onToolStamp)
   // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
-  on('tool.call', { tool: toolName('session_connect') }, refusingSubagentMove(subagentSessionConnectRefusal, onSessionConnect))
+  on('tool.call', { tool: toolName('session_connect') }, onConnectCall)
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
   on('ui.render', { component: 'SessionMode' }, drawSessionMode)
