@@ -65,7 +65,8 @@ records; card (on the board it changes) = actionable work; decision record on th
 consequential choice; card description = the background of the ask, never a
 decision or a solution detail (the card page lists the card's decisions under it); AC item = a
 step finishing an existing card; agent note on the card
-(`POST /api/issues/:id/notes`) = your working log: progress, status, local state,
+(`POST /api/issues/:id/notes` `{title, summary, body?}`, the whole note in the title and summary when it fits, a
+body only for more depth) = your working log: progress, status, local state,
 handoffs, blockers, citing `EV-<n>` refs; Evidence record on the card (`POST /api/issues/:id/evidence-records`) =
 evidence (a measurement, a reproduced cause, a proof), never only a note; card comment = talking with a person (a reply to what they wrote or
 asked); problem on the card it concerns = user question (while designs are on, a question about how something looks or behaves on screen is a design, never a text problem: mantra item 3); steps a person must perform (a
@@ -400,7 +401,7 @@ the findings. Set each fix pass's grade from the hardest single finding it fixes
 and never the number of findings, using the same build grade scale (issue-workflow's creation guide, § Build
 grade), and read that grade's model and effort from the board's agent grades. A builder keeps its own model, so
 a fix pass graded above or below the build goes to a fresh agent at its grade, briefed with the findings and the
-builder's handoff note. A gate's own review grade is unchanged. Once the POST gates pass, the card is delivered as your orchestrator
+builder's handoff note (its title and summary, and its body when they fall short: `agent_notes: {"note": <id>}`). A gate's own review grade is unchanged. Once the POST gates pass, the card is delivered as your orchestrator
 role text's "Delivery" says: who puts its work on the target branch, and who completes it and writes the retro.
 A card carrying `plan-design` goes to no builder until a person chooses a design. Once the PRE gates before it
 have passed and it carries no design yet, start its designer, unless one you started is still on
