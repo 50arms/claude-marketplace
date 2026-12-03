@@ -85,7 +85,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { commandFailed, failureWasTold, jobPlanOf, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
+import { commandFailed, failureWasTold, giveBackFailedLine, jobPlanOf, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -3238,7 +3238,7 @@ async function onSessionConnect($: any, e: any, next: any) {
   const named = !raisedByPlugin(next.origin) && e.disconnect !== true ? await applyNaming($, e.target, answerOf(ran).body?.naming) : null
   if (named !== null) ran = withNamedNote(ran, named)
   // a fix Job card's connect answers its job: the worktree is made before the model is told the answer
-  if (!raisedByPlugin(next.origin) && e.disconnect !== true && target?.kind === 'card') ran = await withJobWorktree($, ran)
+  if (!raisedByPlugin(next.origin) && e.disconnect !== true && target?.kind === 'card') ran = await withJobWorktree($, ran, e.target)
   // the model's own connect answered signed in, so the session holds a key: the sign-in it waited on is over, and its link and code leave the band with this answer
   // (any answer the sign-in watch reads as signed in: a connect's `{ok: true}` envelope, or the bare `signed_in` / `agent_held` state of a plan-less one)
   if (!raisedByPlugin(next.origin) && signedInAnswer(ran) && (await read($, signInRequest)) !== null) await abortSignInWatch($)
@@ -3279,9 +3279,9 @@ async function onSessionConnect($: any, e: any, next: any) {
 const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
 
 // A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
-// path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
+// path or why it could not be made. Nothing is left while it runs (the connect holds the job on the server, so a reload mid-run releases nothing); only a failed preparation gives the job back. A failure is told once per job and error (`jobFailuresTold`); an
 // answer with no fix job, or for a message dispatch, passes as it is.
-async function withJobWorktree($: any, ran: any): Promise<any> {
+async function withJobWorktree($: any, ran: any, target: string): Promise<any> {
   const outcome = answerOf(ran)
   if (!outcome.ok) return ran
   const plan = jobPlanOf(outcome.body)
@@ -3311,7 +3311,10 @@ async function withJobWorktree($: any, ran: any): Promise<any> {
     first = !failureWasTold(cur, itemId, error)
     return first ? withFailureTold(cur, itemId, error) : cur
   })
-  return first ? line(worktreeFailedLine(itemId, error)) : ran
+  if (!first) return ran
+  // CP-215 (DX-7788): the job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
+  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target }, body: { worktree_error: error } })
+  return line(gave.ok ? worktreeFailedLine(itemId, error) : giveBackFailedLine(itemId, error, errText(gave)))
 }
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once

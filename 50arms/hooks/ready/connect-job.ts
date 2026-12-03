@@ -1,7 +1,7 @@
 // A queued fix job a ready session answers its connect message with. 50 Arms asks a ready session to connect to a queued card or plan; the session answers with `session_connect` and the target, and
 // the connect itself binds the session to the job (the hold is on the server, so a reload of this module never releases it). For a fix Job card the connect's answer carries `fixJob`: the repo's own
 // worktree command and the branch and commit to make it for. The plugin runs that command before the model is told the connect's answer, and adds one line to the answer: the worktree's path, or why it
-// could not be made. It takes and leaves nothing. A connect for a `message` dispatch (the answer's `queueItem.purpose`) is answered to the model as it is: no worktree is made and the model is told to build
+// could not be made. On a failure it gives the job back to the queue with the error (CP-215). A connect for a `message` dispatch (the answer's `queueItem.purpose`) is answered to the model as it is: no worktree is made and the model is told to build
 // nothing here. The pure part is here; every `$` call is in the hooks module.
 
 export type Worktree = { branch: string; commit: string }
@@ -54,10 +54,16 @@ export function worktreeReadyLine(itemId: number, path: string, worktree: Worktr
   return `The plugin prepared queued job ${itemId}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}. Work there by its absolute path and \`git -C\`, and never cd into it.`
 }
 
-// The line it gains when the worktree could not be made. The job stays held by this session: the connect, not the plugin, holds it.
+// The line it gains when the worktree could not be made and the plugin gave the job back to the queue with the error (CP-215, DEC-1483): the dashboard counts the failure and holds the job after 3 in a row at one commit.
 export function worktreeFailedLine(itemId: number | null, error: string): string {
   const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
-  return `The plugin could not prepare ${job}'s worktree: ${error}. This session still holds the job; nothing was handed back. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and call session_connect with the same target again to retry; otherwise tell the person what failed.`
+  return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin gave the job back to the queue with that error, so this session no longer holds it. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), tell the person so it can be repaired; do not work the job.`
+}
+
+// The line it gains when the give-back itself was refused or failed: the job may still be held by this session, and the plugin does not try again.
+export function giveBackFailedLine(itemId: number | null, error: string, refusal: string): string {
+  const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
+  return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin tried to give the job back to the queue with that error and the dashboard refused: ${refusal}. It did not try again. Tell the person what failed.`
 }
 
 // The failures already told to the model, one entry per job and error, so an identical failure at the next connect of the same job adds no line. The newest FAILURES_TOLD_MAX are kept.

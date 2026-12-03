@@ -628,6 +628,8 @@ export function dashboard(
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
     // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
     cardConnect: {} as Record<string, Record<string, unknown>>,
+    // CP-215 (DX-7788): what DELETE /api/plan-sessions/me/connect (a fix Job card given back with its worktree error) answers: the dashboard's accepted answer by default
+    giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above
     processes: {} as Record<string, { exitCode?: number; stdout: string; stderr?: string; throws?: string }>,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
@@ -850,6 +852,7 @@ export function dashboard(
       const row = world.repos.find(r => r.name === repoOne[1])
       return row === undefined ? reply({ error: 'Not found' }, 404) : reply(repoRow(row))
     }
+    if (method === 'DELETE' && path === '/api/plan-sessions/me/connect') return reply(world.giveBack.body, world.giveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
 
