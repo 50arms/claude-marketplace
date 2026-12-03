@@ -30,14 +30,18 @@ test("onToolStamp drains the kept entries and counts a connect's role only after
   assert.ok(body.indexOf('fitContext(') > guard, 'no fitContext before the guard')
 })
 
-// CP-197 code-architecture round 2: the plugin's own `session_connect` (its title re-connect after a `naming: needed` answer, Sign in, the band's) reaches onSessionConnect as a plugin-origin call, which no behavioural test can raise
-// (DX-4857, above; the kit also answers the plugin's own calls without raising a tool.call). This pins by source the two things that keep such a call from moving the role key: onSessionConnect runs inside onToolStamp (registered after it,
+// CP-197 code-architecture round 2: the plugin's own `session_connect` (its title re-connect after a `naming: needed` answer, Sign in, the band's) reaches onSessionConnect (through onConnectCall, which refuses a sub-agent's connect first, CP-217) as a plugin-origin call, which no behavioural test can raise
+// (DX-4857, above; the kit also answers the plugin's own calls without raising a tool.call). This pins by source the two things that keep such a call from moving the role key: onSessionConnect runs inside onToolStamp (its registration, onConnectCall, comes after it,
 // the engine nesting one plugin's registrations first outermost), so a connect's answer is noted before onToolStamp reads the key; and `connectHeld` has one writer per job: `noteHeld` sets it, a ready load that began after the
 // connect clears it by its token (one conditional update), and the module start and a clear or resume reset it where `modelPlan` is reset (and carry it as `modelPlan` is carried). Nothing else, a plugin-origin connect included, writes it.
-test('onSessionConnect is registered after onToolStamp, and connectHeld is written only by noteHeld, the token-conditional clear in applyLoaded and the two resets', () => {
+test('onConnectCall (which runs onSessionConnect) is registered after onToolStamp, and connectHeld is written only by noteHeld, the token-conditional clear in applyLoaded and the two resets', () => {
   const stamp = source.indexOf("on('tool.call', onToolStamp)")
-  const connect = source.indexOf("on('tool.call', { tool: toolName('session_connect') }, onSessionConnect)")
-  assert.ok(stamp >= 0 && connect > stamp, 'onSessionConnect is registered after onToolStamp')
+  const connect = source.indexOf("on('tool.call', { tool: toolName('session_connect') }, onConnectCall)")
+  assert.ok(stamp >= 0 && connect > stamp, 'onConnectCall is registered after onToolStamp')
+  const handler = source.slice(source.indexOf('async function onConnectCall('))
+  assert.ok(handler.slice(0, handler.indexOf('
+}
+')).includes('onSessionConnect($, e, next)'), 'onConnectCall runs onSessionConnect')
   const writes = [...source.matchAll(/update\(\$, connectHeld, ([^\n]*?)\),?\n/g)].map(m => m[1])
   // the clear's carry writes back the value the ending conversation's reset left (null), as `modelPlan`'s does
   assert.deepEqual(writes.sort(), ['() => ({ key: named, token })', '() => carried.connectHeld', '() => null', '() => null', 'cur => (cur !== null && cur.token === heldAtStart.token ? null : cur)'].sort())
