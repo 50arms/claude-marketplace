@@ -85,7 +85,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { commandFailed, failureWasTold, jobPlanOf, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
+import { commandFailed, failureWasTold, folderIsRepoError, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -3281,37 +3281,71 @@ const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
 // A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
 // path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
 // answer with no fix job, or for a message dispatch, passes as it is.
-async function withJobWorktree($: any, ran: any): Promise<any> {
+async function withJobWorktree($: any, ran: any, accepted: { body: any } | null = null): Promise<any> {
   const outcome = answerOf(ran)
   if (!outcome.ok) return ran
-  const plan = jobPlanOf(outcome.body)
+  const body = accepted === null ? outcome.body : accepted.body
+  const plan = jobPlanOf(body)
   if (plan === null) return ran
   const line = (text: string) => ({ ...ran, context: [...(ran.context ?? []), text] })
   let itemId: number | null
-  let error: string
+  let error: string | null
   if ('malformed' in plan) {
     itemId = plan.itemId
     error = plan.malformed
   } else {
     itemId = plan.itemId
-    try {
-      const out = await $.process.run(plan.argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
-      const path = worktreePathOf(plan.argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
-      if (!('error' in path)) {
-        await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
-        return line(worktreeReadyLine(plan.itemId, path.path, plan.worktree))
+    // an accept beside a plan: the command never runs in a folder that is another repo's (CP-218)
+    error = accepted === null ? null : await folderRepoError($, jobRepoOf(body))
+    if (error === null) {
+      try {
+        const out = await $.process.run(plan.argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
+        const path = worktreePathOf(plan.argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
+        if (!('error' in path)) {
+          await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
+          return line(worktreeReadyLine(plan.itemId, path.path, plan.worktree))
+        }
+        error = path.error
+      } catch (err: any) {
+        error = commandFailed(plan.argv, errMessage(err))
       }
-      error = path.error
-    } catch (err: any) {
-      error = commandFailed(plan.argv, errMessage(err))
     }
   }
+  const told = error
   let first = false
   await update($, jobFailuresTold, cur => {
-    first = !failureWasTold(cur, itemId, error)
-    return first ? withFailureTold(cur, itemId, error) : cur
+    first = !failureWasTold(cur, itemId, told)
+    return first ? withFailureTold(cur, itemId, told) : cur
   })
-  return first ? line(worktreeFailedLine(itemId, error)) : ran
+  return first ? line(worktreeFailedLine(itemId, error, accepted === null ? 'connect' : 'accept')) : ran
+}
+
+// Whether the session's folder is the checkout of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
+async function folderRepoError($: any, repo: string | null): Promise<string | null> {
+  if (repo === null) return folderIsRepoError(null, { error: 'no repo' }, null)
+  let folder: FolderRepo
+  try {
+    const out = await $.process.run(['git', 'remote', 'get-url', 'origin'], { cwd: await $.session.cwd(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
+    const origin = out.exitCode === 0 ? parseGithubOrigin(String(out.stdout)) : null
+    folder = origin === null ? { error: out.exitCode === 0 ? 'its origin is not a GitHub remote' : 'it has no origin remote' } : { origin: `${origin.owner}/${origin.repo}` }
+  } catch (err: any) {
+    folder = { error: errMessage(err) }
+  }
+  const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } })
+  if (!row.ok) return `the repo ${repo} could not be read (${errText(row)})`
+  const remote = row.body?.github_remote
+  return folderIsRepoError(repo, folder, typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null)
+}
+
+// a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`, DX-9096): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
+// before the model reads the answer. A refused accept (any answer but ok) runs nothing.
+const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/accept$/
+async function onFixJobAccept($: any, e: any, next: any) {
+  const ran = await next(e)
+  if (raisedByPlugin(next.origin) || String(e.method).toUpperCase() !== 'POST' || !FIX_JOB_ACCEPT_PATH.test(String(e.path))) return ran
+  const answer = answerOf(ran)
+  if (!answer.ok) return ran
+  return withJobWorktree($, ran, { body: (await wholeAnswer($, answer, false)).body })
 }
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
@@ -6241,6 +6275,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
   on('tool.call', { tool: toolName('50arms_api') }, onAckCall)
+  on('tool.call', { tool: toolName('50arms_api') }, onFixJobAccept)
   on('turn.start', onTurnStart)
   on('turn.complete', onTurnComplete)
   // an automatic compaction is held while the session is under the handshake; the agent's ready starts /compact itself (startReadyCompaction)

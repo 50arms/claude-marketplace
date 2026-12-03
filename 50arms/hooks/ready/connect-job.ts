@@ -1,3 +1,5 @@
+// CP-218: the same answer reaches a plan session that accepts a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept` answers `{fixJob}`, the connect's shape), which
+// makes no connect. A plan's folder may be another repo's, so that path first proves the folder is the job's repo (`folderIsRepoError`); a connect's folder is the job's repo by the ready list.
 // A queued fix job a ready session answers its connect message with. 50 Arms asks a ready session to connect to a queued card or plan; the session answers with `session_connect` and the target, and
 // the connect itself binds the session to the job (the hold is on the server, so a reload of this module never releases it). For a fix Job card the connect's answer carries `fixJob`: the repo's own
 // worktree command and the branch and commit to make it for. The plugin runs that command before the model is told the connect's answer, and adds one line to the answer: the worktree's path, or why it
@@ -29,6 +31,19 @@ export function jobPlanOf(body: any): JobPlan | null | { malformed: string; item
   return { itemId, worktree, argv: command.map(arg => arg.replaceAll('{branch}', worktree.branch).replaceAll('{commit}', worktree.commit)) }
 }
 
+// The registered name of the repo a fix job is for (`fixJob.repo`), or null when the answer names none
+export const jobRepoOf = (body: any): string | null => (isText(body?.fixJob?.repo) ? body.fixJob.repo : null)
+
+// Why the session's folder is not the checkout of the job's repo, or null when it is. `folder` is what the folder's origin and the team's repo row say: an origin the plugin cannot read, or the repo row's remote.
+export type FolderRepo = { origin: string } | { error: string }
+export function folderIsRepoError(repo: string | null, folder: FolderRepo, repoRemote: string | null): string | null {
+  if (repo === null) return 'the accepted fixJob names no repo, so the plugin cannot tell whether this folder is its checkout'
+  if ('error' in folder) return `this folder is not known to be the ${repo} checkout (${folder.error})`
+  if (repoRemote === null) return `the repo ${repo} has no GitHub remote registered, so this folder cannot be shown to be its checkout`
+  if (folder.origin.toLowerCase() !== repoRemote.toLowerCase()) return `this session's folder is ${folder.origin}, not the ${repo} checkout (${repoRemote})`
+  return null
+}
+
 // how much of a failed command's output the error quotes
 export const COMMAND_OUTPUT_MAX = 600
 const tail = (text: string) => (text.length > COMMAND_OUTPUT_MAX ? `…${text.slice(-COMMAND_OUTPUT_MAX)}` : text)
@@ -55,8 +70,9 @@ export function worktreeReadyLine(itemId: number, path: string, worktree: Worktr
 }
 
 // The line it gains when the worktree could not be made. The job stays held by this session: the connect, not the plugin, holds it.
-export function worktreeFailedLine(itemId: number | null, error: string): string {
+export function worktreeFailedLine(itemId: number | null, error: string, how: 'connect' | 'accept' = 'connect'): string {
   const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
+  if (how === 'accept') return `The plugin could not prepare ${job}'s worktree: ${error}. The accept stands and nothing was handed back: this session still holds the job beside its plan. Do not brief a sub-agent to fix it here. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry; if this folder is not the job's repo, tell the person that the fix must be made from a session in that repo's checkout.`
   return `The plugin could not prepare ${job}'s worktree: ${error}. This session still holds the job; nothing was handed back. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and call session_connect with the same target again to retry; otherwise tell the person what failed.`
 }
 
