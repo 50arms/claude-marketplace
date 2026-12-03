@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // what the `tool.call` event carries: `agentId` (a sub-agent's call) and `next.origin` (`engine` for the model's call, the plugin's name for a call the plugin raised).
 import { describe, expect } from 'claude-code/testing'
 
-import { SUBAGENT_CONNECT_REFUSAL, refusingSubagentMove, subagentApiConnectRefusal, subagentSessionConnectRefusal } from '../hooks/plan/subagent-connect'
+import { SUBAGENT_CONNECT_REFUSAL, subagentApiConnectRefusal, subagentSessionConnectRefusal } from '../hooks/plan/subagent-connect'
 import { DISCONNECT_GLYPH } from '../hooks/plan/config'
 import { test, dashboard, startSession } from './plan-kit'
 
@@ -57,26 +57,6 @@ describe('the refusal (pure)', () => {
     expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/me/person-disconnect' }, ENGINE)).toBeNull()
     expect(subagentApiConnectRefusal({ method: 'POST', path: '/api/plan-sessions/me/connect' }, ENGINE)).toBeNull()
     expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/me/connect' }, OWN)).toBeNull()
-  })
-})
-
-describe('the guard around a tool-call handler', () => {
-  const ran = () => {
-    const calls: any[] = []
-    const inner = async (_$: any, e: any) => (calls.push(e), { result: {}, text: 'ran' })
-    return { calls, guarded: refusingSubagentMove(subagentSessionConnectRefusal, inner) }
-  }
-  test("a connect the plugin raised from inside a sub-agent's loop (an agentId present, the plugin's origin) is run: the thread title and the reconnect after a clear", async () => {
-    for (const e of [{ agentId: 'a1', target: 'DX-7061', title: 'Dunnock: DX-7061 x' }, { agentId: 'a1', target: 'PLAN-23' }]) {
-      const { calls, guarded } = ran()
-      expect((await guarded({}, e, OWN as any)).deny).toBeUndefined()
-      expect(calls).toEqual([e])
-    }
-  })
-  test("the same call from the model (the engine's origin) is denied and the handler never runs", async () => {
-    const { calls, guarded } = ran()
-    expect((await guarded({}, { agentId: 'a1', target: 'PLAN-23' }, ENGINE as any)).deny).toBe(SUBAGENT_CONNECT_REFUSAL)
-    expect(calls).toEqual([])
   })
 })
 

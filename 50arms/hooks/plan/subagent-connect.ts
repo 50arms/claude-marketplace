@@ -29,11 +29,3 @@ export function subagentApiConnectRefusal(e: { agentId?: unknown; method?: unkno
   const moves = (method === 'POST' || method === 'DELETE') && typeof e.path === 'string' && MOVE_PATH.test(e.path)
   return fromSubagent(e, next) && moves ? SUBAGENT_CONNECT_REFUSAL : null
 }
-
-// a `tool.call` handler that denies what `refusal` names before `handler` runs, and is `handler` otherwise
-export const refusingSubagentMove =
-  (refusal: (e: any, next: Origin) => string | null, handler: ($: any, e: any, next: any) => Promise<any>) =>
-  async ($: any, e: any, next: any) => {
-    const refused = refusal(e, next)
-    return refused === null ? handler($, e, next) : { deny: refused }
-  }

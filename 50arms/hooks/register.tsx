@@ -78,7 +78,7 @@ import type { Api } from './plan/load'
 import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
-import { refusingSubagentMove, subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
+import { subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
 import { holdKey } from './plan/hold'
 import type { BandHold } from './plan/hold'
 import type { ToolOutcome } from './plan/mcp'
@@ -3216,18 +3216,20 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
 // whether a tool answer shows the session signed in, as the sign-in watch reads it (signInStep)
 const signedInAnswer = (ran: any): boolean => signInStep({ content: [{ type: 'text', text: typeof ran.text === 'string' ? ran.text : '' }] }).kind === 'done'
 
-// CP-217: the hooks below name a function (the hooks module compiles only a function literal or the name of one), so each guarded handler is declared here
-const guardedApiCall = refusingSubagentMove(subagentApiConnectRefusal, onAckCall)
-const guardedOldNamedApiCall = refusingSubagentMove(subagentApiConnectRefusal, ($, e, next) => next(e))
-const guardedConnectCall = refusingSubagentMove(subagentSessionConnectRefusal, onSessionConnect)
-function onApiCall($: any, e: any, next: any) {
-  return guardedApiCall($, e, next)
+// CP-217: a sub-agent's move of the session is refused before it is sent (the hooks module compiles only a function literal or the name of a declared function, and passes `$` only to such functions, so each handler
+// is declared here with its refusal inline)
+async function onApiCall($: any, e: any, next: any) {
+  const refused = subagentApiConnectRefusal(e, next)
+  return refused === null ? onAckCall($, e, next) : { deny: refused }
 }
-function onOldNamedApiCall($: any, e: any, next: any) {
-  return guardedOldNamedApiCall($, e, next)
+// the old tool name `danxbot_api`: a pass-through that only refuses (DX-6864 removes the alias)
+async function onOldNamedApiCall(_$: any, e: any, next: any) {
+  const refused = subagentApiConnectRefusal(e, next)
+  return refused === null ? next(e) : { deny: refused }
 }
-function onConnectCall($: any, e: any, next: any) {
-  return guardedConnectCall($, e, next)
+async function onConnectCall($: any, e: any, next: any) {
+  const refused = subagentSessionConnectRefusal(e, next)
+  return refused === null ? onSessionConnect($, e, next) : { deny: refused }
 }
 
 // The model's `session_connect` (one tool for a plan, a card, or only a sign-in; `target` says which): show what it settled at once. A signed-out session's `approval_required`
