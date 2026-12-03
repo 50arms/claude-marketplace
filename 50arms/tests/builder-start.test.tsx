@@ -1,5 +1,5 @@
 import "./run-tests-with-npm-test.generated"
-// CP-190 (AC 96122): the one recognition of a card orchestrator's build start (hooks/builder/start.ts). A build start is a main-conversation `agent.spawn` by a session holding a card, of one of the plugin's worker
+// The one recognition of a card orchestrator's build start (hooks/builder/start.ts). A build start is a main-conversation `agent.spawn` by a session holding a card, of one of the plugin's worker
 // types, whose brief's first line names no agent profile and card. It answers the card the session holds, or null.
 import { describe, expect } from 'claude-code/testing'
 
