@@ -202,8 +202,7 @@ const accept = async ($: any, d: any) => {
 const OK_ACCEPT = { ok: true, status: 200, body: { fixJob: FIX_JOB } }
 const inJobRepo = (d: any) => {
   d.world.repos = [{ name: 'danxbot', github_remote: { owner: 'Flytedesk', repo: 'danxbot' } }]
-  d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/danxbot.git
-' }
+  d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/danxbot.git' }
 }
 
 describe('whether a folder is the job repo checkout (pure)', () => {
@@ -259,8 +258,7 @@ ${WORKTREE_PATH}
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
       inJobRepo(d)
-      d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/other-repo.git
-' }
+      d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/other-repo.git' }
       await startSession($, d, surface)
       const r = await accept($, d)
       expect(makeRuns(d)).toEqual([])
