@@ -47,6 +47,11 @@ describe('the refusal (pure)', () => {
     // the plan route holds or leaves a plan by the same `me` id
     expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/me/plan' }, ENGINE)).toBe(SUBAGENT_CONNECT_REFUSAL)
     expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'DELETE', path: '/api/plan-sessions/me/plan' }, ENGINE)).toBe(SUBAGENT_CONNECT_REFUSAL)
+    // and for the session's own id, which a sub-agent knows
+    expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/0e82d0c8-d6ed/plan' }, ENGINE)).toBe(SUBAGENT_CONNECT_REFUSAL)
+    expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'DELETE', path: '/api/plan-sessions/0e82d0c8-d6ed/plan' }, ENGINE)).toBe(SUBAGENT_CONNECT_REFUSAL)
+    expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'GET', path: '/api/plan-sessions/0e82d0c8-d6ed/plan' }, ENGINE)).toBeNull()
+    expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/a/b/plan' }, ENGINE)).toBeNull()
     expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'GET', path: '/api/plan-sessions/me/plan' }, ENGINE)).toBeNull()
     expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'GET', path: '/api/plan-sessions/me/connect' }, ENGINE)).toBeNull()
     expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/me/person-disconnect' }, ENGINE)).toBeNull()

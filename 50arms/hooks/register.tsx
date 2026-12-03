@@ -6242,7 +6242,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
   // CP-217: a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect`, by `50arms_api`, and by its old name `danxbot_api`,
-  // which the running MCP still serves with the same handler
+  // which the running MCP still serves with the same handler until DX-6864 removes the alias (remove this registration with it)
   on('tool.call', { tool: toolName('50arms_api') }, refusingSubagentMove(subagentApiConnectRefusal, onAckCall))
   on('tool.call', { tool: toolName('danxbot_api') }, refusingSubagentMove(subagentApiConnectRefusal, ($, e, next) => next(e)))
   on('turn.start', onTurnStart)

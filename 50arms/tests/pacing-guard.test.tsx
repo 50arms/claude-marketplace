@@ -1149,10 +1149,10 @@ describe('what register wires', () => {
     // `Write` and `Skill` are the two other tools: onHandoffWrite and onReadySkill are pass-throughs that only append context after `next` (the skill's, only when the ready skill loads), so the guard never sits on them
     // CP-93: the desktop's `set_session_title` is the third: onModelSetTitle holds the title lock around the model's rename, a tool that writes no commit, push or card
     for (const w of matched.filter(w => !/__(50arms_api|danxbot_api)$/.test(toolOf(w)) && toolOf(w) !== 'Write' && toolOf(w) !== 'Skill' && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
-    // DX-5846: 50arms_api carries every card write, so exactly ONE handler may sit on it: onAckCall, a pass-through that acts only on the acknowledgement route
+    // DX-5846: 50arms_api carries every card write, so exactly ONE handler may sit on it: onAckCall wrapped by refusingSubagentMove (CP-217), a pass-through that acts only on the acknowledgement route and otherwise only refuses a sub-agent's move of the session
     // (POST /api/plan-sessions/me/events/<N>/ack); a second one would reach every card write, push and commit the guard must stay off
     expect(matched.filter(w => /__50arms_api$/.test(toolOf(w)))).toHaveLength(1)
-    // CP-217: its old name `danxbot_api` carries one pass-through that only refuses a sub-agent's move of the session
+    // CP-217: its old name `danxbot_api` (removed with the alias, DX-6864) carries one pass-through that only refuses a sub-agent's move of the session
     expect(matched.filter(w => /__danxbot_api$/.test(toolOf(w)))).toHaveLength(1)
   })
 })

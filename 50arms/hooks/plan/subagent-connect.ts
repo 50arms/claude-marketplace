@@ -8,8 +8,8 @@ import { raisedByPlugin } from '../relay/refusal'
 export const SUBAGENT_CONNECT_REFUSAL =
   "A sub-agent connects no session: the session you work for already holds the card (PLAN-116 RULE-14), and a connect from here would move it off what it holds. Do the card's work without connecting, and report back to the session that started you."
 
-// the routes that move a session onto or off a plan or card: the connect route, and the plan route (`POST` holds a plan, `DELETE` leaves it)
-const MOVE_PATH = /^\/api\/plan-sessions\/me\/(connect|plan)\/?(\?.*)?$/
+// the routes that move a session onto or off a plan or card: the connect route, and the plan route (`POST` holds a plan, `DELETE` leaves it) for `me` or for any one session id (a sub-agent knows its own from CLAUDE_CODE_SESSION_ID)
+const MOVE_PATH = /^\/api\/plan-sessions\/(me\/connect|[^/]+\/plan)\/?(\?.*)?$/
 
 type Origin = { origin: { plugin: string } }
 
