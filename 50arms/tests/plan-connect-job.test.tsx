@@ -130,7 +130,7 @@ for (const surface of SURFACES) {
       expect(giveBacks(d)).toEqual([{ method: 'DELETE', path: '/api/plan-sessions/me/connect', query: { target: CARD }, body: { worktree_error: expect.stringContaining('fatal: origin has no commit abc123') } }])
     })
 
-    test('a give-back the dashboard refuses is told as it is and is not sent again, not even by the holder's reconnect', async ($, on) => {
+    test('a give-back the dashboard refuses is told as it is and is not sent again, not even by a reconnect of the holder', async ($, on) => {
       const d = dashboard(on)
       answersConnects(on, d)
       d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
