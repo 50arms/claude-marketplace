@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # 50arms-command.sh - DX-8558 (DEC-3932, DEC-3936): the thin script a repo that is not 50 Arms commits (copied verbatim, e.g. as scripts/50arms-command.sh) to reach the 50 Arms install's agent commands
-# from one of its own checkouts or worktrees: land, lock-done, add-worktree and rebuild-card-branch, with the same KEY=VALUE words as the 50 Arms checkout's `make` targets.
+# from one of its own checkouts or worktrees: land, lock-done, add-worktree, rebuild-card-branch and start-landing-runner, with the same KEY=VALUE words as the 50 Arms checkout's `make` targets.
 #
 #   bash scripts/50arms-command.sh land ID=CP-12 TITLE='fix: what changed' RETRO_FILE=.junk/retro.json [BULLETS='a|b'] [SUMMARY='<line>']
-#   bash scripts/50arms-command.sh lock-done ITEM=<queue item id>
+#   bash scripts/50arms-command.sh lock-done CARD=<fix job card id>
 #   bash scripts/50arms-command.sh add-worktree ID=<id> | add-worktree BRANCH=<branch> AT=<commit>
 #   bash scripts/50arms-command.sh rebuild-card-branch ID=<card> [CONTINUE=1]
+#   bash scripts/50arms-command.sh start-landing-runner CARD=<runner-start job card id>
 #
 # The repo's row names this script as its worktree command (Settings > Board > General), as `bash scripts/50arms-command.sh add-worktree BRANCH={branch} AT={commit}` and, for the card form,
 # `bash scripts/50arms-command.sh add-worktree ID={card}`.
