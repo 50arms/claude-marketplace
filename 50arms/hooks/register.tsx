@@ -32,7 +32,7 @@ import { machineRegisteredNote, registrationFailedToast, registrationOf, registr
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
-import { CLEAR_SPENT_PREFIX, READY_DISCONNECTED, READY_JOINING, READY_JUDGE_PROMPT, READY_JUDGED_PREFIX, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PATH, READY_PERMISSION_ENDED, READY_REPOS_PAGE, READY_REVOKED, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, READY_RELAY_OLDER, REPOS_PERMISSION, REPOS_PERMISSION_REASON, clearSpentKey, holdsWork, joiningLoop, markAnswerOf, parseGithubOrigin, joinWordOf, readyAdopted, readyAgentRefusalNote, readyFailed, readyJoined, readyJudgedKey, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyNoAgentYet, readyPermissionRefused, readyRejoined, readyRevoked, readyWorkTaken, remoteIs, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { CLEAR_SPENT_PREFIX, READY_DISCONNECTED, READY_JOINING, READY_REJOIN_PROMPT, READY_MEMBERSHIP_PREFIX, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PATH, READY_PERMISSION_ENDED, READY_REPOS_PAGE, READY_REVOKED, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, READY_RELAY_OLDER, REPOS_PERMISSION, REPOS_PERMISSION_REASON, clearSpentKey, holdsWork, joiningLoop, markAnswerOf, parseGithubOrigin, joinWordOf, readyAdopted, readyAgentRefusalNote, readyFailed, readyJoined, readyMembershipKey, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyNoAgentYet, readyPermissionRefused, readyRejoined, readyRevoked, readyWorkTaken, remoteIs, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { GithubOrigin, MarkAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, settle } from './plan/permission'
@@ -2619,6 +2619,7 @@ async function joinReady($: any, leave: boolean): Promise<string> {
   }
   // running it again starts the told-once memory afresh and keeps the rest: the phase the session is in, and an approval still open
   await update($, readyLoop, cur => (cur === null ? joiningLoop() : { ...cur, told: null, agentBlockTold: null, claimAsked: true }))
+  await setReadyMembership($, true)
   startReadyTicker($)
   detach($, 'Ready list', syncReady($))
   return READY_JOINING
@@ -2640,7 +2641,7 @@ async function leaveReady($: any, told: string | null): Promise<void> {
   const r = await api($, 'DELETE', READY_PATH)
   if (!r.ok && !isSignedOut(r) && outcomeRevokedBy(r) === null && agentBlockOf(r) === null) $.ui.toast(`Could not take this session off the ready list: ${errText(r)}`.slice(0, FAILURE_TOAST_MAX))
   // last, so a store failure here can never leave the server's loop running
-  await markReadyJudged($)
+  await setReadyMembership($, false)
 }
 
 // a failure the next tick retries, shown once until it changes or the loop moves on
@@ -3202,34 +3203,36 @@ async function markReady($: any, token: LookToken): Promise<boolean> {
   return false
 }
 
-// The one record that this session was asked, or left the list on its own account: a session that left is never asked to rejoin.
-async function markReadyJudged($: any): Promise<void> {
+// The one record of whether this session is on the list: a join writes `on`, any exit from the loop writes off, and only a session that is `on` rejoins after a restart.
+async function setReadyMembership($: any, on: boolean): Promise<void> {
   const id = String(await $.session.id())
-  await storeOp($, { op: 'set', key: readyJudgedKey(id), value: { at: await $.clock.now() } })
-  await pruneSessionRecords($, READY_JUDGED_PREFIX)
+  await storeOp($, { op: 'set', key: readyMembershipKey(id), value: { on, at: await $.clock.now() } })
+  await pruneSessionRecords($, READY_MEMBERSHIP_PREFIX)
 }
 
 // How the latest session start began (the classic start names it); a restart of the app resumes the session. Read by the chain that follows session.start, which first waits on the
 // dashboard's plan read, so the classic start (a hook of the same start) has, as inferred and not verified live, set it long before; a module reload starts null and asks nothing.
 let lastStartSource: string | null = null
 
-// A resumed session that is signed in and in no ready loop (this process's, or the row's) is asked once to judge whether its person's work is 50 Arms work, and to ask the person to say `ready` when it is.
-// A row whose loop could not be read says nothing about being off the list, so it asks nothing.
-async function askReadyJudgement($: any): Promise<void> {
+// A resumed session that is signed in and in no ready loop (this process's, or the row's), and that was on the list when it ended, joins it again by itself (CP-202, DEC-360: rejoining leans towards yes),
+// and the model is told once so it can take it off again when the person's work is not 50 Arms work. A session that was never on the list, or left it, stays off.
+// A row whose loop could not be read says nothing about being off the list, so it rejoins nothing.
+async function rejoinReadyAfterResume($: any): Promise<void> {
   if (lastStartSource !== 'resume' || (await read($, readyLoop)) !== null) return
   const loaded = await read($, view)
   if (!isSignedIn(loaded) || loaded.readyRepo !== null || loaded.readyLoopFault !== null) return
   // a session that holds a plan or a card is that work's orchestrator or worker, never a ready agent: the list would hand it unrelated queued work
   if (loaded.connected !== null || loaded.card !== null) return
-  if ((await storeOp($, { op: 'get', key: readyJudgedKey(String(await $.session.id())) })) != null) return
-  await markReadyJudged($)
-  await tellModelAwake($, READY_JUDGE_PROMPT)
+  const record = await storeOp($, { op: 'get', key: readyMembershipKey(String(await $.session.id())) })
+  if (record?.on !== true) return
+  await joinReady($, false)
+  await tellModelAwake($, READY_REJOIN_PROMPT)
 }
 
-// The loop the row still holds is taken up first; a session that is then in none is asked once to judge.
+// The loop the row still holds is taken up first; a session that is then in none, and was on the list, rejoins it.
 async function adoptThenAskReady($: any): Promise<void> {
   await adoptReadyMark($)
-  await askReadyJudgement($)
+  await rejoinReadyAfterResume($)
 }
 
 // A process restarted while the dashboard still keeps its loop (a mark, or a job the loop took: the view's `readyRepo`) is in that loop without the plugin's half, and would take work and never clear:
@@ -3246,6 +3249,7 @@ async function adoptReadyMark($: any): Promise<void> {
     return
   }
   await update($, readyLoop, () => ({ ...joiningLoop(), phase: 'waiting', repo, claimAsked: false }))
+  await setReadyMembership($, true)
   startReadyTicker($)
   $.ui.toast(readyAdopted(repo))
 }
@@ -3409,6 +3413,8 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const answer = answerOf(ran)
   await noteDashboardVersion($, answer.appVersion)
+  // the model took the session off the list itself (the rejoin prompt's way out for work that is not 50 Arms): the plugin's loop ends with it, or its tick would mark the session ready again
+  if (answer.ok && typeof e.method === 'string' && e.method.toUpperCase() === 'DELETE' && e.path === READY_PATH && (await read($, readyLoop)) !== null) await leaveReady($, null)
   // a manual pickup by a session holding nothing connects it, as session_connect does, so the dashboard gets its activity at once. Its answer carries the connect's whole answer, which can pass the
   // MCP's size limit, so only here is an answer sent as a file read whole; nothing else this hook reads needs the body
   let named: string | null = null

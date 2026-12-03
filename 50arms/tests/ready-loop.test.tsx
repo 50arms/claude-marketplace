@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
-import { joinWordOf, READY_DISCONNECTED, READY_REVOKED, READY_JOINING, READY_JUDGE_PROMPT, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PERMISSION_ENDED, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, CLEAR_SPENT_PREFIX, clearSpentKey, holdsWork, markAnswerOf, parseGithubOrigin, readyAdopted, readyJoined, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyRejoined, readyRevoked, readyWorkTaken, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
+import { joinWordOf, READY_DISCONNECTED, READY_REVOKED, READY_JOINING, READY_REJOIN_PROMPT, readyMembershipKey, READY_NOT_GITHUB, READY_NOT_REGISTERED, READY_NO_AGENT_AGAIN, READY_NO_ORIGIN, READY_OFF, READY_PERMISSION_ENDED, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_SIGN_IN_ENDED, READY_STOPPED, READY_TICK_MS, CLEAR_SPENT_PREFIX, clearSpentKey, holdsWork, markAnswerOf, parseGithubOrigin, readyAdopted, readyJoined, readyJoinedOnWork, readyLoopUnread, readyMarkRefused, readyRejoined, readyRevoked, readyWorkTaken, repoNameCandidates, repoNameFor, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { LOCK_STALE_MS, SIGN_IN_MIN_ROUND_MS, toolName } from '../hooks/plan/config'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
@@ -2462,8 +2462,10 @@ describe('the ready-agent loop', () => {
       })
     })
 
-    describe('a resumed session off the list is asked once to judge whether to rejoin', () => {
-      const resumed = async ($: any, on: any, setUp: (d: any) => void = () => {}, connected = false) => {
+    describe('a resumed session that was on the list rejoins by itself', () => {
+      const API = 'mcp__plugin_50arms_platform__50arms_api'
+      const wasOn = (d: any) => void d.stored.set(readyMembershipKey(OWN_SESSION.session_id), { on: true, at: 1 })
+      const resumed = async ($: any, on: any, setUp: (d: any) => void = wasOn, connected = false) => {
         const d = dashboard(on, { connected })
         on('turn.complete', () => ({ text: 'done' }) as any)
         on('classic.SessionStart', () => ({}) as any)
@@ -2479,48 +2481,80 @@ describe('the ready-agent loop', () => {
         takeLoadPauseReads(d)
         return d
       }
-      const asked = (d: any) => d.relay.submitted.filter((t: string) => t.includes(READY_JUDGE_PROMPT)).length
+      const told = (d: any) => d.relay.submitted.filter((t: string) => t.includes(READY_REJOIN_PROMPT)).length
 
-      test('a resume with no loop anywhere is prompted once, and a second look of the same session is not', async ($, on) => {
+      test('a session that was on the list is put back with no word from the person, and the model is told once', async ($, on) => {
         const d = await resumed($, on)
-        expect(asked(d)).toBe(1)
+        expect(d.world.readyMark).toBe(REPO)
+        expect(told(d)).toBe(1)
         await tick(d)
         await turnEnds($, d)
-        expect(asked(d)).toBe(1)
+        expect(told(d)).toBe(1)
       })
 
-      test('a resumed session that holds a plan is not prompted', async ($, on) => {
-        const d = await resumed($, on, () => {}, true)
-        expect(asked(d)).toBe(0)
+      test('a session that was never on the list stays off', async ($, on) => {
+        const d = await resumed($, on, () => {})
+        expect(d.world.readyMark).toBe(null)
+        expect(d.world.readyMarks).toEqual([])
+        expect(told(d)).toBe(0)
       })
 
-      test('a resumed session that holds a card is not prompted', async ($, on) => {
+      test('a session that holds a plan stays off', async ($, on) => {
+        const d = await resumed($, on, wasOn, true)
+        expect(d.world.readyMarks).toEqual([])
+        expect(told(d)).toBe(0)
+      })
+
+      test('a session that holds a card stays off', async ($, on) => {
         const d = await resumed($, on, d => {
+          wasOn(d)
           d.world.plansBody = { dashboard_url: DASHBOARD_URL, session: { session_id: OWN_SESSION.session_id, plan_id: null, card_id: CARD.id, card_title: CARD.title, agent: AGENT, ready: null }, ready_loop: null }
         })
-        expect(asked(d)).toBe(0)
+        expect(d.world.readyMarks).toEqual([])
+        expect(told(d)).toBe(0)
       })
 
-      test('a new session (not a resume) is not prompted', async ($, on) => {
-        const fresh = await restarted($, on, () => {})
-        expect(asked(fresh)).toBe(0)
+      test('a new session (not a resume) is not rejoined', async ($, on) => {
+        const fresh = await restarted($, on, wasOn)
+        expect(told(fresh)).toBe(0)
+        expect(fresh.world.readyMarks).toEqual([])
       })
 
-      test('a resume whose row still holds the loop takes it up and is not prompted', async ($, on) => {
-        const d = await resumed($, on, d => void (d.world.readyMark = REPO))
+      test('a session whose row still holds the loop takes it up and is not told to leave', async ($, on) => {
+        const d = await resumed($, on, d => {
+          wasOn(d)
+          d.world.readyMark = REPO
+        })
         expect(d.toasts).toContain(readyAdopted(REPO))
-        expect(asked(d)).toBe(0)
+        expect(told(d)).toBe(0)
       })
 
-      test('a session that left the list is never prompted again, on a later resume with no loop on its row', async ($, on) => {
-        const d = await resumed($, on, d => void (d.world.readyMark = REPO))
+      test('a session that left the list stays off on a later resume', async ($, on) => {
+        const d = await resumed($, on, d => {
+          wasOn(d)
+          d.world.readyMark = REPO
+        })
         await $.prompt.submit({ text: 'ready off' })
         await d.clock.settle()
         expect(d.world.readyMark).toBe(null)
+        d.world.readyMarks.length = 0
         await $.classic.SessionStart({ source: 'resume', cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
         await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
         await d.clock.settle()
-        expect(asked(d)).toBe(0)
+        expect(told(d)).toBe(0)
+        expect(d.world.readyMarks).toEqual([])
+      })
+
+      test('a model that leaves the list for work that is not 50 Arms ends the loop, so the tick does not mark the session again', async ($, on) => {
+        const d = await resumed($, on)
+        expect(d.world.readyMark).toBe(REPO)
+        on('tool.call', { tool: API }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: {} }), isError: false }) as any)
+        await $.tool.call({ tool: API, method: 'DELETE', path: '/api/plan-sessions/me/ready' } as any)
+        await d.clock.settle()
+        d.world.readyMarks.length = 0
+        await tick(d)
+        expect(d.world.readyMarks).toEqual([])
+        expect(d.stored.get(readyMembershipKey(OWN_SESSION.session_id))).toMatchObject({ on: false })
       })
 
       test('a store that fails when the session leaves still ends the server loop first', async ($, on) => {
