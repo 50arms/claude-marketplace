@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { filesWithCrlf, hasCrlf } from "../check-line-endings.mjs";
-import { validateModules } from "../check-hooks-modules.mjs";
+import { claudeCommand, desktopCli, validateModules } from "../check-hooks-modules.mjs";
 import { testArgsFor } from "../check-affected-tests.mjs";
 import { batchRange, CheckFailure, CheckFault, exitFor, FAULT_EXIT } from "../lib/landing-check.mjs";
 
@@ -60,6 +60,20 @@ test("hooks modules: a CLI that cannot be found is no verdict, not a failure", (
 test("hooks modules: a CLI that runs and rejects the module fails the check (exit 1)", () => {
   // node stands in for the CLI: it starts, then refuses `plugin validate p` (no such script) with its own output and a non-zero exit
   assert.equal(validateModules(repoWithModules(true), process.execPath), 1);
+});
+
+test("hooks modules: the desktop app's newest CLI is found under its data folder, none when it has no CLI", () => {
+  const data = tmp();
+  for (const rel of ["profile/claude-code/2.1.9/aaa/claude.exe", "profile/claude-code/2.1.10/bbb/claude.exe", "profile/claude-code/2.1.11/ccc/other.txt"]) {
+    fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });
+    fs.writeFileSync(path.join(data, rel), "");
+  }
+  assert.equal(desktopCli(data), path.join(data, "profile", "claude-code", "2.1.10", "bbb", "claude.exe"));
+  assert.equal(desktopCli(path.join(data, "absent")), null);
+});
+
+test("hooks modules: CLAUDE_BIN names the CLI before any lookup", () => {
+  assert.equal(claudeCommand({ CLAUDE_BIN: "/x/claude" }), "/x/claude");
 });
 
 test("hooks modules: a repo with no module needs no CLI", () => {

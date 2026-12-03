@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // CP-193: the hooks-module check of the landing runner's batch (.danxbot/config/landing.json), moved out of publish.sh. A plugin whose
 // hooks.json declares "modules" ships native function hooks; the engine loads a module whole or not at all and says nothing visible when one fails,
-// so `claude plugin validate <plugin>` runs for each such plugin. CLAUDE_BIN names the CLI when `claude` is not on PATH.
+// so `claude plugin validate <plugin>` runs for each such plugin. The CLI is CLAUDE_BIN when set, else `claude` on PATH, else the Claude desktop app's own CLI
+// (CLAUDE_CODE_EXECPATH of a Claude session, else the newest `claude-code/<version>/<hash>/claude.exe` under the app's data folder): the landing runner's shell has no
+// `claude` on PATH on a machine that only has the desktop app.
 // Exit 0 every module valid, 1 a module is invalid (the tool's own output above says which), 79 the CLI cannot be found: no verdict.
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CheckFault, run, exitFor } from "./lib/landing-check.mjs";
@@ -13,6 +16,33 @@ import { pluginsWithModules } from "./lib/plugins-with-modules.mjs";
 function canStart(command) {
   const r = spawnSync(command, ["--version"], { stdio: "ignore", windowsHide: true });
   return !r.error;
+}
+
+const byVersion = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+
+/** The newest `claude.exe` the desktop app keeps (`<dataRoot>/<profile>/claude-code/<version>/<hash>/claude.exe`; `dataRoot` is its Claude-Data folder), or null when there is none. */
+export function desktopCli(dataRoot) {
+  const found = [];
+  const names = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
+  for (const profile of names(dataRoot)) {
+    const versions = path.join(dataRoot, profile, "claude-code");
+    for (const version of names(versions).sort(byVersion)) {
+      for (const hash of names(path.join(versions, version))) {
+        const exe = path.join(versions, version, hash, "claude.exe");
+        if (fs.existsSync(exe)) found.push(exe);
+      }
+    }
+  }
+  return found.at(-1) ?? null;
+}
+
+/** The CLI command to run: CLAUDE_BIN, else `claude` when it starts, else the session's CLAUDE_CODE_EXECPATH, else the desktop app's newest CLI; `claude` when none is found (the check then reports it cannot be started). */
+export function claudeCommand(env) {
+  if (env.CLAUDE_BIN) return env.CLAUDE_BIN;
+  if (canStart("claude")) return "claude";
+  if (env.CLAUDE_CODE_EXECPATH && canStart(env.CLAUDE_CODE_EXECPATH)) return env.CLAUDE_CODE_EXECPATH;
+  const local = env.LOCALAPPDATA ? desktopCli(path.join(env.LOCALAPPDATA, "Claude-Data")) : null;
+  return local ?? "claude";
 }
 
 /** Validates each plugin's hooks modules; returns the exit code. `claudeCommand` is the CLI to run. */
@@ -32,7 +62,7 @@ export function validateModules(root, claudeCommand) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-    process.exitCode = validateModules(root, process.env.CLAUDE_BIN || "claude");
+    process.exitCode = validateModules(root, claudeCommand(process.env));
   } catch (e) {
     process.exitCode = exitFor("check-hooks-modules", e);
   }
