@@ -315,10 +315,12 @@ dispatched worker ends as its dispatch instructions say.
 
 What holds for every team:
 
-- The order is fixed: the card's code reaches its Done step (its pull request open, or its work on the
-  target branch) first, only then the card transitions `complete`, and the retro is written last (it 409s
-  until the card is terminal), citing the sha now on the target branch (on a pull request: the pull request
-  link and the branch tip).
+- The order is fixed: the card's code reaches its resolved Done step (the card's `git.done.step`: the card
+  branch pushed, the pull request open, or the work merged or landed on the target branch; which step and
+  what the lander does at it are the served card procedure's "Delivery") first, only then the card
+  transitions `complete`, and the retro is written last (it 409s until the card is terminal), citing the
+  sha now on the target branch (on a pull request that is not yet merged: the pull request link and the
+  branch tip).
 - A docs change of the card's own never delays this: the card completes once its code reaches that step,
   whatever state the docs review is in; a person approves or withdraws the docs change after the card is Done.
 - A pull request's head is the card branch `card/<card id>`, never the target branch itself.
