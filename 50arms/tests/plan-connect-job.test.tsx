@@ -1,0 +1,191 @@
+import "./run-tests-with-npm-test.generated"
+// CP-206 (DX-8681): a ready session takes a queued job by answering the connect message with `session_connect` and the named target. The connect holds the job on the server; the plugin takes and
+// leaves nothing. For a fix Job card the connect's answer carries `fixJob`: the plugin runs the repo's `worktree_command` (tokens filled) from the session's checkout before the model is told the
+// answer, and the answer gains one line, the path or why no worktree could be made (once per job and error). A `message` dispatch gets no worktree and no building text.
+import { describe, expect } from 'claude-code/testing'
+
+import { jobPlanOf } from '../hooks/ready/connect-job'
+import { fromPending, StalePendingError } from '../hooks/relay/outbox'
+import { test, SURFACES, dashboard, startSession } from './plan-kit'
+
+const CARD = 'DX-90'
+const ITEM = 41
+const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: CARD, title: 'Tendai: DX-90 A fix job' } as any
+const WORKTREE_PATH = '/work/repo/.claude/worktrees/landing-fix'
+// the `fixJob` a card connect answers for a fix Job card (lockJobAnswer)
+const FIX_JOB = {
+  item_id: ITEM,
+  repo: 'danxbot',
+  target_branch: 'main',
+  branch: 'landing-fix',
+  red_sha: 'abc123',
+  failures: [{ check: 'test', file: 'src/a.test.ts' }],
+  cards: [{ card: 'DX-1', title: 'A card', sha: 'def456' }],
+  last_verdict: null,
+  worktree: { branch: 'landing-fix', commit: 'abc123', folder: '.claude/worktrees/landing-fix' },
+  worktree_command: ['make', 'add-worktree', 'BRANCH={branch}', 'AT={commit}'],
+  instruction: 'Fix every listed failure together.',
+}
+const BUILD = { purpose: 'build', context: null }
+
+const makeRuns = (d: any) => d.runCalls.filter((argv: string[]) => argv[0] === 'make')
+const said = (r: any): string => ((r?.context ?? []) as string[]).join('\n')
+// no route of the deleted take and leave is called, and nothing is handed back
+const queueCalls = (d: any) => d.api.filter((a: any) => String(a.path).startsWith('/api/dispatch-queue/'))
+// the tool's own answer under the plugin's hook: the card connect envelope, with what the test scripted in `world.cardConnect`
+const answersConnects = (on: any, d: any) =>
+  on('tool.call', { tool: CONNECT.tool }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { session: { cardId: CARD }, ...(d.world.cardConnect[CARD] ?? {}) } }), isError: false }) as any)
+const connect = async ($: any, d: any) => {
+  const r = await $.tool.call(CONNECT)
+  await d.clock.settle()
+  return r
+}
+
+describe('what a connect answer asks the plugin to prepare', () => {
+  test('a fix job names its worktree and command, filled with its branch and commit', () => {
+    expect(jobPlanOf({ queueItem: BUILD, fixJob: FIX_JOB })).toEqual({
+      itemId: ITEM,
+      worktree: { branch: 'landing-fix', commit: 'abc123' },
+      argv: ['make', 'add-worktree', 'BRANCH=landing-fix', 'AT=abc123'],
+    })
+  })
+
+  test('no fixJob, or a message dispatch, prepares nothing', () => {
+    expect(jobPlanOf({ queueItem: BUILD, fixJob: null })).toBe(null)
+    expect(jobPlanOf({ queueItem: BUILD })).toBe(null)
+    expect(jobPlanOf({ queueItem: { purpose: 'message', context: 'a review' }, fixJob: FIX_JOB })).toBe(null)
+    expect(jobPlanOf(undefined)).toBe(null)
+  })
+
+  test('a fixJob that cannot be read is the reason, never a guess', () => {
+    expect(jobPlanOf({ fixJob: { ...FIX_JOB, worktree: { branch: 'x' } } })).toEqual({ malformed: 'the connect answered a fixJob with no worktree branch or commit', itemId: ITEM })
+    expect(jobPlanOf({ fixJob: { ...FIX_JOB, worktree_command: [] } })).toMatchObject({ malformed: expect.stringContaining('no worktree_command'), itemId: ITEM })
+    expect(jobPlanOf({ fixJob: { ...FIX_JOB, item_id: 'x' } })).toMatchObject({ malformed: expect.stringContaining('no item_id'), itemId: null })
+  })
+})
+
+describe('an outbox entry an older module saved', () => {
+  test('one that holds an offer fails loud as a stale entry, with no fallback reader', () => {
+    const saved = { planId: 23, cursor: 'c1', text: 'x', urgent: false, acks: [], offer: { item_id: ITEM, assignment_id: 7 } }
+    expect(() => fromPending([saved], 23, 1)).toThrow(StalePendingError)
+    const { offer, ...plain } = saved
+    expect(fromPending([plain], 23, 1)).toHaveLength(1)
+  })
+})
+
+for (const surface of SURFACES) {
+  describe(`a ready session answering a connect message on ${surface}`, () => {
+    test('a fix Job card: the filled worktree command runs before the model is told the answer, which gains the path; nothing is taken or left', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { stdout: `starting pass\n${WORKTREE_PATH}\n` }
+      await startSession($, d, surface)
+      const r = await connect($, d)
+      expect(d.runCalls).toContainEqual(['make', 'add-worktree', 'BRANCH=landing-fix', 'AT=abc123'])
+      expect(said(r)).toContain(WORKTREE_PATH)
+      expect(said(r)).toContain('on landing-fix at abc123')
+      expect(queueCalls(d)).toEqual([])
+    })
+
+    test('a connect answer with no fix job runs no command and adds nothing', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: null }
+      await startSession($, d, surface)
+      const r = await connect($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).not.toContain('worktree')
+      expect(queueCalls(d)).toEqual([])
+    })
+
+    test('a message dispatch reaches the model with its purpose and context as written, prepares no worktree and tells it to build nothing', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: { purpose: 'message', context: 'A reviewer asked about the retry delay.' }, fixJob: FIX_JOB }
+      await startSession($, d, surface)
+      const r = await connect($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(JSON.parse(String(r?.text)).body.queueItem).toEqual({ purpose: 'message', context: 'A reviewer asked about the retry delay.' })
+      expect(said(r)).not.toMatch(/worktree|build/i)
+      expect(queueCalls(d)).toEqual([])
+    })
+
+    test('a failed worktree command is one failure line naming its exit and output; the job is not handed back', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'fatal: origin has no commit abc123' }
+      await startSession($, d, surface)
+      const r = await connect($, d)
+      expect(said(r)).toContain(`queued job ${ITEM}`)
+      expect(said(r)).toContain('`make add-worktree BRANCH=landing-fix AT=abc123`')
+      expect(said(r)).toContain('exited 2')
+      expect(said(r)).toContain('fatal: origin has no commit abc123')
+      expect(said(r)).toContain('nothing was handed back')
+      expect(queueCalls(d)).toEqual([])
+    })
+
+    test('a worktree command the engine cannot run, and an answer with no path, are failure lines too', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { stdout: '', throws: 'spawn make ENOENT' }
+      await startSession($, d, surface)
+      expect(said(await connect($, d))).toContain('spawn make ENOENT')
+      d.world.processes['make'] = { stdout: 'worktree ready at: somewhere\n' }
+      expect(said(await connect($, d))).toContain('printed no worktree path as its last line')
+    })
+
+    test('a fixJob that cannot be read runs no command and says why', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, worktree: { branch: 'landing-fix' } } }
+      await startSession($, d, surface)
+      const r = await connect($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toContain('no worktree branch or commit')
+      expect(queueCalls(d)).toEqual([])
+    })
+
+    test('the model is told the same failure of the same job once; a different error, another job, or a failure after a success is told', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'shared install damaged' }
+      await startSession($, d, surface)
+      expect(said(await connect($, d))).toContain('shared install damaged')
+      // the holder's reconnect: the same answer, the same failure, no second line
+      expect(said(await connect($, d))).toBe('')
+      d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'no space left on device' }
+      expect(said(await connect($, d))).toContain('no space left on device')
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, item_id: ITEM + 1 } }
+      expect(said(await connect($, d))).toContain(`queued job ${ITEM + 1}`)
+      // a success starts the job over
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { stdout: `${WORKTREE_PATH}\n` }
+      expect(said(await connect($, d))).toContain(WORKTREE_PATH)
+      d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'no space left on device' }
+      expect(said(await connect($, d))).toContain('no space left on device')
+    })
+
+    test('a reload while the worktree is prepared leaves the hold: the plugin calls no queue route during it, and a state record of the old take leaves nothing', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { stdout: `${WORKTREE_PATH}\n` }
+      // what a module of the previous release kept while it took a job: nothing reads it, nothing is left
+      d.seedState('queueJobTaking', { item_id: ITEM, assignment_id: 7 })
+      await startSession($, d, surface)
+      let release!: () => void
+      d.world.processHolds.push({ command: 'make add-worktree BRANCH=landing-fix AT=abc123', hold: new Promise<void>(resolve => (release = resolve)) })
+      const pending = $.tool.call(CONNECT)
+      await d.clock.settle()
+      expect(queueCalls(d)).toEqual([])
+      release()
+      expect(said(await pending)).toContain(WORKTREE_PATH)
+      await d.clock.settle()
+      expect(queueCalls(d)).toEqual([])
+    })
+  })
+}
