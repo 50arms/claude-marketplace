@@ -12,7 +12,7 @@ import { test } from './plan-kit'
 const HELD = 'card:CP-200'
 const TYPE = '50arms:card-cp-200'
 const INSTRUCTION = '# The mantra\n\nThe role and the card behavior policies at pin number 1.'
-const call = (over: Record<string, unknown> = {}) => ({ subagent_type: '50arms:worker-sonnet-medium', prompt: 'Build acceptance item 95937.', description: 'build', model: 'sonnet', effort: 'medium', ...over })
+const call = (over: Record<string, unknown> = {}) => ({ tool_use_id: 'toolu_1', subagent_type: '50arms:worker-sonnet-medium', prompt: 'Build acceptance item 95937.', description: 'build', model: 'sonnet', effort: 'medium', ...over })
 
 type World = { registered: CardTypeSpec[]; disposed: string[]; reads: string[]; statusReads: string[]; warned: string[] }
 
@@ -41,7 +41,7 @@ function envOf(over: Partial<CardTypeEnv> = {}, status: Record<string, string> =
 // the engine beneath the Agent call: it asks the offer of the type the start is rewritten to, then raises the spawn
 function engine(types: CardTypes, env: CardTypeEnv, seen: { offered: (boolean | null)[]; spawned: any[] }) {
   return async (e: any) => {
-    const spawn = { tool_use_id: 't1', prompt: e.prompt, description: e.description, subagentType: e.subagent_type, model: e.model, background: false, fork: false } as any
+    const spawn = { tool_use_id: e.tool_use_id, prompt: e.prompt, description: e.description, subagentType: e.subagent_type, model: e.model, background: false, fork: false } as any
     return types.onSpawn(env, spawn, async x => {
       seen.offered.push(types.offered(x.subagentType, false))
       seen.spawned.push(x)
@@ -66,6 +66,7 @@ describe("a card's build sub-agent type", () => {
   })
 
   test('an Agent call is read as the start it becomes: a sub-agent call names its parent, a fork is its type', () => {
+    expect(startOfCall(call()).tool_use_id).toBe('toolu_1')
     expect(startOfCall(call()).parentAgentId).toBeUndefined()
     expect(startOfCall(call({ agentId: 'a9' })).parentAgentId).toBe('a9')
     expect(startOfCall(call({ subagent_type: 'fork' })).fork).toBe(true)
@@ -109,14 +110,57 @@ describe('a build start', () => {
     const { env } = envOf()
     let release!: () => void
     const held = new Promise<void>(r => (release = r))
-    const first = types.onAgentCall(env, call({ prompt: 'Build item A.' }), async () => (await held, { ok: 1 }))
+    const first = types.onAgentCall(env, call({ tool_use_id: 'toolu_a' }), async () => (await held, { ok: 1 }))
     const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
-    await types.onAgentCall(env, call({ prompt: 'Build item B.' }), engine(types, env, seen))
+    await types.onAgentCall(env, call({ tool_use_id: 'toolu_b' }), engine(types, env, seen))
     // B's own spawn closed B's hold; A has not spawned, so the type is still offered to it
     expect(types.offered(TYPE, false)).toBe(true)
     release()
     await first
     expect(types.offered(TYPE, false)).toBe(false)
+  })
+
+  test('two parallel starts of one card with the same description and brief each release only their own hold', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    let go!: () => void
+    const gate = new Promise<void>(r => (go = r))
+    const seenA = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    const seenB = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    const a = types.onAgentCall(env, call({ tool_use_id: 'toolu_a' }), async e => (await gate, engine(types, env, seenA)(e)))
+    await new Promise(r => setTimeout(r, 0))
+    const b = await types.onAgentCall(env, call({ tool_use_id: 'toolu_b' }), engine(types, env, seenB))
+    expect(b.deny).toBeUndefined()
+    // B's spawn and B's call end released B's hold only: A has not spawned and still holds the offer
+    expect(types.offered(TYPE, false)).toBe(true)
+    go()
+    const out = await a
+    expect(out.deny).toBeUndefined()
+    expect(seenA.offered).toEqual([true])
+    expect(seenA.spawned[0].subagentType).toBe(TYPE)
+    expect(types.offered(TYPE, false)).toBe(false)
+  })
+
+  test('a spawn another plugin rewrote the prompt of is still admitted: it is tied to its call by the call id, never by its words', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    const rewriting = async (e: any) => engine(types, env, seen)({ ...e, prompt: `${e.prompt}
+(rewritten above)`, description: 'rewritten' })
+    const out = await types.onAgentCall(env, call(), rewriting)
+    expect(out.deny).toBeUndefined()
+    expect(seen.spawned[0].subagentType).toBe(TYPE)
+  })
+
+  test('a spawn that names a call which holds no offer is refused, though another call of the card holds one', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    const other = async (e: any) => {
+      const spawn = { tool_use_id: 'toolu_other', prompt: e.prompt, description: e.description, subagentType: e.subagent_type, model: e.model, background: false, fork: false } as any
+      return types.onSpawn(env, spawn, async () => ({ model: 'm', agentId: 'a1' }))
+    }
+    const out = await types.onAgentCall(env, call({ tool_use_id: 'toolu_a' }), other)
+    expect(out.deny).toBe(notPreparedReason('CP-200'))
   })
 
   test('is no longer offered once its spawn has started, though its call (a foreground start) runs on', async () => {

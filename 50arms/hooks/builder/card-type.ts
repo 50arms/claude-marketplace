@@ -45,12 +45,12 @@ export function cardTypeSpec(card: string, base: string, instruction: string): C
 
 const FINISHED = ['Done', 'Cancelled']
 
-// The Agent tool call as the start it becomes, for the one recognition: the same fields `agent.spawn` hands it, read from the call. A fork is the call's `fork` type; a resume,
-// a teammate and a workflow agent never come through an Agent tool call of the model's.
-export function startOfCall(e: { agentId?: unknown; subagent_type?: unknown; prompt?: unknown; description?: unknown; run_in_background?: unknown }): AgentSpawnInput {
+// The Agent tool call as the start it becomes, for the one recognition: the same fields `agent.spawn` hands it, read from the call, `tool_use_id` included (the engine gives a call's
+// every event, and the spawn it becomes, the one id). A fork is the call's `fork` type; a resume, a teammate and a workflow agent never come through an Agent tool call of the model's.
+export function startOfCall(e: { tool_use_id?: unknown; agentId?: unknown; subagent_type?: unknown; prompt?: unknown; description?: unknown; run_in_background?: unknown }): AgentSpawnInput {
   const subagentType = typeof e.subagent_type === 'string' && e.subagent_type !== '' ? e.subagent_type : 'general-purpose'
   return {
-    tool_use_id: '',
+    tool_use_id: typeof e.tool_use_id === 'string' ? e.tool_use_id : '',
     prompt: typeof e.prompt === 'string' ? e.prompt : '',
     description: typeof e.description === 'string' ? e.description : '',
     subagentType,
@@ -84,22 +84,17 @@ export const cardTypeCallFailedReason = (card: string, failure: string) =>
 export const cardTypeFailedReason = (card: string) =>
   `This build start of ${card} is refused: the check that starts it as the card's own agent type failed or ran past its budget, so it is not started without its role and behavior policies. Start it again; if it keeps failing, tell the person.`
 
-// What a build start's Agent call holds open: its card's type, offered until its spawn has started or its call ends, whichever comes first. The call's own brief and description
-// are what its spawn carries too, so the spawn finds the hold of its own call by them.
-type Hold = { agent: string; brief: string }
-
-const briefOf = (prompt: string, description: string) => `${description}\n${prompt}`
-
 export class CardTypes {
   // the type registered for each card, by card id
   private readonly types = new Map<string, Registered>()
-  // the offers held open now, one per build start between its `tool.call` hook and its spawn
-  private readonly holds: Hold[] = []
+  // the offers held open now, by the id of the Agent call that holds each (the engine gives the call's every event, and the spawn it becomes, that one id): the card type's full
+  // name, from the build start's `tool.call` hook until its own spawn has answered or its call has ended. While any is open, every agent listing can name the type.
+  private readonly holds = new Map<string, string>()
 
   // `agent.offer`: a card's type is offered only to a build start still before its spawn, and to a resume of an agent of it. Null for a type that is no card's.
   offered(agent: string, resuming: boolean): boolean | null {
     if (![...this.types.values()].some(t => t.agent === agent)) return null
-    return resuming || this.holds.some(h => h.agent === agent)
+    return resuming || [...this.holds.values()].includes(agent)
   }
 
   // `tool.call` of the Agent tool: a build start is checked, its card's type registered again, and the type offered until the spawn it becomes has started.
@@ -111,12 +106,12 @@ export class CardTypes {
     if (missing.length > 0) return { deny: modelAndEffortReason(card, missing) }
     const made = await this.prepare(env, card)
     if ('deny' in made) return made
-    const hold: Hold = { agent: made.agent, brief: briefOf(start.prompt, start.description) }
-    this.holds.push(hold)
+    this.holds.set(start.tool_use_id, made.agent)
     try {
       return await next(e)
     } finally {
-      this.release(hold)
+      // already gone when its own spawn answered
+      this.holds.delete(start.tool_use_id)
     }
   }
 
@@ -131,26 +126,19 @@ export class CardTypes {
     const card = buildStartCardOf(e, await env.roleKey())
     if (card === null) return next(e)
     const type = this.types.get(card)
-    if (type === undefined || !this.holds.some(h => h.agent === type.agent)) return { deny: notPreparedReason(card) }
+    if (type === undefined || this.holds.get(e.tool_use_id) !== type.agent) return { deny: notPreparedReason(card) }
     try {
       return await next({ ...e, subagentType: type.agent })
     } finally {
-      const brief = briefOf(e.prompt, e.description)
-      const own = this.holds.find(h => h.agent === type.agent && h.brief === brief)
-      if (own !== undefined) this.release(own)
+      this.holds.delete(e.tool_use_id)
     }
-  }
-
-  private release(hold: Hold): void {
-    const at = this.holds.indexOf(hold)
-    if (at >= 0) this.holds.splice(at, 1)
   }
 
   // every type ends with the session. A type the engine fails to drop is gone with the session anyway, so a failed drop is no fault of the session's end.
   async endAll(): Promise<void> {
     const all = [...this.types.values()]
     this.types.clear()
-    this.holds.length = 0
+    this.holds.clear()
     await Promise.allSettled(all.map(t => t.dispose()))
   }
 
