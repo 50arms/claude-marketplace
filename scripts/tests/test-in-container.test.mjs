@@ -185,14 +185,14 @@ test("SIGTERM during the container removes it by name, ends the connection and e
   await until("the box to see the connection leave", () => state.cancelled && !state.grantLive);
 });
 
-test("a box that ends the grant under a running container stops the run: the container is removed and the exit is non-zero", async (t) => {
+test("a box that ends the grant under a running container stops the run: the container is removed and the exit is the no-verdict code", async (t) => {
   const box = await withBox(t);
   const s = stubbedRunner(t, { box, env: { STUB_HANG: "1" } });
   await until("the container to start", () => existsSync(s.log("started")), 30_000);
   const { id } = await theRun(box);
   box.endGrant(id);
   const { code } = await s.done;
-  assert.equal(code, 1);
+  assert.equal(code, 79);
   assert.match(s.stderr(), /grant is gone/);
   assert.deepEqual(s.read("rm.argv"), ["rm", "-f", nameOf(s.read("run.argv"))]);
 });
