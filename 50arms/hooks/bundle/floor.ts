@@ -37,17 +37,13 @@ export const HOLD_LINES: Record<HoldReason, string> = {
   classifier_refused: `${HELD_OPENING} The permission classifier refused the plugin's own call to 50 Arms: tell the person to allow the plugin's server in their permissions.`,
 }
 
-// The plugin events a line that has no event of its own is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
+// The plugin events a loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
 // other event never passes a hold line through (`textsOf`), so this list is the only source of the moments a loading or hold line is told on.
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The catalog events that name a reason of their own; the line is told under that event.
-const OWN_EVENT: Partial<Record<FloorReason, string>> = {
-  signed_out: 'signed_out',
-  dashboard_unreachable: 'dashboard.unreachable',
-  relay_broken: 'relay.broken',
-  key_revoked: 'key.revoked',
-}
+// The moments the floor send lists a hold or loading line under: `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
+// texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
+export const REPORTED_ON = TOLD_ON.filter(e => e !== 'tool.before' && e !== 'prompt.submit')
 
 const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, loading: LOADING_LINE, ...HOLD_LINES }
 
@@ -56,7 +52,7 @@ const REASONS = Object.keys(TEXTS) as FloorReason[]
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
 // (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the foreground-lock notice, the disk
-// check's fault lines). Told under the catalog event nearest to when each is told.
+// check's fault lines). Each is reported under `session.start` (set once in `floorLines`).
 const slot = (name: string): string => `{{slot:${name}}}`
 
 export type NoticeReason =
@@ -66,37 +62,33 @@ export type NoticeReason =
   | 'permission_expired'
   | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
 
-const NOTICES: { reason: NoticeReason; event: string; text: string }[] = [
-  { reason: 'relay_stopped', event: 'relay.broken', text: stoppedLine(slot('detail'), slot('fix')) },
-  { reason: 'relay_refused', event: 'relay.broken', text: refusedLine(slot('detail'), slot('fix')) },
-  { reason: 'relay_delayed', event: 'relay.broken', text: delayedLine(slot('message')) },
-  { reason: 'relay_stalled', event: 'relay.broken', text: stalledLine(slot('seconds')) },
-  { reason: 'revoke_note', event: 'key.revoked', text: revokeNote({ ended: true }) },
-  { reason: 'revoke_note_failed', event: 'key.revoked', text: revokeNote({ ended: false }) },
-  { reason: 'sign_in_note_no_target', event: 'signed_out', text: signInNote(null, true) },
-  { reason: 'sign_in_note_refused', event: 'signed_out', text: signInNote(slot('target'), false) },
-  { reason: 'sign_in_note_connected', event: 'signed_out', text: signInNote(slot('target'), true) },
-  { reason: 'sign_in_approved', event: 'signed_out', text: signInApprovedNote(slot('code'), slot('target')) },
-  { reason: 'sign_in_approved_no_target', event: 'signed_out', text: signInApprovedNote(slot('code'), null) },
-  { reason: 'sign_in_denied', event: 'signed_out', text: signInDeniedNote(slot('code')) },
-  { reason: 'sign_in_expired', event: 'signed_out', text: signInExpiredNote(slot('code')) },
-  { reason: 'permission_expired', event: 'key.revoked', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
-  { reason: 'report_failed', event: 'dashboard.unreachable', text: failureLine(slot('reason')) },
-  { reason: 'foreground_lock', event: 'session.start', text: foregroundLockNotice(slot('reason')) },
-  { reason: 'disk_check_failed', event: 'session.start', text: diskFaultLine(new Error(slot('detail'))) },
-  { reason: 'disk_floors_unavailable', event: 'session.start', text: floorsUnavailableLine(slot('floors_path')) },
+const NOTICES: { reason: NoticeReason; text: string }[] = [
+  { reason: 'relay_stopped', text: stoppedLine(slot('detail'), slot('fix')) },
+  { reason: 'relay_refused', text: refusedLine(slot('detail'), slot('fix')) },
+  { reason: 'relay_delayed', text: delayedLine(slot('message')) },
+  { reason: 'relay_stalled', text: stalledLine(slot('seconds')) },
+  { reason: 'revoke_note', text: revokeNote({ ended: true }) },
+  { reason: 'revoke_note_failed', text: revokeNote({ ended: false }) },
+  { reason: 'sign_in_note_no_target', text: signInNote(null, true) },
+  { reason: 'sign_in_note_refused', text: signInNote(slot('target'), false) },
+  { reason: 'sign_in_note_connected', text: signInNote(slot('target'), true) },
+  { reason: 'sign_in_approved', text: signInApprovedNote(slot('code'), slot('target')) },
+  { reason: 'sign_in_approved_no_target', text: signInApprovedNote(slot('code'), null) },
+  { reason: 'sign_in_denied', text: signInDeniedNote(slot('code')) },
+  { reason: 'sign_in_expired', text: signInExpiredNote(slot('code')) },
+  { reason: 'permission_expired', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
+  { reason: 'report_failed', text: failureLine(slot('reason')) },
+  { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
+  { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
+  { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
 ]
 
 export type FloorLine = { reason: FloorReason | NoticeReason; event: string; text: string }
 
-// The whole set, one line per (reason, event): a reason with an event of its own under it, any other under each moment it is told on. Sent as PUT /api/plan-sessions/me/plugin-floor.
+// The whole set, one line per (reason, event): each reason under every moment in `REPORTED_ON`. Sent as PUT /api/plan-sessions/me/plugin-floor.
 export function floorLines(): FloorLine[] {
-  const held = REASONS.flatMap(reason => {
-    const own = OWN_EVENT[reason]
-    const events: readonly string[] = own === undefined ? TOLD_ON : [own]
-    return events.map(event => ({ reason, event, text: TEXTS[reason] }))
-  })
-  return [...held, ...NOTICES]
+  const held = REASONS.flatMap(reason => REPORTED_ON.map(event => ({ reason, event, text: TEXTS[reason] })))
+  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.start' }))]
 }
 
 export const floorBody = (pluginVersion: string) => ({ plugin_version: pluginVersion, lines: floorLines() })

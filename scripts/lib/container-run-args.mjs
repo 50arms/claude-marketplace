@@ -6,6 +6,8 @@
  *    into /app before the entry script runs. There is no created-but-not-started container (the window a separate `docker create`,
  *    `docker cp`, `docker start` leaves open), so nothing exists that `--rm` would not remove.
  */
+import { BOX_HOST_ENV, BOX_HOST_IN_CONTAINER, BOX_NETWORK, BOX_RUN_ID_ENV } from "./test-box-client.mjs";
+
 export const APP = "/app";
 
 /**
@@ -20,9 +22,17 @@ export function ownerLabelArgs(env) {
   return labels.flatMap((label) => ["--label", label]);
 }
 
-export function containerRunArgs(name, image, testFiles, env = process.env) {
+/**
+ * CP-192 (DX-8553; DEC-3938, DEC-3944): the container runs only under the test box's grant. It is capped to the room the box granted (`--memory` and `--memory-swap` the same figure) and pinned to the core set the box named, joins the
+ * box's network and carries where the box is and which run it is, so its first step (`scripts/test-container-hold.mjs`) can open the run's hold. Its name is the one the run registered on the box before the container started, and
+ * the same name is its hostname, which the hold names: a container started by hand under another name is refused by the box. `--init` reaps what the tests orphan and passes the stop signal to the supervisor.
+ */
+export function containerRunArgs(name, image, testFiles, grant, runId, env = process.env) {
   return [
-    "run", "--rm", "-i", "--name", name, "--label", "claude-plugins.test-container=1", ...ownerLabelArgs(env), image,
-    "bash", "-c", `tar -x -C ${APP} && exec bash scripts/test-container-entry.sh "$@"`, "test-container-bootstrap", ...testFiles,
+    "run", "--rm", "--init", "-i", "--name", name, "--hostname", name, "--network", BOX_NETWORK,
+    "--memory", `${grant.memoryMib}m`, "--memory-swap", `${grant.memoryMib}m`, "--cpuset-cpus", grant.cpuset,
+    "-e", `${BOX_HOST_ENV}=${BOX_HOST_IN_CONTAINER}`, "-e", `${BOX_RUN_ID_ENV}=${runId}`,
+    "--label", "claude-plugins.test-container=1", ...ownerLabelArgs(env), image,
+    "bash", "-c", `tar -x -C ${APP} && exec node scripts/test-container-hold.mjs bash scripts/test-container-entry.sh "$@"`, "test-container-bootstrap", ...testFiles,
   ];
 }

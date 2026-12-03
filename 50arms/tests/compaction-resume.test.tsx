@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { relayLine, repeatLine } from '../hooks/relay/delivery'
-import { CLEARED_SESSION_ID, COMPACTED_MARK, EVENT_TEXT, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
+import { CLEARED_SESSION_ID, COMPACTED_MARK, EVENT_TEXT, SESSION_ID, SURFACES, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
@@ -44,12 +44,54 @@ for (const surface of SURFACES) {
       expect(prompt).toContain(EVENT_TEXT('after_compaction'))
       // the values the plugin filled into the bundle's slots
       expect(prompt).toContain('Your plan is PLAN-23 50 Arms plugin.')
-      expect(prompt).toContain('Cards in flight on your plan: DX-9')
+      expect(prompt).toContain('Open cards on your plan: 1 open: DX-9')
       expect(prompt).toContain('a1 (50arms:worker-sonnet-high) build the thing')
       expect(prompt).toContain('(branch main)')
       expect((await $.prompt.submit({ text: 'next' })).context).toHaveLength(1)
       expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)
       expect(resumes(d)).toHaveLength(1)
+    })
+
+    // CP-209: a plan with open cards and none In Progress once read as "none on your plan" (the briefing listed only the In Progress bucket), and the orchestrator paused believing it had no work
+    test('the briefing lists the whole work list of the plan with what holds each card, though none is In Progress', async ($, on) => {
+      const d = await started($, on)
+      d.world.inProgress = []
+      d.world.otherOpen = [
+        { id: 'DX-11', title: 'Ready card' },
+        { id: 'DX-12', title: 'Waits on a card', waitingOn: ['DX-11'] },
+        { id: 'DX-13', title: 'Needs an answer', openProblems: 1 },
+        { id: 'DX-14', title: 'Someone is on it', agent: 'Rudo' },
+      ]
+      await restartMain($)
+      await d.clock.settle()
+      const [prompt] = resumes(d)
+      expect(prompt).toContain('Open cards on your plan: 4 open: DX-11 Ready card; DX-12 Waits on a card [waiting on DX-11]; DX-13 Needs an answer [open problem]; DX-14 Someone is on it [assigned to Rudo].')
+      expect(prompt).not.toContain('none open')
+      const read = d.api.find((a: any) => a.method === 'GET' && a.path === '/api/issues' && a.query?.filter?.status_derived === undefined)
+      expect(read.query.filter).toEqual({ plan_id: 23 })
+      expect(read.query.limit).toBe(25)
+    })
+
+    test('a plan with more open cards than the list shows names the true total, and a failed work-list read is said as unknown', async ($, on) => {
+      const d = await started($, on)
+      d.world.inProgress = []
+      d.world.otherOpen = Array.from({ length: 28 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
+      await restartMain($)
+      await d.clock.settle()
+      const [prompt] = resumes(d)
+      expect(prompt).toContain('28 open: DX-1 Card 1;')
+      expect(prompt).toContain('DX-25 Card 25')
+      expect(prompt).not.toContain('DX-26 ')
+      expect(prompt).toContain('and 3 more')
+    })
+
+    test('a work-list read that fails is not known, never none', async ($, on) => {
+      const d = await started($, on, { workListFails: true })
+      await restartMain($)
+      await d.clock.settle()
+      const [prompt] = resumes(d)
+      expect(prompt).toContain('Open cards on your plan: not known (')
+      expect(prompt).toContain('work-list boom')
     })
 
     // CP-48: a /clear in the engine's order (session.end, session.start with the new id, the classic SessionStart(clear)) leaves the connection record under the MCP server's boot id; a later /compact keeps that id, so the prompt still fires
@@ -67,6 +109,18 @@ for (const surface of SURFACES) {
       await $.classic.SessionStart({ ...COMPACT, session_id: CLEARED_SESSION_ID })
       await d.clock.settle()
       expect(resumes(d)).toHaveLength(1)
+    })
+
+    // CP-197: the briefing is split into entries within the plugin context mechanism's cap; the resume prompt is one text, so the pieces of one text are joined with nothing (a cut at the limit gets no line break)
+    test('a briefing split at the cap with no line break in reach comes back whole in the resume prompt', async ($, on) => {
+      const d = await started($, on)
+      d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], { cap: 10_000 })
+      const unbroken = 'X'.repeat(25_000)
+      d.world.eventText.after_compaction = unbroken
+      await restartMain($)
+      await d.clock.settle()
+      expect(resumes(d)).toHaveLength(1)
+      expect(resumes(d)[0]).toContain(unbroken)
     })
 
     test('each compaction gets its own single prompt', async ($, on) => {

@@ -17,7 +17,7 @@ Creating a card: load `references/card-creation-and-reference.md` first. The typ
 | Worktree | prepared before you start | a builder's card worktree, which the plugin makes and starts you in when an orchestrator launches you with `work <card id>` (a repo that declares a card worktree command): a command with no path runs there, so make none and name no path in every command; any other sub-agent works in its own isolated worktree (the repo's worktree command), never the shared checkout |
 | Claim | already claimed before you start — never send `pickup` | `pickup` with `manual:true` (below) |
 | Gates | your dispatch instructions carry them | Gates: run by the operator session, each in its own gate worker ("Gates" below) |
-| Merge + end | your dispatch instructions | push the card branch, report its tip SHA, stop; a lander lands it ("Delivery" below): push to the target branch (or open a pull request when "Delivery" below says so), then `complete` + retro |
+| Merge + end | your dispatch instructions | push the card branch, report its tip SHA and end as the served card procedure's "Delivery" says ("Delivery" below) |
 
 The dispatched worker's own mechanics (how it ends, halts and merges) are in the instructions its dispatch gave it.
 
@@ -46,24 +46,22 @@ The dispatched worker's own mechanics (how it ends, halts and merges) are in the
 4. Tick every AC/checklist item, write the tests your change needs, browser-test user-facing
    changes. Run no test while you write, and none before the code reviews: push the code-complete commit, its tests written
    but not run, and let its POST gates judge it (step 5).
-   Never run a type check, lint or build by hand, in any form (a make target, a bare compiler or linter, the script behind a target), as a builder, lander or reviewer or in a brief: the landing check runs them once per batch, and only the fixer of a red batch re-runs the checks that failed, fixing each forward, whatever made it fail, until every test the changes affect is green. A command's refusal to run one is the answer, never something to route around. A repo with no land command checks as "Delivery" says.
+   Whether a type check, lint or build is ever run by hand, and by whom, is the Testing behavior policy's and the
+   served card procedure's to say. A command's refusal to run one is the answer, never something to route around.
 5. Pass its POST gates ("Gates" below): a `fail` is fixed and pushed, again running no test, and the gate runs again.
-   Once every POST gate has passed (a card under 3 points carries none: once its code is done), run the repo's
-   affected-test command once on the final commit (with none, the touched files' own tests and their direct
-   dependents; a prose edit needs only the repo's text checks), then only the files that failed until green, and push
-   those fixes; a test fix made after the reviews needs no new review. Never a whole suite, never module by module. A
+   Once every POST gate has passed (a card under 3 points carries none: once its code is done), run its tests as the Testing behavior policy
+   says (a prose edit needs only the repo's text checks), and push any fixes; a test fix made after the reviews needs no new review. A
    bug fix's test runs only there too: never first to see it fail, no pasted failure, no revert proof.
 6. End: a dispatched worker follows the end order its dispatch instructions give. An
-   operator-session builder stops at its pushed card branch: it reports the tip SHA and ends,
-   and never lands the branch, transitions `complete` or writes the retro. Landing is the
-   lander's job, and every step of it (merge first, then `complete`, then the retro) is in
-   "Delivery" below.
+   operator-session builder stops at its pushed card branch and reports the tip SHA; what else
+   it runs before it ends, and who puts the work on the target branch, transitions `complete`
+   and writes the retro, is the served card procedure's "Delivery" ("Delivery" below).
    A phase card leaves `Notes from Phase N` as an agent note on the next phase card.
    A card with an open problem never becomes Done: `complete`, a board drop or move to Done
    and a container roll-up are refused (409 `open_problems_block_completion`).
    Get each open problem answered by a person first; remove one only when it has become irrelevant, never because it was answered.
    The one exception is the review of the card's own docs change: it never holds the card out of Done,
-   whether it is open or its docs change is waiting or landing, and a person approves or withdraws the change afterwards.
+   whatever state that review is in, and a person approves or withdraws the change afterwards.
 
 ## Gates
 
@@ -77,8 +75,8 @@ before the builder starts; POST gates run on its pushed tip. The builder only bu
 grade, and a gate never changes that grade. A builder pushes its code-complete commit, its tests written but not
 run, reports the tip SHA and stops; a reviewer never runs tests and never checks whether they ran.
 Gate workers are briefed by profile and card (plan-workflow "Sub-agents"); the operator session sends the
-builder only the blocking findings to fix, and once every gate passes sends it back to run the affected tests, make
-them green and push (Flow step 5), then has the branch landed ("Delivery" below). Whoever runs a gate:
+builder only the blocking findings to fix, and once every gate passes sends it back to run its tests, make
+them green and push (Flow step 5), then has the card delivered ("Delivery" below). Whoever runs a gate:
 
 1. Fetch the board's gate text through `50arms_api`:
    `GET /api/quality-gates/<gate>/instruction?board=<the board the card lives on, by its ref number>`.
@@ -172,10 +170,11 @@ first, then end `failed`.
   that person in `made_by_user_id`; `agent` when you did), `provenance` (where the decision
   came from: for a person's decision, their own words quoted verbatim from a comment of theirs
   or your own session with them, so the server checks them; your reasoning for your own why;
-  the Evidence record it rests on. The route's served spec, `50arms_api_spec`, gives the body,
-  as it does for provenance you add later to a decision as it stands), `impact` and
-  `confidence` (confidence 5 for a person's decision unless they showed clear
-  uncertainty). A card's description holds the background of the ask: what it is and why, who
+  the Evidence record it rests on), and the decision's `impact` and `confidence` scores
+  (confidence 5 for a person's decision unless they showed clear uncertainty). Where the
+  scores go in the body (beside `provenance` or inside it) differs by server version:
+  `50arms_api_spec` gives the body, as it does for provenance you add later to a decision as
+  it stands, so send them where the served spec puts them. A card's description holds the background of the ask: what it is and why, who
   it is for, its timing and importance, and anything else a person needs to understand it. The
   solution lives in its AC and its decision records, and the card page lists every decision
   (its `DEC-<n>` ref and title) under the description, so the description never restates a
@@ -299,72 +298,29 @@ section of the card procedure the dashboard serves, and any Evidence policy it b
 
 ## Delivery: push or pull request
 
-Delivery lands a card's finished work on its target branch, then completes the card. It is the
-lander's job: for an orchestrator, which hands landing to a sub-agent, a lander sub-agent it briefs once every
-POST gate on the pushed card branch passes ("Gates"), which lands it and reports the sha, then the
-orchestrator completes the card and writes the retro; else the session holding the card itself, or any
-session building a card in a repo no dashboard worker serves. A builder sub-agent never lands: it pushes its
-card branch, reports the tip and stops (Flow step 6). A dispatched worker ends as its dispatch
-instructions say.
+Delivery puts a card's finished work on its target branch, or opens its pull request into it, then
+completes the card. Who delivers a card, how its work reaches the target branch and the card's resolved
+controls that decide it differ by team and repo: follow the served card procedure's "Delivery" (the card
+procedure the dashboard sends with your role text or your profile's instruction) for every step of it. A
+builder sub-agent pushes its card branch, reports the tip and ends as that "Delivery" says (Flow step 6). A
+dispatched worker ends as its dispatch instructions say.
 
-The order is fixed: the work reaches the target branch (or its pull request opens) first, only
-then the card transitions `complete`, and the retro is written last (it 409s until the card is
-terminal), citing the sha now on the target branch (on a pull request: the pull request link and
-the branch tip). A docs change of the card's own never delays this: complete the card once its code is on the target
-branch, whatever state the docs review is in (open, waiting or landing); a person approves or withdraws the docs change after the card is Done.
+What holds for every team:
 
-A change that makes a running path need a new setting sets or defaults it for every connected repo in the same deploy.
-An operator-ordered push to the target branch never runs `make publish`: the release follows the landing.
-
-Read the card's resolved controls: `GET /api/issues/<id>` with `fields {"controls":true}`, then
-take the value of each key from the entry with that `key`:
-
-- `git.target_branch`: the one branch finished work lands in.
-- `git.pull_request.required`: `true` = open a pull request into the target branch, `false` =
-  push to the target branch.
-- `git.pull_request.done_on`: `opened` or `merged`, whether a card on a pull request is done
-  when the pull request opens or only once it merges.
-- `git.pull_request.dependent_start`: `wait_for_merge` or `branch_from_dependency`, how a dependent card
-  starts (below).
-
-A key missing from the reply means the dashboard does not know it: open an `action` problem on
-the card saying which key is missing, then stop ("Needing a human"). Never guess `false`.
-
-**`required` is `false`:** land the card branch on the target branch yourself.
-
-1. Run the repo's land command; on a conflict, resolve it as "Git" below says and run the command again. A repo with no land command: follow its own workflow (its contributing guide, rules or CI) when it has one, else the recommended one: rebase the card branch onto `origin/<target branch>`, run the repo's own tests and checks, and push it, `git -C <worktree> push origin HEAD:<target branch>`, never forced. Either way the 50 Arms steps stay yours: the claim, the ticked AC, the risk score, notes and decisions on the card and its plan, the work on the target branch before `complete`, then the retro.
-2. Transition `complete` with a summary, then write the retro citing the sha now on the target
-   branch.
-
-**`required` is `true`:** the target branch is never pushed to.
-
-1. The pull request's head is the card branch `card/<card id>`: a sub-agent's pushed card branch, or for your own
-   work that branch cut from `origin/<target branch>` (never the target branch itself), committed
-   and pushed with `git push -u origin card/<card id>`. Your own `git` pushes it; no GitHub CLI is needed.
-2. Open the pull request: `POST /api/issues/<id>/pull-request`, with no body. The 50 Arms GitHub App
-   opens it from `card/<card id>` into the card's target branch, or reuses the open one for the branch, with the card's
-   title, summary and link, and stores its URL as the card's `pull_request_url`. The answer carries
-   `pull_request_url`. A refusal says what to do: the branch is not pushed yet → push it and call again; the App is
-   not installed on the repo → open an `action` problem on the card telling the person to connect the repo to
-   the GitHub App in Setup, then stop. Never fall back to pushing the target branch, or to any other way of
-   getting the work onto it.
-3. By `git.pull_request.done_on`:
-   - `opened`: transition `complete` with a summary naming the pull request, and write the retro
-     citing the pull request link and the branch tip.
-   - `merged`: do not transition `complete`. Release your claim with `DELETE /api/issues/<id>/assigned-agent`, then say plainly that the card stays open (it shows ToDo with its
-     on-a-pull-request indicator and its pull request link) until the pull request merges, and
-     that the person completes it then.
-
-**Dependent cards:** `wait_for_merge` needs nothing from you (the dashboard holds the card until they merge into
-your target branch). `branch_from_dependency` releases it while one dependency's pull request is open: read your
-card's `dependency_pull_requests` (per dependency: `merged`, `holding`, `branch`); before your first edit fetch, base your
-branch on `origin/<the one entry's branch>` and merge your target branch into it; step 2 then opens your pull request
-into that branch. Never code over a branch missing a dependency's code.
+- The order is fixed: the card's code reaches its Done step (its pull request open, or its work on the
+  target branch) first, only then the card transitions `complete`, and the retro is written last (it 409s
+  until the card is terminal), citing the sha now on the target branch (on a pull request: the pull request
+  link and the branch tip).
+- A docs change of the card's own never delays this: the card completes once its code reaches that step,
+  whatever state the docs review is in; a person approves or withdraws the docs change after the card is Done.
+- A pull request's head is the card branch `card/<card id>`, never the target branch itself.
+- A change that makes a running path need a new setting sets or defaults it for every connected repo in the
+  same deploy.
 
 ## Git
 
 - Commit each verified, coherent unit without asking, then push. An operator-session builder
-  pushes only its card branch, never the target branch: its lander lands it. The
+  pushes only its card branch, never the target branch. The
   target branch receives work only as "Delivery" above says. Diverged → `git pull --rebase`;
   resolve conflicts by reading both sides and keeping both intents (`-Xours`/`-Xtheirs` and
   whole-file overwrites are forbidden); then test as "Flow" step 4 says. Push fails

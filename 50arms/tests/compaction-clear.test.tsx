@@ -186,7 +186,7 @@ for (const surface of SURFACES) {
       expect(prompt).toContain(EVENT_TEXT('after_clear'))
       expect(prompt).toContain(CLEARED_MARK)
       expect(prompt).toContain('Your plan is PLAN-23 50 Arms plugin.')
-      expect(prompt).toContain('Cards in flight on your plan: DX-9')
+      expect(prompt).toContain('Open cards on your plan: 1 open: DX-9')
       // told once: the next prompt and tool result add no second start text
       expect((await $.prompt.submit({ text: 'next' })).context).toHaveLength(1)
       expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)

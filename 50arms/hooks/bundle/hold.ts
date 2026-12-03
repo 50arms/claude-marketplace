@@ -74,14 +74,14 @@ export function failureOf(f: FetchFailure, what = 'bundle fetch'): Failure {
 export const NO_HOLDS: Holds = {}
 
 // A failure for a context: a new hold, or the same hold refreshed with the newest reason (the time it began stays the first failure's). `undelivered`: the failure is a text that could not be delivered, which a hold keeps once it has it.
-export function holdOn(holds: Holds, key: string, failure: Failure, event: string, now: number, undelivered = false, retell: Retell | null = null): Holds {
+export function holdOn(holds: Holds, key: string, failure: Failure, now: number, undelivered = false, retell: Retell | null = null): Holds {
   const held = holds[key]
   const since = held?.since ?? now
   const startedAt = held?.startedAt ?? new Date(now).toISOString()
   const keep = undelivered || held?.undelivered === true ? ({ undelivered: true } as const) : {}
   const retells = retell === null ? (held?.retell ?? []) : addRetell(held?.retell ?? [], retell)
   const noticed = held?.noticed === undefined ? {} : { noticed: held.noticed }
-  return { ...holds, [key]: { reason: failure.reason, detail: failure.detail, values: failure.values, since, startedAt, event: held?.event ?? event, reported: held?.reported ?? 'none', ...keep, ...noticed, ...(retells.length === 0 ? {} : { retell: retells }) } }
+  return { ...holds, [key]: { reason: failure.reason, detail: failure.detail, values: failure.values, since, startedAt, reported: held?.reported ?? 'none', ...keep, ...noticed, ...(retells.length === 0 ? {} : { retell: retells }) } }
 }
 
 const sameRetell = (a: Retell, b: Retell): boolean => a.event === b.event && JSON.stringify(a.matchers) === JSON.stringify(b.matchers)
@@ -112,9 +112,9 @@ export function holdLine(hold: Hold, now: number): string {
 // What a context reads, ahead of the texts it was owed, beside the result of its next tool call once its bundle arrived.
 export const OWED_ARRIVED = '[50 ARMS] Your instructions from 50 Arms have arrived: read them before your next step.'
 
-// The report of a hold: `agent_id` is null for the main conversation. With `endedAt` once the hold has ended.
+// The report of a hold: `agent_id` is null for the main conversation. Its event is the kept moment of the context, never the hook that began the hold (a hold persisted by 0.17.189 still carries an unread `event` key). With `endedAt` once the hold has ended.
 export function holdReport(hold: Hold, agentId: string | null, pluginVersion: string, endedAt: string | null): Record<string, unknown> {
-  const item: Record<string, unknown> = { kind: 'hold', reason: hold.reason, event: hold.event, agent_id: agentId, plugin_version: pluginVersion, started_at: hold.startedAt }
+  const item: Record<string, unknown> = { kind: 'hold', reason: hold.reason, event: agentId === null ? 'session.start' : 'subagent.start', agent_id: agentId, plugin_version: pluginVersion, started_at: hold.startedAt }
   if (endedAt !== null) item.ended_at = endedAt
   return item
 }

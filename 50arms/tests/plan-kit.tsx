@@ -42,7 +42,7 @@ const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').
 export const SURFACES = ['terminal', 'desktop'] as const
 // CP-67: the plugin's skills (one folder each under 50arms/skills). The test runtime refuses `node:fs` in a kit file ("a hooks module imports its own files by relative path and claude-code, nothing else"), so this list cannot be read from the folder and is kept by hand. The engine refuses a command named
 // after one: `$.command.register: "/<name>" refused: it is the plugin's /50arms:<name>` (claude.exe 2.1.309), and the kit refuses it the same way.
-export const PLUGIN_SKILLS = ['ready', 'fix-agent-behavior', 'issue-workflow', 'plan-workflow', 'prepare-for-compaction']
+export const PLUGIN_SKILLS = ['ready-all', 'fix-agent-behavior', 'issue-workflow', 'plan-workflow', 'prepare-for-compaction']
 
 const text = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false })
 // DX-4317: the dashboard origin the fixture answers (`dashboard_url`): deliberately not the production
@@ -55,11 +55,11 @@ export const EVENT_TEXT = (event: string) => `The ${event} text.`
 export const COMPACTED_MARK = 'Your conversation was just compacted'
 export const CLEARED_MARK = 'Your conversation was just cleared'
 export const BRIEFING_SLOTS = ['owed_list', 'plan_id', 'plan_name', 'card_list', 'agent_list', 'git_status']
-export const BRIEFING_TEMPLATE = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: {{slot:owed_list}}. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Cards in flight on your plan: {{slot:card_list}}. Read each card before you act on it. Sub-agents running: {{slot:agent_list}}. Work not pushed, {{slot:git_status}}.`
-export const CLEARED_TEMPLATE = `[50 ARMS] ${CLEARED_MARK}. Read each card before you act on it. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Cards in flight on your plan: {{slot:card_list}}.`
+export const BRIEFING_TEMPLATE = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: {{slot:owed_list}}. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Open cards on your plan: {{slot:card_list}}. Start a sub-agent on every card nothing holds, and read each card before you act on it. Sub-agents running: {{slot:agent_list}}. Work not pushed, {{slot:git_status}}.`
+export const CLEARED_TEMPLATE = `[50 ARMS] ${CLEARED_MARK}. Read each card before you act on it. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Open cards on your plan: {{slot:card_list}}.`
 export const SUB_BRIEFING_TEMPLATE = `[50 ARMS] ${COMPACTED_MARK}. You are sub-agent {{slot:sub_agent_id}} ({{slot:sub_agent_name}}).`
 export const SUB_BRIEFING = (id: string, name: string) => `[50 ARMS] ${COMPACTED_MARK}. You are sub-agent ${id} (${name}).`
-export const DEFAULT_BRIEFING = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: none. Your plan is PLAN-23 50 Arms plugin. Cards in flight on your plan: DX-9 In flight card. Read each card before you act on it. Sub-agents running: none running. Work not pushed, in the session's own checkout (branch main): no uncommitted changes, nothing unpushed.`
+export const DEFAULT_BRIEFING = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: none. Your plan is PLAN-23 50 Arms plugin. Open cards on your plan: 1 open: DX-9 In flight card. Start a sub-agent on every card nothing holds, and read each card before you act on it. Sub-agents running: none running. Work not pushed, in the session's own checkout (branch main): no uncommitted changes, nothing unpushed.`
 export const TOLD = (event: string) => (event === 'after_compaction' ? `${EVENT_TEXT(event)}
 
 ${DEFAULT_BRIEFING}` : EVENT_TEXT(event))
@@ -345,6 +345,8 @@ export function dashboard(
     // the in-progress bucket: how many cards it has, whether its call fails or answers no total, and whether the card has an agent
     inProgressTotal?: number
     inProgressFails?: boolean
+    // the briefing's work-list read (the issues list with no status filter) answers 500, while the In Progress read of the plan load answers
+    workListFails?: boolean
     noInProgressTotal?: boolean
     // session_connect {disconnect: true}: the leave works (default), or the server refuses it a given way
     // ('rejected' is a THROWN call, the only error result; 'noLeftPlan' is a 200 without leftPlan)
@@ -518,6 +520,8 @@ export function dashboard(
     afterExists: undefined as ((path: string) => void) | undefined,
     listener: (options.listener === undefined ? 'healthy' : options.listener) as string | null,
     inProgress: [{ id: 'DX-9', title: 'In flight card' }] as { id: string; title: string }[],
+    // the plan's other open cards (ToDo, Backlog, Review...) the issues list answers when it is not filtered to In Progress, highest priority first after the In Progress ones; `holds` is what the `fields` tree asks for of each
+    otherOpen: [] as { id: string; title: string; waitingOn?: string[]; openProblems?: number; blocked?: boolean; agent?: string }[],
     planId: options.connected === false ? (null as number | null) : 23,
     // DX-5554: the team agent the session signs in as (GET /api/plan-sessions/me `session.agent`), and the stand-alone card it holds instead of a plan
     // (`session.card_id` / `card_title`); neither by default. A session with none of a plan, a card and an agent has no session row (`session: null`).
@@ -732,9 +736,20 @@ export function dashboard(
     // CP-135: the In Progress cards come from the issues list (the compact row, about 0.5 KB each), with the plan and status as its filter; the plan's card-list route answers whole rows (about 4.6 KB each: 14 cards went over the host's limit)
     if (method === 'GET' && path === '/api/issues' && query?.filter?.plan_id !== undefined) {
       if (options.inProgressFails) return reply({ error: 'in-progress boom' }, 500)
+      // the In Progress read filters on the status; the briefing's work-list read does not (the issues list leaves closed cards out by itself)
+      const wholeList = query.filter.status_derived === undefined
+      if (wholeList && options.workListFails) return reply({ error: 'work-list boom' }, 500)
+      const all = wholeList ? [...world.inProgress, ...world.otherOpen] : world.inProgress
+      const row = (c: any) => ({
+        id: c.id, type: 'Story', title: c.title, status: world.inProgress.includes(c) ? 'In Progress' : 'ToDo', parent_id: null, priority: 4, rev: 1, created_at: 1, updated_at: 1, assigned_agent: c.agent === undefined ? null : `agent-${c.agent}`, content_hash: 'h'.repeat(64),
+        ...(query.fields?.assigned_agent_name ? { assigned_agent_name: c.agent ?? null } : {}),
+        ...(query.fields?.open_problem_count ? { open_problem_count: c.openProblems ?? 0 } : {}),
+        ...(query.fields?.waiting_on_dep_ids ? { waiting_on_dep_ids: Object.fromEntries((c.waitingOn ?? []).map((id: string, i: number) => [id, 1000 + i])) } : {}),
+        ...(query.fields?.blocked ? { blocked: c.blocked ? { at: 1, reason: 'held' } : null } : {}),
+      })
       return reply({
-        issues: world.inProgress.slice(0, query.limit).map(c => ({ id: c.id, type: 'Story', title: c.title, status: 'In Progress', parent_id: null, priority: 4, rev: 1, created_at: 1, updated_at: 1, assigned_agent: null, content_hash: 'h'.repeat(64) })),
-        ...(options.noInProgressTotal ? {} : { total: options.inProgressTotal ?? world.inProgress.length }),
+        issues: all.slice(0, query.limit).map(row),
+        ...(options.noInProgressTotal ? {} : { total: wholeList ? all.length : (options.inProgressTotal ?? world.inProgress.length) }),
       })
     }
     const cardBoard = /^\/api\/issues\/([A-Z][A-Z0-9]*-[0-9]+)$/.exec(path)
@@ -1018,6 +1033,9 @@ export function dashboard(
   // counts a load's reads or a session's writes stays about its own subject)
   const reportCalls: { method: string; path: string; body?: any; query?: any; board?: string }[] = []
   // DX-5694: the turn activity sends, in order
+  const relayHoldCalls: any[] = []
+  // CP-184: how the relay-hold route answers: a refusal status, and/or a hold on the harness clock (a hung dashboard)
+  const relayHoldAnswer: { status?: number; holdMs: number } = { holdMs: 0 }
   const turnActivityCalls: { activity: string; since: string }[] = []
   // DX-4235: the report calls and the plugin server's tool calls in the order they were made (`report <METHOD> <path>`, `tool <name>`)
   const sequence: string[] = []
@@ -1285,6 +1303,14 @@ export function dashboard(
       ;(floor ? world.floorSends : world.deliveryReports).push({ body: e.args.body })
       if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'report boom' }, over.status) }
       return { value: floor ? reply({ plugin_version: e.args.body.plugin_version }) : reply({ recorded: e.args.body.reports?.length ?? 0 }) }
+    }
+    // CP-184: the relay hold reports (PUT /api/plan-sessions/me/relay-hold), kept in their own list
+    if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/relay-hold') {
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      relayHoldCalls.push(e.args.body)
+      if (relayHoldAnswer.holdMs > 0) await clock.sleep(relayHoldAnswer.holdMs)
+      if (relayHoldAnswer.status !== undefined) return { value: reply({ error: 'relay hold refused' }, relayHoldAnswer.status) }
+      return { value: reply({ outcome: e.args.body.held === true ? 'held' : 'cleared' }) }
     }
     // DX-5694: the turn activity sends (PUT /api/plan-sessions/me/turn-activity), kept in their own list so every suite that asserts on `reports` stays about its own subject
     if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/turn-activity') {
@@ -1893,7 +1919,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.

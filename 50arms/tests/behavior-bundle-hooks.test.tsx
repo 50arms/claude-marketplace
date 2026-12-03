@@ -10,6 +10,8 @@ import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
 import { test, BUNDLE_FILE_PATH, relayPhase, EVENT_TEXT, NEXT_BUNDLE_VERSION, PLUGIN_VERSION, SURFACES, bundleEvent, bundleFileText, dashboard, deliveredReports, firstPrompt, sha256Hex, startSession } from './plan-kit'
 
 const MIN = 60_000
+// the mechanism whose over-cap entry still goes to a file with a pointer (CP-197: the plugin context mechanism's is split instead)
+const SAVED = 'plugin.subagent_start'
 const NEWER_THAN_ANSWER = `${'c'.repeat(63)}3`
 const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
 const tool = async ($: any, agentId?: string) => (await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as any)) as any
@@ -75,6 +77,10 @@ for (const surface of SURFACES) {
       expect(sent.find(l => l.reason === 'disk_check_failed')!.text).toContain('{{slot:detail}}')
       // the set sent is the set the plugin holds, one line per (reason, event)
       expect(sent).toEqual(floorLines())
+      // CP-196: no line is reported under an event 50 Arms' catalog retires
+      const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
+      expect(sent.filter(l => RETIRED.includes(l.event))).toEqual([])
+      expect(sent).toHaveLength(72)
       expect(new Set(sent.map(l => `${l.reason}/${l.event}`)).size).toBe(sent.length)
     })
 
@@ -261,15 +267,17 @@ for (const surface of SURFACES) {
         expect((await tool($)).deny).toBeUndefined()
       })
 
-      test('a role over the entry cap is delivered through the temporary file the agent is told to read', async ($, on) => {
+      test('a role over the entry cap is delivered as consecutive entries within it, never as a pointer to a file (CP-197)', async ($, on) => {
         const d = await started($, on)
         d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], { cap: 10_000 })
         const big = `Your role: ${'work. '.repeat(3_000)}`
         d.world.role = ROLE(big)
         const first = await firstPrompt($, 'startup')
-        const file = /read (\/home\/u\/\.config\/danxbot\/behavior-text\/\S+\.txt)\./.exec(first.context.join('\n'))?.[1]
-        expect(file).toBeDefined()
-        expect(d.world.files[file as string]).toBe(big)
+        const at = first.context.findIndex(c => c.startsWith('Your role'))
+        const pieces = first.context.slice(at, at + 2)
+        expect(pieces.every(c => [...c].length <= 10_000)).toBe(true)
+        expect(pieces.join('')).toBe(big)
+        expect(first.context.join(' ')).not.toMatch(/behavior-text/)
       })
 
       test('a body whose sha256 differs from the one the answer names is a failed fetch: the context is held and the role is told once it can be fetched', async ($, on) => {
@@ -312,7 +320,7 @@ for (const surface of SURFACES) {
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
         await d.clock.settle()
-        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.bind'])
+        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.start'])
       })
 
       test('a role route that answers 426 holds the context with the plugin version to update to', async ($, on) => {
@@ -822,18 +830,18 @@ for (const surface of SURFACES) {
       }
       const COMPACTED = (d: any) => (d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', ['Compacted.'], { id: 330, cap: 10_000 }))
 
-      test('after a compaction the requested endpoints are fetched as a file and delivered through the temporary file the agent is told to read, and reported with no attachment id', async ($, on) => {
+      test('after a compaction the requested endpoints are fetched as a file and delivered as consecutive entries within the cap (no file, no pointer), and reported with no attachment id', async ($, on) => {
         const d = await started($, on)
         COMPACTED(d)
         d.world.requestedEndpoints = ENDPOINTS(22_694)
         const compacted = await firstPrompt($, 'compact')
-        const told = compacted.context.join('\n')
-        const file = /read (\/home\/u\/\.config\/danxbot\/behavior-text\/\S+\.txt)\./.exec(told)?.[1]
-        expect(file).toBeDefined()
-        // one file holds everything the hook put through the mechanism: the event's own text, then the endpoints
-        expect(d.world.files[file as string]).toBe(`Compacted.\n\n${ENDPOINTS(22_694).text}`)
-        expect(told).toMatch(/It is|characters/)
-        expect(told).not.toContain('GET /api/issues/:id how-to.')
+        const told = compacted.context.join(' ')
+        // one text holds everything the hook put through the mechanism, split within the cap: the event's own text, then the endpoints
+        const at = compacted.context.findIndex(c => c.startsWith('Compacted.'))
+        const pieces = compacted.context.slice(at, at + 3)
+        expect(pieces.every(c => [...c].length <= 10_000)).toBe(true)
+        expect(pieces.join('')).toBe(`Compacted.\n\n${ENDPOINTS(22_694).text}`)
+        expect(told).not.toMatch(/behavior-text/)
         expect(d.world.requestedEndpointReads).toEqual([{ plugin_version: PLUGIN_VERSION, reply_to_file: true }])
         expect(d.world.repliedAsFile).toContain('/api/behavior-events/requested-endpoints')
         await d.clock.settle()
@@ -857,7 +865,7 @@ for (const surface of SURFACES) {
 
       test('a tool text no start owes whose file cannot be written is told as the hold line, kept on the hold and told again at the next tool call, and the hold is reported once when it is delivered', async ($, on) => {
         const d = await started($, on)
-        d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['y'.repeat(12_000)], { id: 310, cap: 10_000 })
+        d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['y'.repeat(12_000)], { id: 310, mechanism: SAVED, cap: 10_000 })
         await firstPrompt($, 'startup')
         d.world.carrierWriteFails = true
         // the call that met the failure shows the hold line with its result, never nothing
@@ -877,7 +885,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'tool.after', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect(holdsNow(d)).toEqual([])
         expect((await tool($)).deny).toBeUndefined()
@@ -885,8 +893,8 @@ for (const surface of SURFACES) {
 
       test('when a later retell fails, the texts this call already told come with the hold line: nothing counted delivered is dropped', async ($, on) => {
         const d = await started($, on)
-        d.world.bundle.events['tool.before'] = bundleEvent('tool.before', ['b'.repeat(12_000)], { id: 311, cap: 10_000 })
-        d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['a'.repeat(12_000)], { id: 312, cap: 10_000 })
+        d.world.bundle.events['tool.before'] = bundleEvent('tool.before', ['b'.repeat(12_000)], { id: 311, mechanism: SAVED, cap: 10_000 })
+        d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['a'.repeat(12_000)], { id: 312, mechanism: SAVED, cap: 10_000 })
         await firstPrompt($, 'startup')
         d.world.carrierWriteFails = true
         await tool($)
@@ -930,7 +938,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.after_compaction', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect((await tool($)).deny).toBeUndefined()
       })
@@ -956,7 +964,7 @@ for (const surface of SURFACES) {
 
       test('a text over its mechanism\'s cap whose file cannot be written was not delivered: the context is held, never told a warning in its place, and its once-only text is told once the file can be written', async ($, on) => {
         const d = await started($, on)
-        d.world.bundle.events['session.start'] = bundleEvent('session.start', ['x'.repeat(12_000)], { id: 100, frequency: 'once_per_session', cap: 10_000 })
+        d.world.bundle.events['session.start'] = bundleEvent('session.start', ['x'.repeat(12_000)], { id: 100, frequency: 'once_per_session', mechanism: SAVED, cap: 10_000 })
         d.world.carrierWriteFails = true
         const first = await firstPrompt($, 'startup')
         expect(first.context.join('\n')).toMatch(/loading/)

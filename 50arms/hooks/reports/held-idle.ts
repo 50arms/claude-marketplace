@@ -20,8 +20,9 @@ export function detailPath(planId: number): string {
 // claimed it or between its tool calls, when the dashboard shows no activity on the card. The plugin sees a spawn's prompt (`agent.spawn`) but
 // not which agent id it gets, so each admitted spawn's card ids wait in `pending` (oldest first) and the next sub-agent start takes the oldest.
 export const BRIEF_PENDING_TTL_MS = 5 * 60_000
-export type Briefs = { pending: { ids: string[]; at: number }[]; byAgent: Record<string, string[]> }
-export const NO_BRIEFS: Briefs = { pending: [], byAgent: {} }
+// `resumed` holds the cards named by each agent's latest SendMessage resume: a resume is no spawn, so its cards join the agent's brief here, replaced by the next resume.
+export type Briefs = { pending: { ids: string[]; at: number }[]; byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
+export const NO_BRIEFS: Briefs = { pending: [], byAgent: {}, resumed: {} }
 
 const CARD_ID = /\b[A-Z][A-Z0-9]*-\d+\b/g
 
@@ -39,16 +40,26 @@ export function briefSpawned(b: Briefs, prompt: unknown, now: number): Briefs {
   return { ...b, pending: [...fresh(b, now), { ids: cardIdsIn(prompt), at: now }] }
 }
 
-// A sub-agent started: it takes the oldest unclaimed brief (none: a resumed agent keeps the brief it had, any other was briefed on no card the plugin saw).
+// A SendMessage to `to`: the agent resumes on the cards its message names, which replace those of its earlier resume. A message naming no card changes nothing.
+export function briefResumed(b: Briefs, to: string, message: unknown): Briefs {
+  const ids = cardIdsIn(message)
+  return ids.length === 0 ? b : { ...b, resumed: { ...b.resumed, [to]: ids } }
+}
+
+// A sub-agent started: it takes the oldest unclaimed brief (none: a resumed agent keeps the brief it had, any other was briefed on no card the plugin saw). An agent a SendMessage resumed takes no
+// pending brief: that one is another spawn's.
 export function briefClaimed(b: Briefs, agentId: string, now: number): Briefs {
-  const [first, ...rest] = fresh(b, now)
-  return { pending: rest, byAgent: { ...b.byAgent, [agentId]: first?.ids ?? b.byAgent[agentId] ?? [] } }
+  const live = fresh(b, now)
+  const resumed = b.resumed?.[agentId] !== undefined || b.byAgent[agentId] !== undefined
+  const [first, ...rest] = resumed ? [undefined, ...live] : live
+  return { ...b, pending: resumed ? live : rest, byAgent: { ...b.byAgent, [agentId]: first?.ids ?? b.byAgent[agentId] ?? [] } }
 }
 
 // A sub-agent ended.
 export function briefEnded(b: Briefs, agentId: string): Briefs {
   const { [agentId]: _gone, ...rest } = b.byAgent
-  return { ...b, byAgent: rest }
+  const { [agentId]: _resumed, ...resumed } = b.resumed ?? {}
+  return { ...b, byAgent: rest, resumed }
 }
 
 // The cards a sub-agent that ended a moment ago was briefed on stay worked for a few minutes: the session reads the agent's report and acts on it
@@ -59,17 +70,22 @@ export const NO_RECENT: RecentBriefs = []
 
 // The ended sub-agent `agentId`'s brief joins the recent ones (older ones fall away).
 export function briefRecent(recent: RecentBriefs, b: Briefs, agentId: string, now: number): RecentBriefs {
-  return [...recent.filter(r => now - r.at < RECENT_BRIEF_MS), { ids: b.byAgent[agentId] ?? [], at: now }]
+  return [...recent.filter(r => now - r.at < RECENT_BRIEF_MS), { ids: cardsOf(b, agentId), at: now }]
 }
 
-// The card ids a still-running sub-agent was briefed on.
-export function briefedCards(b: Briefs, running: readonly string[]): Set<string> {
-  return new Set(running.flatMap(id => b.byAgent[id] ?? []))
+// The cards an agent works: its brief and the cards of its latest resume.
+export function cardsOf(b: Briefs, agentId: string): string[] {
+  return [...new Set([...(b.byAgent[agentId] ?? []), ...(b.resumed?.[agentId] ?? [])])]
+}
+
+// The card ids a still-running sub-agent was briefed on. `waiting` are agents that are not running but still work (a background agent waiting on its own background task keeps its brief until its final notice).
+export function briefedCards(b: Briefs, running: readonly string[], waiting: readonly string[] = []): Set<string> {
+  return new Set([...running, ...waiting].flatMap(id => cardsOf(b, id)))
 }
 
 // The cards the held-idle check counts as worked: those of a running sub-agent, and those of one that ended in the last few minutes. Only this check has the grace window.
-export function workedCards(b: Briefs, running: readonly string[], recent: RecentBriefs, now: number): Set<string> {
-  return new Set([...briefedCards(b, running), ...recent.filter(r => now - r.at < RECENT_BRIEF_MS).flatMap(r => r.ids)])
+export function workedCards(b: Briefs, running: readonly string[], recent: RecentBriefs, now: number, waiting: readonly string[] = []): Set<string> {
+  return new Set([...briefedCards(b, running, waiting), ...recent.filter(r => now - r.at < RECENT_BRIEF_MS).flatMap(r => r.ids)])
 }
 
 // Whether a held card is idle: nothing is on it right now (`activity` is null: no sub-agent of this session and no tool call) and no sub-agent
