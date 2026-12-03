@@ -2611,7 +2611,7 @@ function stopReadyTicker(): void {
   readyTicker = null
 }
 
-// A person's `ready` joins and `ready off` leaves (CP-202: the word alone, no skill and no command); a signed-in child that presented its ready grant joins too. Returns the words that answer it.
+// A person's `ready` joins and `ready off` leaves (the word alone, no skill and no command); a signed-in child that presented its ready grant joins too. Returns the words that answer it.
 async function joinReady($: any, leave: boolean): Promise<string> {
   if (leave) {
     detach($, 'Ready list', leaveReady($, null))
@@ -3214,7 +3214,7 @@ async function setReadyMembership($: any, on: boolean): Promise<void> {
 // dashboard's plan read, so the classic start (a hook of the same start) has, as inferred and not verified live, set it long before; a module reload starts null and asks nothing.
 let lastStartSource: string | null = null
 
-// A resumed session that is signed in and in no ready loop (this process's, or the row's), and that was on the list when it ended, joins it again by itself (CP-202, DEC-360: rejoining leans towards yes),
+// A resumed session that is signed in and in no ready loop (this process's, or the row's), and that was on the list when it ended, joins it again by itself (rejoining leans towards yes),
 // and the model is told once so it can take it off again when the person's work is not 50 Arms work. A session that was never on the list, or left it, stays off.
 // A row whose loop could not be read says nothing about being off the list, so it rejoins nothing.
 async function rejoinReadyAfterResume($: any): Promise<void> {
@@ -3351,7 +3351,7 @@ async function onSessionConnect($: any, e: any, next: any) {
   // the model's own connect answered signed in, so the session holds a key: the sign-in it waited on is over, and its link and code leave the band with this answer
   // (any answer the sign-in watch reads as signed in: a connect's `{ok: true}` envelope, or the bare `signed_in` / `agent_held` state of a plan-less one)
   if (!raisedByPlugin(next.origin) && signedInAnswer(ran) && (await read($, signInRequest)) !== null) await abortSignInWatch($)
-  // CP-202: a child started by ready-all signs in by its grant (`launch_grant`, no target) and joins the ready list of its folder's repo; the plugin's ready mark is the join (DX-8650's decision)
+  // a child started by ready-all signs in by its grant (`launch_grant`, no target) and joins the ready list of its folder's repo; the plugin's ready mark is the join (the dashboard's decision)
   if (!raisedByPlugin(next.origin) && typeof e.launch_grant === 'string' && e.launch_grant !== '' && signedInAnswer(ran)) {
     return { ...ran, context: [...(ran.context ?? []), await joinReady($, false)] }
   }
@@ -3811,7 +3811,7 @@ async function wslHome($: any): Promise<string | null> {
 async function onPromptStamp($: any, e: any, next: any) {
   const held = await holdInterimNotice($, e)
   if (held !== null) return { drop: held }
-  // CP-202: a person's `ready` (or `ready off`) is the join, answered by the plugin and told to the model as one line
+  // a person's `ready` (or `ready off`) is the join, answered by the plugin and told to the model as one line
   const readyWord = joinWordOf(e.text)
   // the join runs after this hook returns: its own calls to the model (a refusal it must tell) are refused from inside a prompt.submit hook
   const readyLine = readyWord === null ? [] : [readyWord === 'off' ? READY_OFF : READY_JOINING]

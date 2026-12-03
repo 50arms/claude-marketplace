@@ -7,7 +7,7 @@ import { heldForInput } from '../relay/text'
 // and says ready, and 50 Arms releases the clear (the row's `release_id`). Nothing clears on a timer, so a person still talking keeps the session. The plugin runs the `/clear` it released and rejoins; it holds no
 // rule of its own for when a job has ended.
 
-// What a person types to join the list: the word `ready` alone as a prompt (CP-202: no skill and no command, so nothing but the person's own word joins). `ready off` leaves it.
+// What a person types to join the list: the word `ready` alone as a prompt (no skill and no command, so nothing but the person's own word joins). `ready off` leaves it.
 export const joinWordOf = (text: unknown): 'join' | 'off' | null => {
   const t = typeof text === 'string' ? text.trim().toLowerCase().replace(/[.!]+$/, '') : ''
   return t === 'ready' ? 'join' : t === 'ready off' ? 'off' : null
@@ -58,7 +58,7 @@ export const readyRejoined = (repo: string) => `Job finished: this session clear
 export const readyFailed = (what: string, why: string) => `Ready list: ${what} failed (${why}). It tries again in a minute.`
 
 // One record per session id in $.store: whether this session is on the ready list (`on: true` from its join, `on: false` once it left), so a restart or a compaction that ends its loop
-// rejoins a session that was on the list by itself and leaves a session that was not, or that left, off it (CP-202, CP-54, DEC-360)
+// rejoins a session that was on the list by itself and leaves a session that was not, or that left, off it
 export const READY_MEMBERSHIP_PREFIX = 'ready-membership:'
 export const readyMembershipKey = (sessionId: string): string => `${READY_MEMBERSHIP_PREFIX}${sessionId}`
 // What a restarted session that was on the list is told once the plugin has put it back. The rejoin needs no word from the person; the agent's part is the judgement, and a session whose work is not 50 Arms leaves.
