@@ -1,0 +1,240 @@
+import "./run-tests-with-npm-test.generated"
+// CP-200 (AC 95937, 95938; EV-603, EV-624): a card orchestrator's build sub-agent starts as its card's own agent type, registered in the engine's memory, whose system prompt is the plugin's
+// base text and the `work` profile's instruction for the card. The type is offered only while that build start's own Agent call runs (EV-624: a type never offered cannot be a rewrite's
+// target, one always offered joins the orchestrator's list), the start is rewritten to it, and the call's model and effort stand. Each registration replaces the card's type and removes
+// the types of Done or Cancelled cards; every type ends with the session.
+import { describe, expect } from 'claude-code/testing'
+
+import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
+import { CardTypes, cardTypeName, cardTypeSpec, instructionFailedReason, modelAndEffortReason, notPreparedReason, registerFailedReason, startOfCall, type CardTypeEnv, type CardTypeSpec } from '../hooks/builder/card-type'
+import { test } from './plan-kit'
+
+const HELD = 'card:CP-200'
+const TYPE = '50arms:card-cp-200'
+const INSTRUCTION = '# The mantra\n\nThe role and the card behavior policies at pin number 1.'
+const call = (over: Record<string, unknown> = {}) => ({ subagent_type: '50arms:worker-sonnet-medium', prompt: 'Build acceptance item 95937.', description: 'build', model: 'sonnet', effort: 'medium', ...over })
+
+type World = { registered: CardTypeSpec[]; disposed: string[]; reads: string[]; statusReads: string[]; warned: string[] }
+
+function envOf(over: Partial<CardTypeEnv> = {}, status: Record<string, string> = {}) {
+  const world: World = { registered: [], disposed: [], reads: [], statusReads: [], warned: [] }
+  const env: CardTypeEnv = {
+    roleKey: async () => HELD,
+    instruction: async card => (world.reads.push(card), INSTRUCTION),
+    baseText: () => CARD_TYPE_BASE,
+    register: async spec => {
+      world.registered.push(spec)
+      const agent = `50arms:${spec.name}`
+      return { agent, dispose: async () => void world.disposed.push(agent) }
+    },
+    statusOf: async card => {
+      world.statusReads.push(card)
+      if (status[card] === undefined) throw new Error('boom 500')
+      return status[card]
+    },
+    warn: text => void world.warned.push(text),
+    ...over,
+  }
+  return { env, world }
+}
+
+// the engine beneath the Agent call: it asks the offer of the type the start is rewritten to, then raises the spawn
+function engine(types: CardTypes, env: CardTypeEnv, seen: { offered: (boolean | null)[]; spawned: any[] }) {
+  return async (e: any) => {
+    const spawn = { tool_use_id: 't1', prompt: e.prompt, description: e.description, subagentType: e.subagent_type, model: e.model, background: false, fork: false } as any
+    return types.onSpawn(env, spawn, async x => {
+      seen.offered.push(types.offered(x.subagentType, false))
+      seen.spawned.push(x)
+      return { model: String(x.model), agentId: 'a1' }
+    })
+  }
+}
+
+describe("a card's build sub-agent type", () => {
+  test('is named for its card and holds the base text, then the instruction, as its whole system prompt', () => {
+    expect(cardTypeName('CP-200')).toBe('card-cp-200')
+    const spec = cardTypeSpec('CP-200', CARD_TYPE_BASE, INSTRUCTION)
+    expect(spec.name).toBe('card-cp-200')
+    expect(spec.prompt).toBe(`${CARD_TYPE_BASE}\n\n${INSTRUCTION}`)
+    expect(spec).not.toHaveProperty('model')
+    expect(spec).not.toHaveProperty('effort')
+  })
+
+  test('the base text tells the sub-agent its role and policies are already in hand: it fetches nothing and never holds the card', () => {
+    expect(CARD_TYPE_BASE).toContain('never fetch that instruction')
+    expect(CARD_TYPE_BASE).toContain('never connect to, pick up or hold the card')
+  })
+
+  test('an Agent call is read as the start it becomes: a sub-agent call names its parent, a fork is its type', () => {
+    expect(startOfCall(call()).parentAgentId).toBeUndefined()
+    expect(startOfCall(call({ agentId: 'a9' })).parentAgentId).toBe('a9')
+    expect(startOfCall(call({ subagent_type: 'fork' })).fork).toBe(true)
+    expect(startOfCall({ prompt: 'x' }).subagentType).toBe('general-purpose')
+  })
+})
+
+describe('a build start', () => {
+  test('registers its card type from the instruction, offers it only while its own call runs, and starts as it with the call model', async () => {
+    const types = new CardTypes()
+    const { env, world } = envOf()
+    const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    const out = await types.onAgentCall(env, call(), engine(types, env, seen))
+    expect(out.deny).toBeUndefined()
+    expect(world.reads).toEqual(['CP-200'])
+    expect(world.registered).toEqual([cardTypeSpec('CP-200', CARD_TYPE_BASE, INSTRUCTION)])
+    expect(seen.offered).toEqual([true])
+    expect(seen.spawned[0].subagentType).toBe(TYPE)
+    expect(seen.spawned[0].model).toBe('sonnet')
+    // hidden from every offer outside its call: the orchestrator's list never holds it
+    expect(types.offered(TYPE, false)).toBe(false)
+    // a resume of an agent of it is offered, so the agent can be messaged again
+    expect(types.offered(TYPE, true)).toBe(true)
+    // a type that is no card's is left to the other offers
+    expect(types.offered('50arms:worker-sonnet-medium', false)).toBeNull()
+  })
+
+  test('is registered again at each start, replacing the card type, so one card never holds two and each start reads the card as it is', async () => {
+    const types = new CardTypes()
+    const { env, world } = envOf()
+    const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    await types.onAgentCall(env, call(), engine(types, env, seen))
+    await types.onAgentCall(env, call(), engine(types, env, seen))
+    expect(world.reads).toEqual(['CP-200', 'CP-200'])
+    expect(world.registered.map(s => s.name)).toEqual(['card-cp-200', 'card-cp-200'])
+    expect(world.disposed).toEqual([])
+  })
+
+  test('two build starts of one card at once: the type stays offered until the last of their calls ends', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    let release!: () => void
+    const held = new Promise<void>(r => (release = r))
+    const first = types.onAgentCall(env, call(), async () => (await held, { ok: 1 }))
+    const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    await types.onAgentCall(env, call(), engine(types, env, seen))
+    expect(types.offered(TYPE, false)).toBe(true)
+    release()
+    await first
+    expect(types.offered(TYPE, false)).toBe(false)
+  })
+
+  test('that names no model or no effort in its call is refused before anything is read', async () => {
+    const types = new CardTypes()
+    const { env, world } = envOf()
+    const passed: any[] = []
+    const next = async (e: any) => (passed.push(e), {})
+    expect((await types.onAgentCall(env, call({ model: undefined }), next)).deny).toBe(modelAndEffortReason('CP-200', ['model']))
+    expect((await types.onAgentCall(env, call({ effort: '' }), next)).deny).toBe(modelAndEffortReason('CP-200', ['effort']))
+    expect((await types.onAgentCall(env, call({ model: undefined, effort: undefined }), next)).deny).toBe(modelAndEffortReason('CP-200', ['model', 'effort']))
+    expect(world.reads).toEqual([])
+    expect(passed).toEqual([])
+  })
+
+  test('whose instruction cannot be read is refused with the reason: nothing is registered and nothing starts', async () => {
+    const types = new CardTypes()
+    const { env, world } = envOf({ instruction: async () => Promise.reject(new Error('403 forbidden')) })
+    const passed: any[] = []
+    const out = await types.onAgentCall(env, call(), async e => (passed.push(e), {}))
+    expect(out.deny).toBe(instructionFailedReason('CP-200', '403 forbidden'))
+    expect(world.registered).toEqual([])
+    expect(passed).toEqual([])
+  })
+
+  test('whose type the engine refuses is refused with the reason, and nothing starts', async () => {
+    const types = new CardTypes()
+    const { env } = envOf({ register: async () => Promise.reject(new Error('the spec is refused')) })
+    const passed: any[] = []
+    const out = await types.onAgentCall(env, call(), async e => (passed.push(e), {}))
+    expect(out.deny).toBe(registerFailedReason('CP-200', 'the spec is refused'))
+    expect(passed).toEqual([])
+  })
+
+  test('that reaches its spawn with no type made in its call is refused, never started as the worker type', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    const passed: any[] = []
+    const spawn = { tool_use_id: 't1', prompt: 'Build it.', description: 'build', subagentType: '50arms:worker-sonnet-medium', model: 'sonnet', background: false, fork: false } as any
+    const out = await types.onSpawn(env, spawn, async x => (passed.push(x), { model: 'm', agentId: 'a1' }))
+    expect(out.deny).toBe(notPreparedReason('CP-200'))
+    expect(passed).toEqual([])
+  })
+})
+
+describe('a start that is no build start', () => {
+  test('goes on untouched and reads nothing: a sub-agent own call, a profile brief, a session holding no card, another type', async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [call({ agentId: 'a9' }), HELD],
+      [call({ prompt: 'gate-reviewer CP-200 code-architecture' }), HELD],
+      [call({ prompt: 'gate-designer CP-200' }), HELD],
+      [call(), 'plan:151'],
+      [call(), 'none'],
+      [call({ subagent_type: 'Explore' }), HELD],
+      [call({ subagent_type: 'general-purpose', model: undefined, effort: undefined }), HELD],
+    ]
+    for (const [e, key] of cases) {
+      const types = new CardTypes()
+      const { env, world } = envOf({ roleKey: async () => key })
+      const passed: any[] = []
+      const out = await types.onAgentCall(env, e, async x => (passed.push(x), { ok: true }))
+      expect(out).toEqual({ ok: true })
+      expect(passed).toEqual([e])
+      expect(world.reads).toEqual([])
+      expect(world.registered).toEqual([])
+    }
+  })
+
+  test('its spawn goes on unchanged', async () => {
+    const types = new CardTypes()
+    const { env } = envOf()
+    const spawn = { tool_use_id: 't1', prompt: 'Look around.', description: 'x', subagentType: 'Explore', background: false, fork: false } as any
+    const passed: any[] = []
+    await types.onSpawn(env, spawn, async x => (passed.push(x), { model: 'm', agentId: 'a1' }))
+    expect(passed).toEqual([spawn])
+  })
+})
+
+describe('the types a session holds', () => {
+  const build = async (types: CardTypes, env: CardTypeEnv, card: string) => {
+    const at = { ...env, roleKey: async () => `card:${card}` }
+    await types.onAgentCall(at, call(), engine(types, at, { offered: [], spawned: [] }))
+  }
+
+  test('a new registration removes the types of Done and Cancelled cards and keeps the others', async () => {
+    const types = new CardTypes()
+    const status: Record<string, string> = { 'CP-1': 'In Progress', 'CP-2': 'In Progress', 'CP-3': 'In Progress' }
+    const { env, world } = envOf({}, status)
+    for (const card of ['CP-1', 'CP-2', 'CP-3']) await build(types, env, card)
+    expect(world.disposed).toEqual([])
+    status['CP-1'] = 'Done'
+    status['CP-2'] = 'Cancelled'
+    world.statusReads.length = 0
+    await build(types, env, 'CP-200')
+    expect(world.disposed).toEqual(['50arms:card-cp-1', '50arms:card-cp-2'])
+    expect(world.statusReads).toEqual(['CP-1', 'CP-2', 'CP-3'])
+    expect(types.offered('50arms:card-cp-1', true)).toBeNull()
+    expect(types.offered('50arms:card-cp-2', true)).toBeNull()
+    expect(types.offered('50arms:card-cp-3', true)).toBe(true)
+  })
+
+  test('a finished card whose status cannot be read keeps its type, and the fault is told; the build start goes on', async () => {
+    const types = new CardTypes()
+    const { env, world } = envOf({}, { 'CP-1': 'In Progress' })
+    await build(types, env, 'CP-1')
+    const failing = { ...env, statusOf: async () => Promise.reject(new Error('boom 500')) }
+    const seen = { offered: [] as (boolean | null)[], spawned: [] as any[] }
+    const out = await types.onAgentCall(failing, call(), engine(types, failing, seen))
+    expect(out.deny).toBeUndefined()
+    expect(world.warned).toEqual(['The agent type of card CP-1 was kept: its status could not be read (boom 500).'])
+    expect(types.offered('50arms:card-cp-1', true)).toBe(true)
+  })
+
+  test('every type ends with the session', async () => {
+    const types = new CardTypes()
+    const { env, world } = envOf({}, { 'CP-1': 'In Progress' })
+    await build(types, env, 'CP-1')
+    await build(types, env, 'CP-200')
+    await types.endAll()
+    expect(new Set(world.disposed)).toEqual(new Set(['50arms:card-cp-1', TYPE]))
+    expect(types.offered(TYPE, true)).toBeNull()
+  })
+})

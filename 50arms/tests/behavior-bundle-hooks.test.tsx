@@ -64,7 +64,7 @@ for (const surface of SURFACES) {
       await firstPrompt($, 'startup')
       await d.clock.settle()
       const sent = d.world.floorSends[0].body.lines as { reason: string; event: string; text: string }[]
-      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable']
+      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable', 'card_type_base']
       for (const reason of NOTICE_REASONS) {
         const line = sent.find(l => l.reason === reason)
         expect(line, `the floor send lacks ${reason}`).toBeDefined()
@@ -80,7 +80,7 @@ for (const surface of SURFACES) {
       // CP-196: no line is reported under an event 50 Arms' catalog retires
       const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
       expect(sent.filter(l => RETIRED.includes(l.event))).toEqual([])
-      expect(sent).toHaveLength(72)
+      expect(sent).toHaveLength(73)
       expect(new Set(sent.map(l => `${l.reason}/${l.event}`)).size).toBe(sent.length)
     })
 

@@ -8,7 +8,7 @@ import { sha256Hex } from './bundle/sha256'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
-import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
+import { CARD_TYPE_BASE, SIGN_IN_INVITATION, floorBody } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
@@ -101,6 +101,8 @@ import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
 import { builderGuard, type Declared } from './builder/guard'
 import { boardIdOf, builderCardOf, cardArgv, cardFormOf, guardFailedReason, repoOfBoard, type CardForm } from './builder/worktree'
+import { CardTypes, cardTypeFailedReason, type CardTypeEnv } from './builder/card-type'
+import { buildStartCardOf } from './builder/start'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -2538,6 +2540,8 @@ async function abortSignInWatch($: any): Promise<void> {
 }
 
 async function onSessionEnd($: any, e: any, next: any) {
+  // a build sub-agent's card type lives only as long as the session that registered it
+  await cardTypes.endAll()
   if (PROCESS_ENDS.includes(e.reason)) {
     await endOpenHolds($)
     await releaseAgent($)
@@ -4728,6 +4732,35 @@ function builderEnv($: any) {
   }
 }
 
+// A build sub-agent's card type (builder/card-type.ts). The types registered live in this module's memory and in the engine's, which drops a plugin's types when it unloads it, so a
+// reload starts with none on both sides.
+const cardTypes = new CardTypes()
+const CARD_TYPE_FAULT = 'A 50 Arms card agent type'
+
+function cardTypeEnv($: any): CardTypeEnv {
+  return {
+    roleKey: () => roleKeyNow($),
+    // one text for every caller: the `work` profile's instruction for the card, read whole from its reply file
+    instruction: async (card: string) => {
+      const r = await api($, 'GET', '/api/agent-profiles/work/instruction', { query: { card }, reply_to_file: true })
+      if (!r.ok) throw new Error(errText(r))
+      const text = r.body?.instruction
+      if (typeof text !== 'string' || text === '') throw new Error('bad_response: the answer carried no instruction')
+      return text
+    },
+    baseText: () => CARD_TYPE_BASE,
+    register: (spec) => $.agent.register(spec),
+    statusOf: async (card: string) => {
+      const r = await api($, 'GET', `/api/issues/${card}`)
+      if (!r.ok) throw new Error(errText(r))
+      const status = r.body?.status ?? r.body?.issue?.status
+      if (typeof status !== 'string') throw new Error('bad_response: the card read carried no status')
+      return status
+    },
+    warn: (text: string) => void $.ui.toast(`${CARD_TYPE_FAULT}: ${text}`),
+  }
+}
+
 function pacingEnv($: any) {
   return {
     agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
@@ -6392,7 +6425,8 @@ export const register: Register = (on, options) => {
   // The one hook has a catch: a throw or an overrun refuses a builder start, so it is never started in the shared checkout, and any other start goes on as it would had no hook run
   on('agent.spawn', async ($, e, next) => {
     const env = pacingEnv($)
-    const started = await builderGuard(builderEnv($))(e, x => spawnGuard(env)(x, next))
+    // a card orchestrator's build start runs as its card's type: rewritten beneath the pacing claim, which judges the call's own model
+    const started = await builderGuard(builderEnv($))(e, x => spawnGuard(env)(x, y => cardTypes.onSpawn(cardTypeEnv($), y, next)))
     if (started.deny === undefined) {
       const now = await $.clock.now()
       await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
@@ -6411,10 +6445,19 @@ export const register: Register = (on, options) => {
       }
     }
     return started
-  }).catch(($, e, next) => {
-    const card = builderCardOf(e.prompt)
-    if (card === null || next.called) return next(e)
-    return { deny: guardFailedReason(card) }
+  }).catch(async ($, e, next) => {
+    if (next.called) return next(e)
+    const worktreeCard = builderCardOf(e.prompt)
+    if (worktreeCard !== null) return { deny: guardFailedReason(worktreeCard) }
+    const card = buildStartCardOf(e, await roleKeyNow($))
+    return card === null ? next(e) : { deny: cardTypeFailedReason(card) }
+  })
+  // a build start's own Agent call: its card's type is registered again and offered while the call goes on; the type is hidden from every other offer (the model's list included),
+  // but for a resume of an agent of it
+  on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next))
+  on('agent.offer', async ($, e, next) => {
+    const offered = cardTypes.offered(e.agent, e.agentId !== undefined)
+    return offered === null ? next(e) : { isOffered: offered }
   })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {

@@ -37,6 +37,11 @@ export const HOLD_LINES: Record<HoldReason, string> = {
   classifier_refused: `${HELD_OPENING} The permission classifier refused the plugin's own call to 50 Arms: tell the person to allow the plugin's server in their permissions.`,
 }
 
+// What opens the system prompt of a build sub-agent's card type (hooks/builder/card-type.ts), before the agent profile instruction the plugin places after it: the sub-agent
+// starts with its role and its card's behavior policies already in hand, so it is told not to fetch them and not to hold the card. No bundle event reaches a system prompt.
+export const CARD_TYPE_BASE =
+  "[50 ARMS] You are a sub-agent doing part of a card's build for the card orchestrator that started you; that orchestrator holds the card. Your agent role and the card's behavior policies follow, below this line, as the agent profile instruction gives them for the card: they are already yours, so never fetch that instruction, and never connect to, pick up or hold the card. Your task is the brief you are given."
+
 // The plugin events a loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
 // other event never passes a hold line through (`textsOf`), so this list is the only source of the moments a loading or hold line is told on.
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
@@ -61,6 +66,7 @@ export type NoticeReason =
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
   | 'permission_expired'
   | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
+  | 'card_type_base'
 
 const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'relay_stopped', text: stoppedLine(slot('detail'), slot('fix')) },
@@ -81,6 +87,7 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
   { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
+  { reason: 'card_type_base', text: CARD_TYPE_BASE },
 ]
 
 export type FloorLine = { reason: FloorReason | NoticeReason; event: string; text: string }
