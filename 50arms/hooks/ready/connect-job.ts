@@ -1,0 +1,69 @@
+// A queued fix job a ready session answers its connect message with. 50 Arms asks a ready session to connect to a queued card or plan; the session answers with `session_connect` and the target, and
+// the connect itself binds the session to the job (the hold is on the server, so a reload of this module never releases it). For a fix Job card the connect's answer carries `fixJob`: the repo's own
+// worktree command and the branch and commit to make it for. The plugin runs that command before the model is told the connect's answer, and adds one line to the answer: the worktree's path, or why it
+// could not be made. It takes and leaves nothing. A connect for a `message` dispatch (the answer's `queueItem.purpose`) is answered to the model as it is: no worktree is made and the model is told to build
+// nothing here. The pure part is here; every `$` call is in the hooks module.
+
+export type Worktree = { branch: string; commit: string }
+// what a connect answer asks the plugin to prepare: the job's item id, its worktree, and the repo's command with `{branch}` and `{commit}` filled
+export type JobPlan = { itemId: number; worktree: Worktree; argv: string[] }
+
+const isText = (x: unknown): x is string => typeof x === 'string' && x !== ''
+const isId = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) > 0
+
+// The plan a card connect's answer body asks for. null: nothing to prepare (a card with no `fixJob`, or a `message` dispatch, whose purpose the dashboard wrote and the model reads as written).
+// Anything else the plugin cannot prepare from is the reason, with the job's item id when the answer named one.
+export function jobPlanOf(body: any): JobPlan | null | { malformed: string; itemId: number | null } {
+  if (body === null || typeof body !== 'object') return null
+  if (body.queueItem?.purpose === 'message') return null
+  const job = body.fixJob
+  if (job === undefined || job === null) return null
+  if (typeof job !== 'object' || Array.isArray(job)) return { malformed: 'the connect answered a fixJob that is not an object', itemId: null }
+  const itemId = isId(job.item_id) ? job.item_id : null
+  const w = job.worktree
+  if (w === undefined || w === null || typeof w !== 'object' || !isText(w.branch) || !isText(w.commit)) return { malformed: 'the connect answered a fixJob with no worktree branch or commit', itemId }
+  const command = job.worktree_command
+  if (!Array.isArray(command) || command.length === 0 || !command.every(isText)) return { malformed: 'the connect answered a fixJob worktree but no worktree_command to make it', itemId }
+  if (itemId === null) return { malformed: 'the connect answered a fixJob with no item_id', itemId }
+  const worktree = { branch: w.branch, commit: w.commit }
+  return { itemId, worktree, argv: command.map(arg => arg.replaceAll('{branch}', worktree.branch).replaceAll('{commit}', worktree.commit)) }
+}
+
+// how much of a failed command's output the error quotes
+export const COMMAND_OUTPUT_MAX = 600
+const tail = (text: string) => (text.length > COMMAND_OUTPUT_MAX ? `…${text.slice(-COMMAND_OUTPUT_MAX)}` : text)
+
+const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+
+// The worktree's path from the command's run: by its contract the command exits 0 and its last line of standard output is the worktree's absolute path. Anything else is the error.
+export function worktreePathOf(argv: readonly string[], run: { exitCode: number; stdout: string; stderr: string }): { path: string } | { error: string } {
+  const command = argv.join(' ')
+  if (run.exitCode !== 0) {
+    const output = (run.stderr.trim() !== '' ? run.stderr : run.stdout).trim()
+    return { error: `the worktree command \`${command}\` exited ${run.exitCode}${output === '' ? '' : `: ${tail(output)}`}` }
+  }
+  const last = run.stdout.replace(/\s+$/, '').split(/\r?\n/).at(-1)?.trim() ?? ''
+  if (!isAbsolute(last)) return { error: `the worktree command \`${command}\` printed no worktree path as its last line${last === '' ? '' : ` (it printed: ${tail(last)})`}` }
+  return { path: last }
+}
+
+export const commandFailed = (argv: readonly string[], message: string) => `the worktree command \`${argv.join(' ')}\` could not run: ${message}`
+
+// The line the connect's answer gains when the worktree is ready
+export function worktreeReadyLine(itemId: number, path: string, worktree: Worktree): string {
+  return `The plugin prepared queued job ${itemId}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}. Work there by its absolute path and \`git -C\`, and never cd into it.`
+}
+
+// The line it gains when the worktree could not be made. The job stays held by this session: the connect, not the plugin, holds it.
+export function worktreeFailedLine(itemId: number | null, error: string): string {
+  const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
+  return `The plugin could not prepare ${job}'s worktree: ${error}. This session still holds the job; nothing was handed back. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and call session_connect with the same target again to retry; otherwise tell the person what failed.`
+}
+
+// The failures already told to the model, one entry per job and error, so an identical failure at the next connect of the same job adds no line. The newest FAILURES_TOLD_MAX are kept.
+export type JobFailureTold = { item_id: number | null; error: string }
+export const FAILURES_TOLD_MAX = 20
+export const failureWasTold = (told: readonly JobFailureTold[], itemId: number | null, error: string) => told.some(t => t.item_id === itemId && t.error === error)
+export const withFailureTold = (told: readonly JobFailureTold[], itemId: number | null, error: string): JobFailureTold[] => [...told, { item_id: itemId, error }].slice(-FAILURES_TOLD_MAX)
+// a job whose worktree was made starts over: a later failure of it, even an identical one, is new
+export const withoutFailuresOf = (told: readonly JobFailureTold[], itemId: number): JobFailureTold[] => told.filter(t => t.item_id !== itemId)

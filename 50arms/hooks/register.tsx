@@ -85,7 +85,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { busyToast, commandFailed, failureWasTold, jobHandedBack, jobPrompt, leaveFailedToast, leftToast, notTakenToast, NOT_HOLDER, PROMPT_REFUSED, RELOADED_WHILE_PREPARING, takePath, takePlanOf, withFailureTold, withoutFailuresOf, worktreePathOf, type FailureTold, type Offer } from './ready/offer'
+import { commandFailed, failureWasTold, jobPlanOf, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -249,9 +249,8 @@ const overflow = atom({ plugin: '50arms', key: 'overflow' } as const, {} as Reco
 // began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
 const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
-const queueJobTaking = atom({ plugin: '50arms', key: 'queueJobTaking' } as const, null as Offer | null)
-// the failures of a taken job already told to the model (ready/offer.ts, FailureTold): a repeat of the same job's identical failure wakes the session no more
-const queueFailuresTold = atom({ plugin: '50arms', key: 'queueFailuresTold' } as const, [] as FailureTold[])
+// the worktree failures of a connected fix job already told to the model (ready/connect-job.ts): a repeat of the same job's identical failure adds no line to its connect answer
+const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
 
@@ -320,8 +319,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     spawnedAgents: read($, spawnedAgents),
     relayOutbox: read($, relayOutbox),
     ackInFlight: read($, ackInFlight),
-    queueJobTaking: read($, queueJobTaking),
-    queueFailuresTold: read($, queueFailuresTold),
+    jobFailuresTold: read($, jobFailuresTold),
     behavior: read($, behavior),
     // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startsNewContext` in tellEvent)
     overflow: read($, overflow),
@@ -389,8 +387,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, spawnedAgents, () => carried.spawnedAgents),
     update($, relayOutbox, () => carried.relayOutbox),
     update($, ackInFlight, () => carried.ackInFlight),
-    update($, queueJobTaking, () => carried.queueJobTaking),
-    update($, queueFailuresTold, () => carried.queueFailuresTold),
+    update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, behavior, () => carried.behavior),
     update($, overflow, () => carried.overflow),
   ])
@@ -2057,7 +2054,6 @@ async function restoreOutbox($: any, run: RelayRun): Promise<void> {
   }
   await persistOutbox($)
   if (outbox.length > 0) detach($, 'Plan event delivery', issueOutbox($))
-  detach($, 'Queued job', leaveOrphanedJob($))
 }
 
 // The delivered tail of the head event (issued, or dropped as a re-send): the cursor first, then the atom (a reload between the two repeats this event, where the other
@@ -2091,19 +2087,6 @@ async function issueOutbox($: any): Promise<void> {
         const resend = asks && shouldDropResend(next.event.acks, await hostCall($, 'reading the acknowledgements in flight', read($, ackInFlight)), (await hostCall($, 'reading the turn', read($, turn))).isRunning)
         if (resend) {
           if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
-          continue
-        }
-        // a queued job offered to this session: the plugin takes it and tells the model only once its worktree is ready (ready/offer.ts); the record's own text,
-        // which asks the model to take it, is never told. Delivered at once, so the take and the command never hold the events behind it
-        const offer = next.event.offer
-        if (offer !== null) {
-          // the take is what delivers it, and it goes ahead whatever the bookkeeping does: a second issue of the head would take the job twice
-          called = true
-          try {
-            await hostCall($, 'storing the delivered event', markDelivered($, next))
-          } finally {
-            detach($, 'Queued job', takeQueueJob($, offer, next.event.urgent))
-          }
           continue
         }
         const issued = await hostCall($, 'reading the turn', issueEvent($, next.event.text, next.event.urgent))
@@ -2972,100 +2955,6 @@ async function resetAndMark($: any, sessionId: string, releaseId: string): Promi
   return true
 }
 
-// The queued job this module is taking and preparing now (ready/offer.ts), by item id; null when none. A module variable: a reload starts with none, which is how
-// `leaveOrphanedJob` tells a job a reloaded module left behind from one this module is still preparing.
-let queueJobBusy: number | null = null
-
-// The longest the repo's worktree command may run: the engine's own limit for one process
-const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
-
-// A queued job offered to this session, taken by the plugin (ready/offer.ts): the take, then the repo's worktree command when the take answers a worktree, then one
-// prompt that tells the model the job with the take's whole answer and the worktree's path. A take that is refused holds nothing: the person is told, the model is not.
-// Anything that fails after the take leaves the job with the error (it goes back to the queue). When the take had landed and its worktree could not be made (a malformed answer, the command's
-// exit, a timeout, no path) the model is told what failed, once per job and error (`tellHandedBack`); a take that is refused, a prompt the session refused and an unexpected fault tell it nothing. `queueJobTaking` holds the job from before its
-// take until the model is told it or it is left, so a reload in between leaves it at the next relay run (`leaveOrphanedJob`).
-async function takeQueueJob($: any, offer: Offer, urgent: boolean): Promise<void> {
-  if (queueJobBusy !== null) {
-    $.ui.toast(busyToast(offer.item_id, queueJobBusy).slice(0, TOAST_ERROR_MAX))
-    return
-  }
-  // a held main conversation takes no new work: it gives the job back at once with the hold's reason, so the job returns to the queue
-  const holding = (await read($, behavior)).holds[mainContext]
-  if (leavesQueue(holding)) {
-    await leaveQueueJob($, offer.item_id, `the session is held (${(holding as Hold).detail}), so it takes no new work`, true)
-    return
-  }
-  queueJobBusy = offer.item_id
-  try {
-    await update($, queueJobTaking, () => offer)
-    const taken = await api($, 'POST', takePath(offer.item_id), { body: { assignment_id: offer.assignment_id } })
-    if (!taken.ok) {
-      await update($, queueJobTaking, () => null)
-      $.ui.toast(notTakenToast(offer.item_id, errText(taken)).slice(0, TOAST_ERROR_MAX))
-      return
-    }
-    const plan = takePlanOf(taken.body)
-    if ('malformed' in plan) return await leaveQueueJob($, offer.item_id, plan.malformed, false, taken.body)
-    let prepared: { path: string; worktree: { branch: string; commit: string } } | null = null
-    if (plan.worktree !== null) {
-      let run: { exitCode: number; stdout: string; stderr: string }
-      try {
-        const out = await $.process.run(plan.argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
-        run = { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) }
-      } catch (err: any) {
-        return await leaveQueueJob($, offer.item_id, commandFailed(plan.argv, errMessage(err)), false, taken.body)
-      }
-      const path = worktreePathOf(plan.argv, run)
-      if ('error' in path) return await leaveQueueJob($, offer.item_id, path.error, false, taken.body)
-      prepared = { path: path.path, worktree: plan.worktree }
-    }
-    const issued = await issueEvent($, jobPrompt(offer.item_id, taken.body, prepared), urgent)
-    // the prompt is the engine's from its call (relay/outbox.ts): a reload from here on must not leave a job the model is being told
-    await update($, queueJobTaking, () => null)
-    const failure = await issued.done.catch((err: any) => notTakenLine(errMessage(err)))
-    if (failure !== null) await leaveQueueJob($, offer.item_id, PROMPT_REFUSED(failure))
-    // the model holds the job now: a later failure of it, even an identical one, is told again
-    else await update($, queueFailuresTold, cur => withoutFailuresOf(cur, offer.item_id))
-  } catch (err: any) {
-    // an unexpected fault (a state write, the session's directory) with the job maybe held: it is left, never kept untold
-    await leaveQueueJob($, offer.item_id, errMessage(err), true)
-  } finally {
-    queueJobBusy = null
-  }
-}
-
-// The job goes back to the queue with the error that kept it from being worked here, and the person is told. `answer`: the take's answer, given when the model is to be told too (a taken job whose
-// worktree could not be made), and only once the leave landed, since the session then no longer holds the job. `quietWhenNotHeld`: a leave the dashboard refuses because the session does not hold
-// the job (a take that never landed) says nothing.
-async function leaveQueueJob($: any, itemId: number, error: string, quietWhenNotHeld = false, answer?: unknown): Promise<void> {
-  const left = await api($, 'DELETE', takePath(itemId), { body: { error } })
-  await update($, queueJobTaking, () => null)
-  if (left.ok) {
-    $.ui.toast(leftToast(itemId, error).slice(0, TOAST_ERROR_MAX))
-    if (answer !== undefined) await tellHandedBack($, itemId, answer, error)
-  } else if (!(quietWhenNotHeld && left.body?.error === NOT_HOLDER)) $.ui.toast(leaveFailedToast(itemId, error, errText(left)).slice(0, TOAST_ERROR_MAX))
-}
-
-// The model of the session that took a job it could not prepare hears what failed, so it can repair a local cause at once (a person away reads no toast). Told once per job and error:
-// the mark is written before the telling, so a repeat of the identical failure at the next offer adds no model turn. Detached: the prompt may wait behind a running turn, and the next offer must not wait for it.
-async function tellHandedBack($: any, itemId: number, answer: unknown, error: string): Promise<void> {
-  let first = false
-  await update($, queueFailuresTold, cur => {
-    first = !failureWasTold(cur, itemId, error)
-    return first ? withFailureTold(cur, itemId, error) : cur
-  })
-  if (first) detach($, 'Queued job', tellModelAwake($, jobHandedBack(itemId, answer, error)))
-}
-
-// A job the module was taking when it was reloaded: the new module can never finish it, so it is left. A take that never landed holds nothing to give back.
-async function leaveOrphanedJob($: any): Promise<void> {
-  if (queueJobBusy !== null) return
-  const orphan = await read($, queueJobTaking)
-  // a take this module started while the read was out is its own, not an orphan
-  if (orphan === null || queueJobBusy !== null) return
-  await leaveQueueJob($, orphan.item_id, RELOADED_WHILE_PREPARING, true)
-}
-
 // The folder's repo as the team registered it. The names the setup guide gives a repo are read one by one, which the key may do as it stands; only a repo registered under another name needs the team's list, and so a person's
 // approval. A failure that retrying cannot fix takes the session off the list and says why.
 async function readyRepo($: any, token: LookToken): Promise<string | null> {
@@ -3348,6 +3237,8 @@ async function onSessionConnect($: any, e: any, next: any) {
   }
   const named = !raisedByPlugin(next.origin) && e.disconnect !== true ? await applyNaming($, e.target, answerOf(ran).body?.naming) : null
   if (named !== null) ran = withNamedNote(ran, named)
+  // a fix Job card's connect answers its job: the worktree is made before the model is told the answer
+  if (!raisedByPlugin(next.origin) && e.disconnect !== true && target?.kind === 'card') ran = await withJobWorktree($, ran)
   // the model's own connect answered signed in, so the session holds a key: the sign-in it waited on is over, and its link and code leave the band with this answer
   // (any answer the sign-in watch reads as signed in: a connect's `{ok: true}` envelope, or the bare `signed_in` / `agent_held` state of a plan-less one)
   if (!raisedByPlugin(next.origin) && signedInAnswer(ran) && (await read($, signInRequest)) !== null) await abortSignInWatch($)
@@ -3382,6 +3273,45 @@ async function onSessionConnect($: any, e: any, next: any) {
     void watchSignIn($, { args, byPress: false, known: approval }).catch(err => toastCallFailedAndReload($, 'Sign in failed', err))
   }
   return withSignInNote(ran, approval)
+}
+
+// The longest the repo's worktree command may run: the engine's own limit for one process
+const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
+
+// A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
+// path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
+// answer with no fix job, or for a message dispatch, passes as it is.
+async function withJobWorktree($: any, ran: any): Promise<any> {
+  const outcome = answerOf(ran)
+  if (!outcome.ok) return ran
+  const plan = jobPlanOf(outcome.body)
+  if (plan === null) return ran
+  const line = (text: string) => ({ ...ran, context: [...(ran.context ?? []), text] })
+  let itemId: number | null
+  let error: string
+  if ('malformed' in plan) {
+    itemId = plan.itemId
+    error = plan.malformed
+  } else {
+    itemId = plan.itemId
+    try {
+      const out = await $.process.run(plan.argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
+      const path = worktreePathOf(plan.argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
+      if (!('error' in path)) {
+        await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
+        return line(worktreeReadyLine(plan.itemId, path.path, plan.worktree))
+      }
+      error = path.error
+    } catch (err: any) {
+      error = commandFailed(plan.argv, errMessage(err))
+    }
+  }
+  let first = false
+  await update($, jobFailuresTold, cur => {
+    first = !failureWasTold(cur, itemId, error)
+    return first ? withFailureTold(cur, itemId, error) : cur
+  })
+  return first ? line(worktreeFailedLine(itemId, error)) : ran
 }
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
