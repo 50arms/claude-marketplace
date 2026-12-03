@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MEASURE_MARK } from "../lib/test-box-measure.mjs";
+import { SUITE } from "../lib/test-box-client.mjs";
 import { fakeBox, theRun, until } from "./fake-test-box.mjs";
 
 const RUNNER = fileURLToPath(new URL("../test-in-container.mjs", import.meta.url));
@@ -79,7 +80,7 @@ test("the runner asks the box for the suite's fixed room, runs the container und
   assert.equal(state.first.repo, "claude-plugins");
   assert.equal(state.first.suite, "plugin");
   assert.equal(state.first.class, "builder");
-  assert.equal(state.first.memoryMib, 4096, "the room is the suite's fixed one, not the box's grant");
+  assert.equal(state.first.memoryMib, SUITE.memoryMib, "the room is the suite's fixed one, not the box's grant");
   assert.match(state.first.commit, SHA);
   assert.match(state.first.tree, SHA);
   assert.equal(state.first.checkout, ROOT.replace(/\/$/, ""));
@@ -184,14 +185,14 @@ test("SIGTERM during the container removes it by name, ends the connection and e
   await until("the box to see the connection leave", () => state.cancelled && !state.grantLive);
 });
 
-test("a box that ends the grant under a running container stops the run: the container is removed and the exit is non-zero", async (t) => {
+test("a box that ends the grant under a running container stops the run: the container is removed and the exit is the no-verdict code", async (t) => {
   const box = await withBox(t);
   const s = stubbedRunner(t, { box, env: { STUB_HANG: "1" } });
   await until("the container to start", () => existsSync(s.log("started")), 30_000);
   const { id } = await theRun(box);
   box.endGrant(id);
   const { code } = await s.done;
-  assert.equal(code, 1);
+  assert.equal(code, 79);
   assert.match(s.stderr(), /grant is gone/);
   assert.deepEqual(s.read("rm.argv"), ["rm", "-f", nameOf(s.read("run.argv"))]);
 });

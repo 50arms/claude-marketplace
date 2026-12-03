@@ -65,7 +65,7 @@ process.on("exit", () => {
 });
 
 /**
- * CP-193: the exit code of a run that could not be made (no Docker, no box, a box that refuses or has no entry, an image, copy or container that could not be made): it
+ * CP-193: the exit code of a run that could not be made (no Docker, no box, a box that refuses or has no entry, an image, copy or container that could not be made, a grant the box took back): it
  * judged nothing, and it is the landing runner's check-fault code (`BATTERY_FAULT_EXIT`), so a landing check that runs `npm test` passes it straight through as "no verdict".
  * A run that started and failed ends with its own status, never this one.
  */
@@ -257,7 +257,7 @@ async function main() {
     if (ended) return;
     console.error("test-in-container: the test box ended this run's connection, so its grant is gone: stopping the container");
     stopRun("SIGTERM");
-    process.exit(1); // the exit handler removes the container
+    process.exit(RUN_NOT_MADE_EXIT); // the exit handler removes the container
   });
   const image = buildImage();
   // The archive is built BEFORE the container exists, so a failure collecting it has no container to leak.

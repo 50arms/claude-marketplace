@@ -98,7 +98,15 @@ function mechanismListed(v: unknown, where: string): BundleMechanism {
   if (!isString(mo.mechanism)) shape(`${where} has no mechanism`)
   const cap = mo.cap === null || mo.cap === undefined ? null : isCount(mo.cap) ? mo.cap : shape(`${where}.cap is not a count`)
   const pointer = mo.over_cap_pointer === null || mo.over_cap_pointer === undefined ? null : isString(mo.over_cap_pointer) ? mo.over_cap_pointer : shape(`${where}.over_cap_pointer is not text`)
-  return { mechanism: mo.mechanism, cap, over_cap_pointer: pointer }
+  // A newer bundle names a sub-agent's first context's own cap and pointer; one served before it has no `sub_agent` (none: that context is served as the rest)
+  let subAgent: BundleMechanism['sub_agent'] = null
+  if (mo.sub_agent !== null && mo.sub_agent !== undefined) {
+    const so = record(mo.sub_agent, `${where}.sub_agent`)
+    if (!isCount(so.cap)) shape(`${where}.sub_agent.cap is not a count`)
+    const subPointer = so.over_cap_pointer === null || so.over_cap_pointer === undefined ? null : isString(so.over_cap_pointer) ? so.over_cap_pointer : shape(`${where}.sub_agent.over_cap_pointer is not text`)
+    subAgent = { cap: so.cap, over_cap_pointer: subPointer }
+  }
+  return { mechanism: mo.mechanism, cap, over_cap_pointer: pointer, sub_agent: subAgent }
 }
 
 function eventOf(v: unknown, where: string): BundleEvent {
@@ -159,6 +167,21 @@ export function readRoleBody(body: unknown): BundleComputed | null {
   const computed = computedOf(o.computed, 'computed')
   if (computed.key !== ROLE_COMPUTED_KEY) shape(`role answer's computed entry has the key "${computed.key}", not "${ROLE_COMPUTED_KEY}"`)
   return computed
+}
+
+// The role a `session_connect` reply carries (`role` of the reply's envelope, in the shape the role read answers), when it carries it WHOLE: the computed text with the characters it counts. Anything else (no role, a role that cannot be read, a text shorter
+// than its own count: a cut preview) is null, and the role is then told as it always was, by the next hook.
+export function roleOfConnectReply(body: unknown): BundleComputed | null {
+  const role = isRecord(body) ? body.role : undefined
+  if (role === undefined || role === null) return null
+  let computed: BundleComputed | null
+  try {
+    computed = readRoleBody(role)
+  } catch (err) {
+    if (err instanceof BundleShapeError) return null
+    throw err
+  }
+  return computed !== null && length(computed.text) === computed.chars ? computed : null
 }
 
 // ---- when a held bundle may be used ----
@@ -337,22 +360,67 @@ export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: read
   return { deliveries, told: next }
 }
 
-// What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry. The cap is the mechanism's, applied to that whole entry (never to a delivery, so
-// three texts under the cap cannot add up past it): over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence. `overCap` is set then; the caller writes `text` to the file.
-export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null }
+// The mechanism whose entries are split, never saved to a file: a plugin is a different kind of extension from a settings hook, and Claude Code delivers one of its context entries whole well past the
+// settings hook's 10,000 characters.
+export const PLUGIN_CONTEXT = 'plugin.context'
 
-export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[]): Entry[] {
+// What Claude Code was MEASURED to deliver whole, on Claude Code 2.1.330, on a prompt and on a tool result: one context entry up to 99,000 characters and the entries of one delivery together up to 132,000 (B36, B37; a cut
+// lies somewhere between 140,000 and 210,000). The documented 100,000 and 200,000 are not what was measured and are not used. Counted in characters (code points), as EV-455 counted them, never bytes.
+export const ENTRY_MAX_CHARS = 99_000
+export const DELIVERY_MAX_CHARS = 132_000
+
+// What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry. The cap is the mechanism's, applied to that whole entry (never to a delivery, so
+// three texts under the cap cannot add up past it). Over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence (`overCap` is set, the caller writes `text` to the file), except the
+// plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer (`pieces`). A text over
+// `DELIVERY_MAX_CHARS` cannot be told even split, so it is `unfit` (its length) and told as a line saying so, never as a part of it. `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
+export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; unfit: number | null; group: number }
+
+// `text` cut into consecutive pieces of at most `limit` characters whose concatenation is `text`: each cut at the last line break in its window (kept with the piece before it) when that is past the window's half, so a rule is not cut
+// mid-sentence between two entries, else at the limit. A cut never falls inside a surrogate pair: the count is in code points.
+export function splitText(text: string, limit: number): string[] {
+  const points = [...text]
+  if (points.length <= limit) return [text]
+  const pieces: string[] = []
+  for (let at = 0; at < points.length; ) {
+    const end = Math.min(at + limit, points.length)
+    let cut = end
+    if (end < points.length) {
+      const lastBreak = points.lastIndexOf('\n', end - 1)
+      if (lastBreak >= at + limit / 2) cut = lastBreak + 1
+    }
+    pieces.push(points.slice(at, cut).join(''))
+    at = cut
+  }
+  return pieces
+}
+
+// `subAgentStart`: the entries go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply instead of its own (the plugin context keeps 10,000 with a pointer there, the
+// settings-hook limit EV-455 never measured past). Everywhere else, and for a mechanism with no `sub_agent`, the mechanism's own.
+export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAgentStart = false): Entry[] {
   const texts = new Map<string, string[]>()
   for (const d of deliveries) texts.set(d.mechanism, [...(texts.get(d.mechanism) ?? []), d.text])
-  return [...texts].map(([mechanism, parts]) => {
+  return [...texts].flatMap(([mechanism, parts], group): Entry[] => {
     const text = parts.join('\n\n')
-    const mech = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
+    const listed = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
+    // an older bundle has no `sub_agent`: none
+    const sub = subAgentStart ? (listed.sub_agent ?? null) : null
     const fullChars = length(text)
-    if (mech.cap === null || fullChars <= mech.cap) return { mechanism, text, overCap: null }
-    if (mech.over_cap_pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
-    return { mechanism, text, overCap: { cap: mech.cap, pointer: mech.over_cap_pointer, fullChars } }
+    // the plugin context is split (a pointer today's bundle still names for it is ignored), unless a sub-agent's first context has a pointer of its own
+    if (mechanism === PLUGIN_CONTEXT && (sub === null || sub.over_cap_pointer === null)) {
+      if (fullChars > DELIVERY_MAX_CHARS) return [{ mechanism, text, overCap: null, unfit: fullChars, group }]
+      return splitText(text, Math.min(sub?.cap ?? listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null, group }))
+    }
+    const cap = sub === null ? listed.cap : sub.cap
+    const pointer = sub === null ? listed.over_cap_pointer : sub.over_cap_pointer
+    if (cap === null || fullChars <= cap) return [{ mechanism, text, overCap: null, unfit: null, group }]
+    if (pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
+    return [{ mechanism, text, overCap: { cap, pointer, fullChars }, unfit: null, group }]
   })
 }
+
+// The line an `unfit` text is told as, once: the agent is told what was not delivered and to tell the person, and keeps working (nothing is held for it).
+export const unfitLine = (event: string, chars: number): string =>
+  `⚠ 50 Arms: a text of the "${event}" event is ${chars} characters, more than the ${DELIVERY_MAX_CHARS} one delivery can carry, so it was not delivered. Tell the person, then keep working.`
 
 // The text an over-cap entry tells: the bundle's pointer sentence with the length and the file the full text was written to.
 export const pointerText = (e: Entry, file: string): string => {

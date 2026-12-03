@@ -94,7 +94,7 @@ for (const surface of SURFACES) {
       d.world.agent = { id: 6, name: 'Tendai', avatar_url: null }
       d.world.repos = [{ name: REPO, github_remote: { owner: 'acme', repo: 'app' } }]
       d.world.processes.git = { stdout: 'git@github.com:Acme/App.git\n' }
-      await $.command.run({ command: '50arms:ready' })
+      await $.prompt.submit({ text: 'ready' })
       await d.clock.settle()
       expect(d.world.readyMark).toBe(REPO)
       await leave($)

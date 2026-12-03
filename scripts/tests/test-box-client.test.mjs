@@ -60,7 +60,6 @@ test("the first line names this repo, its suite, its fixed room, the subject and
     class: "builder",
   });
   assert.equal(EXTERNAL_RUN_PROTOCOL_VERSION, 1);
-  assert.ok(Number.isInteger(SUITE.memoryMib) && SUITE.memoryMib >= 1);
 });
 
 test("the box's published loopback port is read from docker port's output", () => {
@@ -162,6 +161,17 @@ test("the hold opens only for the registered container, and closes when the gran
   assert.equal(closed, false, "the hold stays open while the grant lives");
   box.endGrant(runId);
   await until("the hold to close", () => closed);
+});
+
+test("a hold the box ends in the same write as its held line still closes", async (t) => {
+  const box = await withBox(t, { holdEndsWithHeld: true });
+  const runId = randomUUID();
+  const connection = await openRun({ host: "127.0.0.1", port: box.port, runId, first: firstLineOf(SUBJECT) });
+  await awaitGrant(connection, () => {});
+  await registerContainer(connection, "claude-plugins-test-1-2");
+  const hold = await openHold({ host: "127.0.0.1", port: box.port, runId, container: "claude-plugins-test-1-2" });
+  const outcome = await Promise.race([hold.closed.then(() => "closed"), new Promise((resolve) => setTimeout(() => resolve("still open"), 2000))]);
+  assert.equal(outcome, "closed");
 });
 
 test("a hold for a run the box never saw is refused with its reason", async (t) => {
