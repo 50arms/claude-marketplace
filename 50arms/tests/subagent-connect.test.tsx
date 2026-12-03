@@ -63,26 +63,34 @@ describe('the refusal (pure)', () => {
 describe('the tool-call hook', () => {
   test("a sub-agent's session_connect is denied with the text and never sent; the main thread's is sent", async ($, on) => {
     const d = dashboard(on)
+    // what beneath the plugin answers a call that is let through, counted
+    const reached: any[] = []
+    on('tool.call', { tool: CONNECT }, (_$: any, e: any) => (reached.push(e), { result: {}, text: JSON.stringify({ ok: true, status: 200, body: {} }), isError: false }) as any)
     await startSession($, d, 'desktop')
     const before = connectCalls(d).length
     const denied = await $.tool.call({ tool: CONNECT, target: 'CP-206', agentId: 'a1' } as any)
     expect(denied.deny).toBe(SUBAGENT_CONNECT_REFUSAL)
     expect(connectCalls(d)).toHaveLength(before)
+    expect(reached).toHaveLength(0)
     const sent = await $.tool.call({ tool: CONNECT, target: 'PLAN-23' } as any)
     expect(sent.deny).toBeUndefined()
-    expect(connectCalls(d)).toHaveLength(before + 1)
+    expect(reached).toHaveLength(1)
   })
 
   test("a sub-agent's 50arms_api connect and leave are denied and never sent; its other calls are", async ($, on) => {
     const d = dashboard(on)
+    const reached: any[] = []
+    on('tool.call', { tool: API }, (_$: any, e: any) => (reached.push(e), { result: {}, text: JSON.stringify({ ok: true, status: 200, body: {} }), isError: false }) as any)
     await startSession($, d, 'desktop')
     for (const method of ['POST', 'DELETE']) {
       const denied = await $.tool.call({ tool: API, method, path: '/api/plan-sessions/me/connect', agentId: 'a1' } as any)
       expect(denied.deny).toBe(SUBAGENT_CONNECT_REFUSAL)
     }
     expect(apiConnects(d)).toHaveLength(0)
+    expect(reached).toHaveLength(0)
     const read = await $.tool.call({ tool: API, method: 'GET', path: '/api/plans/mine', agentId: 'a1' } as any)
     expect(read.deny).toBeUndefined()
+    expect(reached).toHaveLength(1)
   })
 
   test("a sub-agent's old-named danxbot_api connect and plan hold are denied; its read is not", async ($, on) => {
