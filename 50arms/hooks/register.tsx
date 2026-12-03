@@ -78,7 +78,7 @@ import type { Api } from './plan/load'
 import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
-import { subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
+import { refusingSubagentMove, subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
 import { holdKey } from './plan/hold'
 import type { BandHold } from './plan/hold'
 import type { ToolOutcome } from './plan/mcp'
@@ -3219,9 +3219,6 @@ const signedInAnswer = (ran: any): boolean => signInStep({ content: [{ type: 'te
 // The model's `session_connect` (one tool for a plan, a card, or only a sign-in; `target` says which): show what it settled at once. A signed-out session's `approval_required`
 // answer draws the approval link and the code in the band, for any target; the plan page is not opened (there is no connection to show yet).
 async function onSessionConnect($: any, e: any, next: any) {
-  // CP-217: a sub-agent's connect is refused before it is sent, so it cannot move the session it works for
-  const refused = subagentSessionConnectRefusal(e, next)
-  if (refused !== null) return { deny: refused }
   // the plugin's own read of the machine's registration (watchRegistration) is no connect of the model's
   if (e.registration_only === true) return next(e)
   const target = connectTargetOf(e.target)
@@ -3338,9 +3335,6 @@ async function showPermissionRequest($: any, request: PermissionRequest) {
 // the session acknowledged an event (POST /api/plan-sessions/me/events/<N>/ack): it is no longer in flight. A refusal comes back as a normal result with
 // ok:false (a 400 is not an error result), so success is the envelope's ok, never the absence of isError.
 async function onAckCall($: any, e: any, next: any) {
-  // CP-217: the connect route reached through `50arms_api` is the same move as `session_connect`
-  const refused = subagentApiConnectRefusal(e, next)
-  if (refused !== null) return { deny: refused }
   const ran = await next(e)
   // the session's own card or plan write reaches it as no plan event (the relay hears other members' writes), so the band and the title's
   // Needs You mark re-read the plan the moment the write lands, never at the turn's end
@@ -6247,7 +6241,10 @@ export const register: Register = (on, options) => {
   on('tool.check', ($, e, next) => ownServerCheck(e, Object.assign((x: any) => legacyRuleCheck(x, next, () => readLegacySettings($)), { origin: next.origin })))
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
-  on('tool.call', { tool: toolName('50arms_api') }, onAckCall)
+  // CP-217: a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect`, by `50arms_api`, and by its old name `danxbot_api`,
+  // which the running MCP still serves with the same handler
+  on('tool.call', { tool: toolName('50arms_api') }, refusingSubagentMove(subagentApiConnectRefusal, onAckCall))
+  on('tool.call', { tool: toolName('danxbot_api') }, refusingSubagentMove(subagentApiConnectRefusal, ($, e, next) => next(e)))
   on('turn.start', onTurnStart)
   on('turn.complete', onTurnComplete)
   // an automatic compaction is held while the session is under the handshake; the agent's ready starts /compact itself (startReadyCompaction)
@@ -6295,7 +6292,7 @@ export const register: Register = (on, options) => {
   on('prompt.submit', onPromptStamp)
   on('tool.call', onToolStamp)
   // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
-  on('tool.call', { tool: toolName('session_connect') }, onSessionConnect)
+  on('tool.call', { tool: toolName('session_connect') }, refusingSubagentMove(subagentSessionConnectRefusal, onSessionConnect))
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
   on('ui.render', { component: 'SessionMode' }, drawSessionMode)
