@@ -39,9 +39,7 @@ test('onConnectCall (which runs onSessionConnect) is registered after onToolStam
   const connect = source.indexOf("on('tool.call', { tool: toolName('session_connect') }, onConnectCall)")
   assert.ok(stamp >= 0 && connect > stamp, 'onConnectCall is registered after onToolStamp')
   const handler = source.slice(source.indexOf('async function onConnectCall('))
-  assert.ok(handler.slice(0, handler.indexOf('
-}
-')).includes('onSessionConnect($, e, next)'), 'onConnectCall runs onSessionConnect')
+  assert.ok(handler.slice(0, handler.indexOf('\n}\n')).includes('onSessionConnect($, e, next)'), 'onConnectCall runs onSessionConnect')
   const writes = [...source.matchAll(/update\(\$, connectHeld, ([^\n]*?)\),?\n/g)].map(m => m[1])
   // the clear's carry writes back the value the ending conversation's reset left (null), as `modelPlan`'s does
   assert.deepEqual(writes.sort(), ['() => ({ key: named, token })', '() => carried.connectHeld', '() => null', '() => null', 'cur => (cur !== null && cur.token === heldAtStart.token ? null : cur)'].sort())
