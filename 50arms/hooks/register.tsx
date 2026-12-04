@@ -85,7 +85,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { commandFailed, failureWasTold, folderIsRepoError, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
+import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -3290,13 +3290,20 @@ async function withJobWorktree($: any, ran: any, accepted: { body: any; card: st
   const line = (text: string) => ({ ...ran, context: [...(ran.context ?? []), text] })
   let itemId: number | null
   let error: string | null
+  let gaveBack: string | null | undefined
   if ('malformed' in plan) {
     itemId = plan.itemId
     error = plan.malformed
   } else {
     itemId = plan.itemId
     // an accept beside a plan: the command never runs in a folder that is another repo's (CP-218)
-    error = accepted === null ? null : await folderRepoError($, jobRepoOf(body))
+    const folder = accepted === null ? null : await folderRepoError($, jobRepoOf(body))
+    error = folder === null ? null : folder.error
+    // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
+    if (folder !== null && folder.other && accepted !== null) {
+      const back = await api($, 'POST', `/api/dispatch-queue/fix-jobs/${encodeURIComponent(accepted.card)}/give-back`)
+      gaveBack = back.ok ? null : errText(back)
+    }
     if (error === null) {
       try {
         const out = await $.process.run(plan.argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
@@ -3317,12 +3324,15 @@ async function withJobWorktree($: any, ran: any, accepted: { body: any; card: st
     first = !failureWasTold(cur, itemId, told)
     return first ? withFailureTold(cur, itemId, told) : cur
   })
-  return first ? line(worktreeFailedLine(itemId, error, accepted === null ? 'connect' : { accept: accepted.card })) : ran
+  if (!first) return ran
+  if (gaveBack !== undefined) return line(gaveBackLine(itemId, told, gaveBack))
+  return line(worktreeFailedLine(itemId, error, accepted === null ? 'connect' : { accept: accepted.card }))
 }
 
 // Whether the session's folder is the checkout of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
-async function folderRepoError($: any, repo: string | null): Promise<string | null> {
-  if (repo === null) return folderIsRepoError(null, { error: 'no repo' }, null)
+// `other`: the folder is proven another repo's checkout (the hook gives the job back); any other reason is a doubt the model is told.
+async function folderRepoError($: any, repo: string | null): Promise<{ error: string; other: boolean } | null> {
+  if (repo === null) return { error: folderIsRepoError(null, { error: 'no repo' }, null)!, other: false }
   let folder: FolderRepo
   try {
     const out = await $.process.run(['git', 'remote', 'get-url', 'origin'], { cwd: await $.session.cwd(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
@@ -3332,9 +3342,11 @@ async function folderRepoError($: any, repo: string | null): Promise<string | nu
     folder = { error: errMessage(err) }
   }
   const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } })
-  if (!row.ok) return `the repo ${repo} could not be read (${errText(row)})`
+  if (!row.ok) return { error: `the repo ${repo} could not be read (${errText(row)})`, other: false }
   const remote = row.body?.github_remote
-  return folderIsRepoError(repo, folder, typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null)
+  const repoRemote = typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null
+  const reason = folderIsRepoError(repo, folder, repoRemote)
+  return reason === null ? null : { error: reason, other: folderIsOtherRepo(folder, repoRemote) }
 }
 
 // a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`, DX-9096): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way

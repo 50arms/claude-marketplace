@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // answer, and the answer gains one line, the path or why no worktree could be made (once per job and error). A `message` dispatch gets no worktree and no building text.
 import { describe, expect } from 'claude-code/testing'
 
-import { folderIsRepoError, jobPlanOf } from '../hooks/ready/connect-job'
+import { folderIsOtherRepo, folderIsRepoError, jobPlanOf } from '../hooks/ready/connect-job'
 import { fromPending, StalePendingError } from '../hooks/relay/outbox'
 import { test, SURFACES, dashboard, startSession } from './plan-kit'
 
@@ -212,6 +212,10 @@ describe('whether a folder is the job repo checkout (pure)', () => {
     expect(folderIsRepoError('danxbot', { error: 'it has no origin remote' }, 'Flytedesk/danxbot')).toContain('it has no origin remote')
     expect(folderIsRepoError('danxbot', { origin: 'Flytedesk/danxbot' }, null)).toContain('no GitHub remote')
     expect(folderIsRepoError(null, { origin: 'a/b' }, 'a/b')).toContain('names no repo')
+    expect(folderIsOtherRepo({ origin: 'a/b' }, 'A/c')).toBe(true)
+    expect(folderIsOtherRepo({ origin: 'a/b' }, 'A/B')).toBe(false)
+    expect(folderIsOtherRepo({ error: 'x' }, 'a/b')).toBe(false)
+    expect(folderIsOtherRepo({ origin: 'a/b' }, null)).toBe(false)
   })
 })
 
@@ -255,7 +259,7 @@ ${WORKTREE_PATH}
       expect(said(r)).toBe('')
     })
 
-    test('a folder that is another repo runs no command and says why', async ($, on) => {
+    test('a folder that is another repo runs no command, the hook gives the job back itself and tells the model once', async ($, on) => {
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
       inJobRepo(d)
@@ -264,8 +268,37 @@ ${WORKTREE_PATH}
       const r = await accept($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('Flytedesk/other-repo, not the danxbot checkout')
-      expect(said(r)).toContain('Do not brief a sub-agent')
+      expect(said(r)).toContain('gave the job back')
+      expect(said(r)).not.toContain('POST /api/dispatch-queue')
+      expect(d.api.filter((a: any) => a.method === 'POST' && a.path === `/api/dispatch-queue/fix-jobs/${CARD}/give-back`)).toHaveLength(1)
+      expect(said(await accept($, d))).toBe('')
+    })
+
+    test('a refused give-back reaches the model as it answered and is not retried', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/other-repo.git' }
+      d.world.fixJobGiveBack = { status: 409, body: { error: 'not_holder' } }
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(said(r)).toContain('50 Arms refused')
+      expect(said(r)).toContain('not_holder')
+      expect(said(r)).toContain('does not retry')
+      expect(d.api.filter((a: any) => String(a.path).endsWith('/give-back'))).toHaveLength(1)
+    })
+
+    test('a doubt that is not another repo (no origin remote) gives nothing back and keeps the failure line', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      d.world.processes['git'] = { exitCode: 2, stdout: '', stderr: 'fatal: no origin' }
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toContain('it has no origin remote')
       expect(said(r)).toContain(`fix-jobs/${CARD}/give-back`)
+      expect(d.api.filter((a: any) => String(a.path).endsWith('/give-back'))).toEqual([])
     })
 
     test('another path of 50arms_api is untouched', async ($, on) => {
