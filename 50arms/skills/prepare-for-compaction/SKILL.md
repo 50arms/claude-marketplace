@@ -23,8 +23,10 @@ recommendation:` (advice, not an order), or on your own initiative or a handoff.
    screenshot goes on the card, in their priority order, marked done (and how you know),
    partly done (finished / started / untouched) or not started.
 6. **Write the handoff as an agent note** on each card in flight
-   (`POST /api/issues/:id/notes`): where it stands, the next step, its branch, worktree and
-   unpushed SHA, and the sub-agents still running on it.
+   (`POST /api/issues/:id/notes` `{title, summary, body?}`): where it stands, the next step, its branch,
+   worktree and unpushed SHA, and the sub-agents still running on it. Put the whole handoff in the title
+   (at most 80 characters) and summary (at most 400) when it fits; add a `body` (markdown) only for more
+   depth. A reader is sent titles and summaries and reads a body only when they bear on its work.
 7. **Re-verify before saying ready.** Re-run `git status`, re-read every card you wrote,
    re-check which sub-agents are still running.
 8. **Say what compaction affects**, in the handoff note: context is replaced by a summary (after a

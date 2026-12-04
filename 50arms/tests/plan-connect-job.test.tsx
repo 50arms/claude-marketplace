@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // answer, and the answer gains one line, the path or why no worktree could be made (once per job and error). A `message` dispatch gets no worktree and no building text.
 import { describe, expect } from 'claude-code/testing'
 
-import { jobPlanOf } from '../hooks/ready/connect-job'
+import { folderIsOtherRepo, folderIsRepoError, jobPlanOf } from '../hooks/ready/connect-job'
 import { fromPending, StalePendingError } from '../hooks/relay/outbox'
 import { test, SURFACES, dashboard, startSession } from './plan-kit'
 
@@ -186,6 +186,130 @@ for (const surface of SURFACES) {
       expect(said(await pending)).toContain(WORKTREE_PATH)
       await d.clock.settle()
       expect(queueCalls(d)).toEqual([])
+    })
+  })
+}
+
+// CP-218 (DX-9096): a plan session accepts a red batch's fix job beside its plan; the answer is `{fixJob}` like a connect's, and the plugin prepares the worktree the same way, in the job's repo only
+const ACCEPT = { tool: 'mcp__plugin_50arms_platform__50arms_api', method: 'POST', path: `/api/dispatch-queue/fix-jobs/${CARD}/accept` } as any
+const answersAccept = (on: any, answer: { ok: boolean; status: number; body: any }) =>
+  on('tool.call', { tool: ACCEPT.tool }, () => ({ result: {}, text: JSON.stringify(answer), isError: !answer.ok }) as any)
+const accept = async ($: any, d: any) => {
+  const r = await $.tool.call(ACCEPT)
+  await d.clock.settle()
+  return r
+}
+const OK_ACCEPT = { ok: true, status: 200, body: { fixJob: FIX_JOB } }
+const inJobRepo = (d: any) => {
+  d.world.repos = [{ name: 'danxbot', github_remote: { owner: 'Flytedesk', repo: 'danxbot' } }]
+  d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/danxbot.git' }
+}
+
+describe('whether a folder is the job repo checkout (pure)', () => {
+  test('only the repo whose remote is the folder origin passes; every other case is the reason', () => {
+    expect(folderIsRepoError('danxbot', { origin: 'Flytedesk/danxbot' }, 'flytedesk/danxbot')).toBe(null)
+    expect(folderIsRepoError('danxbot', { origin: 'Flytedesk/other' }, 'Flytedesk/danxbot')).toContain('not the danxbot checkout')
+    expect(folderIsRepoError('danxbot', { error: 'it has no origin remote' }, 'Flytedesk/danxbot')).toContain('it has no origin remote')
+    expect(folderIsRepoError('danxbot', { origin: 'Flytedesk/danxbot' }, null)).toContain('no GitHub remote')
+    expect(folderIsRepoError(null, { origin: 'a/b' }, 'a/b')).toContain('names no repo')
+    expect(folderIsOtherRepo({ origin: 'a/b' }, 'A/c')).toBe(true)
+    expect(folderIsOtherRepo({ origin: 'a/b' }, 'A/B')).toBe(false)
+    expect(folderIsOtherRepo({ error: 'x' }, 'a/b')).toBe(false)
+    expect(folderIsOtherRepo({ origin: 'a/b' }, null)).toBe(false)
+  })
+})
+
+for (const surface of SURFACES) {
+  describe(`a plan session accepting a fix job beside its plan on ${surface}`, () => {
+    test('the accept answer gains the worktree path after the filled command runs in the job repo checkout', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      d.world.processes['make'] = { stdout: `starting pass
+${WORKTREE_PATH}
+` }
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(d.runCalls).toContainEqual(['make', 'add-worktree', 'BRANCH=landing-fix', 'AT=abc123'])
+      expect(said(r)).toContain(WORKTREE_PATH)
+      expect(said(r)).toContain('on landing-fix at abc123')
+    })
+
+    test('a failing command is one failure line naming its exit; the accept stands', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'fatal: origin has no commit abc123' }
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(said(r)).toContain('exited 2')
+      expect(said(r)).toContain('fatal: origin has no commit abc123')
+      expect(said(r)).toContain(`POST /api/dispatch-queue/fix-jobs/${CARD}/give-back`)
+      expect(said(r)).toContain('accept the job again')
+      expect(said(await accept($, d))).toBe('')
+    })
+
+    test('a refused accept runs nothing and adds nothing', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, { ok: false, status: 409, body: { error: 'job_taken' } })
+      inJobRepo(d)
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toBe('')
+    })
+
+    test('a folder that is another repo runs no command, the hook gives the job back itself and tells the model once', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/other-repo.git' }
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toContain('Flytedesk/other-repo, not the danxbot checkout')
+      expect(said(r)).toContain('gave the job back')
+      expect(said(r)).not.toContain('POST /api/dispatch-queue')
+      expect(d.api.filter((a: any) => a.method === 'POST' && a.path === `/api/dispatch-queue/fix-jobs/${CARD}/give-back`)).toHaveLength(1)
+      expect(said(await accept($, d))).toBe('')
+    })
+
+    test('a refused give-back reaches the model as it answered and is not retried', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/other-repo.git' }
+      d.world.fixJobGiveBack = { status: 409, body: { error: 'not_holder' } }
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(said(r)).toContain('50 Arms refused')
+      expect(said(r)).toContain('not_holder')
+      expect(said(r)).toContain('does not retry')
+      expect(d.api.filter((a: any) => String(a.path).endsWith('/give-back'))).toHaveLength(1)
+    })
+
+    test('a doubt that is not another repo (no origin remote) gives nothing back and keeps the failure line', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      d.world.processes['git'] = { exitCode: 2, stdout: '', stderr: 'fatal: no origin' }
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toContain('it has no origin remote')
+      expect(said(r)).toContain(`fix-jobs/${CARD}/give-back`)
+      expect(d.api.filter((a: any) => String(a.path).endsWith('/give-back'))).toEqual([])
+    })
+
+    test('another path of 50arms_api is untouched', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      await startSession($, d, surface)
+      const r = await $.tool.call({ ...ACCEPT, path: '/api/issues/DX-90' })
+      await d.clock.settle()
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toBe('')
     })
   })
 }

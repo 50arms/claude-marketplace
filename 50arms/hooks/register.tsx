@@ -86,7 +86,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { commandFailed, failureWasTold, jobPlanOf, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
+import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -3298,38 +3298,78 @@ const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
 // A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
 // path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
 // answer with no fix job, or for a message dispatch, passes as it is.
-async function withJobWorktree($: any, ran: any): Promise<any> {
+async function withJobWorktree($: any, ran: any, accepted: { body: any; card: string } | null = null): Promise<any> {
   const outcome = answerOf(ran)
   if (!outcome.ok) return ran
-  const plan = jobPlanOf(outcome.body)
+  const body = accepted === null ? outcome.body : accepted.body
+  const plan = jobPlanOf(body)
   if (plan === null) return ran
   const line = (text: string) => ({ ...ran, context: [...(ran.context ?? []), text] })
   let itemId: number | null
-  let error: string
+  let error: string | null
+  let gaveBack: string | null | undefined
   if ('malformed' in plan) {
     itemId = plan.itemId
     error = plan.malformed
   } else {
     itemId = plan.itemId
-    try {
-      const out = await $.process.run(plan.argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
-      const path = worktreePathOf(plan.argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
-      if (!('error' in path)) {
-        await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
-        return line(worktreeReadyLine(plan.itemId, path.path, plan.worktree))
+    // an accept beside a plan: the command never runs in a folder that is another repo's
+    const folder = accepted === null ? null : await folderRepoError($, jobRepoOf(body))
+    error = folder === null ? null : folder.error
+    // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
+    if (folder !== null && folder.other && accepted !== null) {
+      const back = await api($, 'POST', `/api/dispatch-queue/fix-jobs/${encodeURIComponent(accepted.card)}/give-back`)
+      gaveBack = back.ok ? null : errText(back)
+    }
+    if (error === null) {
+      try {
+        const out = await $.process.run(plan.argv, { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
+        const path = worktreePathOf(plan.argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
+        if (!('error' in path)) {
+          await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
+          return line(worktreeReadyLine(plan.itemId, path.path, plan.worktree))
+        }
+        error = path.error
+      } catch (err: any) {
+        error = commandFailed(plan.argv, errMessage(err))
       }
-      error = path.error
-    } catch (err: any) {
-      error = commandFailed(plan.argv, errMessage(err))
     }
   }
+  const told = error
   let first = false
   await update($, jobFailuresTold, cur => {
-    first = !failureWasTold(cur, itemId, error)
-    return first ? withFailureTold(cur, itemId, error) : cur
+    first = !failureWasTold(cur, itemId, told)
+    return first ? withFailureTold(cur, itemId, told) : cur
   })
-  return first ? line(worktreeFailedLine(itemId, error)) : ran
+  if (!first) return ran
+  if (gaveBack !== undefined) return line(gaveBackLine(itemId, told, gaveBack))
+  return line(worktreeFailedLine(itemId, error, accepted === null ? 'connect' : { accept: accepted.card }))
 }
+
+// Whether the session's folder is the checkout of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
+// `other`: the folder is proven another repo's checkout (the hook gives the job back); any other reason is a doubt the model is told.
+async function folderRepoError($: any, repo: string | null): Promise<{ error: string; other: boolean } | null> {
+  if (repo === null) return { error: folderIsRepoError(null, { error: 'no repo' }, null)!, other: false }
+  let folder: FolderRepo
+  try {
+    const out = await $.process.run(['git', 'remote', 'get-url', 'origin'], { cwd: await $.session.cwd(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
+    const origin = out.exitCode === 0 ? parseGithubOrigin(String(out.stdout)) : null
+    folder = origin === null ? { error: out.exitCode === 0 ? 'its origin is not a GitHub remote' : 'it has no origin remote' } : { origin: `${origin.owner}/${origin.repo}` }
+  } catch (err: any) {
+    folder = { error: errMessage(err) }
+  }
+  const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } })
+  if (!row.ok) return { error: `the repo ${repo} could not be read (${errText(row)})`, other: false }
+  const remote = row.body?.github_remote
+  const repoRemote = typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null
+  const reason = folderIsRepoError(repo, folder, repoRemote)
+  return reason === null ? null : { error: reason, other: folderIsOtherRepo(folder, repoRemote) }
+}
+
+// a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
+// before the model reads the answer (onAckCall, the one handler of `50arms_api`). A refused accept (any answer but ok) runs nothing.
+const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/([^/]+)\/accept$/
+const isFixJobAccept = (e: any): boolean => String(e.method).toUpperCase() === 'POST' && FIX_JOB_ACCEPT_PATH.test(String(e.path))
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
 // (no page is opened by the plugin); never a toast.
@@ -3374,7 +3414,9 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
-  return named === null ? ran : withNamedNote(ran, named)
+  const told = named === null ? ran : withNamedNote(ran, named)
+  if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin)) return told
+  return withJobWorktree($, told, { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] })
 }
 
 // what the session is doing now, for its title's mark: any sub-agent running, and the main loop's turn

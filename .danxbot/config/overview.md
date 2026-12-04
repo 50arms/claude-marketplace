@@ -27,7 +27,9 @@ edit→bump→ship flow is in `workflow.md`.
 ## Runtime
 
 This repo is a **host-mode** danxbot connected repo. The worker runs on the
-operator host (`make launch-worker-host BOARD=claude-plugins-main`) so it
-inherits the operator's `git@github-newms87` SSH key — the credential that
-pushes to `origin/main`. There is no Docker worker for this repo (a
-container would lack the SSH key).
+operator host (`make launch-worker-host BOARD=claude-plugins-main`). A card
+reaches `origin/main` only through `npm run land`: the landing runner, which
+runs on the operator host with the operator's `git@github-newms87` SSH key,
+checks the batch on the checks `.danxbot/config/landing.json` declares and
+pushes it. There is no Docker worker for this repo (a container would lack the
+SSH key).

@@ -1,0 +1,10 @@
+{
+  "checks": [
+    { "name": "frontmatter-lint", "command": ["node", "scripts/check-frontmatter.mjs"], "tests": false },
+    { "name": "general-audience", "command": ["node", "scripts/check-general-audience.mjs"], "tests": false },
+    { "name": "line-endings", "command": ["node", "scripts/check-line-endings.mjs"], "tests": false },
+    { "name": "hooks-modules", "command": ["node", "scripts/check-hooks-modules.mjs"], "tests": false },
+    { "name": "injection-budget", "command": ["node", "scripts/check-injection-budget.mjs"], "tests": false },
+    { "name": "tests", "command": ["node", "scripts/check-affected-tests.mjs"], "tests": true }
+  ]
+}
