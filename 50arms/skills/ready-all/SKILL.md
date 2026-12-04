@@ -7,9 +7,9 @@ description: 'Start one top-level ready session per team agent the person may st
 
 The desktop app lets a session start other sessions only on a turn a person typed, so the person types this
 once and this session starts them all. Each child works in this session's folder, signs in with a launch grant
-(no token passes through you, no approval is asked), joins the ready list of this folder's repo and is detached
-so it lives at the top level. A session joins the list on its own when a person says `ready`: ready-all is only
-the way to start many of them.
+(no token passes through you, no approval is asked) and is detached so it lives at the top level. Signing in puts a
+session on the ready list of this folder's repo, so a child is on the list once it has signed in: ready-all is only
+the way to start many sessions.
 
 ## Steps
 
@@ -30,7 +30,7 @@ the way to start many of them.
       same folder), `permission_mode` set to this session's own mode, no `model` or `effort` (it inherits), a
       `background` of at least 80 characters saying it is a ready session started by ready-all, and a `prompt` that
       says: call `session_connect` with `launch_grant` "<grant.id>" and no `target` as your first step; it signs this
-      session in by that grant. Nothing else: the plugin then puts the session on the ready list. A refused start is
+      session in by that grant. Nothing else: the sign-in itself puts the session on the ready list. A refused start is
       reported with its reason, never retried or started another way (the grant frees its agent by itself).
    3. `detach_session` on the id `start_session` returned, so the child is a top-level session.
 5. Report in one line how many sessions started, then name each refusal: grant refused, start refused, app cap.
