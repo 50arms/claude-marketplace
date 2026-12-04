@@ -331,7 +331,8 @@ export async function runRefresh(version, { env = process.env, stderr = process.
  * The detached child's whole life: one refresh for `version`, stopped cleanly (npm killed, stage removed, one line) by SIGINT / SIGTERM, then
  * the exit code (0 recorded, 1 failed or stopped). Seams: `proc` (the signal source) and `exit`, plus `runRefresh`'s own.
  */
-export async function runRefreshProcess(version, tag, { proc = process, exit = (code) => process.exit(code), env = process.env, ...refreshOptions } = {}) {
+// CP-221: no tag means `latest`, as for a folder that names none: a launcher older than the tag keeps refreshing `latest` through this child.
+export async function runRefreshProcess(version, tag = DEFAULT_DIST_TAG, { proc = process, exit = (code) => process.exit(code), env = process.env, ...refreshOptions } = {}) {
   // our stderr is ignored: the failure line is appended to refresh.log, and the next launcher prints it
   const stderr = {
     write: (text) => {
@@ -347,7 +348,7 @@ export async function runRefreshProcess(version, tag, { proc = process, exit = (
     return exit(1);
   }
   if (!isDistTagName(tag)) {
-    stderr.write(`${PREFIX} ${oneLine(`the refresh was started without a valid dist-tag (${JSON.stringify(tag ?? null)})`)}
+    stderr.write(`${PREFIX} ${oneLine(`the refresh was started without a valid dist-tag (${JSON.stringify(tag)})`)}
 `);
     return exit(1);
   }

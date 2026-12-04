@@ -580,6 +580,19 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
     assert.equal(existsSync(refreshLogFile(env)), false);
   });
 
+  test("CP-221: a refresh started with no tag (an older launcher's) refreshes latest and leaves other tags' records alone", async () => {
+    recordAt(A);
+    layDown(A);
+    registry.setVersion(B);
+    registry.setTag("canary", "0.1.9");
+    const h = harness();
+    const exits = [];
+    await runRefreshProcess(A, undefined, { ...h.options, proc: new EventEmitter(), exit: (code) => exits.push(code) });
+    assert.deepEqual(exits, [0]);
+    assert.equal(recordedVersionOrNull(env), B);
+    assert.equal(recordedVersionOrNull(env, "canary"), null);
+  });
+
   test("after the refresh, an old install no live process runs is pruned; one another session still runs is kept", async () => {
     const old = new Date("2026-01-01T00:00:00Z");
     recordAt(A);
