@@ -3296,7 +3296,7 @@ async function withJobWorktree($: any, ran: any, accepted: { body: any; card: st
     error = plan.malformed
   } else {
     itemId = plan.itemId
-    // an accept beside a plan: the command never runs in a folder that is another repo's (CP-218)
+    // an accept beside a plan: the command never runs in a folder that is another repo's
     const folder = accepted === null ? null : await folderRepoError($, jobRepoOf(body))
     error = folder === null ? null : folder.error
     // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
@@ -3349,7 +3349,7 @@ async function folderRepoError($: any, repo: string | null): Promise<{ error: st
   return reason === null ? null : { error: reason, other: folderIsOtherRepo(folder, repoRemote) }
 }
 
-// a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`, DX-9096): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
+// a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
 // before the model reads the answer (onAckCall, the one handler of `50arms_api`). A refused accept (any answer but ok) runs nothing.
 const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/([^/]+)\/accept$/
 const isFixJobAccept = (e: any): boolean => String(e.method).toUpperCase() === 'POST' && FIX_JOB_ACCEPT_PATH.test(String(e.path))

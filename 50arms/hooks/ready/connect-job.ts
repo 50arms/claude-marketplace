@@ -1,4 +1,4 @@
-// CP-218: the same answer reaches a plan session that accepts a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept` answers `{fixJob}`, the connect's shape), which
+// the same answer reaches a plan session that accepts a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept` answers `{fixJob}`, the connect's shape), which
 // makes no connect. A plan's folder may be another repo's, so that path first proves the folder is the job's repo (`folderIsRepoError`); a connect's folder is the job's repo by the ready list.
 // A queued fix job a ready session answers its connect message with. 50 Arms asks a ready session to connect to a queued card or plan; the session answers with `session_connect` and the target, and
 // the connect itself binds the session to the job (the hold is on the server, so a reload of this module never releases it). For a fix Job card the connect's answer carries `fixJob`: the repo's own
