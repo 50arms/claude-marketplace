@@ -39,6 +39,9 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_DIST_TAG,
+  DIST_TAG_ENV,
+  isDistTagName,
   dataDirOf,
   drainRefreshLog,
   installedBin,
@@ -95,6 +98,16 @@ export const LOCAL_DASHBOARD_MARKER_SCHEMA = 1;
  * not JSON, or names a URL that is not http(s) fails loudly: a session never silently falls back to another dashboard.
  */
 export function folderDashboard(projectDir) {
+  const named = folderEnvSetting(projectDir, "DANXBOT_DASHBOARD_URL", (url) => isHttpUrl(url), "an http(s) URL");
+  return named && { url: named.value, file: named.file };
+}
+
+/**
+ * The value of `env.<key>` in this folder's own settings and the file that names it (the gitignored local file wins), or undefined when
+ * neither names one. A file that is not readable JSON, or a value `isValid` refuses (`expected` says what it should have been), fails
+ * loudly, naming the file: a session never silently falls back to another dashboard or release.
+ */
+function folderEnvSetting(projectDir, key, isValid, expected) {
   for (const rel of FOLDER_SETTINGS_FILES) {
     const file = path.join(projectDir, rel);
     if (!existsSync(file)) continue;
@@ -102,14 +115,29 @@ export function folderDashboard(projectDir) {
     try {
       settings = JSON.parse(readFileSync(file, "utf8"));
     } catch (err) {
-      throw new Error(`${file} is not readable JSON (${err.message}): fix it, or remove its DANXBOT_DASHBOARD_URL`);
+      throw new Error(`${file} is not readable JSON (${err.message}): fix it, or remove its ${key}`);
     }
-    const url = settings?.env?.DANXBOT_DASHBOARD_URL;
-    if (url === undefined) continue;
-    if (!isHttpUrl(url)) throw new Error(`${file} env.DANXBOT_DASHBOARD_URL is not an http(s) URL: ${JSON.stringify(url)}`);
-    return { url, file };
+    const value = settings?.env?.[key];
+    if (value === undefined) continue;
+    if (!isValid(value)) throw new Error(`${file} env.${key} is not ${expected}: ${JSON.stringify(value)}`);
+    return { value, file };
   }
   return undefined;
+}
+
+/**
+ * CP-221: the npm dist-tag of the platform MCP release this session runs, chosen per session folder like the dashboard: the folder's
+ * `env.DANXBOT_MCP_DIST_TAG` (a canary install's folder names `canary`), else `latest`. A DANXBOT_MCP_DIST_TAG that reached the
+ * environment WITHOUT a folder naming it came from the shell or a user setting, which would move every session at once: refused.
+ * Returns `{tag, source}`; a tag that is no valid dist-tag name fails loudly, naming the file.
+ */
+export function distTagChoice(env, projectDir = env.CLAUDE_PROJECT_DIR || process.cwd()) {
+  const folder = folderEnvSetting(projectDir, DIST_TAG_ENV, isDistTagName, "a valid npm dist-tag name");
+  if (folder !== undefined) return { tag: folder.value, source: folder.file };
+  if (env[DIST_TAG_ENV] !== undefined) {
+    throw new Error(`${DIST_TAG_ENV}=${env[DIST_TAG_ENV]} is set in the shell or a user setting, which moves every session at once: name this folder's release tag in ${path.join(projectDir, ".claude", "settings.local.json")} under env instead`);
+  }
+  return { tag: DEFAULT_DIST_TAG, source: "the default (no folder names one)" };
 }
 
 /** The URL the folder's settings name, or undefined (see `folderDashboard`). */
@@ -193,12 +221,12 @@ function sameDashboard(a, b) {
  * background: unref'd, never stopped here). A failure to start writes its one line to `stderr` now; any other failure's line is in
  * refresh.log, which the caller drains once this has settled.
  */
-async function refreshBeforeStart(recorded, { env, spawnFn, stderr, waitMs, timers }) {
+async function refreshBeforeStart(recorded, { env, spawnFn, stderr, waitMs, timers, tag }) {
   const refreshFailed = (err) => stderr.write(`${PREFIX} ${keptLine(`could not start the refresh: ${oneLine(err.message)}`, recorded)}\n`);
   let child;
   try {
     // ALL its stdio is ignored: it holds no pipe of ours open (the MCP transport may wait for stderr to close).
-    child = spawnFn(process.execPath, [SELF, REFRESH_FLAG, recorded], { env, detached: true, stdio: "ignore", windowsHide: true });
+    child = spawnFn(process.execPath, [SELF, REFRESH_FLAG, recorded, tag], { env, detached: true, stdio: "ignore", windowsHide: true });
   } catch (err) {
     refreshFailed(err);
     return { child: undefined, ok: false };
@@ -241,10 +269,17 @@ export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fet
   if (env.DANXBOT_DASHBOARD_TRACE) stderr.write(`${PREFIX} dashboard ${url} from ${source}; project dir ${projectDir} (from ${env.CLAUDE_PROJECT_DIR ? "CLAUDE_PROJECT_DIR" : "the working directory"})
 `);
   const waitMs = startWaitMs ?? (Number(env[START_WAIT_ENV]) > 0 ? Number(env[START_WAIT_ENV]) : START_WAIT_MS);
-  const options = { env, spawnFn, fetchFn, ...installOptions };
+  const { tag, source: tagSource } = distTagChoice(env, projectDir);
+  const options = { env, spawnFn, fetchFn, tag, ...installOptions };
   // the recorded version, installed (or, with no record, resolved from the registry and recorded): what a start falls back to
-  const started = await startVersion(options);
-  const { child: refreshChild, ok: refreshed } = await refreshBeforeStart(started.version, { env, spawnFn, stderr, waitMs, timers });
+  let started;
+  try {
+    started = await startVersion(options);
+  } catch (err) {
+    // a tag the folder names that the registry does not hold fails the start, naming where the tag came from, never falling back to `latest`
+    throw new Error(tag === DEFAULT_DIST_TAG ? err.message : `dist-tag ${tag} (named by ${tagSource}): ${err.message}`);
+  }
+  const { child: refreshChild, ok: refreshed } = await refreshBeforeStart(started.version, { env, spawnFn, stderr, waitMs, timers, tag });
   // what a refresh could not say itself (it holds no stderr of ours) is printed here, after the version is known to start, so a
   // failure is never silent. A refresh still running in the background writes its line later, and the next start prints it.
   try {
@@ -254,7 +289,7 @@ export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fet
     stderr.write(`${PREFIX} could not read the refresh's log (${oneLine(err.message)})\n`);
   }
   // the refresh installs the newer version before it records it, so a recorded version other than the one started is installed
-  const latest = refreshed ? recordedVersionOrNull(env) : null;
+  const latest = refreshed ? recordedVersionOrNull(env, tag) : null;
   const { version, bin } = latest !== null && latest !== started.version ? { version: latest, bin: installedBin(dataDirOf(env), latest) } : started;
   const serverEnv = { ...env, DANXBOT_DASHBOARD_URL: url, [PLUGIN_VERSION_ENV]: pluginVersion() };
   // A dispatch's credential declaration (it often names the LOCAL dev dashboard) must never reach the hosted one.
@@ -271,8 +306,8 @@ export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fet
  * writing its ONE failure line to `stderr`: a failed, timed-out or stopped (`abort`) refresh is never silent. The prune's own failure
  * is its own line and never a failed refresh. Seams: as `launch`, plus `now` and `alive` (the prune).
  */
-export async function runRefresh(version, { env = process.env, stderr = process.stderr, now, alive, ...installOptions } = {}) {
-  const options = { env, ...installOptions };
+export async function runRefresh(version, { env = process.env, stderr = process.stderr, now, alive, tag = DEFAULT_DIST_TAG, ...installOptions } = {}) {
+  const options = { env, tag, ...installOptions };
   let release = () => {};
   try {
     release = leaseVersion(version, { env });
@@ -296,7 +331,7 @@ export async function runRefresh(version, { env = process.env, stderr = process.
  * The detached child's whole life: one refresh for `version`, stopped cleanly (npm killed, stage removed, one line) by SIGINT / SIGTERM, then
  * the exit code (0 recorded, 1 failed or stopped). Seams: `proc` (the signal source) and `exit`, plus `runRefresh`'s own.
  */
-export async function runRefreshProcess(version, { proc = process, exit = (code) => process.exit(code), env = process.env, ...refreshOptions } = {}) {
+export async function runRefreshProcess(version, tag, { proc = process, exit = (code) => process.exit(code), env = process.env, ...refreshOptions } = {}) {
   // our stderr is ignored: the failure line is appended to refresh.log, and the next launcher prints it
   const stderr = {
     write: (text) => {
@@ -311,9 +346,14 @@ export async function runRefreshProcess(version, { proc = process, exit = (code)
     stderr.write(`${PREFIX} ${oneLine(`the refresh was started without the running version (${JSON.stringify(version ?? null)})`)}\n`);
     return exit(1);
   }
+  if (!isDistTagName(tag)) {
+    stderr.write(`${PREFIX} ${oneLine(`the refresh was started without a valid dist-tag (${JSON.stringify(tag ?? null)})`)}
+`);
+    return exit(1);
+  }
   const stop = new AbortController();
   for (const sig of ["SIGINT", "SIGTERM"]) proc.on(sig, () => stop.abort());
-  const latest = await runRefresh(version, { ...refreshOptions, env, abort: stop.signal, stderr });
+  const latest = await runRefresh(version, { ...refreshOptions, env, tag, abort: stop.signal, stderr });
   return exit(latest === null ? 1 : 0);
 }
 
@@ -345,6 +385,6 @@ async function runServer() {
 }
 
 if (process.argv[1] && SELF === path.resolve(process.argv[1])) {
-  if (process.argv[2] === REFRESH_FLAG) await runRefreshProcess(process.argv[3]);
+  if (process.argv[2] === REFRESH_FLAG) await runRefreshProcess(process.argv[3], process.argv[4]);
   else await runServer();
 }
