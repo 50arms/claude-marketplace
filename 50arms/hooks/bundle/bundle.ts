@@ -120,7 +120,7 @@ function eventOf(v: unknown, where: string): BundleEvent {
     mechanism_keys: strings(o.mechanism_keys, 'mechanism_keys'),
     attachments: list(o.attachments, `${where}.attachments`).map((a, i) => attachmentOf(a, `${where}.attachments[${i}]`)),
     computed: list(o.computed, `${where}.computed`).map((c, i) => computedOf(c, `${where}.computed[${i}]`)),
-    // CP-171: the call-time reads the bundle names for this event; an event without the field is a bundle shape error, never read as no reads
+    // The call-time reads the bundle names for this event; an event without the field is a bundle shape error, never read as no reads
     reads: list(o.reads, `${where}.reads`).map((r, i) => readSpecOf(r, `${where}.reads[${i}]`)),
   }
 }

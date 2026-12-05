@@ -5712,7 +5712,7 @@ async function renderEntries($: any, bundle: Bundle, event: string, deliveries: 
 
 // The call-time reads the bundle names for an event (`BundleEvent.reads`: the requested endpoints after a compaction, the agent's open refs after a compaction, a clear and a sub-agent's compaction), each built by 50 Arms at the moment the event is told, never part of the bundle,
 // and like the bundle only a file. A sub-agent's event also names that sub-agent (`agent_id`). A read that answers nothing adds no text.
-// A fetch that fails or ends past the hook's deadline is a text that cannot be delivered: it throws, and the caller holds the context. The reads of an event are made before anything of it is counted told or reported (CP-171), so the main agent's open refs are read in the context that just ended.
+// A fetch that fails or ends past the hook's deadline is a text that cannot be delivered: it throws, and the caller holds the context. The reads of an event are made before anything of it is counted told or reported, so the main agent's open refs are read in the context that just ended.
 async function callTimeReads($: any, budget: Budget, reads: readonly BundleReadSpec[], agentId: string | null): Promise<BundleComputed[]> {
   const fetched: BundleComputed[] = []
   for (const read of reads) {
