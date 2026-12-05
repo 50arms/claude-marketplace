@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_START_SERVER, FORK_FOLLOW_MS, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, archivedTakeOverToast, holdsSignIn, isOutdatedRefusal, judgeReport, judgeTakeOver, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, updateOutcomeOf } from './restart/handshake'
+import { APP_START_SERVER, FORK_FOLLOW_MS, FORK_READ_RETRY_MS, FORK_READ_WAIT_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, judgeReport, judgeTakeOver, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -77,7 +77,7 @@ import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
 import { blockedOrigin, optionDashboardUrl } from './plan/origin'
 import type { Api } from './plan/load'
-import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
+import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, keyEndedOf, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
 import { holdKey } from './plan/hold'
@@ -468,6 +468,7 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
   if (outcome.ok) dashboardAnswered = true
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
+  await settleUnreported($, outcome)
   return outcome
 }
 
@@ -764,6 +765,8 @@ let forkLookBusy = false
 let forkTakingUp = false
 // a row read a refusal asked for is under way: another refusal asks for none
 let rowReadAsked = false
+// a look for the fork's report is under way (its row read can take the MCP's whole retry window): the next tick skips
+let forkReportBusy = false
 
 function stopRestartTicker(): void {
   restartTicker?.cancel()
@@ -836,15 +839,34 @@ function reportRestartProgress($: any, step: RestartStep, failed: string | null 
 }
 
 // The run leaves `running` with `reason`, by one compare-and-set: the run as it ended, or null when it had already ended. Only the task whose end won acts on it.
-async function endRun($: any, reason: string): Promise<RestartRun | null> {
+// `unreported`: nothing was proven and the failure could not be reported, so the run keeps it until an answer comes (settleUnreported).
+async function endRun($: any, reason: string, unreported = false): Promise<RestartRun | null> {
   stopRestartTicker()
   let ended: RestartRun | null = null
   await update($, restartRun, cur => {
     if (cur === null || cur.outcome !== 'running') return cur
-    ended = failRun(cur, reason)
+    ended = { ...failRun(cur, reason), unreported: unreported ? reason : null }
     return ended
   })
   return ended as RestartRun | null
+}
+
+// A run that ended with nothing proven (endUndecided) is settled by the first of this session's own dashboard answers that proves something (keyEndedOf): one
+// that answers reports the failure at handover, which this session's key can still report; one saying the key has ended means the fork took over after all, so
+// the person is told to archive this session, and its sign-in paths hold from then on (`takenOver`). Taken by one compare-and-set, so it is settled once.
+async function settleUnreported($: any, outcome: Api): Promise<void> {
+  const key = keyEndedOf(outcome)
+  if (key === 'unknown' || (await read($, restartRun))?.unreported == null) return
+  let reason: string | null = null
+  await update($, restartRun, cur => {
+    if (cur === null || cur.unreported === null) return cur
+    reason = cur.unreported
+    return { ...cur, unreported: null, takenOver: cur.takenOver || key === 'ended' }
+  })
+  const unreported = reason as string | null
+  if (unreported === null) return
+  if (key === 'ended') return $.ui.toast(LATE_TAKE_OVER_TOAST)
+  await reportRestartProgress($, 'handover', unreported)
 }
 
 // A failed run is told once: the toast names the step and why, and the step is reported failed while this session can still report it (failedStepToReport).
@@ -978,20 +1000,21 @@ function armRestartReport($: any): void {
   restartTicker = $.clock.every(REPORT_POLL_MS, () => detach($, '50 Arms restart', guardRestart($, checkForkReport($))))
 }
 
-// Whether this session's own row read still answers (2xx). Once the fork took over, this session's key has ended and the read no longer answers. How its
-// platform MCP words that varies by version (an older one drops the key and answers its signed-out halt, a newer one a superseded halt, both as a tool
-// error with no status), so the read's shape is never matched: only whether it answered.
-async function ownRowAnswers($: any): Promise<boolean> {
-  const me = await api($, 'GET', SESSION_SELF_PATH)
-  return me.ok && me.status >= 200 && me.status < 300
+// The hand-off, looked at until its deadline. A report from this run's fork that shows the grant's team agent and target is the take-over itself (judgeReport):
+// this session detaches the fork and archives itself at once, whatever the fork judged of its own version (it reports that itself). A report that does not
+// show it (another agent or hold, or the fork's own row read that failed), or no report by the deadline, proves nothing on its own: this session's own key
+// decides (settleHandover). A report from an earlier fork is no report. One look at a time: a look whose row read is slow makes the next ticks skip.
+async function checkForkReport($: any): Promise<void> {
+  if (forkReportBusy) return
+  forkReportBusy = true
+  try {
+    await lookForForkReport($)
+  } finally {
+    forkReportBusy = false
+  }
 }
 
-// The hand-off, looked at until its deadline. A report from this run's fork that shows the grant's team agent and target is the take-over itself (the
-// dashboard moves the agent to the fork at its first connect, and one agent is held by one session): this session detaches the fork and archives itself at
-// once, whatever the fork judged of its own version (it reports that itself). A report naming another agent or hold means no take-over: the fork is stopped
-// and this session keeps running. At the deadline with no report, this session's own row read no longer answering is the take-over (the fork is kept);
-// one that still answers means none (the fork is stopped). A report from an earlier fork is no report.
-async function checkForkReport($: any): Promise<void> {
+async function lookForForkReport($: any): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || run.step !== 'handover' || run.fork === null || run.appSessionId === null) return stopRestartTicker()
   const forkId = run.fork.sessionId
@@ -1004,18 +1027,34 @@ async function checkForkReport($: any): Promise<void> {
     if (typeof report === 'string') fault = report
     else if (report.fork_session_id === forkId) {
       const verdict = judgeReport(run, report)
-      return verdict.ok ? handOff($, forkId) : endFork($, verdict.reason)
+      return verdict.ok ? handOff($, forkId) : settleHandover($, run, forkId, verdict.reason)
     }
   }
   if ((await $.clock.now()) < run.fork.deadline) return
-  if (!(await ownRowAnswers($))) return handOff($, forkId)
-  await endFork($, fault ?? `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s`)
+  await settleHandover($, run, forkId, fault ?? `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s`)
 }
 
-// A fork that failed its hand-off before taking over is stopped (archived, which ends its process; the app's stop tool only interrupts a turn) and this
-// session keeps running. The run is ended first, by its compare-and-set, and only the task whose end won stops the fork; the failure says whether the stop
-// itself failed. The own row is read once more after the archive: a fork that took over in the moment between makes the read stop answering, and that end
-// state is told as it is (the work stays held by the archived fork; this session is signed out and reports nothing).
+// No proof yet from the fork, so this session's own row read decides (keyEndedOf, DEC-5066), before anything is archived. Its key has ended: the fork took
+// over (the dashboard ends it at the fork's first connect), so the fork is kept (handOff). It still answers: no take-over, so the fork is stopped for `reason`
+// (endFork). A read that proved nothing (an unreachable dashboard, a server error, a thrown call) is read again on the next look for up to UNDECIDED_WAIT_MS
+// from the first such read; still nothing proven then, neither session is archived (endUndecided).
+async function settleHandover($: any, run: RestartRun, forkId: string, reason: string): Promise<void> {
+  const me = await api($, 'GET', SESSION_SELF_PATH)
+  const key = keyEndedOf(me)
+  if (key === 'ended') return handOff($, forkId)
+  if (key === 'live') return endFork($, reason)
+  const now = await $.clock.now()
+  if (run.undecidedUntil === null) {
+    await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' || cur.undecidedUntil !== null ? cur : { ...cur, undecidedUntil: now + UNDECIDED_WAIT_MS }))
+    return
+  }
+  if (now < run.undecidedUntil) return
+  await endUndecided($, `${reason}; and this session's own dashboard read proved nothing about its key for ${UNDECIDED_WAIT_MS / 1000} s (last: ${refusalText(me)})`)
+}
+
+// A fork that failed its hand-off before taking over (this session's key still answers) is stopped (archived, which ends its process; the app's stop tool only
+// interrupts a turn) and this session keeps running. The run is ended first, by its compare-and-set, and only the task whose end won stops the fork; the
+// failure says whether the stop itself failed.
 async function endFork($: any, reason: string): Promise<void> {
   const run = await endRun($, reason)
   if (run === null || run.fork === null) return
@@ -1025,9 +1064,14 @@ async function endFork($: any, reason: string): Promise<void> {
   } catch (err) {
     stopped = `; stopping the fork failed too: ${errMessage(err)}`
   }
-  if (await ownRowAnswers($)) return tellFailure($, run, `${reason}${stopped}`)
-  await update($, restartRun, cur => (cur === null ? cur : { ...cur, takenOver: true }))
-  $.ui.toast(archivedTakeOverToast(`${reason}${stopped}`).slice(0, FAILURE_TOAST_MAX))
+  await tellFailure($, run, `${reason}${stopped}`)
+}
+
+// Nothing proven within the bounded wait: neither session is archived, the run ends failed, and the person is told both sessions run and which to close. The
+// failure is reported once one of this session's dashboard calls answers again (settleUnreported): now it would only be refused.
+async function endUndecided($: any, reason: string): Promise<void> {
+  const run = await endRun($, reason, true)
+  if (run !== null) $.ui.toast(undecidedToast(run, reason).slice(0, FAILURE_TOAST_MAX))
 }
 
 // The fork took over: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a failed step:
@@ -1101,8 +1145,16 @@ async function takeUpRecord($: any): Promise<void> {
   const { v: _v, ...fields } = record
   const now = await $.clock.now()
   await $.fs.write(recordPath, recordText({ ...fields, taken_up_at: now }))
-  const me = await api($, 'GET', SESSION_SELF_PATH)
-  const verdict = me.ok ? judgeTakeOver(record, me.body) : { ok: false as const, reason: `reading this fork's own session row failed: ${refusalText(me)}` }
+  // a row read that does not answer proves nothing, so it is read again within FORK_READ_WAIT_MS; one that never answers is reported as a failed read, never
+  // as another agent (the predecessor then asks its own key, DEC-5066)
+  const readUntil = now + FORK_READ_WAIT_MS
+  let me = await api($, 'GET', SESSION_SELF_PATH)
+  while (!me.ok && (await $.clock.now()) < readUntil) {
+    await $.clock.sleep(FORK_READ_RETRY_MS)
+    me = await api($, 'GET', SESSION_SELF_PATH)
+  }
+  const readFailed = me.ok ? null : `reading this fork's own session row failed: ${refusalText(me)}`
+  const verdict = readFailed === null ? judgeTakeOver(record, me.body) : { ok: false as const, reason: readFailed }
   const session = me.ok ? me.body?.session : null
   const mcpVersion = me.ok ? me.body?.clientVersions?.mcp?.version : null
   await $.fs.write(
@@ -1113,8 +1165,9 @@ async function takeUpRecord($: any): Promise<void> {
       plan_id: typeof session?.plan_id === 'number' ? session.plan_id : null,
       card_id: typeof session?.card_id === 'string' ? session.card_id : null,
       mcp_version: typeof mcpVersion === 'string' && mcpVersion !== '' ? mcpVersion : null,
-      failed: verdict.ok ? null : verdict.reason,
-      at: now,
+      failed: readFailed === null && !verdict.ok ? verdict.reason : null,
+      read_failed: readFailed,
+      at: await $.clock.now(),
     }),
   )
   if (!verdict.ok) {

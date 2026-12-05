@@ -277,7 +277,9 @@ export type RestartTarget = { plan_id: number } | { card_id: string } | { ready:
 // it failed or was not automatic), when the ask to wrap up entered the session (`askedAt`: the quiet point must come within the stop deadline of it) and
 // whether a main turn ended after it (`askEnded`: only then can the session be at its quiet point), the session's own desktop session id (the restart record
 // is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
-// over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again).
+// over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again). `undecidedUntil`: once a hand-off read proved
+// nothing about this session's key (DEC-5066), the epoch ms until which it is read again. `unreported`: a run that ended with nothing proven holds its
+// failure here until one of this session's dashboard calls answers again, which reports it (or, when its key has ended, tells the person to archive it).
 export type RestartRun = {
   release: string
   step: RestartStep | null
@@ -289,6 +291,8 @@ export type RestartRun = {
   grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
   fork: { sessionId: string; deadline: number } | null
   takenOver: boolean
+  undecidedUntil: number | null
+  unreported: string | null
 }
 
 // A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id, the last step its row holds, and the

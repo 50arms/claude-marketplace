@@ -2,7 +2,8 @@ import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): the rules of a desktop session's restart onto a new version, as pure decisions (hooks/restart/handshake.ts): which answer starts it (the
 // session's own row read, once per release by the floors the session must reach; a refusal only asks for that read), only on a desktop session in auto or
 // bypass permissions mode; the quiet-point gate and its deadline; the step order; the progress reports, the predecessor's and the fork's; the sign-in hold;
-// and the two judgements of the hand-off: the predecessor's of the fork's report (which is the take-over itself), and the fork's own of its row (DEC-5066).
+// the two judgements of the hand-off: the predecessor's of the fork's report (which is the take-over itself), and the fork's own of its row; and what one
+// of the session's own dashboard answers proves about its key (keyEndedOf), from the answers each platform MCP version really gives (DEC-5066).
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
@@ -19,7 +20,6 @@ import {
   forkReportPath,
   forkStall,
   forkStepsToReport,
-  archivedTakeOverToast,
   holdsSignIn,
   isRestartAppTool,
   judgeReport,
@@ -41,10 +41,13 @@ import {
   startsRestart,
   stillRunning,
   successionGrantOf,
+  undecidedToast,
   updateOutcomeOf,
 } from '../hooks/restart/handshake'
 import type { ForkReport, OutdatedRelease, RestartRecord, RestartRun } from '../hooks/restart/handshake'
 import { isOwnServerCall } from '../hooks/relay/refusal'
+import { keyEndedOf, textOutcome } from '../hooks/plan/mcp'
+import { KEY_LAPSED_HALT, KEY_REVOKED_HALT, KEY_SUPERSEDED_HALT, SIGN_IN_HALT } from './plan-kit'
 
 const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 const row = (clientVersions: unknown, session: unknown = null) => ({ session, clientVersions })
@@ -55,7 +58,7 @@ const FORK = 'local_fork-1'
 
 // a run that reached the hand-off: the grant written and the fork started
 const handingOver = (over: Partial<RestartRun> = {}): RestartRun => ({ ...newRun(RELEASE), step: 'handover', appSessionId: 'local_old-1', grant: GRANT, fork: { sessionId: FORK, deadline: 200_000 }, ...over })
-const report = (over: Partial<ForkReport> = {}): ForkReport => ({ v: 1, fork_session_id: FORK, agent_id: 7, plan_id: 169, card_id: null, mcp_version: '0.1.648', failed: null, at: 5_000, ...over })
+const report = (over: Partial<ForkReport> = {}): ForkReport => ({ v: 1, fork_session_id: FORK, agent_id: 7, plan_id: 169, card_id: null, mcp_version: '0.1.648', failed: null, read_failed: null, at: 5_000, ...over })
 const record = (over: Partial<RestartRecord> = {}): RestartRecord => ({ v: 1, predecessor: 'local_old-1', grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 169 }, fork_session_id: FORK, written_at: 3, taken_up_at: null, ...over })
 
 describe('which answer starts a restart', () => {
@@ -197,7 +200,6 @@ describe('the hand-off', () => {
     expect(holdsSignIn({ ...handingOver(), step: 'archive' })).toBe(true)
     expect(holdsSignIn(failRun(handingOver(), 'the fork took nothing over'))).toBe(false)
     expect(holdsSignIn({ ...failRun({ ...handingOver(), step: 'archive' }, 'archive refused'), takenOver: true })).toBe(true)
-    expect(archivedTakeOverToast('the fork took nothing over within 180 s')).toContain('held by the archived fork')
   })
 
   test("a report from this run's fork as the grant's agent on its target is the take-over; another session, agent or hold is not", () => {
@@ -208,6 +210,7 @@ describe('the hand-off', () => {
       [{ agent_id: null }, 'agent none'],
       [{ plan_id: 170 }, 'PLAN-170'],
       [{ plan_id: null, card_id: 'DX-1' }, 'DX-1'],
+      [{ agent_id: null, plan_id: null, mcp_version: null, read_failed: "reading this fork's own session row failed: 503 GET did not get an answer" }, 'could not read its own session row'],
     ]
     for (const [over, says] of cases) {
       const verdict = judgeReport(handingOver(), report(over))
@@ -235,6 +238,8 @@ describe('the hand-off', () => {
   test('the report round-trips, and a text that is no report names its fault', () => {
     const { v: _v, ...fields } = report({ failed: 'this fork still runs below the floor' })
     expect(parseReport(reportText(fields))).toEqual(report({ failed: 'this fork still runs below the floor' }))
+    const { v: _w, ...unread } = report({ agent_id: null, plan_id: null, mcp_version: null, read_failed: 'reading failed' })
+    expect(parseReport(reportText(unread))).toEqual(report({ agent_id: null, plan_id: null, mcp_version: null, read_failed: 'reading failed' }))
     expect(parseReport('{"v":1')).toBe('the fork report is not JSON')
     expect(typeof parseReport(JSON.stringify({ v: 1, fork_session_id: FORK, at: 1, agent_id: 'Wren' }))).toBe('string')
   })
@@ -296,5 +301,39 @@ describe("the plugin's own calls to the desktop app's session tools", () => {
       expect(isOwnServerCall({ plugin: 'engine' }, tool)).toBe(false)
     }
     expect(isOwnServerCall(plugin, 'mcp__ccd_session_mgmt__delete_session')).toBe(false)
+  })
+})
+
+describe("what the session's own dashboard answer proves about its key", () => {
+  // each answer as the plugin reads the MCP's tool result (textOutcome): a halt or a thrown call is an error text, an envelope is the JSON it answers
+  const halt = (text: string) => textOutcome(text, true)
+  const envelope = (status: number, body: unknown) => textOutcome(JSON.stringify({ ok: status < 400, status, body }, null, 2), false)
+  // the 503 the platform MCP answers once a read retried out (danxbot packages/danx-dashboard-mcp/src/dashboard-errors.ts failureAnswer)
+  const UNREACHABLE = { error: 'dashboard_unreachable', message: 'GET did not get an answer from 50 Arms after retrying for 30 s (HTTP 503). Never carry on as if this call had worked.', unreachable_since: '2026-10-03T08:04:00.000Z', detail: 'HTTP 503' }
+
+  test("ended: an older platform MCP's signed-out halts, a newer one's superseded halt, and the dashboard's own 401 key_superseded", () => {
+    expect(keyEndedOf(halt(KEY_LAPSED_HALT))).toBe('ended')
+    expect(keyEndedOf(halt(SIGN_IN_HALT))).toBe('ended')
+    expect(keyEndedOf(halt(KEY_SUPERSEDED_HALT))).toBe('ended')
+    expect(keyEndedOf(envelope(401, { error: 'key_superseded', supersededBy: 'local_fork-1', supersededAt: '2026-10-03T08:05:00.000Z', message: 'superseded' }))).toBe('ended')
+  })
+
+  test('live: the dashboard answered 2xx', () => {
+    expect(keyEndedOf(envelope(200, { session: null }))).toBe('live')
+  })
+
+  test("unknown: an unreachable dashboard, a server error, a thrown call, the MCP's outdated error, a person's revoke, another refusal", () => {
+    expect(keyEndedOf(envelope(503, UNREACHABLE))).toBe('unknown')
+    expect(keyEndedOf(envelope(500, { error: 'server_error', message: '50 Arms answered 500: it is running but failed this request.', status: 500, detail: 'boom' }))).toBe('unknown')
+    expect(keyEndedOf(halt('request timed out after 60000ms'))).toBe('unknown')
+    expect(keyEndedOf(halt("[platform-mcp] mcp_outdated: this MCP is running @50arms/platform-mcp@0.1.646, but the dashboard's endpoint requires >= 0.1.648. Restart your Claude Code session to pick up the published update."))).toBe('unknown')
+    expect(keyEndedOf(halt(KEY_REVOKED_HALT))).toBe('unknown')
+    expect(keyEndedOf(envelope(401, { error: 'unauthorized' }))).toBe('unknown')
+  })
+
+  test('nothing proven: the person is told both sessions are kept and to close the one that does not hold the agent', () => {
+    const said = undecidedToast(handingOver(), 'the fork took nothing over within 180 s')
+    expect(said).toContain('both this session and its fork are kept')
+    expect(said).toContain('does not hold Wren')
   })
 })

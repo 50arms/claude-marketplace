@@ -3,13 +3,15 @@ import "./run-tests-with-npm-test.generated"
 // saying the Upgrade required toast lists it starts it once per release (a 426 refusal asks for that read), on a desktop session in auto or bypass
 // permissions mode only: the update step runs, the model is asked once to wrap up, and at the quiet point (a turn ended since the ask, no sub-agent, no
 // background command; failed past the stop deadline) the plugin writes the succession grant and starts the fork itself (EV-699). A report from the fork
-// showing the grant's agent and target is the take-over: this session detaches the fork and archives itself at once. A fork with another agent or hold, or
-// no take-over by the deadline (this session's own row read still answering), is archived and this session keeps running; a row read that no longer answers
-// at the deadline (each platform MCP version's own halt text) is the take-over, and the fork is kept (DEC-5066). Each step is reported to the restart
-// progress route: this session reports update through fork, the fork reports handover (judged from its own row), detach, archive and done.
+// showing the grant's agent and target is the take-over: this session detaches the fork and archives itself at once. Any other report, or none by the
+// deadline, is decided by this session's own row read before anything is archived (DEC-5066): its key ended (each platform MCP version's own halt text) is
+// the take-over and the fork is kept; a read that answers means none, so the fork is archived and this session keeps running; a read that proves nothing
+// (the MCP's 503 dashboard_unreachable, a thrown call) is read again for a bounded wait, then neither is archived and the person is told which to close.
+// Each step is reported to the restart progress route: this session reports update through fork, the fork reports handover (judged from its own row, read
+// again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, forkReportPath, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
+import { FORK_FOLLOW_MS, FORK_READ_RETRY_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, forkReportPath, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -26,7 +28,12 @@ const BEHIND_ROW = { outdated: true, mcp: { version: '0.1.646', required: '0.1.6
 const CURRENT_ROW = { outdated: false, mcp: { version: '0.1.648', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 // every progress report the session made, in order
 const progress = (d: any) => d.api.filter((a: any) => a.method === 'POST' && a.path === RESTART_PROGRESS_PATH).map((a: any) => a.body)
-const forkReport = (over: Record<string, unknown> = {}) => JSON.stringify({ v: 1, fork_session_id: 'local_fork-1', agent_id: 7, plan_id: 23, card_id: null, mcp_version: '0.1.648', failed: null, at: 1, ...over })
+const forkReport = (over: Record<string, unknown> = {}) => JSON.stringify({ v: 1, fork_session_id: 'local_fork-1', agent_id: 7, plan_id: 23, card_id: null, mcp_version: '0.1.648', failed: null, read_failed: null, at: 1, ...over })
+// the session's own row read as the platform MCP answers it once its retries ran out (danxbot packages/danx-dashboard-mcp/src/dashboard-errors.ts failureAnswer)
+const ROW = 'GET /api/plan-sessions/me'
+const UNREACHABLE = { status: 503, body: { error: 'dashboard_unreachable', message: 'GET did not get an answer from 50 Arms after retrying for 30 s (HTTP 503). Never carry on as if this call had worked: stop the work that depends on it and tell the person. This session is told when 50 Arms answers again.', unreachable_since: '2026-10-03T08:04:00.000Z', detail: 'HTTP 503' } }
+// a fork whose own row read failed: no agent, hold or version, and the failed read named
+const UNREAD_REPORT = { agent_id: null, plan_id: null, mcp_version: null, read_failed: "reading this fork's own session row failed: 503 GET did not get an answer from 50 Arms" }
 
 describe('the restart onto a new version', () => {
   async function started($: any, on: any, apiText = OUTDATED, surface = 'desktop', before: (d: any) => void = () => {}) {
@@ -220,16 +227,65 @@ describe('the restart onto a new version', () => {
     })
   }
 
-  test('a fork that takes over just as the deadline path archives it is told as it is: the work stays with the archived fork, never "this session keeps running"', async ($, on) => {
+  for (const [what, set] of [
+    ["the platform MCP's 503 dashboard_unreachable", (d: any) => void (d.world.routeAnswers[ROW] = UNREACHABLE)],
+    ['a thrown call', (d: any) => void (d.world.routeThrows[ROW] = 'request timed out after 60000ms')],
+  ] as const) {
+    test(`at the deadline with no report, ${what} on this session's own row read proves nothing: it is read again, then neither session is archived and the person is told which to close`, async ($, on) => {
+      const d = await forked($, on)
+      set(d)
+      await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
+      expect(d.world.appRecord.moves).toEqual([])
+      await d.clock.advance(UNDECIDED_WAIT_MS + REPORT_POLL_MS)
+      expect(d.world.appRecord.moves).toEqual([])
+      expect(d.toasts.some((t: string) => t.includes('both this session and its fork are kept') && t.includes('does not hold Wren'))).toBe(true)
+    })
+  }
+
+  test('a run that ended with nothing proven reports its failure once a read answers again', async ($, on) => {
     const d = await forked($, on)
-    d.world.appRecord.afterMove = move => {
-      if (move === 'archive_session local_fork-1') d.world.signedOut = 'superseded'
-    }
+    d.world.routeAnswers[ROW] = UNREACHABLE
     await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
+    await d.clock.advance(UNDECIDED_WAIT_MS + REPORT_POLL_MS)
+    delete d.world.routeAnswers[ROW]
+    await endTurn($, d)
+    expect(d.world.appRecord.moves).toEqual([])
+    expect(progress(d).at(-1).step).toBe('handover')
+    expect(progress(d).at(-1).failed).toContain('proved nothing')
+  })
+
+  test('a run that ended with nothing proven, whose key a later read shows ended, tells the person the fork took over after all', async ($, on) => {
+    const d = await forked($, on)
+    d.world.routeAnswers[ROW] = UNREACHABLE
+    await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
+    await d.clock.advance(UNDECIDED_WAIT_MS + REPORT_POLL_MS)
+    delete d.world.routeAnswers[ROW]
+    d.world.signedOut = 'lapsed'
+    await endTurn($, d)
+    expect(d.toasts.some((t: string) => t.includes('took over this session\'s work after all'))).toBe(true)
+    expect(d.world.appRecord.moves).toEqual([])
+  })
+
+  for (const [mcp, halt] of [['an older platform MCP (its signed-out halt)', 'lapsed'], ['a newer platform MCP (its superseded halt)', 'superseded']] as const) {
+    test(`a fork that took over but could not read its own row is kept, under ${mcp}: this session's key has ended, so it hands off`, async ($, on) => {
+      const d = await forked($, on)
+      d.world.files[REPORT] = forkReport(UNREAD_REPORT)
+      d.world.signedOut = halt
+      await d.clock.advance(REPORT_POLL_MS)
+      expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
+    })
+  }
+
+  test("a report that does not show the take-over is decided by this session's own key before anything is archived: nothing while the read proves nothing, the fork archived once it answers", async ($, on) => {
+    const d = await forked($, on)
+    d.world.files[REPORT] = forkReport({ agent_id: 12 })
+    d.world.routeAnswers[ROW] = UNREACHABLE
+    await d.clock.advance(REPORT_POLL_MS * 2)
+    expect(d.world.appRecord.moves).toEqual([])
+    delete d.world.routeAnswers[ROW]
+    await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual(['archive_session local_fork-1'])
-    expect(d.toasts.some((t: string) => t.includes('held by the archived fork'))).toBe(true)
-    expect(d.toasts.some((t: string) => t.includes('This session keeps running'))).toBe(false)
-    expect(progress(d).at(-1)).toEqual({ step: 'fork' })
+    expect(progress(d).at(-1).failed).toContain('not Wren (7)')
   })
 
   test('a report left by an earlier fork is no report', async ($, on) => {
@@ -260,7 +316,7 @@ describe('the restart onto a new version', () => {
 
 describe("the fork's side of the hand-off", () => {
   // a session whose parent wrote the restart record naming it, after its own connect: it took the record up, judged itself and reported
-  async function connectedFork($: any, on: any, clientVersions: unknown = CURRENT_ROW, before: (d: any) => void = () => {}) {
+  async function connectedFork($: any, on: any, clientVersions: unknown = CURRENT_ROW, before: (d: any) => void = () => {}, beforeConnect: (d: any) => void = () => {}) {
     on('tool.call', { tool: CONNECT }, () => ({ result: {}, text: OK, isError: false }) as any)
     const d = dashboard(on, { entrypoint: 'claude-desktop' } as any)
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
@@ -272,6 +328,7 @@ describe("the fork's side of the hand-off", () => {
     d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: null })
     before(d)
     await startSession($, d, 'desktop')
+    beforeConnect(d)
     await connect($, d)
     return d
   }
@@ -296,6 +353,23 @@ describe("the fork's side of the hand-off", () => {
     d.world.appRecord.detached = true
     await d.clock.advance(REPORT_POLL_MS * 2)
     expect(progress(d)).toHaveLength(1)
+  })
+
+  test('a fork whose own row read does not answer reads it again, and reports as usual once it answers', async ($, on) => {
+    const d = await connectedFork($, on, CURRENT_ROW, () => {}, d => void (d.world.routeAnswers[ROW] = UNREACHABLE))
+    expect(REPORT in d.world.files).toBe(false)
+    delete d.world.routeAnswers[ROW]
+    await d.clock.advance(FORK_READ_RETRY_MS)
+    expect(JSON.parse(d.world.files[REPORT])).toMatchObject({ agent_id: 7, plan_id: 23, failed: null, read_failed: null })
+    expect(progress(d)).toEqual([{ step: 'handover' }])
+  })
+
+  test('a fork whose own row read never answers reports the read as failed, never as another agent', async ($, on) => {
+    const d = await connectedFork($, on, CURRENT_ROW, () => {}, d => void (d.world.routeAnswers[ROW] = UNREACHABLE))
+    await d.clock.advance(FORK_READ_WAIT_MS + FORK_READ_RETRY_MS)
+    const report = JSON.parse(d.world.files[REPORT])
+    expect(report).toMatchObject({ agent_id: null, failed: null })
+    expect(report.read_failed).toContain('503')
   })
 
   test("a handover the fork's row already holds is no refusal", async ($, on) => {

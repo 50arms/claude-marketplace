@@ -40,6 +40,12 @@ export const PREDECESSOR_REPORTS: readonly RestartStep[] = ['update', 'quiet', '
 
 // How long the fork has, from its start, to take over and report: a process start, its MCP server's start and the fork's first connect.
 export const REPORT_DEADLINE_MS = 180_000
+// How long a hand-off read that proved nothing about this session's key (an unreachable dashboard, a server error, a thrown call; keyEndedOf) is read again
+// before the run ends with nothing proven, both sessions kept (DEC-5066).
+export const UNDECIDED_WAIT_MS = 120_000
+// How long the fork reads its own row again when the read does not answer, and how long it waits between reads, before it reports the read as failed.
+export const FORK_READ_WAIT_MS = 60_000
+export const FORK_READ_RETRY_MS = 5_000
 // How often the report file is looked for while it is awaited, and how often the fork looks at its predecessor while it follows the hand-off.
 export const REPORT_POLL_MS = 2_000
 // How often a session waiting for its quiet point looks again between turn ends (a sub-agent or a background command can end with no turn end).
@@ -144,7 +150,7 @@ export function startsRestart(run: RestartRun | null, release: OutdatedRelease, 
 }
 
 export function newRun(release: OutdatedRelease): RestartRun {
-  return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null, takenOver: false }
+  return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null, takenOver: false, undecidedUntil: null, unreported: null }
 }
 
 // Whether the session's permission mode, as the desktop app reports it, lets every step run with no person asked.
@@ -369,7 +375,9 @@ function behindText(cv: Record<string, any>): string {
 }
 
 // What the fork reports beside the record once it took over: who it is now, the agent and the plan or card its row names, the platform MCP version its own
-// running server stamped (`clientVersions.mcp.version`), and its own verdict (`failed`: why the take-over is not right, null when it is).
+// running server stamped (`clientVersions.mcp.version`), and its own verdict (`failed`: why the take-over is not right, null when it is). `read_failed`: its
+// own row read never answered within its window (why; the agent, hold and version are then null and `failed` is null): a read that failed proves nothing,
+// so it is never reported as a mismatch.
 export type ForkReport = {
   v: 1
   fork_session_id: string
@@ -378,6 +386,7 @@ export type ForkReport = {
   card_id: string | null
   mcp_version: string | null
   failed: string | null
+  read_failed: string | null
   at: number
 }
 
@@ -394,16 +403,18 @@ export function parseReport(text: string): ForkReport | string {
   if (!isObject(r) || r.v !== 1 || !isText(r.fork_session_id) || typeof r.at !== 'number') return 'the fork report has no v 1, fork session id and time'
   const nullable = (v: unknown, ok: (v: unknown) => boolean) => v === null || ok(v)
   if (!nullable(r.agent_id, v => typeof v === 'number') || !nullable(r.plan_id, v => typeof v === 'number') || !nullable(r.card_id, isText)) return 'the fork report names no agent, plan or card in their shapes'
-  if (!nullable(r.mcp_version, isText) || !nullable(r.failed, isText)) return 'the fork report names its version and verdict in no shape'
-  return { v: 1, fork_session_id: r.fork_session_id, agent_id: r.agent_id, plan_id: r.plan_id, card_id: r.card_id, mcp_version: r.mcp_version, failed: r.failed, at: r.at }
+  if (!nullable(r.mcp_version, isText) || !nullable(r.failed, isText) || !nullable(r.read_failed, isText)) return 'the fork report names its version and verdict in no shape'
+  return { v: 1, fork_session_id: r.fork_session_id, agent_id: r.agent_id, plan_id: r.plan_id, card_id: r.card_id, mcp_version: r.mcp_version, failed: r.failed, read_failed: r.read_failed, at: r.at }
 }
 
-// Whether a report the fork wrote while this session's key still works (no take-over yet) shows the fork this run started connected as the grant's agent on
-// its target: a fork that connected as another agent or holds something else redeemed no grant, and is stopped. `ok: false` names the first difference.
+// Whether a report shows the fork this run started connected as the grant's agent on its target, which is the take-over itself (the dashboard moves the agent
+// to the fork at its first connect, and one agent is held by one session). `ok: false` names why it does not show it: the first difference, or the fork's own
+// row read that failed. Neither proves that no take-over happened: the caller asks this session's own key before it stops the fork (keyEndedOf).
 export function judgeReport(run: RestartRun, report: ForkReport): { ok: true } | { ok: false; reason: string } {
   const { grant, fork } = run
   if (grant === null || fork === null) return { ok: false, reason: 'the run holds no grant and fork to judge a report against' }
   if (report.fork_session_id !== fork.sessionId) return { ok: false, reason: `the report is from session ${report.fork_session_id}, not the fork ${fork.sessionId}` }
+  if (report.read_failed !== null) return { ok: false, reason: `the fork could not read its own session row: ${report.read_failed}` }
   if (report.agent_id !== grant.agentId) return { ok: false, reason: `the fork signed in as agent ${report.agent_id ?? 'none'}, not ${grant.agentName} (${grant.agentId})` }
   const t = grant.target
   const held = 'plan_id' in t ? report.plan_id === t.plan_id : 'card_id' in t ? report.card_id === t.card_id : report.plan_id === null && report.card_id === null
@@ -418,7 +429,12 @@ export function failureToast(step: RestartStep | null, reason: string): string {
   return `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`
 }
 
-// The deadline path's worst case, told as it is: the fork took over in the moment between this session's last look and its archive of the fork, so the
-// archived fork holds the agent and its plan or card until its liveness lapses, and this session is signed out.
-export const archivedTakeOverToast = (reason: string): string =>
-  `50 Arms restart failed at "handover": ${reason}; but the fork took over this session's work just as it was archived, so that work stays held by the archived fork until its liveness lapses and this session is signed out. Restart this session by hand.`
+// Nothing proven within the bounded wait (DEC-5066): neither session is archived, and the person is told both run and which one to close: the one that does
+// not hold the agent (a session that answers signed out holds nothing). What to do comes first, since a toast is cut at FAILURE_TOAST_MAX; why comes last.
+export function undecidedToast(run: RestartRun, reason: string): string {
+  const agent = run.grant?.agentName ?? 'the team agent'
+  return `50 Arms restart: both this session and its fork are kept. Close the one that does not hold ${agent} (a session that answers signed out holds nothing). Why: ${reason}`
+}
+
+// A run that ended with nothing proven, whose session's key a later answer showed has ended: the fork took over after all, and this session holds nothing.
+export const LATE_TAKE_OVER_TOAST = "50 Arms restart: the fork took over this session's work after all (this session's key has ended). Archive this session by hand."

@@ -230,9 +230,7 @@ export const CLASSIFIER_REFUSAL = 'The server-side auto mode classifier gave no 
 export const SIGN_IN_HALT = "Not signed in to the 50 Arms dashboard. Call `session_connect` (with `title`: your session's own title) to request access; the user approves it in their browser, then this tool works."
 export const KEY_LAPSED_HALT = `The dashboard no longer accepts this session's key (it lapsed after a day unused), so this session is signed out. ${SIGN_IN_HALT}`
 // CP-226: what a newer platform MCP answers every call once the session's fork took over its team agent (the dashboard's 401 key_superseded), as a tool error
-export const KEY_SUPERSEDED_HALT = "This session was superseded at 2026-10-03T08:05:00.000Z by its fork, session fork-1, which now holds this session's team agent and its plan or card and carries on the work.
-
-Make no further 50 Arms call: do not call session_connect or any other 50 Arms dashboard tool again and do not request access again. End this session."
+export const KEY_SUPERSEDED_HALT = "This session was superseded at 2026-10-03T08:05:00.000Z by its fork, session fork-1, which now holds this session's team agent and its plan or card and carries on the work.\n\nMake no further 50 Arms call: do not call session_connect or any other 50 Arms dashboard tool again and do not request access again. End this session."
 export const REVOKER = 'dana'
 export const REVOKED_AT = '2026-10-04T07:00:00.000Z'
 export const KEY_REVOKED_HALT = `STOP ALL WORK NOW. ${REVOKER} revoked your access to the 50 Arms dashboard at ${REVOKED_AT}.\n\nCommit your work in progress now (commit what you have; do not run agent-finalize.sh and do not merge). Then end this session: tell the person what you committed and stop.\n\nDo not call session_connect or any other 50 Arms dashboard tool again, do not request access again and do not look for another route.`
@@ -572,15 +570,15 @@ export function dashboard(
     // call (`moves`, in order, as `<tool> <session_id>`), and a refusal a test scripts for one tool
     appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string>,
       // CP-226: whether this session was moved to top level (a fork's `detached`), and the records `get_session` answers for other sessions by id (a fork reads its parent's `isArchived`)
-      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>>,
-      // CP-226: run right after each detach or archive took effect, with its move (a test changes the world at that moment, as a fork connecting just then does)
-      afterMove: undefined as ((move: string) => void) | undefined },
+      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>> },
     // CP-226: what GET /api/plan-sessions/me answers as `clientVersions` (where the session's clients stand against the Upgrade required floors); left out while undefined
     clientVersions: undefined as unknown,
     // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
     appStart: { calls: [] as any[], answer: undefined as { text: string; isError?: boolean } | undefined },
     // CP-226: answers a test scripts for a dashboard route by `<METHOD> <path>`, served before every other route
     routeAnswers: {} as Record<string, { status: number; body: unknown }>,
+    // CP-226: a 50arms_api call (`<METHOD> <path>`) that the engine rejects before the server answers it, with this message (a thrown call, status 0)
+    routeThrows: {} as Record<string, string>,
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
     connectors: { reconnects: [] as string[] },
     // DX-4233: the plugin server's tools the session lists (see toolListAnswer)
@@ -1365,7 +1363,6 @@ export function dashboard(
         const refused = world.appRecord.refuse[e.tool]
         if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
         world.appRecord.moves.push(`${e.tool} ${e.args.session_id}`)
-        world.appRecord.afterMove?.(`${e.tool} ${e.args.session_id}`)
         return { value: { content: [{ type: 'text', text: e.tool === 'detach_session' ? `Session ${e.args.session_id} is now a top-level session.` : `Archived session ${e.args.session_id}.` }], isError: false } }
       }
       if (e.tool === 'set_session_title') {
@@ -1418,6 +1415,7 @@ export function dashboard(
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (options.mcp === 'refused') return { deny: CLASSIFIER_REFUSAL }
+      if (e.tool === '50arms_api' && world.routeThrows[`${e.args.method} ${e.args.path}`] !== undefined) return { deny: world.routeThrows[`${e.args.method} ${e.args.path}`] }
       const haltText = () => (world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : world.signedOut === 'superseded' ? KEY_SUPERSEDED_HALT : SIGN_IN_HALT)
       // DX-4233: a scripted wait answer is the engine's own (a refusal it makes before the server sees the call: not connected, not bound), so it
       // comes first, whatever the key's state

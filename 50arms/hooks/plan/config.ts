@@ -194,5 +194,9 @@ export const BLOCKED_LINE = `Auto mode blocks 50 Arms. Have Claude add ${toolNam
 // text is for the agent (it tells it to commit and stop); the person reads the words below, and Sign in stays beside them: its press
 // is the one call that asks for a new approval (`person_sign_in`), which a person must give.
 export const KEY_REVOKED_HALT = /^STOP ALL WORK NOW\. (.+) revoked your access to the .+ dashboard at \S+\.\n/
+// CP-226: a newer platform MCP's halt once the session's own fork took over its team agent (the dashboard's 401 key_superseded, DX-9357), which it answers
+// every tool with: `This session was superseded at <supersededAt> by its fork, session <supersededBy>, which now holds ...`. Anchored at the start, and
+// independent of the product name, like SIGNED_OUT_PATTERN.
+export const KEY_SUPERSEDED_HALT = /^This session was superseded at \S+ by its fork, session \S+, /
 export const keyRevokedLabel = (by: string) => `${BRAND}: access revoked by ${by}`
 export const KEY_REVOKED_FOOTER = `${BRAND}: access revoked`
