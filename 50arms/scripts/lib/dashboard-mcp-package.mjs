@@ -24,9 +24,9 @@
 // that already holds an install, so the loser of two sessions installing at once discards its copy and uses the winner's.
 // The install is bounded (INSTALL_TIMEOUT_MS). How npm is started without a shell: `npmCommand`.
 //
-// CP-225: the install passes `--prefer-online`. npm otherwise answers a package's index from its own disk cache, and a cache
+// The install passes `--prefer-online`. npm otherwise answers a package's index from its own disk cache, and a cache
 // taken before a publish has no entry for the new version, so an install made seconds after the publish failed ETARGET
-// ("No matching version found") for a version the registry had just served as `latest` (observed 2026-12-05, PLAN-169).
+// ("No matching version found") for a version the registry had just served as `latest` (observed 2026-12-05).
 // `--prefer-online` revalidates the cached index with the registry first.
 //
 // A record that exists but is unreadable or not a strict x.y.z is a loud failure naming the file, never read as "no
