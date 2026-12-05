@@ -8,6 +8,8 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import {
   FORK_FOLLOW_MS,
+  FORK_JUDGE_WAIT_MS,
+  FORK_READ_WAIT_MS,
   PROGRESS_FAILED_MAX,
   RESTART_STEPS,
   STOP_DEADLINE_MS,
@@ -24,6 +26,7 @@ import {
   isRestartAppTool,
   judgeReport,
   judgeTakeOver,
+  newForkWatch,
   newRun,
   notAutomatic,
   outdatedSignalOf,
@@ -233,6 +236,10 @@ describe('the hand-off', () => {
     expect((judgeTakeOver(record(), me({ session: { agent: { id: 12 }, plan_id: 169, card_id: null } })) as { reason: string }).reason).toContain('not Wren (7)')
     expect((judgeTakeOver(record(), me({ session: { agent: { id: 7 }, plan_id: 170, card_id: null } })) as { reason: string }).reason).toContain('PLAN-170')
     expect(judgeTakeOver(record({ target: { card_id: 'CP-9' } }), me({ session: { agent: { id: 7 }, plan_id: null, card_id: 'CP-9' } })).ok).toBe(true)
+  })
+
+  test("the fork's watch starts with nothing judged, its read window and its whole judgement bounded from the take-up", () => {
+    expect(newForkWatch('local_old-1', FORK, record(), 1_000)).toEqual({ parent: 'local_old-1', self: FORK, hold: { agent_id: 7, agent_name: 'Wren', target: { plan_id: 169 } }, last: null, readUntil: 1_000 + FORK_READ_WAIT_MS, reportedUnread: false, until: 1_000 + FORK_JUDGE_WAIT_MS })
   })
 
   test('the report round-trips, and a text that is no report names its fault', () => {

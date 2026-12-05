@@ -278,8 +278,10 @@ export type RestartTarget = { plan_id: number } | { card_id: string } | { ready:
 // whether a main turn ended after it (`askEnded`: only then can the session be at its quiet point), the session's own desktop session id (the restart record
 // is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
 // over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again). `undecidedUntil`: once a hand-off read proved
-// nothing about this session's key (DEC-5066), the epoch ms until which it is read again. `unreported`: a run that ended with nothing proven holds its
-// failure here until one of this session's dashboard calls answers again, which reports it (or, when its key has ended, tells the person to archive it).
+// nothing about this session's key, the epoch ms until which it is read again. `unsettled`: a run that ended without knowing for sure whether the fork took
+// over: with nothing proven (`undecided`, holding the failure to report), or having archived its fork (`fork_archived`: a fork that connected in the moment
+// before its archive took over). The first of this session's dashboard answers that proves something settles it: one whose key has ended sets `takenOver`
+// and tells the person to archive this session; one that answers reports an undecided failure, and settles an archived fork as no take-over.
 export type RestartRun = {
   release: string
   step: RestartStep | null
@@ -292,12 +294,22 @@ export type RestartRun = {
   fork: { sessionId: string; deadline: number } | null
   takenOver: boolean
   undecidedUntil: number | null
-  unreported: string | null
+  unsettled: { kind: 'undecided'; reason: string } | { kind: 'fork_archived' } | null
 }
 
-// A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id, the last step its row holds, and the
-// epoch ms by which the predecessor must have detached it and archived itself.
-export type ForkWatch = { parent: string; last: RestartStep; until: number }
+// A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id and its own, what it must hold (the restart
+// record's agent and target), the last step its row holds (null until it judged its own row and reported handover), until when a row read that does not
+// answer is retried before the report beside the record says the read failed (`readUntil`) and whether it said so (`reportedUnread`), and the epoch ms by
+// which the current wait ends: its own row answering while `last` is null, then the predecessor's detach and archive.
+export type ForkWatch = {
+  parent: string
+  self: string
+  hold: { agent_id: number; agent_name: string; target: RestartTarget }
+  last: RestartStep | null
+  readUntil: number
+  reportedUnread: boolean
+  until: number
+}
 
 declare module 'claude-code' {
   interface PluginState {

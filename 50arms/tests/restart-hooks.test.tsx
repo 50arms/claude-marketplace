@@ -11,7 +11,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, FORK_READ_RETRY_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, forkReportPath, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
+import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, forkReportPath, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -288,6 +288,24 @@ describe('the restart onto a new version', () => {
     expect(progress(d).at(-1).failed).toContain('not Wren (7)')
   })
 
+  for (const [mcp, halt] of [['an older platform MCP (its signed-out halt)', 'lapsed'], ['a newer platform MCP (its superseded halt)', 'superseded']] as const) {
+    test(`a fork that takes over just as it is archived is told as it is, under ${mcp}: the archived fork holds the work, this session asks for no access and never says it keeps running`, async ($, on) => {
+      const d = await forked($, on)
+      const connects = () => d.calls.filter((c: any) => c.tool === 'session_connect').length
+      const before = connects()
+      d.world.appRecord.afterMove = move => {
+        if (move === 'archive_session local_fork-1') d.world.signedOut = halt
+      }
+      await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
+      expect(d.world.appRecord.moves).toEqual(['archive_session local_fork-1'])
+      expect(d.toasts.some((t: string) => t.includes('just as it was archived'))).toBe(true)
+      expect(d.toasts.some((t: string) => t.includes('This session keeps running'))).toBe(false)
+      await endTurn($, d)
+      await d.clock.advance(REPORT_POLL_MS * 3)
+      expect(connects()).toBe(before)
+    })
+  }
+
   test('a report left by an earlier fork is no report', async ($, on) => {
     const d = await forked($, on)
     d.world.files[REPORT] = forkReport({ fork_session_id: 'local_old-fork' })
@@ -359,17 +377,51 @@ describe("the fork's side of the hand-off", () => {
     const d = await connectedFork($, on, CURRENT_ROW, () => {}, d => void (d.world.routeAnswers[ROW] = UNREACHABLE))
     expect(REPORT in d.world.files).toBe(false)
     delete d.world.routeAnswers[ROW]
-    await d.clock.advance(FORK_READ_RETRY_MS)
+    await d.clock.advance(REPORT_POLL_MS)
     expect(JSON.parse(d.world.files[REPORT])).toMatchObject({ agent_id: 7, plan_id: 23, failed: null, read_failed: null })
     expect(progress(d)).toEqual([{ step: 'handover' }])
   })
 
-  test('a fork whose own row read never answers reports the read as failed, never as another agent', async ($, on) => {
+  test('past its read window the fork reports the read as failed, never another agent, and is not reported failed: once a read answers it reports handover and follows its predecessor', async ($, on) => {
     const d = await connectedFork($, on, CURRENT_ROW, () => {}, d => void (d.world.routeAnswers[ROW] = UNREACHABLE))
-    await d.clock.advance(FORK_READ_WAIT_MS + FORK_READ_RETRY_MS)
-    const report = JSON.parse(d.world.files[REPORT])
-    expect(report).toMatchObject({ agent_id: null, failed: null })
-    expect(report.read_failed).toContain('503')
+    await d.clock.advance(FORK_READ_WAIT_MS + REPORT_POLL_MS)
+    const unread = JSON.parse(d.world.files[REPORT])
+    expect(unread).toMatchObject({ agent_id: null, failed: null })
+    expect(unread.read_failed).toContain('503')
+    expect(progress(d)).toEqual([])
+    expect(d.toasts.some((t: string) => t.includes('restart it by hand'))).toBe(false)
+    delete d.world.routeAnswers[ROW]
+    await d.clock.advance(REPORT_POLL_MS)
+    expect(JSON.parse(d.world.files[REPORT])).toMatchObject({ agent_id: 7, plan_id: 23, failed: null, read_failed: null })
+    expect(progress(d)).toEqual([{ step: 'handover' }])
+    d.world.appRecord.detached = true
+    await d.clock.advance(REPORT_POLL_MS)
+    expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }])
+  })
+
+  test('a fork whose own row never answers by the end of its judgement reports its handover failing, naming the read', async ($, on) => {
+    const d = await connectedFork($, on, CURRENT_ROW, () => {}, d => void (d.world.routeAnswers[ROW] = UNREACHABLE))
+    await d.clock.advance(FORK_JUDGE_WAIT_MS + REPORT_POLL_MS)
+    expect(progress(d).at(-1).step).toBe('handover')
+    expect(progress(d).at(-1).failed).toContain("reading this fork's own session row failed")
+  })
+
+  test('a reload while the fork still judges its own row goes on from its watch: the report and handover follow once the read answers', async ($, on) => {
+    on('tool.call', { tool: CONNECT }, () => ({ result: {}, text: OK, isError: false }) as any)
+    const d = dashboard(on, { entrypoint: 'claude-desktop' } as any)
+    d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
+    d.world.clientVersions = CURRENT_ROW
+    d.world.appRecord.sessionId = 'local_fork-1'
+    d.world.appRecord.parentSessionId = 'local_test'
+    d.world.appRecord.detached = false
+    d.world.appRecord.others.local_test = { isArchived: false }
+    d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: 2 })
+    // what the module finds after the reload: the watch as the take-up wrote it, nothing judged yet
+    d.seedState('forkWatch', { parent: 'local_test', self: 'local_fork-1', hold: { agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 } }, last: null, readUntil: Number.MAX_SAFE_INTEGER, reportedUnread: false, until: Number.MAX_SAFE_INTEGER })
+    await startSession($, d, 'desktop')
+    await d.clock.advance(REPORT_POLL_MS)
+    expect(JSON.parse(d.world.files[REPORT])).toMatchObject({ fork_session_id: 'local_fork-1', agent_id: 7, plan_id: 23, read_failed: null })
+    expect(progress(d)).toEqual([{ step: 'handover' }])
   })
 
   test("a handover the fork's row already holds is no refusal", async ($, on) => {

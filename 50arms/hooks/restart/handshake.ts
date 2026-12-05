@@ -41,11 +41,13 @@ export const PREDECESSOR_REPORTS: readonly RestartStep[] = ['update', 'quiet', '
 // How long the fork has, from its start, to take over and report: a process start, its MCP server's start and the fork's first connect.
 export const REPORT_DEADLINE_MS = 180_000
 // How long a hand-off read that proved nothing about this session's key (an unreachable dashboard, a server error, a thrown call; keyEndedOf) is read again
-// before the run ends with nothing proven, both sessions kept (DEC-5066).
+// before the run ends with nothing proven, both sessions kept: neither side is ever guessed.
 export const UNDECIDED_WAIT_MS = 120_000
-// How long the fork reads its own row again when the read does not answer, and how long it waits between reads, before it reports the read as failed.
+// How long the fork reads its own row again (one read a look, every REPORT_POLL_MS) when the read does not answer, before the report beside the record says
+// the read failed; and how long it goes on reading after that before it reports its handover failing (a fork that connected by the grant most likely holds
+// the work, so it is never reported failed for a read that merely did not answer yet).
 export const FORK_READ_WAIT_MS = 60_000
-export const FORK_READ_RETRY_MS = 5_000
+export const FORK_JUDGE_WAIT_MS = 600_000
 // How often the report file is looked for while it is awaited, and how often the fork looks at its predecessor while it follows the hand-off.
 export const REPORT_POLL_MS = 2_000
 // How often a session waiting for its quiet point looks again between turn ends (a sub-agent or a background command can end with no turn end).
@@ -150,7 +152,7 @@ export function startsRestart(run: RestartRun | null, release: OutdatedRelease, 
 }
 
 export function newRun(release: OutdatedRelease): RestartRun {
-  return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null, takenOver: false, undecidedUntil: null, unreported: null }
+  return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null, takenOver: false, undecidedUntil: null, unsettled: null }
 }
 
 // Whether the session's permission mode, as the desktop app reports it, lets every step run with no person asked.
@@ -354,7 +356,7 @@ export function parseRecord(text: string | null): RestartRecord | null {
 // The fork's own verdict on the take-over, from its own row read (`GET /api/plan-sessions/me`: `session` with its agent and hold, and `clientVersions`, stamped
 // by the fork's own running server): it holds the record's agent and target and the dashboard no longer lists it as behind. `ok: false` names the first
 // difference, which the fork reports as its handover failing.
-export function judgeTakeOver(record: RestartRecord, me: unknown): { ok: true } | { ok: false; reason: string } {
+export function judgeTakeOver(record: Pick<RestartRecord, 'agent_id' | 'agent_name' | 'target'>, me: unknown): { ok: true } | { ok: false; reason: string } {
   const session = isObject(me) && isObject(me.session) ? me.session : null
   const agentId = isObject(session?.agent) && typeof session.agent.id === 'number' ? session.agent.id : null
   if (agentId !== record.agent_id) return { ok: false, reason: `this fork signed in as agent ${agentId ?? 'none'}, not ${record.agent_name} (${record.agent_id})` }
@@ -429,7 +431,7 @@ export function failureToast(step: RestartStep | null, reason: string): string {
   return `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`
 }
 
-// Nothing proven within the bounded wait (DEC-5066): neither session is archived, and the person is told both run and which one to close: the one that does
+// Nothing proven within the bounded wait: neither session is archived, and the person is told both run and which one to close: the one that does
 // not hold the agent (a session that answers signed out holds nothing). What to do comes first, since a toast is cut at FAILURE_TOAST_MAX; why comes last.
 export function undecidedToast(run: RestartRun, reason: string): string {
   const agent = run.grant?.agentName ?? 'the team agent'
@@ -438,3 +440,12 @@ export function undecidedToast(run: RestartRun, reason: string): string {
 
 // A run that ended with nothing proven, whose session's key a later answer showed has ended: the fork took over after all, and this session holds nothing.
 export const LATE_TAKE_OVER_TOAST = "50 Arms restart: the fork took over this session's work after all (this session's key has ended). Archive this session by hand."
+// A run that archived its fork, whose session's key a later answer showed has ended: the fork connected by its grant in the moment before it was archived, so
+// the archived fork holds the agent and its plan or card until its liveness lapses, and this session holds nothing.
+export const ARCHIVED_FORK_TAKE_OVER_TOAST = "50 Arms restart: the fork took over this session's work just as it was archived, so the archived fork holds it until its liveness lapses. Archive this session by hand."
+
+// A fork's watch as it starts, right after its connect: nothing judged yet; its own row read is retried until FORK_READ_WAIT_MS before the report says the read
+// failed, and the whole judgement ends by FORK_JUDGE_WAIT_MS.
+export function newForkWatch(parent: string, self: string, record: RestartRecord, now: number): ForkWatch {
+  return { parent, self, hold: { agent_id: record.agent_id, agent_name: record.agent_name, target: record.target }, last: null, readUntil: now + FORK_READ_WAIT_MS, reportedUnread: false, until: now + FORK_JUDGE_WAIT_MS }
+}

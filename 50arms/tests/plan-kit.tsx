@@ -570,7 +570,9 @@ export function dashboard(
     // call (`moves`, in order, as `<tool> <session_id>`), and a refusal a test scripts for one tool
     appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string>,
       // CP-226: whether this session was moved to top level (a fork's `detached`), and the records `get_session` answers for other sessions by id (a fork reads its parent's `isArchived`)
-      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>> },
+      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>>,
+      // CP-226: run right after each detach or archive took effect, with its move (a test changes the world at that moment, as a fork connecting just then does)
+      afterMove: undefined as ((move: string) => void) | undefined },
     // CP-226: what GET /api/plan-sessions/me answers as `clientVersions` (where the session's clients stand against the Upgrade required floors); left out while undefined
     clientVersions: undefined as unknown,
     // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
@@ -1363,6 +1365,7 @@ export function dashboard(
         const refused = world.appRecord.refuse[e.tool]
         if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
         world.appRecord.moves.push(`${e.tool} ${e.args.session_id}`)
+        world.appRecord.afterMove?.(`${e.tool} ${e.args.session_id}`)
         return { value: { content: [{ type: 'text', text: e.tool === 'detach_session' ? `Session ${e.args.session_id} is now a top-level session.` : `Archived session ${e.args.session_id}.` }], isError: false } }
       }
       if (e.tool === 'set_session_title') {
