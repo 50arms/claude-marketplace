@@ -330,7 +330,7 @@ describe('a start with a structured brief', () => {
 
 describe('a start with an ordinary brief', () => {
   test('goes on untouched and reads nothing: plain text, a profile and card first line, JSON with no profile, a fork', async () => {
-    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'gate-reviewer CP-200 code-architecture' }), call({ prompt: 'work CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ subagent_type: 'fork' }), call({ subagent_type: 'Explore', model: undefined, effort: undefined })]
+    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'gate-reviewer CP-200 code-architecture' }), call({ prompt: 'work CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ subagent_type: 'fork' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: undefined, effort: undefined })]
     for (const e of cases) {
       const types = new CardTypes()
       const { env, world } = envOf()
