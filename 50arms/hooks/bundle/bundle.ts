@@ -383,7 +383,7 @@ export const DELIVERY_MAX_CHARS = 132_000
 // What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry. The cap is the mechanism's, applied to that whole entry (never to a delivery, so
 // three texts under the cap cannot add up past it). Over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence (`overCap` is set, the caller writes `text` to the file), except the
 // plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer. A text over
-// `DELIVERY_MAX_CHARS` is split the same way: `fitDelivery` tells the pieces over consecutive hooks, each delivery within the bound, and never drops one (CP-230). `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
+// `DELIVERY_MAX_CHARS` is split the same way: `fitDelivery` tells the pieces over consecutive hooks, each delivery within the bound, and never drops one. `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
 export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; group: number }
 
 // `text` cut into consecutive pieces of at most `limit` characters whose concatenation is `text`: each cut at the last line break in its window (kept with the piece before it) when that is past the window's half, so a rule is not cut
