@@ -226,10 +226,12 @@ export function failedStepToReport(step: RestartStep | null): RestartStep | null
 }
 
 // Whether the plugin's sign-in paths must do nothing: the fork took over (this session's key ended and it holds nothing, so an access request would sign a
-// second session in for work the fork holds), or the run is past `fork` and still going (the take-over may land any moment, and this session archives itself).
+// second session in for work the fork holds), or the run is past `fork` and still going (the take-over may land any moment, and this session archives itself),
+// or it ended without knowing whether the fork took over (`unsettled`: a session whose key ended would otherwise ask for access for work its fork may hold;
+// a session whose key still works is never asked to sign in, and its next answer settles the run).
 export function holdsSignIn(run: RestartRun | null): boolean {
   if (run === null) return false
-  if (run.takenOver) return true
+  if (run.takenOver || run.unsettled !== null) return true
   return run.outcome === 'running' && run.step !== null && RESTART_STEPS.indexOf(run.step) > RESTART_STEPS.indexOf('fork')
 }
 

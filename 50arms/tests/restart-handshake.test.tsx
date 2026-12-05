@@ -203,6 +203,8 @@ describe('the hand-off', () => {
     expect(holdsSignIn(handingOver())).toBe(true)
     expect(holdsSignIn({ ...handingOver(), step: 'archive' })).toBe(true)
     expect(holdsSignIn(failRun(handingOver(), 'the fork took nothing over'))).toBe(false)
+    expect(holdsSignIn({ ...failRun(handingOver(), 'nothing proven'), unsettled: { kind: 'undecided', reason: 'nothing proven' } })).toBe(true)
+    expect(holdsSignIn({ ...failRun(handingOver(), 'the fork took nothing over'), unsettled: { kind: 'fork_archived' } })).toBe(true)
     expect(holdsSignIn({ ...failRun({ ...handingOver(), step: 'archive' }, 'archive refused'), takenOver: true })).toBe(true)
   })
 
