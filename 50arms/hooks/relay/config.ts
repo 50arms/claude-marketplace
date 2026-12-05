@@ -4,7 +4,7 @@ import type { RelayState } from '../../types'
 // `plan_events_wait` tool ("Event relay in-process"): no spawned process, no state file.
 
 // The tag every relayed row starts with, so the model knows what kind of message it is. How to handle each kind lives in
-// 50arms:plan-workflow's "Live events", never repeated per message. No hook field names a row's source, so the text is the marker.
+// the plan policy text ("Live events"), never repeated per message. No hook field names a row's source, so the text is the marker.
 export const RELAY_MARKER = '[50 Arms plan event]'
 
 export const RELAY_TOOL = 'plan_events_wait'
