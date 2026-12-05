@@ -3,7 +3,7 @@
 // from the recorded version and refreshes the record.
 // This file carries NO version literal.
 //
-// WHICH VERSION. The npm registry's version for the session's dist-tag (CP-221: `latest`, or the tag the session folder names in
+// WHICH VERSION. The npm registry's version for the session's dist-tag (`latest`, or the tag the session folder names in
 // `env.DANXBOT_MCP_DIST_TAG`, e.g. `canary`), recorded per tag: `latest` in `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/current`, any other tag in
 // `current-<tag>` beside it, so refreshing one tag's sessions never changes the version another tag's sessions start. The per-version
 // install directories are shared by every tag.

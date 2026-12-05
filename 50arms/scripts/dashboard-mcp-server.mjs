@@ -126,7 +126,7 @@ function folderEnvSetting(projectDir, key, isValid, expected) {
 }
 
 /**
- * CP-221: the npm dist-tag of the platform MCP release this session runs, chosen per session folder like the dashboard: the folder's
+ * The npm dist-tag of the platform MCP release this session runs, chosen per session folder like the dashboard: the folder's
  * `env.DANXBOT_MCP_DIST_TAG` (a canary install's folder names `canary`), else `latest`. A DANXBOT_MCP_DIST_TAG that reached the
  * environment WITHOUT a folder naming it came from the shell or a user setting, which would move every session at once: refused.
  * Returns `{tag, source}`; a tag that is no valid dist-tag name fails loudly, naming the file.
@@ -331,7 +331,7 @@ export async function runRefresh(version, { env = process.env, stderr = process.
  * The detached child's whole life: one refresh for `version`, stopped cleanly (npm killed, stage removed, one line) by SIGINT / SIGTERM, then
  * the exit code (0 recorded, 1 failed or stopped). Seams: `proc` (the signal source) and `exit`, plus `runRefresh`'s own.
  */
-// CP-221: no tag means `latest`, as for a folder that names none: a launcher older than the tag keeps refreshing `latest` through this child.
+// No tag means `latest`, as for a folder that names none: a launcher older than the tag keeps refreshing `latest` through this child.
 export async function runRefreshProcess(version, tag = DEFAULT_DIST_TAG, { proc = process, exit = (code) => process.exit(code), env = process.env, ...refreshOptions } = {}) {
   // our stderr is ignored: the failure line is appended to refresh.log, and the next launcher prints it
   const stderr = {
