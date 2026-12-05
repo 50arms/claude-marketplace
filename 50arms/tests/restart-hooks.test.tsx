@@ -258,11 +258,12 @@ describe('the restart onto a new version', () => {
 
   test('a run that ended with nothing proven, whose key a later read shows ended, tells the person the fork took over after all', async ($, on) => {
     const d = await forked($, on)
-    d.world.routeAnswers[ROW] = UNREACHABLE
+    // the own row read throws through the wait while the key ends during it, so no answer after the end can say the key still works
+    d.world.routeThrows[ROW] = 'request timed out after 60000ms'
     await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
-    await d.clock.advance(UNDECIDED_WAIT_MS + REPORT_POLL_MS)
-    delete d.world.routeAnswers[ROW]
     d.world.signedOut = 'lapsed'
+    await d.clock.advance(UNDECIDED_WAIT_MS + REPORT_POLL_MS)
+    delete d.world.routeThrows[ROW]
     await endTurn($, d)
     expect(d.toasts.some((t: string) => t.includes('took over this session\'s work after all'))).toBe(true)
     expect(d.world.appRecord.moves).toEqual([])
