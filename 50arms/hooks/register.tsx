@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_START_SERVER, FORK_FOLLOW_MS, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, isOutdatedRefusal, isSuperseded, judgeReport, judgeTakeOver, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, updateOutcomeOf } from './restart/handshake'
+import { APP_START_SERVER, FORK_FOLLOW_MS, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, archivedTakeOverToast, holdsSignIn, isOutdatedRefusal, judgeReport, judgeTakeOver, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -586,7 +586,7 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   await syncRelay($)
   // a signed-out session reads the machine's registration (registration_only: the call makes no access request); a working connection has none to show
   // a watch that stopped on an error is not started again by every load: each restart would toast the failure again
-  if (loaded.phase === 'signed-out' && !(await registrationRecentlyStopped($))) detach($, 'Machine registration', watchRegistration($))
+  if (loaded.phase === 'signed-out' && !(await registrationRecentlyStopped($)) && !(await restartHoldsSignIn($))) detach($, 'Machine registration', watchRegistration($))
   else if (loaded.phase === 'ready') await abortRegistrationWatch($)
   // signed in, with its team agent: whatever the session's start could not tell it, it is told now
   if (isSignedInWithAgent(loaded)) await giveOwedMantra($)
@@ -860,6 +860,12 @@ async function failRestart($: any, reason: string): Promise<void> {
   if (run !== null) await tellFailure($, run, reason)
 }
 
+// Whether the restart holds every sign-in path still (handshake.ts holdsSignIn): read by the sign-in watch, the ready loop's access stop and the machine
+// registration watch.
+async function restartHoldsSignIn($: any): Promise<boolean> {
+  return holdsSignIn(await read($, restartRun))
+}
+
 // The desktop app's record of this session (`get_session` with `self`), parsed; it throws when the app refuses it.
 async function appSelf($: any): Promise<any> {
   return appSession($, 'self')
@@ -972,16 +978,19 @@ function armRestartReport($: any): void {
   restartTicker = $.clock.every(REPORT_POLL_MS, () => detach($, '50 Arms restart', guardRestart($, checkForkReport($))))
 }
 
-// Whether the fork has taken over: this session's own calls are then refused as superseded (its key ended at the fork's first connect).
-async function takenOver($: any): Promise<boolean> {
+// Whether this session's own row read still answers (2xx). Once the fork took over, this session's key has ended and the read no longer answers. How its
+// platform MCP words that varies by version (an older one drops the key and answers its signed-out halt, a newer one a superseded halt, both as a tool
+// error with no status), so the read's shape is never matched: only whether it answered.
+async function ownRowAnswers($: any): Promise<boolean> {
   const me = await api($, 'GET', SESSION_SELF_PATH)
-  return isSuperseded(me.status, me.body)
+  return me.ok && me.status >= 200 && me.status < 300
 }
 
-// The hand-off, looked at until its deadline. Once the fork's report is there (or at the deadline), this session asks whether the fork took over: taken over,
-// the fork holds everything, so this session detaches it and archives itself (the fork judged and reports its own state). Not taken over, this session still
-// holds everything: a fork whose report names another agent or hold, or a deadline with no take-over, stops the fork and keeps this session. A report from an
-// earlier fork is no report.
+// The hand-off, looked at until its deadline. A report from this run's fork that shows the grant's team agent and target is the take-over itself (the
+// dashboard moves the agent to the fork at its first connect, and one agent is held by one session): this session detaches the fork and archives itself at
+// once, whatever the fork judged of its own version (it reports that itself). A report naming another agent or hold means no take-over: the fork is stopped
+// and this session keeps running. At the deadline with no report, this session's own row read no longer answering is the take-over (the fork is kept);
+// one that still answers means none (the fork is stopped). A report from an earlier fork is no report.
 async function checkForkReport($: any): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || run.step !== 'handover' || run.fork === null || run.appSessionId === null) return stopRestartTicker()
@@ -994,19 +1003,19 @@ async function checkForkReport($: any): Promise<void> {
     const report = parseReport(await $.fs.read(path))
     if (typeof report === 'string') fault = report
     else if (report.fork_session_id === forkId) {
-      if (await takenOver($)) return handOff($, forkId)
       const verdict = judgeReport(run, report)
-      if (!verdict.ok) return endFork($, verdict.reason)
+      return verdict.ok ? handOff($, forkId) : endFork($, verdict.reason)
     }
   }
   if ((await $.clock.now()) < run.fork.deadline) return
-  if (await takenOver($)) return handOff($, forkId)
+  if (!(await ownRowAnswers($))) return handOff($, forkId)
   await endFork($, fault ?? `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s`)
 }
 
 // A fork that failed its hand-off before taking over is stopped (archived, which ends its process; the app's stop tool only interrupts a turn) and this
 // session keeps running. The run is ended first, by its compare-and-set, and only the task whose end won stops the fork; the failure says whether the stop
-// itself failed.
+// itself failed. The own row is read once more after the archive: a fork that took over in the moment between makes the read stop answering, and that end
+// state is told as it is (the work stays held by the archived fork; this session is signed out and reports nothing).
 async function endFork($: any, reason: string): Promise<void> {
   const run = await endRun($, reason)
   if (run === null || run.fork === null) return
@@ -1016,7 +1025,9 @@ async function endFork($: any, reason: string): Promise<void> {
   } catch (err) {
     stopped = `; stopping the fork failed too: ${errMessage(err)}`
   }
-  await tellFailure($, run, `${reason}${stopped}`)
+  if (await ownRowAnswers($)) return tellFailure($, run, `${reason}${stopped}`)
+  await update($, restartRun, cur => (cur === null ? cur : { ...cur, takenOver: true }))
+  $.ui.toast(archivedTakeOverToast(`${reason}${stopped}`).slice(0, FAILURE_TOAST_MAX))
 }
 
 // The fork took over: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a failed step:
@@ -1024,6 +1035,7 @@ async function endFork($: any, reason: string): Promise<void> {
 async function handOff($: any, forkId: string): Promise<void> {
   if (!(await takeRestartStep($, 'detach'))) return
   stopRestartTicker()
+  await update($, restartRun, cur => (cur === null ? cur : { ...cur, takenOver: true }))
   try {
     await desktopCall($, 'detach_session', { session_id: forkId })
   } catch (err) {
@@ -1640,6 +1652,8 @@ let signInGeneration = 0
 type SignInWatch = { args: object } & ({ byPress: true; wasSignedOut: boolean; forReadyLoop?: true } | { byPress: false; known: ApprovalRequest })
 
 async function watchSignIn($: any, watch: SignInWatch): Promise<void> {
+  // a session whose restart's fork took over, or is about to, asks for no access: the fork holds the agent's work
+  if (await restartHoldsSignIn($)) return
   // the sign-in is a start-up step too: not up until the watch ends (a person approves it, so it has no deadline)
   await startupOf($).waiting('sign-in')
   try {
@@ -3094,6 +3108,8 @@ async function readyAccessStop($: any, r: Api): Promise<boolean> {
     return true
   }
   if (!isSignedOut(r)) return false
+  // a session whose restart's fork took over, or is about to, asks for no access: the sync ends here
+  if (await restartHoldsSignIn($)) return true
   // a key that lapsed needs a person's approval again: one watch at a time waits for it, and the next ticks mark the session once it is signed in
   const loop = await read($, readyLoop)
   if (loop === null || loop.signInAsked) return true

@@ -229,6 +229,10 @@ export const NO_DASHBOARD_URL = Symbol('no dashboard_url')
 export const CLASSIFIER_REFUSAL = 'The server-side auto mode classifier gave no verdict for mcp__plugin_50arms_platform__plan_events_wait'
 export const SIGN_IN_HALT = "Not signed in to the 50 Arms dashboard. Call `session_connect` (with `title`: your session's own title) to request access; the user approves it in their browser, then this tool works."
 export const KEY_LAPSED_HALT = `The dashboard no longer accepts this session's key (it lapsed after a day unused), so this session is signed out. ${SIGN_IN_HALT}`
+// CP-226: what a newer platform MCP answers every call once the session's fork took over its team agent (the dashboard's 401 key_superseded), as a tool error
+export const KEY_SUPERSEDED_HALT = "This session was superseded at 2026-10-03T08:05:00.000Z by its fork, session fork-1, which now holds this session's team agent and its plan or card and carries on the work.
+
+Make no further 50 Arms call: do not call session_connect or any other 50 Arms dashboard tool again and do not request access again. End this session."
 export const REVOKER = 'dana'
 export const REVOKED_AT = '2026-10-04T07:00:00.000Z'
 export const KEY_REVOKED_HALT = `STOP ALL WORK NOW. ${REVOKER} revoked your access to the 50 Arms dashboard at ${REVOKED_AT}.\n\nCommit your work in progress now (commit what you have; do not run agent-finalize.sh and do not merge). Then end this session: tell the person what you committed and stop.\n\nDo not call session_connect or any other 50 Arms dashboard tool again, do not request access again and do not look for another route.`
@@ -358,7 +362,7 @@ export function dashboard(
     // answers KEY_LAPSED_HALT, a session that never signed in SIGN_IN_HALT; 'revoked' answers KEY_REVOKED_HALT to every tool and never asks) and the connect tools run the request-and-approve dance
     // (world.signIn): approval_required, then approval_pending after `waitMs` on the fake clock, until a test sets `approved`
     // (then the key is stored: the tools work again and session_connect connects to the plan it is given) or `answer`
-    signedOut?: 'signed-out' | 'lapsed' | 'revoked'
+    signedOut?: 'signed-out' | 'lapsed' | 'revoked' | 'superseded'
     // CP-88: the machine has no registration yet
     unregistered?: boolean
     // session_connect refuses (ok: false, 409 plan_archived) / throws
@@ -568,7 +572,9 @@ export function dashboard(
     // call (`moves`, in order, as `<tool> <session_id>`), and a refusal a test scripts for one tool
     appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string>,
       // CP-226: whether this session was moved to top level (a fork's `detached`), and the records `get_session` answers for other sessions by id (a fork reads its parent's `isArchived`)
-      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>> },
+      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>>,
+      // CP-226: run right after each detach or archive took effect, with its move (a test changes the world at that moment, as a fork connecting just then does)
+      afterMove: undefined as ((move: string) => void) | undefined },
     // CP-226: what GET /api/plan-sessions/me answers as `clientVersions` (where the session's clients stand against the Upgrade required floors); left out while undefined
     clientVersions: undefined as unknown,
     // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
@@ -644,7 +650,7 @@ export function dashboard(
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     // DX-4423: null while the session holds a key
-    signedOut: (options.signedOut ?? null) as 'signed-out' | 'lapsed' | 'revoked' | null,
+    signedOut: (options.signedOut ?? null) as 'signed-out' | 'lapsed' | 'revoked' | 'superseded' | null,
     signIn: { requested: false, approved: false, waitMs: 45_000, expireAfterCalls: undefined as number | undefined, answer: undefined as { text: string; isError?: boolean; waits?: boolean } | undefined, calls: [] as any[] },
     // CP-88: the machine's registration. Registered by default; `unregistered` opens it. A `registration_only` call is kept out of `calls` (the suites that count the
     // sign-in's session_connect calls stay about their own subject) and recorded here: the first answers required, the next ones wait `waitMs` and answer pending until `registered` is set
@@ -1359,6 +1365,7 @@ export function dashboard(
         const refused = world.appRecord.refuse[e.tool]
         if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
         world.appRecord.moves.push(`${e.tool} ${e.args.session_id}`)
+        world.appRecord.afterMove?.(`${e.tool} ${e.args.session_id}`)
         return { value: { content: [{ type: 'text', text: e.tool === 'detach_session' ? `Session ${e.args.session_id} is now a top-level session.` : `Archived session ${e.args.session_id}.` }], isError: false } }
       }
       if (e.tool === 'set_session_title') {
@@ -1411,13 +1418,14 @@ export function dashboard(
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (options.mcp === 'refused') return { deny: CLASSIFIER_REFUSAL }
-      const haltText = () => (world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT)
+      const haltText = () => (world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : world.signedOut === 'superseded' ? KEY_SUPERSEDED_HALT : SIGN_IN_HALT)
       // DX-4233: a scripted wait answer is the engine's own (a refusal it makes before the server sees the call: not connected, not bound), so it
       // comes first, whatever the key's state
       if (e.tool === 'plan_events_wait' && server.script.length > 0) return planEventsWait(e.args)
       // a revoked key stops EVERY tool, session_connect included, and asks for nothing; only session_connect with person_sign_in clears it and asks
       if (world.signedOut === 'revoked' && e.tool === 'session_connect' && e.args.person_sign_in === true) world.signedOut = 'signed-out'
-      if (world.signedOut === 'revoked' || (world.signedOut !== null && e.tool !== 'session_connect')) {
+      // CP-226: a superseded key, like a revoked one, stops every tool, session_connect included
+      if (world.signedOut === 'revoked' || world.signedOut === 'superseded' || (world.signedOut !== null && e.tool !== 'session_connect')) {
         return { value: { content: [{ type: 'text', text: haltText() }], isError: true } }
       }
       // an unregistered machine answers a plain session_connect with its registration, and makes no access request

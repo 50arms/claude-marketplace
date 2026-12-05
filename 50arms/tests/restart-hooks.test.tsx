@@ -2,10 +2,11 @@ import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): a desktop session's restart onto a new version, as the engine runs the hooks. The session's own row read (GET /api/plan-sessions/me)
 // saying the Upgrade required toast lists it starts it once per release (a 426 refusal asks for that read), on a desktop session in auto or bypass
 // permissions mode only: the update step runs, the model is asked once to wrap up, and at the quiet point (a turn ended since the ask, no sub-agent, no
-// background command; failed past the stop deadline) the plugin writes the succession grant and starts the fork itself (EV-699). Once this session's own
-// calls answer superseded (the fork took over), it detaches the fork and archives itself; before that, a fork with another agent or hold, or no take-over in
-// time, is archived and this session keeps running (DEC-5066). Each step is reported to the restart progress route: this session reports update through
-// fork, the fork reports handover (judged from its own row), detach, archive and done.
+// background command; failed past the stop deadline) the plugin writes the succession grant and starts the fork itself (EV-699). A report from the fork
+// showing the grant's agent and target is the take-over: this session detaches the fork and archives itself at once. A fork with another agent or hold, or
+// no take-over by the deadline (this session's own row read still answering), is archived and this session keeps running; a row read that no longer answers
+// at the deadline (each platform MCP version's own halt text) is the take-over, and the fork is kept (DEC-5066). Each step is reported to the restart
+// progress route: this session reports update through fork, the fork reports handover (judged from its own row), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
 import { FORK_FOLLOW_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, forkReportPath, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
@@ -18,7 +19,6 @@ const OUTDATED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_ou
 const OK = JSON.stringify({ ok: true, status: 200, body: {} })
 const UPDATED = { exitCode: 0, stdout: `${JSON.stringify({ step: 'update', ok: true, detail: 'platform MCP 0.1.648 installed and recorded', installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })}\n` }
 const GRANT_ANSWER = { status: 201, body: { grant: { id: 'grant-1', expires_at: '2026-10-03T08:10:00.000Z', role_id: 3, agent: { id: 7, name: 'Wren' }, target: { plan_id: 23 }, succeeds_session_id: 's' }, next_step: 'Next: ...' } }
-const SUPERSEDED = { status: 401, body: { error: 'key_superseded', supersededBy: 'fork-1', supersededAt: '2026-10-03T08:05:00.000Z', message: 'superseded' } }
 const RECORD = restartRecordPath(HOME_DIR, 'local_test') as string
 const REPORT = forkReportPath(HOME_DIR, 'local_test') as string
 // the session's row behind the toast's platform MCP floor, and a current one, as GET /api/plan-sessions/me answers `clientVersions`
@@ -165,10 +165,11 @@ describe('the restart onto a new version', () => {
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }, { step: 'stop' }, { step: 'fork' }])
   })
 
-  test('once the fork took over (this session answers superseded), it is detached and this session archives itself, reporting nothing more', async ($, on) => {
+  test("the fork's report showing the grant's agent and plan is the take-over: the fork is detached and this session archives itself at once, reporting nothing more", async ($, on) => {
     const d = await forked($, on)
     d.world.files[REPORT] = forkReport()
-    d.world.routeAnswers['GET /api/plan-sessions/me'] = SUPERSEDED
+    // the take-over ended this session's key: its platform MCP now answers every call with its signed-out halt
+    d.world.signedOut = 'lapsed'
     await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
     expect(progress(d)).toHaveLength(4)
@@ -177,9 +178,20 @@ describe('the restart onto a new version', () => {
   test('a fork that took over and judged itself behind is kept: this session still archives itself, never the fork', async ($, on) => {
     const d = await forked($, on)
     d.world.files[REPORT] = forkReport({ mcp_version: '0.1.646', failed: 'this fork still runs below the floor' })
-    d.world.routeAnswers['GET /api/plan-sessions/me'] = SUPERSEDED
     await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
+  })
+
+  test('a session whose fork took over asks for no access again, though its platform MCP answers it signed out', async ($, on) => {
+    const d = await forked($, on)
+    const connects = () => d.calls.filter((c: any) => c.tool === 'session_connect').length
+    const before = connects()
+    d.world.files[REPORT] = forkReport()
+    d.world.signedOut = 'lapsed'
+    await d.clock.advance(REPORT_POLL_MS)
+    await endTurn($, d)
+    await d.clock.advance(REPORT_POLL_MS * 3)
+    expect(connects()).toBe(before)
   })
 
   test('before the take-over, a fork that signed in as another agent is archived, this session is not, and this session reports the failure', async ($, on) => {
@@ -199,11 +211,25 @@ describe('the restart onto a new version', () => {
     expect(progress(d).at(-1)).toEqual({ step: 'handover', failed: `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s` })
   })
 
-  test('a take-over seen at the deadline with no report written still hands off, and never archives the fork', async ($, on) => {
+  for (const [mcp, halt] of [['an older platform MCP (its signed-out halt)', 'lapsed'], ['a newer platform MCP (its superseded halt)', 'superseded']] as const) {
+    test(`at the deadline with no report, this session's own row read no longer answering is the take-over, under ${mcp}: the fork is kept`, async ($, on) => {
+      const d = await forked($, on)
+      d.world.signedOut = halt
+      await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
+      expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
+    })
+  }
+
+  test('a fork that takes over just as the deadline path archives it is told as it is: the work stays with the archived fork, never "this session keeps running"', async ($, on) => {
     const d = await forked($, on)
-    d.world.routeAnswers['GET /api/plan-sessions/me'] = SUPERSEDED
+    d.world.appRecord.afterMove = move => {
+      if (move === 'archive_session local_fork-1') d.world.signedOut = 'superseded'
+    }
     await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
+    expect(d.world.appRecord.moves).toEqual(['archive_session local_fork-1'])
+    expect(d.toasts.some((t: string) => t.includes('held by the archived fork'))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes('This session keeps running'))).toBe(false)
+    expect(progress(d).at(-1)).toEqual({ step: 'fork' })
   })
 
   test('a report left by an earlier fork is no report', async ($, on) => {

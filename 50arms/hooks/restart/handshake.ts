@@ -12,10 +12,12 @@
 //   4. handover: the fork's first connect redeems the grant: the dashboard moves this session's team agent and its plan or card to the fork and ends this
 //      session's key at that moment (the take-over). The fork's own plugin then judges its own state (its agent, its hold and whether the dashboard still
 //      lists it as behind, from its own session read) and writes a report beside this session's restart record;
-//   5. detach, archive: once this session's own calls are refused as superseded (the take-over happened), it detaches the fork to top level and archives
-//      itself, since it holds nothing any more. A fork that has taken over is never archived by the restart: it holds the agent's work, and it reports any
-//      failure of its own. Before the take-over this session still holds everything: a fork that reports another agent or hold, or nothing in time, is
-//      archived, this session keeps running, and this session reports the failure.
+//   5. detach, archive: a report from this run's fork showing the grant's team agent and target proves the take-over (the dashboard moves the agent at the
+//      fork's first connect, and one agent is held by one session), so this session detaches the fork to top level and archives itself at once, since it
+//      holds nothing any more. A fork that has taken over is never archived by the restart: it holds the agent's work, and it reports any failure of its own.
+//      Before the take-over this session still holds everything: a fork that reports another agent or hold is archived, this session keeps running, and this
+//      session reports the failure. At the deadline with no report, this session's own row read no longer answering is the take-over (its key ended; how its
+//      platform MCP words that varies by version, so no wording is read): the fork is kept; a row read that still answers means none, and the fork is archived.
 // Only a session in auto or bypass permissions mode restarts: in any other mode the app would ask a person to approve the archive, and no step may ask a person.
 // Every step is reported to the dashboard's restart progress route (the "Upgrade required" toast shows it): this session reports update through fork, and
 // handover only when it fails before the take-over; the fork reports handover, detach, archive and done itself, as it sees them, since it holds the live key.
@@ -142,7 +144,7 @@ export function startsRestart(run: RestartRun | null, release: OutdatedRelease, 
 }
 
 export function newRun(release: OutdatedRelease): RestartRun {
-  return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null }
+  return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null, takenOver: false }
 }
 
 // Whether the session's permission mode, as the desktop app reports it, lets every step run with no person asked.
@@ -202,15 +204,20 @@ export function progressOutcomeOf(step: RestartStep, failed: string | null, ok: 
 }
 
 // The step a failed run reports as failed: the step it is on (`update` for a run that failed before its first step), up to handover. This session fails at
-// handover only before the take-over, while its key still works (once its calls are refused as superseded it hands off instead); from detach on its key
-// has ended, and the fork reports what stalls.
+// handover only with no take-over seen, while its key still works (a take-over it sees makes it hand off instead); from detach on its key has ended, and
+// the fork reports what stalls.
 export function failedStepToReport(step: RestartStep | null): RestartStep | null {
   if (step === null) return 'update'
   return PREDECESSOR_REPORTS.includes(step) || step === 'handover' ? step : null
 }
 
-// The dashboard's refusal of a session whose key ended because its fork took over its team agent and its plan or card (401 `key_superseded`).
-export const isSuperseded = (status: number, body: unknown): boolean => status === 401 && isObject(body) && body.error === 'key_superseded'
+// Whether the plugin's sign-in paths must do nothing: the fork took over (this session's key ended and it holds nothing, so an access request would sign a
+// second session in for work the fork holds), or the run is past `fork` and still going (the take-over may land any moment, and this session archives itself).
+export function holdsSignIn(run: RestartRun | null): boolean {
+  if (run === null) return false
+  if (run.takenOver) return true
+  return run.outcome === 'running' && run.step !== null && RESTART_STEPS.indexOf(run.step) > RESTART_STEPS.indexOf('fork')
+}
 
 // What the fork sees of its predecessor while it follows the hand-off: whether it was moved to top level (the app's `detached` on its own record) and
 // whether the predecessor is archived (`isArchived` on the predecessor's record).
@@ -410,3 +417,8 @@ export function failureToast(step: RestartStep | null, reason: string): string {
   if (step === 'detach' || step === 'archive') return `50 Arms restart: the fork took over this session's work, but "${step}" failed: ${reason}. Archive this session by hand.`
   return `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`
 }
+
+// The deadline path's worst case, told as it is: the fork took over in the moment between this session's last look and its archive of the fork, so the
+// archived fork holds the agent and its plan or card until its liveness lapses, and this session is signed out.
+export const archivedTakeOverToast = (reason: string): string =>
+  `50 Arms restart failed at "handover": ${reason}; but the fork took over this session's work just as it was archived, so that work stays held by the archived fork until its liveness lapses and this session is signed out. Restart this session by hand.`

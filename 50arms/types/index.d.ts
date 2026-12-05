@@ -276,7 +276,8 @@ export type RestartTarget = { plan_id: number } | { card_id: string } | { ready:
 // One restart: the release that started it (`release` names it once, by the floors the session must reach), the step reached, how it ended (`reason` when
 // it failed or was not automatic), when the ask to wrap up entered the session (`askedAt`: the quiet point must come within the stop deadline of it) and
 // whether a main turn ended after it (`askEnded`: only then can the session be at its quiet point), the session's own desktop session id (the restart record
-// is named by it), and the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over).
+// is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
+// over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again).
 export type RestartRun = {
   release: string
   step: RestartStep | null
@@ -287,6 +288,7 @@ export type RestartRun = {
   appSessionId: string | null
   grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
   fork: { sessionId: string; deadline: number } | null
+  takenOver: boolean
 }
 
 // A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id, the last step its row holds, and the

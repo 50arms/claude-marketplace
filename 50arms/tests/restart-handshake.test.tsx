@@ -1,8 +1,8 @@
 import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): the rules of a desktop session's restart onto a new version, as pure decisions (hooks/restart/handshake.ts): which answer starts it (the
 // session's own row read, once per release by the floors the session must reach; a refusal only asks for that read), only on a desktop session in auto or
-// bypass permissions mode; the quiet-point gate and its deadline; the step order; the progress reports, the predecessor's and the fork's; and the two
-// judgements of the hand-off: the predecessor's of a fork that has not taken over, and the fork's own once it has (DEC-5066).
+// bypass permissions mode; the quiet-point gate and its deadline; the step order; the progress reports, the predecessor's and the fork's; the sign-in hold;
+// and the two judgements of the hand-off: the predecessor's of the fork's report (which is the take-over itself), and the fork's own of its row (DEC-5066).
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
@@ -19,8 +19,9 @@ import {
   forkReportPath,
   forkStall,
   forkStepsToReport,
+  archivedTakeOverToast,
+  holdsSignIn,
   isRestartAppTool,
-  isSuperseded,
   judgeReport,
   judgeTakeOver,
   newRun,
@@ -189,13 +190,17 @@ describe('the progress reports', () => {
 })
 
 describe('the hand-off', () => {
-  test("the predecessor's key ending as superseded is the take-over", () => {
-    expect(isSuperseded(401, { error: 'key_superseded', supersededBy: 'fork-1', supersededAt: '2026-12-05T09:00:00Z' })).toBe(true)
-    expect(isSuperseded(401, { error: 'key_revoked' })).toBe(false)
-    expect(isSuperseded(200, { session: null })).toBe(false)
+  test('the sign-in paths do nothing once the fork took over, or while the run is past fork; a run that failed before the take-over holds nothing', () => {
+    expect(holdsSignIn(null)).toBe(false)
+    expect(holdsSignIn({ ...newRun(RELEASE), step: 'fork' })).toBe(false)
+    expect(holdsSignIn(handingOver())).toBe(true)
+    expect(holdsSignIn({ ...handingOver(), step: 'archive' })).toBe(true)
+    expect(holdsSignIn(failRun(handingOver(), 'the fork took nothing over'))).toBe(false)
+    expect(holdsSignIn({ ...failRun({ ...handingOver(), step: 'archive' }, 'archive refused'), takenOver: true })).toBe(true)
+    expect(archivedTakeOverToast('the fork took nothing over within 180 s')).toContain('held by the archived fork')
   })
 
-  test("before the take-over, a report from this run's fork as the grant's agent on its plan passes; another session, agent or hold does not", () => {
+  test("a report from this run's fork as the grant's agent on its target is the take-over; another session, agent or hold is not", () => {
     expect(judgeReport(handingOver(), report())).toEqual({ ok: true })
     const cases: [Partial<ForkReport>, string][] = [
       [{ fork_session_id: 'local_other' }, 'not the fork'],
