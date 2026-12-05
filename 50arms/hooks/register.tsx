@@ -5,8 +5,8 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_START_SERVER, FORK_FOLLOW_MS, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, newRun, notAutomatic, outdatedReleaseOf, parseRecord, progressBody, releaseOfAnswer, parseReport, permitsRestart, quietStep, recordText, recordedMcpVersionOf, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, successionGrantOf, judgeReport, updateOutcomeOf } from './restart/handshake'
-import type { OutdatedRelease, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
+import { APP_START_SERVER, FORK_FOLLOW_MS, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, isOutdatedRefusal, isSuperseded, judgeReport, judgeTakeOver, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, updateOutcomeOf } from './restart/handshake'
+import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
@@ -257,6 +257,8 @@ const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as con
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
 // this session's restart onto a new version (restart/handshake.ts), once a release below the floor started one. $.state, so a reload mid-restart neither starts a second fork nor loses the one started.
 const restartRun = atom({ plugin: '50arms', key: 'restartRun' } as const, null as RestartRun | null)
+// this session, a restart's fork that took over, following its predecessor's detach and archive (restart/handshake.ts). $.state, so a reload mid-watch picks it up again.
+const forkWatch = atom({ plugin: '50arms', key: 'forkWatch' } as const, null as ForkWatch | null)
 
 // Every $.state value of the plugin is carried across a /clear (a scan test holds the two lists below to the atoms declared above). claude.exe 2.1.317 empties a plugin's
 // whole $.state when a /clear opens the next conversation (measured with a probe module: `session.end` still reads the ending conversation's values, `classic.SessionStart` (source `clear`)
@@ -325,6 +327,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
     restartRun: read($, restartRun),
+    forkWatch: read($, forkWatch),
     behavior: read($, behavior),
     // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startsNewContext` in tellEvent)
     overflow: read($, overflow),
@@ -394,6 +397,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, restartRun, () => carried.restartRun),
+    update($, forkWatch, () => carried.forkWatch),
     update($, behavior, () => carried.behavior),
     update($, overflow, () => carried.overflow),
   ])
@@ -463,7 +467,7 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   const outcome = await wholeAnswer($, toolOutcome(res), extra.reply_to_file === true)
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
   if (outcome.ok) dashboardAnswered = true
-  await noteOutdated($, releaseOfAnswer(method, path, outcome.status, outcome.body))
+  await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
   return outcome
 }
 
@@ -744,32 +748,54 @@ async function onModelSetTitle($: any, e: any, next: any) {
 const DESKTOP_SESSION_SERVER = 'ccd_session_mgmt'
 
 // ---- The restart onto a new version (restart/handshake.ts holds the rules; every `$` call is here) ----
-// A refusal naming a release below the floor (426 `mcp_outdated`), or the session's own row read saying the "Upgrade required" toast lists it, starts it,
-// once per release, on a desktop session in auto or bypass permissions mode: update, ask the model to wrap up, wait for the quiet point, write the succession
-// grant, start the fork, await its report, detach it, archive this session. Each step is reported to the dashboard as it is taken (reportRestartProgress).
-// The steps live in `restartRun` ($.state); the timers below are module variables, armed again from it after a reload (resumeRestart).
+// The session's own row read saying the "Upgrade required" toast lists it starts it (a refusal below an endpoint's floor asks for that row read), once per
+// release, on a desktop session in auto or bypass permissions mode: update, ask the model to wrap up, wait for the quiet point, write the succession grant,
+// start the fork, wait for the take-over, detach the fork, archive this session. Each step is reported to the dashboard (reportRestartProgress): this
+// session reports update through fork; the fork, which holds the live key once it took over, reports handover through done.
+// The steps live in `restartRun` and the fork's watch in `forkWatch` ($.state); the timers below are module variables, armed again from them after a reload
+// (resumeRestart, resumeForkWatch).
 let restartTicker: { cancel(): void } | null = null
 // this module instance drives the run under way (it started it, or took it up after a reload): a session start inside the same instance (a /clear's) leaves its timers alone
 let restartDriven = false
+// the fork's watch timer, and whether one of its looks is still running (the next tick then skips, so no step is reported twice)
+let forkTicker: { cancel(): void } | null = null
+let forkLookBusy = false
+// a fork is taking its restart record up now: a second connect in the meantime takes nothing up
+let forkTakingUp = false
+// a row read a refusal asked for is under way: another refusal asks for none
+let rowReadAsked = false
 
 function stopRestartTicker(): void {
   restartTicker?.cancel()
   restartTicker = null
 }
 
-// The release below the floor a dashboard answer the session got names (the plugin's own call or the model's; `releaseOfAnswer`): it starts the restart.
-async function noteOutdated($: any, release: OutdatedRelease | null): Promise<void> {
-  if (release === null) return
+// What a dashboard answer the session got says about its versions (the plugin's own call or the model's; `outdatedSignalOf`). Its own row read naming a
+// release starts the restart. A refusal below one endpoint's floor names only that endpoint's floor, so it asks for the row read, which names the floors the
+// session must reach: the one key a release starts a run under, whichever trigger saw it first.
+async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void> {
+  if (signal === null) return
   const desktop = await read($, desktopHosted)
-  const now = await $.clock.now()
+  if (signal.kind === 'refused') {
+    if (desktop) askRowRead($)
+    return
+  }
+  const release = signal.release
   let started = false
   await update($, restartRun, cur => {
     started = startsRestart(cur, release, desktop)
-    return started ? newRun(release, now) : cur
+    return started ? newRun(release) : cur
   })
   if (!started) return
   restartDriven = true
   detach($, '50 Arms restart', guardRestart($, runRestart($)))
+}
+
+// One row read for a refusal: its answer goes through api(), whose check starts the run when the row names a release.
+function askRowRead($: any): void {
+  if (rowReadAsked) return
+  rowReadAsked = true
+  detach($, '50 Arms restart', api($, 'GET', SESSION_SELF_PATH).finally(() => void (rowReadAsked = false)))
 }
 
 // Every restart task ends the run on a throw, so a fault never leaves it running (which would hold every later release).
@@ -782,7 +808,7 @@ async function guardRestart($: any, task: Promise<void>): Promise<void> {
 }
 
 // The run moves on to `step`: false when it already reached it or ended (another trigger took the step), and the caller stops. A step this session reports
-// (update through handover) is reported before the caller goes on.
+// (update through fork) is reported before the caller goes on.
 async function takeRestartStep($: any, step: RestartStep): Promise<boolean> {
   let taken = false
   await update($, restartRun, cur => {
@@ -798,19 +824,19 @@ async function takeRestartStep($: any, step: RestartStep): Promise<boolean> {
 // route would refuse out of order.
 let restartReports: Promise<void> = Promise.resolve()
 
-// One step, or its failure, reported to the dashboard's restart progress route (the "Upgrade required" toast shows it). A refused report is told in a toast
-// and the restart carries on: the report shows the operator where it stands, it decides nothing.
+// One step, or its failure, reported to the dashboard's restart progress route (the "Upgrade required" toast shows it). A step the session's row already
+// holds is taken as reported; any other refusal is told in a toast and the restart carries on: the report shows the operator where it stands, it decides nothing.
 function reportRestartProgress($: any, step: RestartStep, failed: string | null = null): Promise<void> {
   const sent = restartReports.then(async () => {
     const answer = await api($, 'POST', RESTART_PROGRESS_PATH, { body: progressBody(step, failed) })
-    if (!answer.ok) $.ui.toast(`50 Arms could not report the restart step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX))
+    if (progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body).kind === 'refused') $.ui.toast(`50 Arms could not report the restart step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX))
   })
   restartReports = sent.catch(() => {})
   return sent
 }
 
-// The run ended at its current step: the person is told once, with the step and the reason. The session keeps working as it was.
-async function failRestart($: any, reason: string): Promise<void> {
+// The run leaves `running` with `reason`, by one compare-and-set: the run as it ended, or null when it had already ended. Only the task whose end won acts on it.
+async function endRun($: any, reason: string): Promise<RestartRun | null> {
   stopRestartTicker()
   let ended: RestartRun | null = null
   await update($, restartRun, cur => {
@@ -818,12 +844,20 @@ async function failRestart($: any, reason: string): Promise<void> {
     ended = failRun(cur, reason)
     return ended
   })
-  const run = ended as RestartRun | null
-  if (run === null) return
+  return ended as RestartRun | null
+}
+
+// A failed run is told once: the toast names the step and why, and the step is reported failed while this session can still report it (failedStepToReport).
+async function tellFailure($: any, run: RestartRun, reason: string): Promise<void> {
   $.ui.toast(failureToast(run.step, reason).slice(0, FAILURE_TOAST_MAX))
-  // from detach on this session's key has ended (the fork connected): the fork reports the step that stalled
   const step = failedStepToReport(run.step)
   if (step !== null) await reportRestartProgress($, step, reason)
+}
+
+// The run ended at its current step.
+async function failRestart($: any, reason: string): Promise<void> {
+  const run = await endRun($, reason)
+  if (run !== null) await tellFailure($, run, reason)
 }
 
 // The desktop app's record of this session (`get_session` with `self`), parsed; it throws when the app refuses it.
@@ -884,20 +918,26 @@ async function restartTurnEnded($: any): Promise<void> {
 }
 
 // Where the session stands while it waits for its quiet point; at the quiet point the fork starts, once (the step is taken before it). `stop` is taken at the
-// first look that finds the ask's turn over (a no-op after), so it is reported even when nothing was left running to stop.
+// first look that finds the ask's turn over (a no-op after), so it is reported even when nothing was left running to stop. Past the stop deadline (from the
+// ask) the run fails at `stop`, naming what still runs, so no run waits forever.
 async function checkRestartQuiet($: any): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop')) return
-  const where = quietStep({ askEnded: run.askEnded, turnRunning: (await read($, turn)).isRunning, subAgents: (await read($, runningAgents)).length, shells: (await read($, readyShells)).length })
-  if (where === 'waiting') return
+  const activity = { askEnded: run.askEnded, turnRunning: (await read($, turn)).isRunning, subAgents: await read($, runningAgents), shells: await read($, readyShells) }
+  const where = quietStep(activity)
+  if (where !== 'waiting') await takeRestartStep($, 'stop')
+  if (where === 'ready') {
+    if (!(await takeRestartStep($, 'fork'))) return
+    stopRestartTicker()
+    return forkSession($)
+  }
+  if (run.askedAt === null || (await $.clock.now()) < run.askedAt + STOP_DEADLINE_MS) return
   await takeRestartStep($, 'stop')
-  if (where !== 'ready' || !(await takeRestartStep($, 'fork'))) return
-  stopRestartTicker()
-  await forkSession($)
+  await failRestart($, stillRunning(activity))
 }
 
-// The succession grant, the restart record, the fork; then the report is awaited. The record is written before the fork starts and names the fork once its
-// start answered, so the fork's plugin knows it is this restart's fork.
+// The succession grant, the restart record, the fork; then the take-over is awaited. The record is written before the fork starts and names the fork once its
+// start answered, so the fork's plugin knows it is this restart's fork, and what it must hold.
 async function forkSession($: any): Promise<void> {
   const run = await read($, restartRun)
   const home = await homeDir($)
@@ -908,7 +948,7 @@ async function forkSession($: any): Promise<void> {
   const grant = successionGrantOf(answer.body)
   if (typeof grant === 'string') return failRestart($, grant)
   await update($, restartRun, cur => (cur === null ? cur : { ...cur, grant }))
-  const record = { predecessor: run.appSessionId as string, grant_id: grant.id, written_at: await $.clock.now() }
+  const record = { predecessor: run.appSessionId as string, grant_id: grant.id, agent_id: grant.agentId, agent_name: grant.agentName, target: grant.target, written_at: await $.clock.now(), taken_up_at: null }
   await $.fs.write(recordPath, recordText({ ...record, fork_session_id: null }))
   const forkTitle = (await read($, title)) ?? 'Restarted session'
   const started = await $.mcp.call(APP_START_SERVER, 'start_session', { initiation: 'user_asked', context: 'fork', title: forkTitle.slice(0, FORK_TITLE_MAX), prompt: forkPromptText(grant) })
@@ -932,43 +972,56 @@ function armRestartReport($: any): void {
   restartTicker = $.clock.every(REPORT_POLL_MS, () => detach($, '50 Arms restart', guardRestart($, checkForkReport($))))
 }
 
-// The fork's report, looked for until its deadline: a report from this run's fork is judged (a match detaches the fork and archives this session; any
-// difference stops the fork and archives nothing); a report from an earlier fork is no report.
+// Whether the fork has taken over: this session's own calls are then refused as superseded (its key ended at the fork's first connect).
+async function takenOver($: any): Promise<boolean> {
+  const me = await api($, 'GET', SESSION_SELF_PATH)
+  return isSuperseded(me.status, me.body)
+}
+
+// The hand-off, looked at until its deadline. Once the fork's report is there (or at the deadline), this session asks whether the fork took over: taken over,
+// the fork holds everything, so this session detaches it and archives itself (the fork judged and reports its own state). Not taken over, this session still
+// holds everything: a fork whose report names another agent or hold, or a deadline with no take-over, stops the fork and keeps this session. A report from an
+// earlier fork is no report.
 async function checkForkReport($: any): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || run.step !== 'handover' || run.fork === null || run.appSessionId === null) return stopRestartTicker()
+  const forkId = run.fork.sessionId
   const home = await homeDir($)
   const path = home === null ? null : forkReportPath(home, run.appSessionId)
-  if (path === null) return endFork($, run, 'no home folder to read the fork report from')
-  // a report that does not parse may be one the fork is still writing (a file write is not atomic): it is read again until the deadline, then its fault is the failure
-  let fault: string | null = null
-  if (await $.fs.exists(path)) {
+  // a report that does not parse may be one the fork is still writing (a file write is not atomic): it is read again until the deadline, then its fault is named
+  let fault: string | null = home === null ? 'no home folder to read the fork report from' : null
+  if (path !== null && (await $.fs.exists(path))) {
     const report = parseReport(await $.fs.read(path))
     if (typeof report === 'string') fault = report
-    else if (report.fork_session_id === run.fork.sessionId) {
+    else if (report.fork_session_id === forkId) {
+      if (await takenOver($)) return handOff($, forkId)
       const verdict = judgeReport(run, report)
-      return verdict.ok ? archiveSelf($, run.fork.sessionId) : endFork($, run, verdict.reason)
+      if (!verdict.ok) return endFork($, verdict.reason)
     }
   }
-  if ((await $.clock.now()) >= run.fork.deadline) return endFork($, run, fault ?? `the fork reported nothing within ${REPORT_DEADLINE_MS / 1000} s`)
+  if ((await $.clock.now()) < run.fork.deadline) return
+  if (await takenOver($)) return handOff($, forkId)
+  await endFork($, fault ?? `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s`)
 }
 
-// A fork that failed its hand-off is stopped (archived, which ends its process; the app's stop tool only interrupts a turn) and this session is not archived;
-// the failure says whether the stop itself failed.
-async function endFork($: any, run: RestartRun, reason: string): Promise<void> {
-  stopRestartTicker()
+// A fork that failed its hand-off before taking over is stopped (archived, which ends its process; the app's stop tool only interrupts a turn) and this
+// session keeps running. The run is ended first, by its compare-and-set, and only the task whose end won stops the fork; the failure says whether the stop
+// itself failed.
+async function endFork($: any, reason: string): Promise<void> {
+  const run = await endRun($, reason)
+  if (run === null || run.fork === null) return
   let stopped = ''
   try {
-    await desktopCall($, 'archive_session', { session_id: run.fork!.sessionId, reason: 'A restart fork that failed its hand-off' })
+    await desktopCall($, 'archive_session', { session_id: run.fork.sessionId, reason: 'A restart fork that failed its hand-off' })
   } catch (err) {
     stopped = `; stopping the fork failed too: ${errMessage(err)}`
   }
-  await failRestart($, `${reason}${stopped}`)
+  await tellFailure($, run, `${reason}${stopped}`)
 }
 
-// The fork reported the hand-off: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a
-// failed step: the fork keeps running signed in, this session stays, and nothing retries.
-async function archiveSelf($: any, forkId: string): Promise<void> {
+// The fork took over: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a failed step:
+// the fork keeps running and carries the work on, this session stays with nothing held, and nothing retries.
+async function handOff($: any, forkId: string): Promise<void> {
   if (!(await takeRestartStep($, 'detach'))) return
   stopRestartTicker()
   try {
@@ -985,7 +1038,7 @@ async function archiveSelf($: any, forkId: string): Promise<void> {
   await takeRestartStep($, 'done')
 }
 
-// After a reload of the module: a run waiting for its quiet point or its report takes that up again. A run cut off inside a step that awaits the outside
+// After a reload of the module: a run waiting for its quiet point or its take-over takes that up again. A run cut off inside a step that awaits the outside
 // world (the update, the fork's start, the detach or the archive) cannot know where that step got to, so it ends there: never a second fork.
 async function resumeRestart($: any): Promise<void> {
   if (restartDriven) return
@@ -997,10 +1050,21 @@ async function resumeRestart($: any): Promise<void> {
   await failRestart($, `the plugin reloaded during ${run.step === null ? 'its start' : `"${run.step}"`}; not retried, so no second fork starts`)
 }
 
-// This session's own connect succeeded. When it is the fork of a restart (its parent session wrote a restart record naming it), it reports who it is now:
-// its session, the agent and plan or card its session row names, and the platform MCP and plugin versions it runs; then it follows the rest of the hand-off.
-// A session that is no such fork reports nothing.
-async function reportAsFork($: any): Promise<void> {
+// This session's own connect succeeded. When it is a restart's fork (its parent session wrote a restart record naming it, not yet taken up), it takes the
+// record up (marked in the file, so no later connect takes it up again), judges its own take-over from its own row read (judgeTakeOver: its agent, its hold,
+// whether the dashboard still lists it as behind), writes its report beside the record, reports handover or its failure, and then follows its predecessor's
+// detach and archive. A session that is no such fork does nothing.
+async function takeUpRestart($: any): Promise<void> {
+  if (forkTakingUp || (await read($, forkWatch)) !== null) return
+  forkTakingUp = true
+  try {
+    await takeUpRecord($)
+  } finally {
+    forkTakingUp = false
+  }
+}
+
+async function takeUpRecord($: any): Promise<void> {
   const home = await homeDir($)
   if (home === null) return
   const self = await appSelf($)
@@ -1013,20 +1077,22 @@ async function reportAsFork($: any): Promise<void> {
   // the predecessor names its fork in the record right after the start answered, which can be after this connect: looked for a short while
   const until = (await $.clock.now()) + RECORD_WAIT_MS
   // no record at all: this session is no restart's fork. One that does not parse may be one the predecessor is still writing.
+  let record: RestartRecord | null = null
   for (;;) {
     if (!(await $.fs.exists(recordPath))) return
-    const record = parseRecord(await $.fs.read(recordPath))
+    record = parseRecord(await $.fs.read(recordPath))
     if (record?.fork_session_id === own) break
     if ((await $.clock.now()) >= until) return
     await $.clock.sleep(RECORD_POLL_MS)
   }
-  const me = await api($, 'GET', '/api/plan-sessions/me')
-  if (!me.ok) throw new Error(`reading this session's row for the restart report failed: ${refusalText(me)}`)
-  const session = me.body?.session ?? null
-  const env = await $.process.hookEnv()
-  const dataDir = env.CLAUDE_PLUGIN_DATA
-  const mcpFile = typeof dataDir === 'string' && dataDir !== '' ? `${dataDir}/dashboard-mcp/current` : null
-  const mcpVersion = mcpFile !== null && (await $.fs.exists(mcpFile)) ? recordedMcpVersionOf(await $.fs.read(mcpFile)) : null
+  if (record === null || record.taken_up_at !== null) return
+  const { v: _v, ...fields } = record
+  const now = await $.clock.now()
+  await $.fs.write(recordPath, recordText({ ...fields, taken_up_at: now }))
+  const me = await api($, 'GET', SESSION_SELF_PATH)
+  const verdict = me.ok ? judgeTakeOver(record, me.body) : { ok: false as const, reason: `reading this fork's own session row failed: ${refusalText(me)}` }
+  const session = me.ok ? me.body?.session : null
+  const mcpVersion = me.ok ? me.body?.clientVersions?.mcp?.version : null
   await $.fs.write(
     reportPath,
     reportText({
@@ -1034,45 +1100,70 @@ async function reportAsFork($: any): Promise<void> {
       agent_id: typeof session?.agent?.id === 'number' ? session.agent.id : null,
       plan_id: typeof session?.plan_id === 'number' ? session.plan_id : null,
       card_id: typeof session?.card_id === 'string' ? session.card_id : null,
-      mcp_version: mcpVersion,
-      plugin_version: await pluginVersion($),
-      at: await $.clock.now(),
+      mcp_version: typeof mcpVersion === 'string' && mcpVersion !== '' ? mcpVersion : null,
+      failed: verdict.ok ? null : verdict.reason,
+      at: now,
     }),
   )
-  await followHandover($, parent)
-}
-
-// The fork, once its report is written, watches its predecessor finish the hand-off and reports to the dashboard what it sees: detach once it was moved to
-// top level, then archive and done once the predecessor is archived (the predecessor's key ended at this session's connect, so it cannot report them). A
-// step that has not happened within FORK_FOLLOW_MS is reported as failed, with why. A predecessor that judged the report a mismatch archives this fork,
-// which ends this watch with it.
-async function followHandover($: any, parent: string): Promise<void> {
-  const until = (await $.clock.now()) + FORK_FOLLOW_MS
-  let last: RestartStep = 'handover'
-  let fault: string | null = null
-  for (;;) {
-    let seen = { detached: false, parentArchived: false }
-    try {
-      seen = { detached: (await appSelf($))?.detached === true, parentArchived: (await appSession($, parent))?.isArchived === true }
-      fault = null
-    } catch (err) {
-      fault = errMessage(err)
-    }
-    for (const step of forkStepsToReport(last, seen)) {
-      await reportRestartProgress($, step)
-      last = step
-    }
-    if (last === 'done') return
-    if ((await $.clock.now()) >= until) {
-      const stall = forkStall(last)
-      if (stall !== null) await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
-      return
-    }
-    await $.clock.sleep(REPORT_POLL_MS)
+  if (!verdict.ok) {
+    $.ui.toast(failureToast('handover', verdict.reason).slice(0, FAILURE_TOAST_MAX))
+    return reportRestartProgress($, 'handover', verdict.reason)
   }
+  await reportRestartProgress($, 'handover')
+  await update($, forkWatch, () => ({ parent, last: 'handover' as const, until: now + FORK_FOLLOW_MS }))
+  armForkWatch($)
 }
 
 const RECORD_POLL_MS = 1_000
+
+function armForkWatch($: any): void {
+  forkTicker?.cancel()
+  forkTicker = $.clock.every(REPORT_POLL_MS, () => detach($, '50 Arms restart', lookAtPredecessor($)))
+}
+
+function endForkWatch($: any): Promise<void> {
+  forkTicker?.cancel()
+  forkTicker = null
+  return update($, forkWatch, () => null)
+}
+
+// One look of the fork at its predecessor: detach once it was moved to top level, then archive and done once the predecessor is archived (the predecessor's
+// key ended at the take-over, so it cannot report them); each step reported is kept in `forkWatch`, so a reload goes on from it. A step that has not happened
+// by the watch's end is reported failed, with why.
+async function lookAtPredecessor($: any): Promise<void> {
+  if (forkLookBusy) return
+  forkLookBusy = true
+  try {
+    const watch = await read($, forkWatch)
+    if (watch === null) return endForkWatch($)
+    let seen = { detached: false, parentArchived: false }
+    let fault: string | null = null
+    try {
+      seen = { detached: (await appSelf($))?.detached === true, parentArchived: (await appSession($, watch.parent))?.isArchived === true }
+    } catch (err) {
+      fault = errMessage(err)
+    }
+    let last = watch.last
+    for (const step of forkStepsToReport(last, seen)) {
+      await reportRestartProgress($, step)
+      last = step
+      await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: step }))
+    }
+    if (last === 'done') return endForkWatch($)
+    if ((await $.clock.now()) < watch.until) return
+    const stall = forkStall(last)
+    if (stall !== null) await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
+    await endForkWatch($)
+  } finally {
+    forkLookBusy = false
+  }
+}
+
+// After a reload of the module: a fork's watch under way takes its timer up again.
+async function resumeForkWatch($: any): Promise<void> {
+  if (forkTicker !== null || (await read($, forkWatch)) === null) return
+  armForkWatch($)
+}
 
 function mcpText(r: any): string {
   return (Array.isArray(r?.content) ? r.content : []).filter((c: any) => c?.type === 'text').map((c: any) => c.text).join('')
@@ -2790,8 +2881,9 @@ async function onSessionStart($: any, e: any, next: any) {
   stopReadyTicker()
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, signInAsked: false }))
   if ((await read($, readyLoop)) !== null) startReadyTicker($)
-  // a reload starts with no restart timer; a restart under way takes its step up again, or ends where a step was cut off
+  // a reload starts with no restart timer; a restart under way takes its step up again, or ends where a step was cut off; a fork's watch takes its timer up again
   await resumeRestart($)
+  await resumeForkWatch($)
   // a new session starts with no pacing state (never the previous session's last good answer) and reads the verdict now; later reads are a sub-agent start when the cache is a minute old, and every spawn
   resetPacing()
   dashboardAnswered = false
@@ -3569,9 +3661,9 @@ async function onSessionConnect($: any, e: any, next: any) {
   }, { origin: next.origin })
   let ran = target?.kind === 'card' ? await afterCardConnect($, e, noting) : await afterPlanConnect($, e, noting, target)
   await noteDashboardVersion($, answerOf(ran).appVersion)
-  await noteOutdated($, outdatedReleaseOf(answerOf(ran).status, answerOf(ran).body))
-  // the model's own connect succeeded: when this session is the fork of a restart, its report lets the predecessor archive itself
-  if (!raisedByPlugin(next.origin) && e.disconnect !== true && answerOf(ran).ok && (await read($, desktopHosted))) detach($, '50 Arms restart report', reportAsFork($))
+  await noteOutdated($, isOutdatedRefusal(answerOf(ran).status, answerOf(ran).body) ? { kind: 'refused' } : null)
+  // the model's own connect succeeded: when this session is a restart's fork, it takes the restart up (judges its own take-over, reports, follows the predecessor's detach and archive)
+  if (!raisedByPlugin(next.origin) && e.disconnect !== true && answerOf(ran).ok && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
   // the model's own leave of a plan or card, accepted, is a natural break (a pause never is: the dashboard always gives it an expiry); the band's Disconnect (the plugin's own call) is a person's press and clears nothing
   if (isModelLeave(e, target, next.origin)) {
     const outcome = answerOf(ran)
@@ -3726,7 +3818,7 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const answer = answerOf(ran)
   await noteDashboardVersion($, answer.appVersion)
-  await noteOutdated($, releaseOfAnswer(String(e.method ?? ''), String(e.path ?? ''), answer.status, answer.body))
+  await noteOutdated($, outdatedSignalOf(String(e.method ?? ''), String(e.path ?? ''), answer.status, answer.body))
   // the model took the session off the list itself (the rejoin prompt's way out for work that is not 50 Arms): the plugin's loop ends with it, or its tick would mark the session ready again
   if (answer.ok && typeof e.method === 'string' && e.method.toUpperCase() === 'DELETE' && e.path === READY_PATH && (await read($, readyLoop)) !== null) await leaveReady($, null)
   // a manual pickup by a session holding nothing connects it, as session_connect does, so the dashboard gets its activity at once. Its answer carries the connect's whole answer, which can pass the

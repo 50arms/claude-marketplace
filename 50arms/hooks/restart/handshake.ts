@@ -1,47 +1,53 @@
-// The restart of a desktop session whose platform MCP or plugin the dashboard refuses as below its version floor. Pure: no `$`, no clock, no files.
+// The restart of a desktop session whose platform MCP or plugin the dashboard holds below its version floor. Pure: no `$`, no clock, no files.
 // register.tsx gathers the facts, hands them here and does what comes back.
 //
-// Why a restart. A session starts its platform MCP server once; after a release raises the floor, the dashboard refuses that server's calls (426
-// `mcp_outdated`) until the session runs a newer one, and only a new process starts one. So the session hands itself over to a fork of itself:
+// Why a restart. A session starts its platform MCP server once; after a release raises the floor, the dashboard lists the session as behind ("Upgrade
+// required") and refuses that server's calls to a raised endpoint (426 `mcp_outdated`) until the session runs a newer one, and only a new process starts one.
+// So the session hands itself over to a fork of itself:
 //   1. update: the newest plugin and platform MCP are installed and recorded (the plugin's update step script), so the fork's server starts the new version;
 //   2. quiet, stop: the model is asked once to stop its sub-agents and background commands and end its turn; the plugin waits until no turn,
-//      no sub-agent and no background command of the session runs;
-//   3. fork: a succession grant is written (the fork signs in as this session's same team agent and takes over its plan or card, and this session's key
-//      ends at that moment), then the plugin starts the fork itself with the desktop app's start-session tool (`context: "fork"`): a hook may start a session,
-//      a fork included, with no model turn;
-//   4. handover: the fork's own plugin, once the fork's connect succeeded, writes a report (its session id, agent, plan or card, platform MCP and plugin
-//      versions) beside this session's restart record; this session judges it against the grant and the floor;
-//   5. detach, archive: only a report that matches detaches the fork to top level and archives this session. A fork that reports nothing in time, or
-//      reports another agent, another plan or card, or an old version, is stopped (archived, which ends its process), this session is not archived, and the
-//      failure is told.
+//      no sub-agent and no background command of the session runs (up to STOP_DEADLINE_MS, then the run fails naming what still runs);
+//   3. fork: a succession grant is written, then the plugin starts the fork itself with the desktop app's start-session tool (`context: "fork"`): a hook
+//      may start a session, a fork included, with no model turn;
+//   4. handover: the fork's first connect redeems the grant: the dashboard moves this session's team agent and its plan or card to the fork and ends this
+//      session's key at that moment (the take-over). The fork's own plugin then judges its own state (its agent, its hold and whether the dashboard still
+//      lists it as behind, from its own session read) and writes a report beside this session's restart record;
+//   5. detach, archive: once this session's own calls are refused as superseded (the take-over happened), it detaches the fork to top level and archives
+//      itself, since it holds nothing any more. A fork that has taken over is never archived by the restart: it holds the agent's work, and it reports any
+//      failure of its own. Before the take-over this session still holds everything: a fork that reports another agent or hold, or nothing in time, is
+//      archived, this session keeps running, and this session reports the failure.
 // Only a session in auto or bypass permissions mode restarts: in any other mode the app would ask a person to approve the archive, and no step may ask a person.
-// Every step is reported to the dashboard's restart progress route as it is taken (the "Upgrade required" toast shows it): this session reports update
-// through handover; its key ends when the fork connects, so the fork reports detach, archive and done itself, as it sees them happen.
+// Every step is reported to the dashboard's restart progress route (the "Upgrade required" toast shows it): this session reports update through fork, and
+// handover only when it fails before the take-over; the fork reports handover, detach, archive and done itself, as it sees them, since it holds the live key.
 
-import type { RestartRun, RestartStep, RestartTarget } from '../../types'
+import type { ForkWatch, RestartRun, RestartStep, RestartTarget } from '../../types'
 
-export type { RestartRun, RestartStep, RestartTarget }
+export type { ForkWatch, RestartRun, RestartStep, RestartTarget }
 
 // The steps in the order they run, named as the dashboard's restart progress route names them; a run moves forward through them one at a time.
 export const RESTART_STEPS: readonly RestartStep[] = ['update', 'quiet', 'stop', 'fork', 'handover', 'detach', 'archive', 'done']
-// The route a session reports each step on (`{step, failed?}`); it refuses a step that is not the one after the last reported.
+// The route a session reports each step on (`{step, failed?}`); it refuses a step that is not the one after the last reported (409 `restart_out_of_order`,
+// naming that last step).
 export const RESTART_PROGRESS_PATH = '/api/session-restart-progress'
-// The session's own row, whose `clientVersions` says whether the "Upgrade required" toast lists it.
-const SESSION_SELF_PATH = '/api/plan-sessions/me'
+// The session's own row: whether the "Upgrade required" toast lists it (`clientVersions`), its agent and its hold.
+export const SESSION_SELF_PATH = '/api/plan-sessions/me'
 // The longest failure reason the route takes.
 export const PROGRESS_FAILED_MAX = 300
-// The steps this session reports itself; the later ones are the fork's to report, since this session's key ends when the fork connects.
-export const PREDECESSOR_REPORTS: readonly RestartStep[] = ['update', 'quiet', 'stop', 'fork', 'handover']
+// The steps this session reports as it takes them; handover and the later ones are the fork's to report, since this session's key ends at the take-over.
+export const PREDECESSOR_REPORTS: readonly RestartStep[] = ['update', 'quiet', 'stop', 'fork']
 
-// How long the fork has, from its start, to report that it signed in as this session's agent: a process start, its MCP server's start and the fork's first connect.
+// How long the fork has, from its start, to take over and report: a process start, its MCP server's start and the fork's first connect.
 export const REPORT_DEADLINE_MS = 180_000
-// How often the report file is looked for while it is awaited.
+// How often the report file is looked for while it is awaited, and how often the fork looks at its predecessor while it follows the hand-off.
 export const REPORT_POLL_MS = 2_000
 // How often a session waiting for its quiet point looks again between turn ends (a sub-agent or a background command can end with no turn end).
 export const QUIET_CHECK_MS = 5_000
+// How long the session has, from the ask to wrap up, to reach its quiet point: a run past it fails naming what still runs, so no run waits forever (and holds
+// every later release).
+export const STOP_DEADLINE_MS = 600_000
 // How long the fork's plugin looks for its predecessor's record after its connect (the predecessor names the fork in it right after the start answers).
 export const RECORD_WAIT_MS = 10_000
-// How long the fork, once it wrote its report, watches for its predecessor to detach it and archive itself before it reports the step that stalled.
+// How long the fork, once it took over, watches for its predecessor to detach it and archive itself before it reports the step that stalled.
 export const FORK_FOLLOW_MS = 60_000
 // The update step may run this long: it runs two package installs.
 export const UPDATE_TIMEOUT_MS = 600_000
@@ -82,38 +88,36 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-// One client the dashboard said is behind: the version the session's calls reported (null when they reported none) and the floor it must reach.
+// One client the dashboard lists as behind: the version the session's calls reported (null when they reported none) and the floor it must reach.
 export type BehindClient = { have: string | null; need: string }
 
-// The release a refusal names: which clients are behind and the floors they must reach. `key` names it once per release: a second refusal of the same
-// release starts nothing, a refusal naming a higher floor is a new release.
+// The release the session must reach: which clients are behind and the floors they must reach, as its own row names them. `key` names it once per release:
+// the same floors again start nothing, a higher floor is a new release.
 export type OutdatedRelease = { key: string; mcp: BehindClient | null; plugin: BehindClient | null }
 
-// The dashboard's "client below the floor" refusal (426 `mcp_outdated`, with `mcp` and `plugin` each `{have, need}` or null), as a dashboard answer carries it;
-// null for any other answer, and for such a refusal whose floors cannot be read (no release can be named from it).
-export function outdatedReleaseOf(status: number, body: unknown): OutdatedRelease | null {
-  if (status !== 426 || !isObject(body) || body.error !== 'mcp_outdated') return null
-  return releaseOf(behindOf(body.mcp), behindOf(body.plugin))
+// What a dashboard answer says about the session's versions: its own row read names the release (`release`), or a call was refused below an endpoint's floor
+// (`refused`). A refusal names only that one endpoint's floor, never the floors the session must reach, so it never names a release: it asks for a row read,
+// whose answer does. Null for any other answer.
+export type OutdatedSignal = { kind: 'release'; release: OutdatedRelease } | { kind: 'refused' }
+
+export function outdatedSignalOf(method: string, path: string, status: number, body: unknown): OutdatedSignal | null {
+  if (isOutdatedRefusal(status, body)) return { kind: 'refused' }
+  if (method.toUpperCase() !== 'GET' || path !== SESSION_SELF_PATH || status < 200 || status >= 300) return null
+  const release = releaseOfClientVersions(body)
+  return release === null ? null : { kind: 'release', release }
 }
 
+// The dashboard's "client below the floor" refusal of one call (426 `mcp_outdated`).
+export const isOutdatedRefusal = (status: number, body: unknown): boolean => status === 426 && isObject(body) && body.error === 'mcp_outdated'
+
 // The release a session's own row names as behind: `GET /api/plan-sessions/me` answers `clientVersions` (`{outdated, mcp: {version, required}, plugin:
-// {version, required}}`, the check the "Upgrade required" toast lists a session by). A floor is per endpoint, so a session that never calls an endpoint whose
-// floor rose is never refused; this tells it all the same. Null when the row is not outdated, and when `clientVersions` is missing or cannot be read (no verdict).
+// {version, required}}`, the check the "Upgrade required" toast lists a session by, at the highest floors). Null when the row is not outdated, and when
+// `clientVersions` is missing or cannot be read (no verdict).
 export function releaseOfClientVersions(body: unknown): OutdatedRelease | null {
   const cv = isObject(body) ? body.clientVersions : undefined
   if (!isObject(cv) || cv.outdated !== true) return null
-  return releaseOf(belowFloorOf(cv.mcp), belowFloorOf(cv.plugin))
-}
-
-// The release a dashboard answer names, from the refusal of any call or from the session's own row read: what every answer the session gets is checked by.
-export function releaseOfAnswer(method: string, path: string, status: number, body: unknown): OutdatedRelease | null {
-  const refused = outdatedReleaseOf(status, body)
-  if (refused !== null) return refused
-  return method.toUpperCase() === 'GET' && path === SESSION_SELF_PATH && status >= 200 && status < 300 ? releaseOfClientVersions(body) : null
-}
-
-// `key` lists each client behind with its floor, the same for a refusal and a row read naming the same floors, so the same release starts one run.
-function releaseOf(mcp: BehindClient | null | undefined, plugin: BehindClient | null | undefined): OutdatedRelease | null {
+  const mcp = belowFloorOf(cv.mcp)
+  const plugin = belowFloorOf(cv.plugin)
   if (mcp === undefined || plugin === undefined || (mcp === null && plugin === null)) return null
   const key = [mcp === null ? null : `mcp@${mcp.need}`, plugin === null ? null : `plugin@${plugin.need}`].filter(k => k !== null).join(' ')
   return { key, mcp, plugin }
@@ -129,13 +133,6 @@ function belowFloorOf(raw: unknown): BehindClient | null | undefined {
   return raw.version === null || compareVersions(raw.version, raw.required) < 0 ? { have: raw.version, need: raw.required } : null
 }
 
-function behindOf(raw: unknown): BehindClient | null | undefined {
-  if (raw === null || raw === undefined) return null
-  if (!isObject(raw) || typeof raw.need !== 'string' || !STRICT_VERSION.test(raw.need)) return undefined
-  if (raw.have !== null && (typeof raw.have !== 'string' || !STRICT_VERSION.test(raw.have))) return undefined
-  return { have: raw.have, need: raw.need }
-}
-
 // Whether this release starts a restart: on a desktop session only (a headless dispatch ends by itself and never restarts), once per release, and never
 // while another restart runs.
 export function startsRestart(run: RestartRun | null, release: OutdatedRelease, desktopHosted: boolean): boolean {
@@ -144,8 +141,8 @@ export function startsRestart(run: RestartRun | null, release: OutdatedRelease, 
   return run.release !== release.key && run.outcome !== 'running'
 }
 
-export function newRun(release: OutdatedRelease, now: number): RestartRun {
-  return { release: release.key, mcp: release.mcp, plugin: release.plugin, step: null, outcome: 'running', reason: null, startedAt: now, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null }
+export function newRun(release: OutdatedRelease): RestartRun {
+  return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null }
 }
 
 // Whether the session's permission mode, as the desktop app reports it, lets every step run with no person asked.
@@ -168,15 +165,25 @@ export const notAutomatic = (run: RestartRun, mode: unknown): RestartRun => ({ .
 
 // What the session is doing, as the plugin tracks it: whether a main turn ended since the model was asked to wrap up, whether one runs now, its running
 // sub-agents and its background commands.
-export type Activity = { askEnded: boolean; turnRunning: boolean; subAgents: number; shells: number }
+export type Activity = { askEnded: boolean; turnRunning: boolean; subAgents: string[]; shells: string[] }
 
 // Where a session waiting to restart stands: the model has not yet ended a turn since it was asked, or its turn runs (still waiting for the quiet point); its
 // turn ended but sub-agents or background commands still run (they are stopping); or nothing runs (the quiet point: ready to fork). The ask's own turn must
 // end first, so a session that was idle when asked never forks before the model has stopped its work.
 export function quietStep(a: Activity): 'waiting' | 'stopping' | 'ready' {
   if (!a.askEnded || a.turnRunning) return 'waiting'
-  if (a.subAgents > 0 || a.shells > 0) return 'stopping'
+  if (a.subAgents.length > 0 || a.shells.length > 0) return 'stopping'
   return 'ready'
+}
+
+// Why a session past STOP_DEADLINE_MS never reached its quiet point: what still runs, by name.
+export function stillRunning(a: Activity): string {
+  const parts: string[] = []
+  if (!a.askEnded) parts.push('the turn asked to wrap up has not ended')
+  else if (a.turnRunning) parts.push('a turn still runs')
+  if (a.subAgents.length > 0) parts.push(`sub-agents ${a.subAgents.join(', ')}`)
+  if (a.shells.length > 0) parts.push(`background commands ${a.shells.join(', ')}`)
+  return `the session reached no quiet point within ${STOP_DEADLINE_MS / 60_000} minutes: ${parts.join('; ') || 'nothing named'} still running`
 }
 
 // The body of one progress report: the step, and the reason it failed when it did (cut to the longest the route takes).
@@ -184,20 +191,33 @@ export function progressBody(step: RestartStep, failed: string | null): { step: 
   return failed === null ? { step } : { step, failed: failed.slice(0, PROGRESS_FAILED_MAX) }
 }
 
-// The step a failed run reports as failed, when this session can still report it: the step it is on (`update` for a run that failed before its first
-// step); null from detach on, which the fork reports instead (this session's key ended at the fork's connect).
+// How the route took one report: recorded; already the step the session's row holds (a 409 `restart_out_of_order` naming that very step as the last one, as
+// a report sent again after a reload, or a step the predecessor reported before the take-over copied it to the fork's row, is); or refused, with why.
+export type ProgressOutcome = { kind: 'recorded' } | { kind: 'already' } | { kind: 'refused' }
+
+export function progressOutcomeOf(step: RestartStep, failed: string | null, ok: boolean, status: number, body: unknown): ProgressOutcome {
+  if (ok) return { kind: 'recorded' }
+  const last = status === 409 && isObject(body) && body.error === 'restart_out_of_order' && isObject(body.message_values) ? body.message_values.last : undefined
+  return failed === null && last === step ? { kind: 'already' } : { kind: 'refused' }
+}
+
+// The step a failed run reports as failed: the step it is on (`update` for a run that failed before its first step), up to handover. This session fails at
+// handover only before the take-over, while its key still works (once its calls are refused as superseded it hands off instead); from detach on its key
+// has ended, and the fork reports what stalls.
 export function failedStepToReport(step: RestartStep | null): RestartStep | null {
   if (step === null) return 'update'
-  return PREDECESSOR_REPORTS.includes(step) ? step : null
+  return PREDECESSOR_REPORTS.includes(step) || step === 'handover' ? step : null
 }
+
+// The dashboard's refusal of a session whose key ended because its fork took over its team agent and its plan or card (401 `key_superseded`).
+export const isSuperseded = (status: number, body: unknown): boolean => status === 401 && isObject(body) && body.error === 'key_superseded'
 
 // What the fork sees of its predecessor while it follows the hand-off: whether it was moved to top level (the app's `detached` on its own record) and
 // whether the predecessor is archived (`isArchived` on the predecessor's record).
 export type ForkSight = { detached: boolean; parentArchived: boolean }
 
-// The steps the fork reports now, after `last` (the last one reported; the predecessor reported handover before the fork's connect): detach once it was
-// detached, then archive and done once the predecessor is archived. The predecessor archives itself only after it detached the fork, so an archive is never
-// reported before the detach.
+// The steps the fork reports now, after `last` (the last one its row holds; handover once it reported it): detach once it was detached, then archive and
+// done once the predecessor is archived. The predecessor archives itself only after it detached the fork, so an archive is never reported before the detach.
 export function forkStepsToReport(last: RestartStep, seen: ForkSight): RestartStep[] {
   const steps: RestartStep[] = []
   let at = last
@@ -284,7 +304,19 @@ export const restartRecordPath = (home: string, appSessionId: string): string | 
 export const forkReportPath = (home: string, appSessionId: string): string | null =>
   APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.report.json` : null
 
-export type RestartRecord = { v: 1; predecessor: string; grant_id: string; fork_session_id: string | null; written_at: number }
+// The record: the predecessor, the grant and what it hands over (the agent and the plan, card or ready place the fork must hold), the fork once its start
+// answered, and when the fork took the record up (`taken_up_at`: its report and watch then never run again, whatever later connect it makes).
+export type RestartRecord = {
+  v: 1
+  predecessor: string
+  grant_id: string
+  agent_id: number
+  agent_name: string
+  target: RestartTarget
+  fork_session_id: string | null
+  written_at: number
+  taken_up_at: number | null
+}
 
 export const recordText = (r: Omit<RestartRecord, 'v'>): string => JSON.stringify({ v: 1, ...r })
 
@@ -298,11 +330,39 @@ export function parseRecord(text: string | null): RestartRecord | null {
     return null
   }
   if (!isObject(r) || r.v !== 1 || !isText(r.predecessor) || !isText(r.grant_id) || typeof r.written_at !== 'number') return null
+  if (typeof r.agent_id !== 'number' || !isText(r.agent_name)) return null
+  const target = targetOf(r.target)
+  if (target === null) return null
   if (r.fork_session_id !== null && !isText(r.fork_session_id)) return null
-  return { v: 1, predecessor: r.predecessor, grant_id: r.grant_id, fork_session_id: r.fork_session_id, written_at: r.written_at }
+  if (r.taken_up_at !== null && typeof r.taken_up_at !== 'number') return null
+  return { v: 1, predecessor: r.predecessor, grant_id: r.grant_id, agent_id: r.agent_id, agent_name: r.agent_name, target, fork_session_id: r.fork_session_id, written_at: r.written_at, taken_up_at: r.taken_up_at }
 }
 
-// What the fork reports once its connect succeeded: who it is, the agent and the plan or card its session row now names, and the versions it runs.
+// The fork's own verdict on the take-over, from its own row read (`GET /api/plan-sessions/me`: `session` with its agent and hold, and `clientVersions`, stamped
+// by the fork's own running server): it holds the record's agent and target and the dashboard no longer lists it as behind. `ok: false` names the first
+// difference, which the fork reports as its handover failing.
+export function judgeTakeOver(record: RestartRecord, me: unknown): { ok: true } | { ok: false; reason: string } {
+  const session = isObject(me) && isObject(me.session) ? me.session : null
+  const agentId = isObject(session?.agent) && typeof session.agent.id === 'number' ? session.agent.id : null
+  if (agentId !== record.agent_id) return { ok: false, reason: `this fork signed in as agent ${agentId ?? 'none'}, not ${record.agent_name} (${record.agent_id})` }
+  const planId = typeof session?.plan_id === 'number' ? session.plan_id : null
+  const cardId = typeof session?.card_id === 'string' ? session.card_id : null
+  const t = record.target
+  const held = 'plan_id' in t ? planId === t.plan_id : 'card_id' in t ? cardId === t.card_id : planId === null && cardId === null
+  if (!held) return { ok: false, reason: `this fork holds ${planId !== null ? `PLAN-${planId}` : cardId ?? 'nothing'}, not what the previous session held` }
+  const cv = isObject(me) ? me.clientVersions : undefined
+  if (!isObject(cv) || typeof cv.outdated !== 'boolean') return { ok: false, reason: "the dashboard named no clientVersions for this fork, so its running version is unknown" }
+  if (cv.outdated) return { ok: false, reason: `this fork still runs below the floor: ${behindText(cv)}` }
+  return { ok: true }
+}
+
+function behindText(cv: Record<string, any>): string {
+  const one = (name: string, c: unknown) => (isObject(c) ? `${name} ${c.version ?? 'none reported'} (floor ${c.required ?? 'none'})` : `${name} unknown`)
+  return `${one('platform MCP', cv.mcp)}, ${one('plugin', cv.plugin)}`
+}
+
+// What the fork reports beside the record once it took over: who it is now, the agent and the plan or card its row names, the platform MCP version its own
+// running server stamped (`clientVersions.mcp.version`), and its own verdict (`failed`: why the take-over is not right, null when it is).
 export type ForkReport = {
   v: 1
   fork_session_id: string
@@ -310,7 +370,7 @@ export type ForkReport = {
   plan_id: number | null
   card_id: string | null
   mcp_version: string | null
-  plugin_version: string | null
+  failed: string | null
   at: number
 }
 
@@ -327,12 +387,12 @@ export function parseReport(text: string): ForkReport | string {
   if (!isObject(r) || r.v !== 1 || !isText(r.fork_session_id) || typeof r.at !== 'number') return 'the fork report has no v 1, fork session id and time'
   const nullable = (v: unknown, ok: (v: unknown) => boolean) => v === null || ok(v)
   if (!nullable(r.agent_id, v => typeof v === 'number') || !nullable(r.plan_id, v => typeof v === 'number') || !nullable(r.card_id, isText)) return 'the fork report names no agent, plan or card in their shapes'
-  if (!nullable(r.mcp_version, isText) || !nullable(r.plugin_version, isText)) return 'the fork report names its versions in no shape'
-  return { v: 1, fork_session_id: r.fork_session_id, agent_id: r.agent_id, plan_id: r.plan_id, card_id: r.card_id, mcp_version: r.mcp_version, plugin_version: r.plugin_version, at: r.at }
+  if (!nullable(r.mcp_version, isText) || !nullable(r.failed, isText)) return 'the fork report names its version and verdict in no shape'
+  return { v: 1, fork_session_id: r.fork_session_id, agent_id: r.agent_id, plan_id: r.plan_id, card_id: r.card_id, mcp_version: r.mcp_version, failed: r.failed, at: r.at }
 }
 
-// Whether the fork's report shows the hand-off this run asked for: the fork it started, connected as the grant's agent, holding the grant's plan or card, on a
-// platform MCP and plugin at or above the floors the refusal named. `ok: false` names the first difference (the run then archives nothing).
+// Whether a report the fork wrote while this session's key still works (no take-over yet) shows the fork this run started connected as the grant's agent on
+// its target: a fork that connected as another agent or holds something else redeemed no grant, and is stopped. `ok: false` names the first difference.
 export function judgeReport(run: RestartRun, report: ForkReport): { ok: true } | { ok: false; reason: string } {
   const { grant, fork } = run
   if (grant === null || fork === null) return { ok: false, reason: 'the run holds no grant and fork to judge a report against' }
@@ -341,21 +401,12 @@ export function judgeReport(run: RestartRun, report: ForkReport): { ok: true } |
   const t = grant.target
   const held = 'plan_id' in t ? report.plan_id === t.plan_id : 'card_id' in t ? report.card_id === t.card_id : report.plan_id === null && report.card_id === null
   if (!held) return { ok: false, reason: `the fork holds ${report.plan_id !== null ? `PLAN-${report.plan_id}` : report.card_id ?? 'nothing'}, not what this session held` }
-  const below = (have: string | null, client: BehindClient | null, what: string): string | null => {
-    if (have === null || !STRICT_VERSION.test(have)) return `the fork reports no ${what} version`
-    if (client !== null && compareVersions(have, client.need) < 0) return `the fork runs ${what} ${have}, below the floor ${client.need}`
-    return null
-  }
-  const old = below(report.mcp_version, run.mcp, 'platform MCP') ?? below(report.plugin_version, run.plugin, 'plugin')
-  return old === null ? { ok: true } : { ok: false, reason: old }
+  return { ok: true }
 }
 
-// The recorded platform MCP version the plugin's server launcher starts (`<plugin data>/dashboard-mcp/current`, one `x.y.z` line); null for a text that is not one.
-export function recordedMcpVersionOf(text: string | null): string | null {
-  const v = text?.trim() ?? ''
-  return STRICT_VERSION.test(v) ? v : null
+// The person is told a failed restart in one toast: which step, and why. Before the take-over the session keeps working as it was; after it (detach or
+// archive failing) the fork already carries the work on, and this session holds nothing.
+export function failureToast(step: RestartStep | null, reason: string): string {
+  if (step === 'detach' || step === 'archive') return `50 Arms restart: the fork took over this session's work, but "${step}" failed: ${reason}. Archive this session by hand.`
+  return `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`
 }
-
-// The person is told a failed restart in one toast: which step, and why. The session keeps working as it was.
-export const failureToast = (step: RestartStep | null, reason: string): string =>
-  `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`

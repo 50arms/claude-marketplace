@@ -273,24 +273,25 @@ export type RestartStep = 'update' | 'quiet' | 'stop' | 'fork' | 'handover' | 'd
 // What the fork takes over, as the succession grant names it: the plan or card the session holds, or its ready place when it holds neither.
 export type RestartTarget = { plan_id: number } | { card_id: string } | { ready: true }
 
-// One restart: the release that started it (`release` names it once), the floors the refusal named, the step reached, how it ended (`reason` when it
-// failed or was not automatic), when the ask to wrap up entered the session (`askedAt`) and whether a main turn ended after it (`askEnded`: only then can the
-// session be at its quiet point), the session's own desktop session id (the restart record is named by it), and the succession grant and the fork once made (`fork.deadline`:
-// the epoch ms by which its report must arrive).
+// One restart: the release that started it (`release` names it once, by the floors the session must reach), the step reached, how it ended (`reason` when
+// it failed or was not automatic), when the ask to wrap up entered the session (`askedAt`: the quiet point must come within the stop deadline of it) and
+// whether a main turn ended after it (`askEnded`: only then can the session be at its quiet point), the session's own desktop session id (the restart record
+// is named by it), and the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over).
 export type RestartRun = {
   release: string
-  mcp: { have: string | null; need: string } | null
-  plugin: { have: string | null; need: string } | null
   step: RestartStep | null
   outcome: 'running' | 'done' | 'failed' | 'not_automatic'
   reason: string | null
-  startedAt: number
   askedAt: number | null
   askEnded: boolean
   appSessionId: string | null
   grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
   fork: { sessionId: string; deadline: number } | null
 }
+
+// A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id, the last step its row holds, and the
+// epoch ms by which the predecessor must have detached it and archived itself.
+export type ForkWatch = { parent: string; last: RestartStep; until: number }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -406,6 +407,8 @@ declare module 'claude-code' {
       connectHeld: { key: string; token: string } | null
       // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.
       restartRun: RestartRun | null
+      // this session, a restart's fork that took over, following its predecessor's detach and archive; null when it follows none. Kept across a module reload, so a reload mid-watch picks it up again.
+      forkWatch: ForkWatch | null
     }
   }
 }
