@@ -5,9 +5,9 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
+import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
-import type { Bundle, BundleComputed, BundleFile, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
+import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
 import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Retell } from './bundle/hold'
@@ -5469,8 +5469,6 @@ async function agentCompactionVerdict($: any, e: any): Promise<AgentVerdict> {
 // reports what it delivered, and keeps only the floor (hooks/bundle/floor.ts). An agent context (the main conversation, or a sub-agent by its id) with no current bundle is held.
 
 const BUNDLE_WAIT_MS = 4_000
-// the event told when a compaction restarts the session: the one that is followed by the requested endpoints
-const COMPACTION_EVENT = 'session.after_compaction'
 
 // One hook call has ONE deadline (`deadlineAt`, CONTEXT_DEADLINE_MS from its start) for everything it waits on: the bundle fetch and a session start's own reads both end by it, so a hung dashboard never holds a hook past it.
 // A hook waits for the bundle fetch at most once, however many events it tells: the first call that finds no current bundle waits for the fetch in flight, and a later call of the same hook is answered
@@ -5935,16 +5933,21 @@ async function renderEntries($: any, bundle: Bundle, event: string, deliveries: 
   return { entries: rendered, groups }
 }
 
-// The session's requested endpoints, fetched when a compaction is told (`GET /api/behavior-events/requested-endpoints`, built by 50 Arms at that moment, never part of the bundle) and, like the bundle, only as a file. None read: `[]`.
-// A fetch that fails or ends past the hook's deadline is a text that cannot be delivered: it throws, and the caller holds the context.
-async function requestedEndpoints($: any, budget: Budget): Promise<BundleComputed[]> {
-  const source = await boundedBy($, budget.deadlineAt, briefingSource<BundleComputed | null>(async () => {
-    const r = await api($, 'GET', REQUESTED_ENDPOINTS_PATH, { query: requestedEndpointsQuery(await pluginVersion($)), reply_to_file: true })
-    if (!r.ok) throw new Error(errText(r))
-    return readRequestedEndpointsBody(r.body)
-  }))
-  if (!source.ok) throw new BundleShapeError(`bad_response: the requested endpoints could not be fetched (${source.reason.slice(0, CALL_ERROR_MAX)})`)
-  return source.value === null ? [] : [source.value]
+// The call-time reads the bundle names for an event (`BundleEvent.reads`: the requested endpoints after a compaction, the agent's open refs after a compaction, a clear and a sub-agent's compaction), each built by 50 Arms at the moment the event is told, never part of the bundle,
+// and like the bundle only a file. A sub-agent's event also names that sub-agent (`agent_id`). A read that answers nothing adds no text.
+// A fetch that fails or ends past the hook's deadline is a text that cannot be delivered: it throws, and the caller holds the context. The reads of an event are made before anything of it is counted told or reported (CP-171), so the main agent's open refs are read in the context that just ended.
+async function callTimeReads($: any, budget: Budget, reads: readonly BundleReadSpec[], agentId: string | null): Promise<BundleComputed[]> {
+  const fetched: BundleComputed[] = []
+  for (const read of reads) {
+    const source = await boundedBy($, budget.deadlineAt, briefingSource<BundleComputed | null>(async () => {
+      const r = await api($, 'GET', read.path, { query: callTimeReadQuery(await pluginVersion($), agentId), reply_to_file: true })
+      if (!r.ok) throw new Error(errText(r))
+      return readCallTimeBody(r.body, read)
+    }))
+    if (!source.ok) throw new BundleShapeError(`bad_response: the ${read.key.replace(/_/g, ' ')} could not be fetched (${source.reason.slice(0, CALL_ERROR_MAX)})`)
+    if (source.value !== null) fetched.push(source.value)
+  }
+  return fetched
 }
 
 // The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then its loading or hold line, once per phase (`owes`: a start event, owed and told once a bundle arrives).
@@ -6013,8 +6016,9 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
         await giveBackRole()
         return { kind: 'abandoned' }
       }
-      // a compaction is followed by the session's requested endpoints, which only 50 Arms can build at this moment
-      const fetched = m.event === COMPACTION_EVENT ? await requestedEndpoints($, budget) : roleClaim !== null && m.event === BIND_EVENT ? (moment.role === undefined ? await fetchRole($, budget) : [moment.role]) : []
+      // the reads the bundle names for this event, which only 50 Arms can build at this moment
+      const reads = await callTimeReads($, budget, bundle.events.find(e => e.event === m.event)?.reads ?? [], key === MAIN_KEY ? null : key)
+      const fetched = roleClaim !== null && m.event === BIND_EVENT ? [...reads, ...(moment.role === undefined ? await fetchRole($, budget) : [moment.role])] : reads
       let decision!: Decision
       await update($, behavior, cur => {
         if (toldBefore === null) toldBefore = cur.told[key] ?? {}
