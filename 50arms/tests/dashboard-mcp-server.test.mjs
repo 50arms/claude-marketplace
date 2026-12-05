@@ -47,8 +47,10 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await registry.stop();
-  rmSync(dataDir, { recursive: true, force: true });
-  for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // A launcher test leaves its detached refresh child installing into the data folder for a moment: the removal retries while that child writes.
+  const gone = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+  rmSync(dataDir, gone);
+  for (const dir of folders.splice(0)) rmSync(dir, gone);
 });
 
 /** Records `version` the way the launcher does. */
