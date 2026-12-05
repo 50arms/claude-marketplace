@@ -44,7 +44,7 @@ export const OLD_SERVER_AFTER_MS = 8_000
 export const RELAY_STALL_MS = 90_000
 export const RELAY_STALL_CHECK_MS = 30_000
 
-// The outbox's host calls (a state read or write, the clock, the model note, the dashboard call that takes the session off the ready list) each answer within
+// The outbox's host calls (a state read or write, the clock, the model note, the plugin's own leave of the ready loop) each answer within
 // RELAY_CALL_MS or are a failure: a call that never settles must not leave the head of the outbox held or the pump unable to run. A timed-out issue
 // puts the head back for the backoff; a timed-out step after a refusal is toasted and the head is released by the backoff all the same.
 export const RELAY_CALL_MS = 10_000

@@ -27,7 +27,7 @@ import {
   refreshInstall,
   registryUrl,
   renameRetrying,
-  resolveLatestVersion,
+  resolveTagVersion,
   startVersion,
   writeRecordedVersion,
 } from "../scripts/lib/dashboard-mcp-package.mjs";
@@ -137,12 +137,12 @@ npm error notarget No matching version found for ${args.at(-1)}.
 const NPM = { command: "npm", args: [] };
 const oneLineOnly = (err) => assert.equal(err.message.includes("\n"), false, `ONE line: ${err.message}`);
 
-describe("resolveLatestVersion", () => {
+describe("resolveTagVersion", () => {
   test("asks GET <registry>/<name>/latest and returns the strict x.y.z it answers", async () => {
-    assert.equal(await resolveLatestVersion({ env }), "0.1.50");
+    assert.equal(await resolveTagVersion({ env }), "0.1.50");
     assert.deepEqual(registry.requests(), [LATEST_PATH]);
     registry.setVersion("12.345.6789");
-    assert.equal(await resolveLatestVersion({ env }), "12.345.6789");
+    assert.equal(await resolveTagVersion({ env }), "12.345.6789");
   });
 
   test("the registry base URL is overridden by the env (the test seam)", () => {
@@ -151,7 +151,7 @@ describe("resolveLatestVersion", () => {
 
   test("a non-200 throws naming the URL and the status", async () => {
     registry.setMode("status-500");
-    await assert.rejects(resolveLatestVersion({ env }), (err) => {
+    await assert.rejects(resolveTagVersion({ env }), (err) => {
       assert.ok(err.message.includes(`${registry.url}${LATEST_PATH}`), err.message);
       assert.match(err.message, /HTTP 500/);
       return true;
@@ -170,7 +170,7 @@ describe("resolveLatestVersion", () => {
   ]) {
     test(`a malformed answer (${label}) throws naming the URL and the reason`, async () => {
       registry.setMode("body", body);
-      await assert.rejects(resolveLatestVersion({ env }), (err) => {
+      await assert.rejects(resolveTagVersion({ env }), (err) => {
         assert.ok(err.message.includes(`${registry.url}${LATEST_PATH}`), err.message);
         assert.match(err.message, /not (valid JSON|a strict x\.y\.z version)/);
         return true;
@@ -182,7 +182,7 @@ describe("resolveLatestVersion", () => {
     const dead = registry.url;
     await registry.stop();
     registry = await startFakeRegistry(); // so afterEach has something to stop
-    await assert.rejects(resolveLatestVersion({ env: { ...env, [REGISTRY_BASE_URL_ENV]: dead } }), (err) => {
+    await assert.rejects(resolveTagVersion({ env: { ...env, [REGISTRY_BASE_URL_ENV]: dead } }), (err) => {
       assert.ok(err.message.includes(`${dead}${LATEST_PATH}`), err.message);
       assert.match(err.message, /network error/);
       return true;
@@ -191,7 +191,7 @@ describe("resolveLatestVersion", () => {
 
   test("a registry that never answers is cut off at the bound, naming it", async () => {
     registry.setMode("hang");
-    await assert.rejects(resolveLatestVersion({ env, timeoutMs: 300 }), (err) => {
+    await assert.rejects(resolveTagVersion({ env, timeoutMs: 300 }), (err) => {
       assert.ok(err.message.includes(LATEST_PATH), err.message);
       assert.match(err.message, /no answer within 300ms/);
       return true;
@@ -200,7 +200,7 @@ describe("resolveLatestVersion", () => {
 
   test("the env timeout seam bounds the request when no timeout is passed", async () => {
     registry.setMode("hang");
-    await assert.rejects(resolveLatestVersion({ env: { ...env, [REGISTRY_TIMEOUT_ENV]: "250" } }), /no answer within 250ms/);
+    await assert.rejects(resolveTagVersion({ env: { ...env, [REGISTRY_TIMEOUT_ENV]: "250" } }), /no answer within 250ms/);
   });
 });
 

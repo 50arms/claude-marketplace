@@ -90,8 +90,6 @@ export const DANGER = 'red'
 export const WARNING = 'yellow'
 
 export const EMPTY: PlanView = {
-  readyRepo: null,
-  readyLoopFault: null,
   phase: 'loading',
   error: null,
   dashboardUrl: null,
