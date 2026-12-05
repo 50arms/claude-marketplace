@@ -3216,13 +3216,13 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
 // whether a tool answer shows the session signed in, as the sign-in watch reads it (signInStep)
 const signedInAnswer = (ran: any): boolean => signInStep({ content: [{ type: 'text', text: typeof ran.text === 'string' ? ran.text : '' }] }).kind === 'done'
 
-// CP-217: a sub-agent's move of the session is refused before it is sent (the hooks module compiles only a function literal or the name of a declared function, and passes `$` only to such functions, so each handler
+// a sub-agent's move of the session is refused before it is sent (the hooks module compiles only a function literal or the name of a declared function, and passes `$` only to such functions, so each handler
 // is declared here with its refusal inline)
 async function onApiCall($: any, e: any, next: any) {
   const refused = subagentApiConnectRefusal(e, next)
   return refused === null ? onAckCall($, e, next) : { deny: refused }
 }
-// the old tool name `danxbot_api`: a pass-through that only refuses (DX-6864 removes the alias)
+// the old tool name `danxbot_api`: a pass-through that only refuses (it goes when the server drops the old name)
 async function onOldNamedApiCall(_$: any, e: any, next: any) {
   const refused = subagentApiConnectRefusal(e, next)
   return refused === null ? next(e) : { deny: refused }
@@ -6299,8 +6299,8 @@ export const register: Register = (on, options) => {
   on('tool.check', ($, e, next) => ownServerCheck(e, Object.assign((x: any) => legacyRuleCheck(x, next, () => readLegacySettings($)), { origin: next.origin })))
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
-  // CP-217: a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect`, by `50arms_api`, and by its old name `danxbot_api`,
-  // which the running MCP still serves with the same handler until DX-6864 removes the alias (remove this registration with it)
+  // a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect`, by `50arms_api`, and by its old name `danxbot_api`,
+  // which the running MCP still serves with the same handler until the old name is dropped from the server (remove this registration with it)
   on('tool.call', { tool: toolName('50arms_api') }, onApiCall)
   on('tool.call', { tool: toolName('danxbot_api') }, onOldNamedApiCall)
   on('turn.start', onTurnStart)
