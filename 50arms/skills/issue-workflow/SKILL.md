@@ -25,7 +25,8 @@ The dispatched worker's own mechanics (how it ends, halts and merges) are in the
 
 1. A sub-agent or dispatch whose instruction was fetched for a card (its agent profile's `instruction` route) already
    holds the card and its plans: never read them again. A session that picked the card up itself reads it with its
-   description, AC, comments, agent notes and dependencies; reads the parent if set; and, on a plan, reads its
+   description, AC, comments, agent notes (each one's title and summary; its body when it bears on the work) and
+   dependencies; reads the parent if set; and, on a plan, reads its
    architecture and notes overlapping siblings.
    Any investigation that takes more than a few commands (understanding unread code,
    reproducing a bug, debugging a failing test, proving an idea works) goes to a foreground
@@ -157,9 +158,16 @@ first, then end `failed`.
   quote, which the server checks against the original), read the originals:
   `comments: {"expanded": true}` in a card's `fields` (`?expanded=true` on
   `GET /api/plans/:planId/comments`); `q: "<words>"` in the same place searches them.
-- **Agent notes** — your working log on the card, `POST /api/issues/:id/notes` `{text}`:
+- **Agent notes** — your working log on the card, `POST /api/issues/:id/notes` `{title, summary, body?}`:
   progress, gate results, handoffs, blockers, citing `EV-<n>` refs; a trail of what you did and
-  context for the next agent. Append-only; read them as `agent_notes` on a card read.
+  context for the next agent. The title is one line of at most 80 characters, the summary plain text of at
+  most 400: fit the whole note in them when it fits, and add a `body` (markdown) only when the next reader
+  needs more depth than they hold. A card read sends each note's title and summary, never its body
+  (`body_chars` says how long it is): read the body of a note whose title or summary bears on your work
+  with `agent_notes: {"note": <id>}` (`{"bodies": true}` for the whole page). A note that is wrong is
+  edited (`PATCH /api/issues/:id/notes/:noteId` `{title?, summary?, body?, content_hash}`) or deleted
+  (`DELETE` on the same path): read it first with `agent_notes: {"expanded": true}`, which answers the
+  `content_hash` of the whole note you read.
 - **Evidence records** — the answer to a question about how a system works, performs or fails
   (`EV-<n>`: its hypothesis, gathered blocks and verdict); what counts, when to record one and how:
   "Evidence records" under Debugging.
@@ -307,10 +315,12 @@ dispatched worker ends as its dispatch instructions say.
 
 What holds for every team:
 
-- The order is fixed: the card's code reaches its Done step (its pull request open, or its work on the
-  target branch) first, only then the card transitions `complete`, and the retro is written last (it 409s
-  until the card is terminal), citing the sha now on the target branch (on a pull request: the pull request
-  link and the branch tip).
+- The order is fixed: the card's code reaches its resolved Done step (the card's `git.done.step`: the card
+  branch pushed, the pull request open, or the work merged or landed on the target branch; which step and
+  what the lander does at it are the served card procedure's "Delivery") first, only then the card
+  transitions `complete`, and the retro is written last (it 409s until the card is terminal), citing the
+  sha now on the target branch (on a pull request that is not yet merged: the pull request link and the
+  branch tip).
 - A docs change of the card's own never delays this: the card completes once its code reaches that step,
   whatever state the docs review is in; a person approves or withdraws the docs change after the card is Done.
 - A pull request's head is the card branch `card/<card id>`, never the target branch itself.

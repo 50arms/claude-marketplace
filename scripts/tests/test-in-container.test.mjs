@@ -113,7 +113,7 @@ test("the landing class from an agent's shell is refused before the box is asked
   const box = await withBox(t);
   const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "lander-battery", CLAUDE_CODE_SESSION_ID: "a-session" } });
   const { code } = await s.done;
-  assert.equal(code, 2);
+  assert.equal(code, 79);
   assert.match(s.stderr(), /CLAUDE_CODE_SESSION_ID/);
   assert.equal(box.runs.size, 0);
   assert.deepEqual(s.calls(), []);
@@ -137,7 +137,7 @@ test("a refused run exits non-zero with the box's reason and starts nothing", as
   const box = await withBox(t, { behavior: "refuse" });
   const s = stubbedRunner(t, { box });
   const { code } = await s.done;
-  assert.equal(code, 2);
+  assert.equal(code, 79);
   assert.match(s.stderr(), /box-stopping/);
   assert.match(s.stderr(), /takes no new run/);
   assert.deepEqual(s.calls(), ["port"]);
@@ -146,7 +146,7 @@ test("a refused run exits non-zero with the box's reason and starts nothing", as
 test("with no box running the run exits non-zero naming it and starts nothing", async (t) => {
   const s = stubbedRunner(t, { box: null, env: { STUB_PORT_FAIL: "1" } });
   const { code } = await s.done;
-  assert.equal(code, 2);
+  assert.equal(code, 79);
   assert.match(s.stderr(), /no test box: the container danxbot-test-runner is not running/);
   assert.match(s.stderr(), /no container was started/);
   assert.deepEqual(s.calls(), ["port"]);
@@ -156,7 +156,7 @@ test("a box whose code has no entry for other repos' runs (404) fails the run na
   const box = await withBox(t, { behavior: "old" });
   const s = stubbedRunner(t, { box });
   const { code } = await s.done;
-  assert.equal(code, 2);
+  assert.equal(code, 79);
   assert.match(s.stderr(), /404/);
   assert.match(s.stderr(), /no entry for other repos/);
   assert.deepEqual(s.calls(), ["port"]);
@@ -166,7 +166,7 @@ test("a failed build ends the connection and starts no container", async (t) => 
   const box = await withBox(t);
   const s = stubbedRunner(t, { box, env: { STUB_BUILD_EXIT: "1" } });
   const { code } = await s.done;
-  assert.equal(code, 2);
+  assert.equal(code, 79);
   assert.deepEqual(s.calls(), ["port", "build"]);
   const { state } = await theRun(box);
   assert.equal(state.container, null, "no container name was registered");
@@ -185,14 +185,14 @@ test("SIGTERM during the container removes it by name, ends the connection and e
   await until("the box to see the connection leave", () => state.cancelled && !state.grantLive);
 });
 
-test("a box that ends the grant under a running container stops the run: the container is removed and the exit is non-zero", async (t) => {
+test("a box that ends the grant under a running container stops the run: the container is removed and the exit is the no-verdict code", async (t) => {
   const box = await withBox(t);
   const s = stubbedRunner(t, { box, env: { STUB_HANG: "1" } });
   await until("the container to start", () => existsSync(s.log("started")), 30_000);
   const { id } = await theRun(box);
   box.endGrant(id);
   const { code } = await s.done;
-  assert.equal(code, 1);
+  assert.equal(code, 79);
   assert.match(s.stderr(), /grant is gone/);
   assert.deepEqual(s.read("rm.argv"), ["rm", "-f", nameOf(s.read("run.argv"))]);
 });
