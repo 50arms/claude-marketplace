@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
+import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, FLOOR_PATH, REPORTS_PATH, REQUESTED_ENDPOINTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, requestedEndpointsQuery, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -784,6 +784,7 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
     return
   }
   const release = signal.release
+  if (desktop) await markForkRelease($)
   let started = false
   await update($, restartRun, cur => {
     started = startsRestart(cur, release, desktop)
@@ -792,6 +793,25 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
   if (!started) return
   restartDriven = true
   detach($, '50 Arms restart', guardRestart($, runRestart($)))
+}
+
+// A restart's fork never starts a second restart for the release its parent restarted for (a fork does not inherit its parent's run): before the first
+// release signal acts, a session whose parent wrote a restart record marks that record's release done in its own run (forkedRun). Looked at once per module
+// instance; a look that failed (the app refused get_session) is made again on the next signal.
+let forkReleaseMarked: Promise<void> | null = null
+function markForkRelease($: any): Promise<void> {
+  forkReleaseMarked ??= markForkReleaseOnce($).catch(() => void (forkReleaseMarked = null))
+  return forkReleaseMarked
+}
+
+async function markForkReleaseOnce($: any): Promise<void> {
+  const home = await homeDir($)
+  if (home === null) return
+  const parent = (await appSelf($))?.parentSessionId
+  const path = typeof parent === 'string' ? restartRecordPath(home, parent) : null
+  if (path === null || !(await $.fs.exists(path))) return
+  const record = parseRecord(await $.fs.read(path))
+  if (record !== null) await update($, restartRun, cur => (cur === null ? forkedRun(record.release) : cur))
 }
 
 // One row read for a refusal: its answer goes through api(), whose check starts the run when the row names a release.
@@ -977,7 +997,7 @@ async function forkSession($: any): Promise<void> {
   const grant = successionGrantOf(answer.body)
   if (typeof grant === 'string') return failRestart($, grant)
   await update($, restartRun, cur => (cur === null ? cur : { ...cur, grant }))
-  const record = { predecessor: run.appSessionId as string, grant_id: grant.id, agent_id: grant.agentId, agent_name: grant.agentName, target: grant.target, written_at: await $.clock.now(), taken_up_at: null }
+  const record = { predecessor: run.appSessionId as string, release: run.release, grant_id: grant.id, agent_id: grant.agentId, agent_name: grant.agentName, target: grant.target, written_at: await $.clock.now(), taken_up_at: null }
   await $.fs.write(recordPath, recordText({ ...record, fork_session_id: null }))
   const forkTitle = (await read($, title)) ?? 'Restarted session'
   const started = await $.mcp.call(APP_START_SERVER, 'start_session', { initiation: 'user_asked', context: 'fork', title: forkTitle.slice(0, FORK_TITLE_MAX), prompt: forkPromptText(grant) })

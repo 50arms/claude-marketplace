@@ -11,7 +11,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, forkReportPath, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
+import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -25,6 +25,8 @@ const RECORD = restartRecordPath(HOME_DIR, 'local_test') as string
 const REPORT = forkReportPath(HOME_DIR, 'local_test') as string
 // the session's row behind the toast's platform MCP floor, and a current one, as GET /api/plan-sessions/me answers `clientVersions`
 const BEHIND_ROW = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
+// the release a restart for BEHIND_ROW runs under, as its record names it
+const BEHIND_RELEASE = (releaseOfClientVersions({ session: null, clientVersions: BEHIND_ROW }) as { key: string }).key
 const CURRENT_ROW = { outdated: false, mcp: { version: '0.1.648', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 // every progress report the session made, in order
 const progress = (d: any) => d.api.filter((a: any) => a.method === 'POST' && a.path === RESTART_PROGRESS_PATH).map((a: any) => a.body)
@@ -160,7 +162,7 @@ describe('the restart onto a new version', () => {
     expect(d.world.appStart.calls).toHaveLength(1)
     expect(d.world.appStart.calls[0]).toMatchObject({ initiation: 'user_asked', context: 'fork' })
     expect(d.world.appStart.calls[0].prompt).toContain('"PLAN-23"')
-    expect(JSON.parse(d.world.files[RECORD])).toMatchObject({ predecessor: 'local_test', grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', taken_up_at: null })
+    expect(JSON.parse(d.world.files[RECORD])).toMatchObject({ predecessor: 'local_test', release: BEHIND_RELEASE, grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', taken_up_at: null })
     expect(d.world.appRecord.moves).toEqual([])
   })
 
@@ -343,7 +345,7 @@ describe("the fork's side of the hand-off", () => {
     d.world.appRecord.parentSessionId = 'local_test'
     d.world.appRecord.detached = false
     d.world.appRecord.others.local_test = { isArchived: false }
-    d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: null })
+    d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', release: BEHIND_RELEASE, grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: null })
     before(d)
     await startSession($, d, 'desktop')
     beforeConnect(d)
@@ -362,8 +364,10 @@ describe("the fork's side of the hand-off", () => {
     expect(progress(d)).toEqual([{ step: 'handover' }])
   })
 
-  test('a fork its own row still lists as behind reports its handover failing and follows nothing more', async ($, on) => {
+  test("a fork its own row still lists as behind for its parent's release reports its handover failing once, starts no restart of its own and follows nothing more", async ($, on) => {
     const d = await connectedFork($, on, BEHIND_ROW)
+    expect(d.runCalls.filter((argv: string[]) => String(argv[1]).endsWith('/scripts/update-for-restart.mjs'))).toHaveLength(0)
+    expect(d.relay.submitted.filter((t: string) => t === restartAskText())).toHaveLength(0)
     expect(progress(d)).toHaveLength(1)
     expect(progress(d)[0].step).toBe('handover')
     expect(progress(d)[0].failed).toContain('platform MCP 0.1.646 (floor 0.1.648)')
@@ -415,7 +419,7 @@ describe("the fork's side of the hand-off", () => {
     d.world.appRecord.parentSessionId = 'local_test'
     d.world.appRecord.detached = false
     d.world.appRecord.others.local_test = { isArchived: false }
-    d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: 2 })
+    d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', release: BEHIND_RELEASE, grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: 2 })
     // what the module finds after the reload: the watch as the take-up wrote it, nothing judged yet
     d.seedState('forkWatch', { parent: 'local_test', self: 'local_fork-1', hold: { agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 } }, last: null, readUntil: Number.MAX_SAFE_INTEGER, reportedUnread: false, until: Number.MAX_SAFE_INTEGER })
     await startSession($, d, 'desktop')

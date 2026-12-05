@@ -17,6 +17,7 @@ import {
   compareVersions,
   failRun,
   failedStepToReport,
+  forkedRun,
   failureToast,
   firstConnectOf,
   forkReportPath,
@@ -62,7 +63,7 @@ const FORK = 'local_fork-1'
 // a run that reached the hand-off: the grant written and the fork started
 const handingOver = (over: Partial<RestartRun> = {}): RestartRun => ({ ...newRun(RELEASE), step: 'handover', appSessionId: 'local_old-1', grant: GRANT, fork: { sessionId: FORK, deadline: 200_000 }, ...over })
 const report = (over: Partial<ForkReport> = {}): ForkReport => ({ v: 1, fork_session_id: FORK, agent_id: 7, plan_id: 169, card_id: null, mcp_version: '0.1.648', failed: null, read_failed: null, at: 5_000, ...over })
-const record = (over: Partial<RestartRecord> = {}): RestartRecord => ({ v: 1, predecessor: 'local_old-1', grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 169 }, fork_session_id: FORK, written_at: 3, taken_up_at: null, ...over })
+const record = (over: Partial<RestartRecord> = {}): RestartRecord => ({ v: 1, predecessor: 'local_old-1', release: RELEASE.key, grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 169 }, fork_session_id: FORK, written_at: 3, taken_up_at: null, ...over })
 
 describe('which answer starts a restart', () => {
   test("the session's own row read names the release by the floors it must reach", () => {
@@ -236,6 +237,14 @@ describe('the hand-off', () => {
     expect((judgeTakeOver(record(), me({ session: { agent: { id: 12 }, plan_id: 169, card_id: null } })) as { reason: string }).reason).toContain('not Wren (7)')
     expect((judgeTakeOver(record(), me({ session: { agent: { id: 7 }, plan_id: 170, card_id: null } })) as { reason: string }).reason).toContain('PLAN-170')
     expect(judgeTakeOver(record({ target: { card_id: 'CP-9' } }), me({ session: { agent: { id: 7 }, plan_id: null, card_id: 'CP-9' } })).ok).toBe(true)
+  })
+
+  test("a restart's fork holds its parent's release as done: no trigger starts a second restart for it, a later release does", () => {
+    expect(startsRestart(forkedRun(RELEASE.key), RELEASE, true)).toBe(false)
+    const later = releaseOfClientVersions(row({ ...BEHIND, mcp: { version: '0.1.648', required: '0.1.660' } })) as OutdatedRelease
+    expect(startsRestart(forkedRun(RELEASE.key), later, true)).toBe(true)
+    expect(parseRecord(recordText((({ v: _v, ...r }) => r)(record())))?.release).toBe(RELEASE.key)
+    expect(parseRecord(JSON.stringify({ ...record(), release: undefined }))).toBeNull()
   })
 
   test("the fork's watch starts with nothing judged, its read window and its whole judgement bounded from the take-up", () => {

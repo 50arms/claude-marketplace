@@ -155,6 +155,12 @@ export function newRun(release: OutdatedRelease): RestartRun {
   return { release: release.key, step: null, outcome: 'running', reason: null, askedAt: null, askEnded: false, appSessionId: null, grant: null, fork: null, takenOver: false, undecidedUntil: null, unsettled: null }
 }
 
+// The run a restart's fork holds for the release its parent restarted for: already done, so no trigger starts a second restart for that release in the fork
+// (a fork does not inherit its parent's run). Its handover is the fork's own report; a later release starts a run as usual.
+export function forkedRun(release: string): RestartRun {
+  return { ...newRun({ key: release } as OutdatedRelease), outcome: 'done', reason: "this session is the fork of its parent's restart for this release" }
+}
+
 // Whether the session's permission mode, as the desktop app reports it, lets every step run with no person asked.
 export const permitsRestart = (mode: unknown): boolean => typeof mode === 'string' && AUTOMATIC_MODES.includes(mode)
 
@@ -319,11 +325,13 @@ export const restartRecordPath = (home: string, appSessionId: string): string | 
 export const forkReportPath = (home: string, appSessionId: string): string | null =>
   APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.report.json` : null
 
-// The record: the predecessor, the grant and what it hands over (the agent and the plan, card or ready place the fork must hold), the fork once its start
-// answered, and when the fork took the record up (`taken_up_at`: its report and watch then never run again, whatever later connect it makes).
+// The record: the predecessor, the release it restarts for (the fork marks it done in its own run, so it never restarts for it again), the grant and what it
+// hands over (the agent and the plan, card or ready place the fork must hold), the fork once its start answered, and when the fork took the record up
+// (`taken_up_at`: its report and watch then never run again, whatever later connect it makes).
 export type RestartRecord = {
   v: 1
   predecessor: string
+  release: string
   grant_id: string
   agent_id: number
   agent_name: string
@@ -344,13 +352,13 @@ export function parseRecord(text: string | null): RestartRecord | null {
   } catch {
     return null
   }
-  if (!isObject(r) || r.v !== 1 || !isText(r.predecessor) || !isText(r.grant_id) || typeof r.written_at !== 'number') return null
+  if (!isObject(r) || r.v !== 1 || !isText(r.predecessor) || !isText(r.release) || !isText(r.grant_id) || typeof r.written_at !== 'number') return null
   if (typeof r.agent_id !== 'number' || !isText(r.agent_name)) return null
   const target = targetOf(r.target)
   if (target === null) return null
   if (r.fork_session_id !== null && !isText(r.fork_session_id)) return null
   if (r.taken_up_at !== null && typeof r.taken_up_at !== 'number') return null
-  return { v: 1, predecessor: r.predecessor, grant_id: r.grant_id, agent_id: r.agent_id, agent_name: r.agent_name, target, fork_session_id: r.fork_session_id, written_at: r.written_at, taken_up_at: r.taken_up_at }
+  return { v: 1, predecessor: r.predecessor, release: r.release, grant_id: r.grant_id, agent_id: r.agent_id, agent_name: r.agent_name, target, fork_session_id: r.fork_session_id, written_at: r.written_at, taken_up_at: r.taken_up_at }
 }
 
 // The fork's own verdict on the take-over, from its own row read (`GET /api/plan-sessions/me`: `session` with its agent and hold, and `clientVersions`, stamped
