@@ -16,11 +16,11 @@ const connectCalls = (d: any) => d.calls.filter((c: any) => c.tool === 'session_
 const apiConnects = (d: any) => d.calls.filter((c: any) => c.tool === '50arms_api' && /me\/connect/.test(String(c.args.path)))
 
 describe('the refusal (pure)', () => {
-  test("a sub-agent's session_connect that names a target or an assignment is refused, the text naming RULE-14", () => {
+  test("a sub-agent's session_connect that names a target or an assignment is refused, the text saying why in plain words", () => {
     expect(subagentSessionConnectRefusal({ agentId: 'a1', target: 'CP-206' }, ENGINE)).toBe(SUBAGENT_CONNECT_REFUSAL)
     expect(subagentSessionConnectRefusal({ agentId: 'a1', target: 'PLAN-23', disconnect: true } as any, ENGINE)).toBe(SUBAGENT_CONNECT_REFUSAL)
     expect(subagentSessionConnectRefusal({ agentId: 'a1', assignment_id: 42 }, ENGINE)).toBe(SUBAGENT_CONNECT_REFUSAL)
-    expect(SUBAGENT_CONNECT_REFUSAL).toContain('PLAN-116 RULE-14')
+    expect(SUBAGENT_CONNECT_REFUSAL).toContain('A sub-agent connects no session')
     expect(SUBAGENT_CONNECT_REFUSAL).toContain('already holds')
   })
 
