@@ -73,6 +73,7 @@ function layDown(version, content = `installed ${version}`) {
  *   race    another session's install of the same version lands at the final path first, then ours under <stage>, exits 0
  *   no-bin  exits 0 leaving nothing
  *   fail    prints npm's error lines, exits 1
+ *   stale-cache  npm's own cached package index predates the version: fails ETARGET unless the install passes --prefer-online
  *   hang    never exits until killed
  *   error   the process cannot be started at all
  * `calls` records every spawn; `onSpawn(args)` runs at spawn time (to observe the filesystem then).
@@ -113,6 +114,15 @@ function fakeNpm(mode = "ok", onSpawn = () => {}) {
         case "fail":
           child.stderr.emit("data", "npm error code E404\nnpm error 404 Not Found - registry unreachable\n\n");
           return child.emit("close", 1, null);
+        case "stale-cache":
+          if (!args.includes("--prefer-online")) {
+            child.stderr.emit("data", `npm error code ETARGET
+npm error notarget No matching version found for ${args.at(-1)}.
+`);
+            return child.emit("close", 1, null);
+          }
+          lay(stage, "ours");
+          return child.emit("close", 0, null);
         case "hang":
           return undefined;
         case "error":
@@ -341,7 +351,7 @@ describe("installVersion", () => {
     const [{ command, args, options }] = npm.calls;
     assert.equal(command, "/x/node");
     const stage = args[args.indexOf("--prefix") + 1];
-    assert.deepEqual(args, ["/x/npm-cli.js", "install", "--prefix", stage, "--no-audit", "--no-fund", "--no-save", "--loglevel=error", SPEC("0.1.50")]);
+    assert.deepEqual(args, ["/x/npm-cli.js", "install", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--no-save", "--loglevel=error", SPEC("0.1.50")]);
     assert.equal(path.dirname(stage), installRoot(), "the stage is beside the version directories (same filesystem: the rename is atomic)");
     assert.match(path.basename(stage), /^\.stage-/);
     assert.equal(existsSync(stage), false, "the stage was renamed into place");
@@ -387,6 +397,13 @@ describe("installVersion", () => {
     await assert.rejects(installing, /^Error: aborted: installing @50arms\/platform-mcp@0\.1\.50 was stopped$/);
     assert.equal(npm.children[0].killed, true);
     assert.deepEqual(readdirSync(installRoot()), [], "no stage and no version directory");
+  });
+
+  test("CP-225: an install made right after a publish bypasses npm's stale cached package index (a cache without the version would fail ETARGET)", async () => {
+    const npm = fakeNpm("stale-cache");
+    const bin = await installVersion("0.1.51", { env, spawnFn: npm.spawnFn, npm: NPM });
+    assert.equal(readFileSync(bin, "utf8"), "ours");
+    assert.ok(npm.calls[0].args.includes("--prefer-online"));
   });
 
   test("an npm failure fails loudly with one line carrying npm's own last line, and nothing is left behind", async () => {

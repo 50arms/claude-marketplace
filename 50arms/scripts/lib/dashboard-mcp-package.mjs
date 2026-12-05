@@ -24,6 +24,11 @@
 // that already holds an install, so the loser of two sessions installing at once discards its copy and uses the winner's.
 // The install is bounded (INSTALL_TIMEOUT_MS). How npm is started without a shell: `npmCommand`.
 //
+// CP-225: the install passes `--prefer-online`. npm otherwise answers a package's index from its own disk cache, and a cache
+// taken before a publish has no entry for the new version, so an install made seconds after the publish failed ETARGET
+// ("No matching version found") for a version the registry had just served as `latest` (observed 2026-12-05, PLAN-169).
+// `--prefer-online` revalidates the cached index with the registry first.
+//
 // A record that exists but is unreadable or not a strict x.y.z is a loud failure naming the file, never read as "no
 // record".
 //
@@ -331,7 +336,7 @@ export async function installVersion(version, { env = process.env, spawnFn = spa
   try {
     const result = await runNpm(
       npm ?? npmCommand(process.platform, process.execPath, fs.existsSync, env),
-      ["install", "--prefix", stage, "--no-audit", "--no-fund", "--no-save", "--loglevel=error", spec],
+      ["install", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--no-save", "--loglevel=error", spec],
       { env, spawnFn, timeoutMs: installTimeoutMs, label: `installing ${spec}`, abort },
     );
     if (result.code !== 0) {

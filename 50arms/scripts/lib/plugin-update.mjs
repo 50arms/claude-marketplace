@@ -1,0 +1,123 @@
+// CP-225 (PLAN-169): the update step of an outdated session's restart. Before a session forks itself onto newer versions, the newest
+// 50arms plugin and the newest `@50arms/platform-mcp` are installed, so the fork's MCP start finds them installed and recorded
+// (the launcher starts the recorded version). A failed update stops the restart: no fork starts on old versions.
+//
+// PLATFORM MCP. `refreshInstall` (lib/dashboard-mcp-package.mjs): the registry's `latest`, installed with npm's cache revalidated
+// (`--prefer-online`), then recorded. The same function the launcher's detached refresh runs.
+//
+// PLUGIN. Installed from a marketplace, the plugin's folder is `<claude dir>/plugins/cache/<marketplace>/<plugin>/<version>`: the
+// marketplace copy is updated (`claude plugin marketplace update <marketplace>`), then the plugin in every scope it is installed in
+// (`claude plugin update <plugin>@<marketplace> --scope <scope>`, run in the project folder for a project scope). Run from any other
+// folder (a plugin folder named to Claude Code, which hot-reloads it) there is nothing installed to update: the step is skipped and
+// says so. The `claude` that runs is the one running this session (`CLAUDE_CODE_EXECPATH`).
+//
+// The outcome is one record, the first step of the restart's progress: `{step: "update", ok, detail, installed}`. It never throws:
+// a failure is `ok: false` with its reason in `detail`, and the caller starts no fork.
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { oneLine, refreshInstall } from "./dashboard-mcp-package.mjs";
+
+export const UPDATE_STEP = "update";
+/** One `claude plugin ...` command may not wait longer than this. */
+export const CLAUDE_CLI_TIMEOUT_MS = 120_000;
+
+const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/**
+ * Where this plugin is installed from, read from its own folder: a marketplace install lives at
+ * `<plugins dir>/cache/<marketplace>/<plugin>/<version>`; any other folder is a plugin folder. `root` defaults to CLAUDE_PLUGIN_ROOT.
+ */
+export function pluginInstallOf(root) {
+  const parts = path.resolve(root).split(/[\\/]+/);
+  const at = parts.lastIndexOf("cache");
+  if (at < 1 || parts[at - 1] !== "plugins" || parts.length !== at + 4) return { kind: "plugin_folder", root };
+  const [marketplace, plugin, version] = parts.slice(at + 1);
+  const pluginsDir = path.resolve(root, ...Array(parts.length - at).fill(".."));
+  return { kind: "marketplace", marketplace, plugin, version, pluginsDir, key: `${plugin}@${marketplace}` };
+}
+
+/** The scopes the plugin is installed in, from the plugins dir's `installed_plugins.json`: `[{scope, projectPath?, version}]`. */
+export function installedScopes(install) {
+  const file = path.join(install.pluginsDir, "installed_plugins.json");
+  let record;
+  try {
+    record = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`cannot read ${file} (${err.code ?? err.message}), so the installed plugin's scopes are unknown`);
+  }
+  const entries = record?.plugins?.[install.key];
+  if (!Array.isArray(entries) || entries.length === 0) throw new Error(`${file} lists no install of ${install.key}`);
+  return entries.map((e) => ({ scope: e.scope, projectPath: e.projectPath, version: e.version }));
+}
+
+/** `claude <args>`, output captured. Resolves the combined output on exit 0; rejects with one line otherwise (or on a timeout / a failed start). */
+function runClaude(claude, args, { spawnFn, env, cwd, timeoutMs }) {
+  const label = `claude ${args.join(" ")}`;
+  return new Promise((resolve, reject) => {
+    let output = "";
+    let timedOut = false;
+    const child = spawnFn(claude, args, { env, cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new Error(`could not start ${label}: ${err.message}`));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error(`${label} took longer than ${timeoutMs / 1000}s`));
+      if (code !== 0) {
+        const last = output.split(/\r?\n/).filter((l) => l.trim()).at(-1) ?? "no output";
+        return reject(new Error(`${label} exited ${code}: ${oneLine(last)}`));
+      }
+      resolve(output);
+    });
+  });
+}
+
+/** Updates the marketplace copy, then the plugin in each scope. Returns the plugin's installed versions, one per scope. */
+async function updatePlugin(install, { env, spawnFn, claude, timeoutMs }) {
+  await runClaude(claude, ["plugin", "marketplace", "update", install.marketplace], { spawnFn, env, timeoutMs });
+  for (const s of installedScopes(install)) {
+    const args = ["plugin", "update", install.key, "--scope", s.scope];
+    await runClaude(claude, args, { spawnFn, env, cwd: s.projectPath, timeoutMs });
+  }
+  return installedScopes(install).map((s) => s.version);
+}
+
+/**
+ * The update step. `ok: true` with what is installed (`installed.platform_mcp`, `installed.plugin`: the versions, or `skipped`), or
+ * `ok: false` with the reason: then the caller must not fork. Seams: `spawnFn` (the `claude` commands and npm), `claude` (its path),
+ * `root` (the plugin folder), plus `refreshInstall`'s own (`fetchFn`, `npm`, `installTimeoutMs`).
+ */
+export async function updateForRestart({ env = process.env, spawnFn = spawn, claude = env.CLAUDE_CODE_EXECPATH, root = env.CLAUDE_PLUGIN_ROOT ?? SELF_ROOT, cliTimeoutMs = CLAUDE_CLI_TIMEOUT_MS, ...installOptions } = {}) {
+  const installed = { platform_mcp: null, plugin: null };
+  const fail = (what, err) => ({ step: UPDATE_STEP, ok: false, detail: oneLine(`${what} failed: ${err.message}`), installed });
+  const install = pluginInstallOf(root);
+  let pluginNote;
+  if (install.kind === "plugin_folder") {
+    installed.plugin = "skipped";
+    pluginNote = `plugin run from the plugin folder ${install.root}: no marketplace install to update, skipped`;
+  } else {
+    if (!claude) return fail("updating the plugin", new Error("CLAUDE_CODE_EXECPATH is unset, so the claude that runs this session cannot be found"));
+    try {
+      installed.plugin = (await updatePlugin(install, { env, spawnFn, claude, timeoutMs: cliTimeoutMs })).join(", ");
+    } catch (err) {
+      return fail("updating the plugin", err);
+    }
+    pluginNote = `plugin ${install.key} updated to ${installed.plugin}`;
+  }
+  try {
+    installed.platform_mcp = await refreshInstall({ env, spawnFn, ...installOptions });
+  } catch (err) {
+    return fail("installing the newest platform MCP", err);
+  }
+  return { step: UPDATE_STEP, ok: true, detail: `platform MCP ${installed.platform_mcp} installed and recorded; ${pluginNote}`, installed };
+}
