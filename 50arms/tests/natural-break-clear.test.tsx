@@ -19,7 +19,7 @@ const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: []
 
 for (const surface of SURFACES) {
   describe(`a natural-break clear on ${surface}`, () => {
-    async function started($: any, on: any, connectText = OK, connectFails = false, options: Record<string, unknown> = {}) {
+    async function started($: any, on: any, connectText = OK, connectFails = false, options: Record<string, unknown> = {}, readyMark: string | null = null) {
       on('classic.PreCompact', () => ({}) as any)
       on('session.compact', async () => COMPACTED as any)
       on('turn.complete', () => ({ text: 'done' }) as any)
@@ -31,6 +31,11 @@ for (const surface of SURFACES) {
       on('tool.call', { tool: API }, () => ({ result: {}, text: OK, isError: false }) as any)
       on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
       const d = dashboard(on, options as any)
+      // a session the dashboard marked ready at its sign-in is in the ready loop from the start (DX-9227)
+      if (readyMark !== null) {
+        d.world.agent = { id: 6, name: 'Tendai', avatar_url: null }
+        d.world.readyMark = readyMark
+      }
       // the cleared briefing is the bundle's text for the clear the plugin opens (CP-146); the kit's default bundle tells a plain clear nothing
       d.world.bundle.events['session.after_clear'] = clearedEvent()
       await startSession($, d, surface)
@@ -90,13 +95,8 @@ for (const surface of SURFACES) {
     })
 
     test('a session on the ready list is left to its own loop', async ($, on) => {
-      const d = await started($, on, OK, false, { connected: false })
-      d.world.agent = { id: 6, name: 'Tendai', avatar_url: null }
-      d.world.repos = [{ name: REPO, github_remote: { owner: 'acme', repo: 'app' } }]
-      d.world.processes.git = { stdout: 'git@github.com:Acme/App.git\n' }
-      await $.prompt.submit({ text: 'ready' })
-      await d.clock.settle()
-      expect(d.world.readyMark).toBe(REPO)
+      const d = await started($, on, OK, false, { connected: false }, REPO)
+      expect(d.toasts).toContain(`Waiting on the ready list for ${REPO}.`)
       await leave($)
       await endTurn($, d)
       expect(d.clearRuns).toHaveLength(0)

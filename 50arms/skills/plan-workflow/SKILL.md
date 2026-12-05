@@ -470,6 +470,6 @@ Retiring this session (a handoff, not a compaction): as your last plan action, a
 agent note, call `session_connect({target, disconnect: true})` (`target` = the `PLAN-n` you are on). Moving to
 another plan needs no leave.
 Finished everything (every card of the plan terminal, no open problem, nothing waiting on you): you may detach the
-same way, then tell the person to say `ready` so you wait at the top level on the ready list for your next assignment. Only then: until everything
+same way: a session connected to 50 Arms that holds no plan or card waits at the top level on the ready list for its next assignment by itself. Only then: until everything
 is finished you stay connected and listening, pausing when you have nothing to do, and a connected agent stays until it is explicitly
 disconnected.

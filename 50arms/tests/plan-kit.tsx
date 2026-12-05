@@ -454,23 +454,16 @@ export function dashboard(
   // DX-5231: the arguments of each `/compact` the plugin ran itself
   const compactRuns: unknown[] = []
   const world = {
-    // CP-43: the session's ready mark, every repo a PUT named, how many DELETEs came, a scripted answer to the repo list, the team's repos (GET /api/repos with github_remote),
-    // the status a card read answers, what the plan read adds to its answer, and what the /clear command does
+    // CP-43 / DX-9227: the session's ready mark as the dashboard holds it (its sign-in marks it, the report that its clear ran marks it again; a test sets it for the sign-in), the releases the plugin reported cleared, a scripted answer to that report,
+    // a scripted answer to the plan-less claim, the status a card read answers, what the plan read adds to its answer, and what the /clear command does
     readyMark: null as string | null,
-    loseAgentAtMark: false,
     agentClaim: null as object | null,
-    readyMarks: [] as string[],
-    readyCleared: 0,
-    // what happens between the session's look and its mark: the card it took, a hold of the write
-    cardAtMark: null as { id: string; title: string } | null,
-    markHold: null as Promise<void> | null,
-    // a hold of the ready DELETE, so a person's leave of the list can be slower than the loop's own leave
-    readyClearHold: null as Promise<void> | null,
+    clearedReports: [] as string[],
+    clearedRefusal: null as { status: number; body: any } | null,
     // the agent the next plan-less claim hands out, when not the one it held
     agentNext: null as { id: number; name: string; avatar_url: null } | null,
     // how many claims went through `session_connect`; a leave that throws in the engine; what refuses the mark; what holds the plan read and the card read
     leaveDeny: null as string | null,
-    markRefusal: null as { status: number; body: any } | null,
     planReadHold: null as Promise<void> | null,
     cardReadHold: null as Promise<void> | null,
     // what the plan leave answers instead, as the MCP's tool result; what holds `request_permission` on its way
@@ -640,6 +633,8 @@ export function dashboard(
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
     // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
     cardConnect: {} as Record<string, Record<string, unknown>>,
+    // CP-215 (DX-7788): what DELETE /api/plan-sessions/me/connect (a fix Job card given back with its worktree error) answers: the dashboard's accepted answer by default
+    giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above
     processes: {} as Record<string, { exitCode?: number; stdout: string; stderr?: string; throws?: string }>,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
@@ -787,53 +782,23 @@ export function dashboard(
       const decided = world.permissionClaim === 'approved' || world.permissionClaim === 'claimed'
       return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null })
     }
-    // CP-43: the ready list (50 Arms DX-6610, plan-sessions-routes handleMarkReady / handleClearReady) and the team's repos
-    if (method === 'PUT' && path === '/api/plan-sessions/me/ready') {
-      world.readyMarks.push(body.repo)
-      if (world.markRefusal !== null) return reply(world.markRefusal.body, world.markRefusal.status)
-      // the agent lapses between the session's look and its mark: from here the hold gate refuses every gated route
-      if (world.loseAgentAtMark) {
-        world.loseAgentAtMark = false
-        world.agent = null
-        world.agentGate = 'agent_not_held'
-        return reply({ error: 'agent_not_held', state: 'agent_not_held', instruction: 'You hold no team agent: call session_connect to claim one.' }, 403)
-      }
-      if (world.cardAtMark !== null) {
-        world.card = world.cardAtMark
-        world.cardAtMark = null
-      }
-      if (!world.repos.some(r => r.name === body.repo)) return reply({ error: 'repo_not_found' }, 404)
-      // DX-6692: the rejoin after an agreed clear leaves the ended job the session still holds, as its own leave (the agent is kept), in the same transaction as the mark. DX-6697: decided
-      // before anything is written, so a job that reopened (or an agreement emptied) since is no leave: nothing is undone, and the call joins as below
-      const heldJob = () => (world.planId !== null ? { kind: 'plan' as const, id: world.planId } : world.card !== null ? { kind: 'card' as const, id: world.card.id } : null)
-      const held = heldJob()
-      const job = world.readyLoop?.job ?? null
-      if (held !== null && world.clearAgreed && world.readyLoop?.ended === true && job?.kind === held.kind && job.id === held.id) {
-        world.readySteps.push(`leave ${held.id}`)
+    // DX-9227: the session's report that its /clear ran (`POST /api/plan-sessions/me/cleared {release_id}`, plan-sessions-routes handleCleared). While the release stands (the job ended, the session agreed, the release is the one the
+    // stream named) the ended job the session still holds is left and the session is marked ready for the loop's repo, in one step; any other release changes nothing. The answer is the mark the session holds now, so a repeat after a lost reply reads it again.
+    if (method === 'POST' && path === '/api/plan-sessions/me/cleared') {
+      world.clearedReports.push(body.release_id)
+      if (world.clearedRefusal !== null) return reply(world.clearedRefusal.body, world.clearedRefusal.status)
+      const loop = world.readyLoop
+      if (loop !== null && loop.ended && world.clearAgreed && world.releaseId === body.release_id) {
+        const held = world.planId !== null ? world.planId : world.card !== null ? world.card.id : null
+        if (held !== null) world.readySteps.push(`leave ${held}`)
         world.planId = null
         world.card = null
+        world.readyMark = loop.repo
+        world.clearAgreed = false
+        world.readyLoop = { repo: loop.repo, job: null, ended: false }
+        world.readySteps.push(`mark ${loop.repo}`)
       }
-      // DX-6697: a session that holds work is marked nothing: it joins the ready loop with that work as its job (a card Done or Cancelled has ended at once), and joining again on the same job
-      // and repo changes nothing
-      const work = heldJob()
-      if (work !== null) {
-        const same = world.readyLoop !== null && world.readyLoop.repo === body.repo && world.readyLoop.job?.kind === work.kind && world.readyLoop.job.id === work.id
-        if (!same) {
-          world.readyLoop = { repo: body.repo, job: work, ended: work.kind === 'card' && ['Done', 'Cancelled'].includes(world.cardStatus[work.id]) }
-          world.clearAgreed = false
-        }
-        // DX-6697 (50 Arms readJoinedReadyLoop): a join on the loop's own job while it has not ended empties the handshake, so a job that reopened after an agreement starts a fresh one
-        // instead of riding that agreement into the next rejoin. On an ended job an agreement stays
-        if (!world.readyLoop!.ended) world.clearAgreed = false
-        world.readySteps.push(`join ${work.id}`)
-        return reply({ ready: null, repo: body.repo, since: null, ready_loop: readyLoopView() })
-      }
-      world.readyMark = body.repo
-      // the rejoin ends the handshake: the loop keeps its repo and has no job
-      world.clearAgreed = false
-      if (world.readyLoop !== null) world.readyLoop = { repo: body.repo, job: null, ended: false }
-      world.readySteps.push(`mark ${body.repo}`)
-      return reply({ ready: true, repo: body.repo, since: '2026-10-03T08:00:00.000Z', ready_loop: readyLoopView() })
+      return reply({ rejoined: world.readyMark !== null, repo: world.readyMark, since: world.readyMark === null ? null : '2026-10-03T08:00:00.000Z', ready_loop: readyLoopView() })
     }
     // the plan-less claim: an open route, so the hold gate lets it through, and a no-agent answer is a 200
     if (method === 'POST' && path === '/api/plan-sessions/me/agent') {
@@ -841,15 +806,6 @@ export function dashboard(
       world.agent = world.agentNext ?? world.agent ?? { id: 6, name: 'Tendai', avatar_url: null }
       world.agentGate = null
       return reply({ state: 'agent_held', agent: world.agent, instruction: 'Use this name.' })
-    }
-    if (method === 'DELETE' && path === '/api/plan-sessions/me/ready') {
-      const cleared = world.readyMark !== null || world.readyLoop !== null
-      world.readyMark = null
-      // DX-6692: the one way the server's loop ends
-      world.readyLoop = null
-      world.clearAgreed = false
-      world.readyCleared++
-      return reply({ cleared })
     }
     // as the real routes answer: the list pages (50 by default), one repo by name is its bare row, and `github_remote` is opt-in on both: a read whose `fields` does not name it gets none
     const repoRow = (r: (typeof world.repos)[number]) => (query?.fields?.github_remote === true ? r : { name: r.name })
@@ -864,6 +820,7 @@ export function dashboard(
       return row === undefined ? reply({ error: 'Not found' }, 404) : reply(repoRow(row))
     }
     // DX-9096: a plan session's fix-job give-back; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
+    if (method === 'DELETE' && path === '/api/plan-sessions/me/connect') return reply(world.giveBack.body, world.giveBack.status)
     if (method === 'POST' && /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
@@ -1568,8 +1525,6 @@ export function dashboard(
         }
         await h.hold
       }
-      if (e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/ready' && world.markHold !== null) await world.markHold
-      if (e.args.method === 'DELETE' && e.args.path === '/api/plan-sessions/me/ready' && world.readyClearHold !== null) await world.readyClearHold
       if (e.args.method === 'GET' && /^\/api\/plans\/\d+$/.test(String(e.args.path)) && world.planReadHold !== null) await world.planReadHold
       if (e.args.method === 'GET' && /^\/api\/issues\/[^/]+$/.test(String(e.args.path)) && world.cardReadHold !== null) await world.cardReadHold
       if (options.hangFirstLoad && e.args.path === '/api/plan-sessions/me' && api.filter(a => a.path === '/api/plan-sessions/me').length === 2) {

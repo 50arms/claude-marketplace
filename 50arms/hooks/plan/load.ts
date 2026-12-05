@@ -105,17 +105,7 @@ async function readPlan(call: Call, refreshedAt: string): Promise<PlanView> {
   const pause = onNothing ? null : await readPause(call, Date.parse(refreshedAt))
   const paused = pause !== null
   const pausedWaitsOn = pause?.waitsOn ?? null
-  // the repo a new process takes the ready loop up for: the mark's, or the dashboard loop's, since a session on a job holds no mark. A loop it cannot read is no part of the band: it is
-  // carried as `readyLoopFault` for the loop's own reader to tell, so a fault there never turns the band of a session that was never in a loop into an error
-  let serverLoop: ServerLoop | null = null
-  let readyLoopFault: string | null = null
-  try {
-    serverLoop = serverLoopOf(list.body, 'GET /api/plan-sessions/me')
-  } catch (err: any) {
-    readyLoopFault = String(err?.message ?? err)
-  }
-  const readyRepo = typeof session?.ready?.repo === 'string' ? session.ready.repo : (serverLoop?.repo ?? null)
-  const noPlan = { dashboardUrl, connected: null, listener, paused, pausedWaitsOn, readyRepo, readyLoopFault, ...holds }
+  const noPlan = { dashboardUrl, connected: null, listener, paused, pausedWaitsOn, ...holds }
   if (connectedId === null) {
     if (holds.card === null) return { ...EMPTY, ...noPlan, phase: 'ready', error: null, refreshedAt }
     // a held card shows its acceptance-criteria progress as the donut; a card read that fails is the load's error, as a plan read's is
@@ -146,7 +136,7 @@ async function readPlan(call: Call, refreshedAt: string): Promise<PlanView> {
     name: session.plan_name ?? '',
     dashboardUrl,
   }
-  const base = { dashboardUrl, connected, listener, paused, pausedWaitsOn, readyRepo, readyLoopFault, ...holds, statusBreakdown: breakdown }
+  const base = { dashboardUrl, connected, listener, paused, pausedWaitsOn, ...holds, statusBreakdown: breakdown }
 
   // The in-progress bucket: its list is only as complete as the total says, so an answer without a numeric total is an error.
   if (!inProg.ok) return { ...EMPTY, ...base, phase: 'load-failed', error: errText(inProg) }

@@ -60,10 +60,6 @@ export type PlanView = {
   // the session signed in but holds no team agent, and the MCP's agent gate refuses its dashboard reads until one is held:
   // `agent_needed` (it proposes one), `agent_limit_reached` (the member's or team's cap on sessions signed in as an agent is full: the person ends another or raises the cap), `agent_not_held` (the agent was released; `session_connect` claims one again); null otherwise. The view is then `ready`.
   agentBlock: 'agent_needed' | 'agent_limit_reached' | 'agent_not_held' | null
-  // the repo of the session's ready mark, or of the ready loop the dashboard keeps for it (a session on a job has no mark); null when it is in neither. A new process takes the loop up from it.
-  readyRepo: string | null
-  // why the dashboard's ready loop on the session's row could not be read, or null. The band never shows it: a new process whose row it is cannot tell whether it was in a loop, and says so once.
-  readyLoopFault: string | null
   // Card counts by status of the connected plan; null when not connected.
   statusBreakdown: StatusBreakdown | null
   // The in-progress bucket's rows (a card in progress with an open problem sits in needs-you, not here).
@@ -116,13 +112,12 @@ export type TurnState = { isRunning: boolean; pending: string[] }
 // the events queued and retries, and the person is asked once (a toast and the band) to send a message.
 export type RelayState = { phase: 'off' | 'streaming' | 'retrying' | 'held' | 'stopped'; planId: number | null; detail: string | null }
 
-// a session waiting in its team's list of ready agents and rejoining after each job (hooks/ready/loop.ts). `joining`: signing in and marking; `waiting`: marked; `working`: on a job, or waiting for 50 Arms to
-// ask for and release the clear after it; `resetting`: clearing. `rejoining`: the next mark follows a clear. `permissionId`: the loop's own permission request, whose decision only the loop hears. `told`: the last
-// failure shown, so a failure that repeats every minute is shown once. `agentName`: the agent the row last showed, to tell a model on work when a claim hands another. `agentBlockTold`: the agent refusal state (`agent_needed`, `agent_limit_reached`) whose instruction the model was last told, so a retry meeting the same refusal tells nothing. `claimAsked`: `/50arms:ready` was just
-// run, the one thing that may call `session_connect` when the MCP's own gate is closed. When a job has ended is the dashboard's to say (its `ready_loop`), never the plugin's.
+// a session waiting in its team's list of ready agents and rejoining after each job (hooks/ready/loop.ts); it runs from the session's sign-in to its sign-out, a person's Stop or a held bundle (DEC-4888). `joining`: signed in, not yet seen
+// on the list; `waiting`: on the list; `working`: on a job, or waiting for 50 Arms to ask for and release the clear after it; `resetting`: clearing. `rejoining`: the report that the clear ran is owed. `told`: the last
+// failure shown, so a failure that repeats every minute is shown once. `agentName`: the agent the row last showed, to tell a model on work when a claim hands another. `agentBlockTold`: the agent refusal state (`agent_needed`, `agent_limit_reached`) whose instruction the model was last told, so a retry meeting the same refusal tells nothing. When a job has ended is the dashboard's to say (its `ready_loop`), never the plugin's.
 // a job of the loop as the dashboard names it (`ready_loop.job`)
 export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_land'; accept_id: number }
-export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; repo: string | null; rejoining: boolean; signInAsked: boolean; permissionId: string | null; told: string | null; agentName: string | null; claimAsked: boolean; agentBlockTold: string | null }
+export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null }
 
 // the last time stamp handed to the model: when (epoch ms) and which local day (YYYYMMDD) it was; null before the first.
 export type StampState = { at: number; day: string } | null
