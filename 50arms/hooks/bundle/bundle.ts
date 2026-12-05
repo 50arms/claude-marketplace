@@ -382,9 +382,9 @@ export const DELIVERY_MAX_CHARS = 132_000
 
 // What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry. The cap is the mechanism's, applied to that whole entry (never to a delivery, so
 // three texts under the cap cannot add up past it). Over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence (`overCap` is set, the caller writes `text` to the file), except the
-// plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer (`pieces`). A text over
-// `DELIVERY_MAX_CHARS` cannot be told even split, so it is `unfit` (its length) and told as a line saying so, never as a part of it. `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
-export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; unfit: number | null; group: number }
+// plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer. A text over
+// `DELIVERY_MAX_CHARS` is split the same way: `fitDelivery` tells the pieces over consecutive hooks, each delivery within the bound, and never drops one (CP-230). `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
+export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; group: number }
 
 // `text` cut into consecutive pieces of at most `limit` characters whose concatenation is `text`: each cut at the last line break in its window (kept with the piece before it) when that is past the window's half, so a rule is not cut
 // mid-sentence between two entries, else at the limit. A cut never falls inside a surrogate pair: the count is in code points.
@@ -418,20 +418,15 @@ export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAg
     const fullChars = length(text)
     // the plugin context is split (a pointer today's bundle still names for it is ignored), unless a sub-agent's first context has a pointer of its own
     if (mechanism === PLUGIN_CONTEXT && (sub === null || sub.over_cap_pointer === null)) {
-      if (fullChars > DELIVERY_MAX_CHARS) return [{ mechanism, text, overCap: null, unfit: fullChars, group }]
-      return splitText(text, Math.min(sub?.cap ?? listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null, group }))
+      return splitText(text, Math.min(sub?.cap ?? listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, group }))
     }
     const cap = sub === null ? listed.cap : sub.cap
     const pointer = sub === null ? listed.over_cap_pointer : sub.over_cap_pointer
-    if (cap === null || fullChars <= cap) return [{ mechanism, text, overCap: null, unfit: null, group }]
+    if (cap === null || fullChars <= cap) return [{ mechanism, text, overCap: null, group }]
     if (pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
-    return [{ mechanism, text, overCap: { cap, pointer, fullChars }, unfit: null, group }]
+    return [{ mechanism, text, overCap: { cap, pointer, fullChars }, group }]
   })
 }
-
-// The line an `unfit` text is told as, once: the agent is told what was not delivered and to tell the person, and keeps working (nothing is held for it).
-export const unfitLine = (event: string, chars: number): string =>
-  `⚠ 50 Arms: a text of the "${event}" event is ${chars} characters, more than the ${DELIVERY_MAX_CHARS} one delivery can carry, so it was not delivered. Tell the person, then keep working.`
 
 // The text an over-cap entry tells: the bundle's pointer sentence with the length and the file the full text was written to.
 export const pointerText = (e: Entry, file: string): string => {
