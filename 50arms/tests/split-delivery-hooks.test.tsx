@@ -214,9 +214,8 @@ for (const surface of SURFACES) {
       d.world.role = ROLE(role)
       const told: string[] = ((await firstPrompt($, 'startup')).context ?? []) as string[]
       for (let i = 0; i < 5 && told.join('').length < role.length; i++) told.push(...(((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]))
-      expect(told.filter(c => c.startsWith('ROLE') || c.length > 1000).join('')).toContain(role.slice(0, 1000))
-      expect(told.join('
-')).not.toMatch(/not delivered|keep working/)
+      expect(told.filter(c => c.length > 1000).join('')).toContain(role)
+      expect(told.join(String.fromCharCode(10))).not.toMatch(/not delivered|keep working/)
       expect(d.toasts.filter(t => t.includes('was not delivered'))).toHaveLength(0)
     })
 
