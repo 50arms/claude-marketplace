@@ -180,7 +180,10 @@ export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_
 
 export type BundleComputed = { key: string; mechanism: string; frequency: Frequency; text: string; chars: number; rules: BundleRule[] }
 
-export type BundleEvent = { event: string; matchers: string[]; hook_slots: string[]; mechanism_keys: string[]; attachments: BundleAttachment[]; computed: BundleComputed[] }
+export type BundleEvent = { event: string; matchers: string[]; hook_slots: string[]; mechanism_keys: string[]; attachments: BundleAttachment[]; computed: BundleComputed[]; reads: BundleReadSpec[] }
+
+// a call-time read the bundle names for an event: the GET route that answers it, and the mechanism that delivers its `computed`
+export type BundleReadSpec = { key: string; path: string; mechanism: string }
 
 // each section and each mechanism is listed once: an event names its mechanisms by key and an attachment its sections by id
 export type Bundle = { version: string; min_plugin_version: string; floor_lines_plugin_version: string | null; sections: Record<string, BundleSection>; mechanisms: BundleMechanism[]; events: BundleEvent[] }

@@ -3,9 +3,9 @@
 // start, resume, compaction and sub-agent texts, the plan's own event text); this file composes none of them, it only
 // decides which attachments apply to a moment, fills the slots the plugin owns, and keeps a once-only text from being told twice.
 
-import type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleRule, BundleSection, Frequency, Held, RelayState, Told } from '../../types'
+import type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleReadSpec, BundleRule, BundleSection, Frequency, Held, RelayState, Told } from '../../types'
 
-export type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleRule, BundleSection, Frequency, Held, Told }
+export type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleReadSpec, BundleRule, BundleSection, Frequency, Held, Told }
 
 
 // every frequency this plugin knows, keyed by the contract's `Frequency` union (types/index.d.ts): a member of the union missing here is a type error, so the list can never drift from it
@@ -120,7 +120,15 @@ function eventOf(v: unknown, where: string): BundleEvent {
     mechanism_keys: strings(o.mechanism_keys, 'mechanism_keys'),
     attachments: list(o.attachments, `${where}.attachments`).map((a, i) => attachmentOf(a, `${where}.attachments[${i}]`)),
     computed: list(o.computed, `${where}.computed`).map((c, i) => computedOf(c, `${where}.computed[${i}]`)),
+    // The call-time reads the bundle names for this event; an event without the field is a bundle shape error, never read as no reads
+    reads: list(o.reads, `${where}.reads`).map((r, i) => readSpecOf(r, `${where}.reads[${i}]`)),
   }
+}
+
+function readSpecOf(v: unknown, where: string): BundleReadSpec {
+  const o = record(v, where)
+  if (!isString(o.key) || !isString(o.path) || !o.path.startsWith('/api/') || !isString(o.mechanism)) shape(`${where} has no key, an /api/ path and mechanism`)
+  return { key: o.key, path: o.path, mechanism: o.mechanism }
 }
 
 // The body of a bundle read as the contract words it. Anything else throws a BundleShapeError naming what is wrong: a bundle the plugin cannot read is a failed fetch, never a guess.
@@ -137,21 +145,24 @@ export function readBundleBody(body: unknown): BundleRead {
   const events = list(o.events, 'answer.events').map((e, i) => eventOf(e, `events[${i}]`))
   // every name an event or an attachment gives must be listed: a delivery that cannot find its text or its cap is a bundle the plugin cannot read
   for (const e of events) {
+    for (const r of e.reads) if (!e.mechanism_keys.includes(r.mechanism)) shape(`event "${e.event}" reads "${r.key}" through the mechanism "${r.mechanism}", which the event does not name`)
     for (const key of e.mechanism_keys) if (!mechanisms.some(m => m.mechanism === key)) shape(`event "${e.event}" names the mechanism "${key}", which the bundle does not list`)
     for (const a of e.attachments) for (const id of a.section_ids) if (!Object.prototype.hasOwnProperty.call(sections, id)) shape(`event "${e.event}" names the section "${id}", which the bundle does not list`)
   }
   return { kind: 'bundle', bundle: { version: o.version, min_plugin_version: o.min_plugin_version, floor_lines_plugin_version: floor, sections, mechanisms, events } }
 }
 
-// The path and query of the requested-endpoints read: the plugin names its own version (a call below the floor is refused 426). Only the after-compaction step asks.
-export const REQUESTED_ENDPOINTS_PATH = '/api/behavior-events/requested-endpoints'
-export const requestedEndpointsQuery = (pluginVersion: string): Record<string, string> => ({ plugin_version: pluginVersion })
+// The query of a call-time read the bundle names for an event (`BundleEvent.reads`): the plugin names its own version (a call below the floor is refused 426) and, for a sub-agent's event, that sub-agent's `agent_id`.
+export const callTimeReadQuery = (pluginVersion: string, agentId: string | null): Record<string, string> => (agentId === null ? { plugin_version: pluginVersion } : { plugin_version: pluginVersion, agent_id: agentId })
 
-// The body of a requested-endpoints read: `{computed}`, the one computed text of the session's requested endpoints, or `computed: null` when it read no spec. Anything else is a BundleShapeError.
-export function readRequestedEndpointsBody(body: unknown): BundleComputed | null {
-  const o = record(body, 'requested-endpoints answer')
-  if (!Object.prototype.hasOwnProperty.call(o, 'computed')) shape('requested-endpoints answer has no computed (a text or null)')
-  return o.computed === null ? null : computedOf(o.computed, 'computed')
+// The body of a call-time read: `{computed}`, the one computed text of the read, or `computed: null` when it has nothing to tell (a session that read no spec). The text carries the read's own key. Anything else is a BundleShapeError.
+export function readCallTimeBody(body: unknown, read: BundleReadSpec): BundleComputed | null {
+  const o = record(body, `${read.key} answer`)
+  if (!Object.prototype.hasOwnProperty.call(o, 'computed')) shape(`${read.key} answer has no computed (a text or null)`)
+  if (o.computed === null) return null
+  const computed = computedOf(o.computed, 'computed')
+  if (computed.key !== read.key) shape(`${read.key} answer's computed entry has the key "${computed.key}", not "${read.key}"`)
+  return computed
 }
 
 // The session's role: fetched when `session.bind` is told, as a file like the bundle. The plugin names its own version (a call below the floor is refused 426).

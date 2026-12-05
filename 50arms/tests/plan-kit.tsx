@@ -79,8 +79,13 @@ export const NEXT_BUNDLE_VERSION = `${'b'.repeat(63)}2`
 export const PLUGIN_VERSION = '0.17.170'
 export const bundleFileText = (sessionId: string, version: string) => JSON.stringify({ v: 1, sessionId, version })
 export const BUNDLE_FILE_PATH = (sessionId: string) => `${HOME_DIR}/.config/danxbot/behavior-bundle/${sessionId}.json`
+/** CP-171: the call-time reads the hosted bundle names for an event (danxbot `CALL_TIME_READS`): the requested endpoints after a compaction, the open refs after a compaction, a clear and a sub-agent's compaction. */
+export const CALL_TIME_READS = (event: string) => [
+  ...(event === 'session.after_compaction' ? [{ key: 'requested_endpoints', path: '/api/behavior-events/requested-endpoints', mechanism: 'plugin.context' }] : []),
+  ...(['session.after_compaction', 'session.after_clear', 'subagent.compacted'].includes(event) ? [{ key: 'open_refs', path: '/api/behavior-events/open-refs', mechanism: 'plugin.context' }] : []),
+]
 /** One bundle event with one attachment per text: `texts` are the sections, by mechanism (`plugin.context` unless named). */
-export const bundleEvent = (event: string, texts: string[], extra: { mechanism?: string; frequency?: string; matcher?: Record<string, string> | null; id?: number; slots?: string[]; hookSlots?: string[]; computed?: unknown[]; cap?: number; pointer?: string } = {}) => ({
+export const bundleEvent = (event: string, texts: string[], extra: { mechanism?: string; frequency?: string; matcher?: Record<string, string> | null; id?: number; slots?: string[]; hookSlots?: string[]; computed?: unknown[]; reads?: { key: string; path: string; mechanism: string }[]; cap?: number; pointer?: string } = {}) => ({
   event,
   matchers: ['tool_name', 'tool_command', 'tool_path'],
   hook_slots: extra.hookSlots ?? [],
@@ -93,6 +98,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
     sections: [{ label: 'rule', kind: 'rule', text, chars: text.length, rules: [{ ref: `BPR-${(extra.id ?? 1000) + i}`, content_hash: 'c'.repeat(64) }], slots: extra.slots ?? [] }],
   })),
   computed: extra.computed ?? [],
+  reads: extra.reads ?? CALL_TIME_READS(event),
 })
 
 /**
@@ -110,11 +116,12 @@ export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
       if (listed === -1) mechanisms.push(m)
       else if (m.cap !== null) mechanisms[listed] = m
     }
+    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null })
     return {
       event: event.event,
       matchers: event.matchers,
       hook_slots: event.hook_slots,
-      mechanism_keys: [...new Set([...event.attachments.map(a => a.mechanism), ...event.mechanisms.map(m => m.mechanism), ...(event.computed as { mechanism: string }[]).map(c => c.mechanism)])],
+      mechanism_keys: [...new Set([...event.attachments.map(a => a.mechanism), ...event.mechanisms.map(m => m.mechanism), ...(event.computed as { mechanism: string }[]).map(c => c.mechanism), ...event.reads.map(r => r.mechanism)])],
       attachments: event.attachments.map(a => ({
         attachment_id: a.attachment_id,
         mechanism: a.mechanism,
@@ -130,6 +137,7 @@ export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
         }),
       })),
       computed: event.computed,
+      reads: event.reads,
     }
   })
   return { sections, mechanisms, events: wire }
@@ -595,6 +603,10 @@ export function dashboard(
     deliveryReports: [] as { body: any }[],
     // DX-8225: what the requested-endpoints read answers as its `computed` (null: the session read no spec), each read's query and whether it asked for a file, and a whole-answer override
     requestedEndpoints: null as unknown,
+    // CP-171: what the open-refs read answers as its `computed` (null: none), each read's query and whether it asked for a file, and a whole-answer override
+    openRefs: null as unknown,
+    openRefReads: [] as { plugin_version?: string; agent_id?: string; reply_to_file?: boolean }[],
+    openRefsOverride: undefined as undefined | { status: number; body?: unknown },
     requestedEndpointReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
@@ -1048,6 +1060,13 @@ export function dashboard(
     return reply({ computed: world.role })
   }
   const isRequestedEndpointsRead =(a: any) => a.method === 'GET' && a.path === '/api/behavior-events/requested-endpoints'
+  const isOpenRefsRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/open-refs'
+  function openRefsAnswer(a: any) {
+    const query = a.query ?? {}
+    world.openRefReads.push({ plugin_version: query.plugin_version, ...(query.agent_id === undefined ? {} : { agent_id: query.agent_id }), reply_to_file: a.reply_to_file })
+    if (world.openRefsOverride !== undefined) return reply(world.openRefsOverride.body ?? { error: 'open refs boom' }, world.openRefsOverride.status)
+    return reply({ computed: world.openRefs })
+  }
   function requestedEndpointsAnswer(a: any) {
     const query = a.query ?? {}
     world.requestedEndpointReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
@@ -1247,6 +1266,13 @@ export function dashboard(
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
       return { value: replied(e.args, requestedEndpointsAnswer(e.args)) }
+    }
+    // CP-171: the agent's open refs, read when a compaction, a clear or a sub-agent's compaction is told: kept out of `calls` and of the context reads
+    if (e.server === SERVER && e.tool === '50arms_api' && isOpenRefsRead(e.args)) {
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
+      if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
+      return { value: replied(e.args, openRefsAnswer(e.args)) }
     }
     // CP-166: the session's role, read only when `session.bind` is told: kept out of `calls` and of the context reads
     if (e.server === SERVER && e.tool === '50arms_api' && isRoleRead(e.args)) {
