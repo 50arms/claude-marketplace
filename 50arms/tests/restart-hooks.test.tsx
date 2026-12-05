@@ -256,16 +256,20 @@ describe('the restart onto a new version', () => {
     expect(progress(d).at(-1).failed).toContain('proved nothing')
   })
 
-  test('a run that ended with nothing proven, whose key a later read shows ended, tells the person the fork took over after all', async ($, on) => {
+  test('a run that ended with nothing proven while its key ended asks for no access again and archives nothing', async ($, on) => {
     const d = await forked($, on)
-    // the own row read throws through the wait while the key ends during it, so no answer after the end can say the key still works
+    const connects = () => d.calls.filter((c: any) => c.tool === 'session_connect').length
+    // the own row read throws through the wait while the key ends during it (the fork may hold the work), so nothing is proven either way
     d.world.routeThrows[ROW] = 'request timed out after 60000ms'
     await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
     d.world.signedOut = 'lapsed'
+    const before = connects()
     await d.clock.advance(UNDECIDED_WAIT_MS + REPORT_POLL_MS)
     delete d.world.routeThrows[ROW]
     await endTurn($, d)
-    expect(d.toasts.some((t: string) => t.includes('took over this session\'s work after all'))).toBe(true)
+    await d.clock.advance(REPORT_POLL_MS * 3)
+    expect(d.toasts.some((t: string) => t.includes('both this session and its fork are kept'))).toBe(true)
+    expect(connects()).toBe(before)
     expect(d.world.appRecord.moves).toEqual([])
   })
 
