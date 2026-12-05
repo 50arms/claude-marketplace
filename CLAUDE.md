@@ -132,7 +132,7 @@ The reports themselves:
 - **Reload:** a reload re-arms the quiet or take-over timer from `restartRun` and the fork's watch from `forkWatch`; a run cut off inside a step that awaits the outside world (update, fork start, detach, archive) ends there, so no second fork starts. `restartDriven` keeps a /clear's session start from touching the instance's own timers.
 - **Permission:** `isOwnServerCall` allows the plugin's own calls to the four app tools the restart uses (`RESTART_APP_TOOLS`); the model's own calls keep the engine's verdict.
 - UNVERIFIED live: the whole run in auto mode, `archive_session self` from a hook, the fork redeeming the succession grant, and the progress reports against the deployed route.
-- Tests: `50arms/tests/restart-handshake.test.tsx` (pure), `50arms/tests/restart-hooks.test.tsx` (the kit: `appRecord` with `detached`, `others` and `afterMove`, `seedState('forkWatch', ...)` for a reload, `appStart`, `routeAnswers`, `routeThrows`, `clientVersions`, `signedOut` with `superseded`, `process.hookEnv`); `keyEndedOf` is tested there from each platform MCP version's real answers.
+- Tests: `50arms/tests/restart-handshake.test.tsx` (pure), `50arms/tests/restart-hooks.test.tsx` (the kit: `appRecord` with `detached`, `others` and `afterMove`, `seedState('forkWatch', ...)` for a reload, `appStart`, `routeAnswers`, `routeThrows`, `clientVersions`, `signedOut` with `superseded`; no `process.hookEnv` mock: the pinned CLI 2.1.317 has no such event, and registering one fails the test plugin's load); `keyEndedOf` is tested there from each platform MCP version's real answers.
 
 ## Tests run in ONE place: a Linux Docker container (DX-5648, operator 2026-10-21)
 

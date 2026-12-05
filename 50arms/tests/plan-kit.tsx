@@ -1791,8 +1791,6 @@ export function dashboard(
     return { value: { exitCode: answer.exitCode ?? 0, stdout: answer.stdout, stderr: answer.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } } as any
   })
   on('session.id', () => ({ value: world.sessionId }) as any)
-  // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the plugin's data folder is what the restart reads the recorded platform MCP version under)
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId } }) as any)
   // DX-5222: every `$.session.send` the plugin makes (the recipient as the engine spells it, and the text), and how the host answers it: delivered, refused or a rejection
   const sends: { to: string; text: string }[] = []
   const sendMode = { current: 'delivered' as 'delivered' | 'refused' | 'throws' }
