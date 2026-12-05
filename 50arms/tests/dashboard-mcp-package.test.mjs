@@ -399,7 +399,7 @@ describe("installVersion", () => {
     assert.deepEqual(readdirSync(installRoot()), [], "no stage and no version directory");
   });
 
-  test("CP-225: an install made right after a publish bypasses npm's stale cached package index (a cache without the version would fail ETARGET)", async () => {
+  test("an install made right after a publish bypasses npm's stale cached package index (a cache without the version would fail ETARGET)", async () => {
     const npm = fakeNpm("stale-cache");
     const bin = await installVersion("0.1.51", { env, spawnFn: npm.spawnFn, npm: NPM });
     assert.equal(readFileSync(bin, "utf8"), "ours");

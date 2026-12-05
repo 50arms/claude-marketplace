@@ -1,4 +1,4 @@
-// CP-225 (PLAN-169): the update step of an outdated session's restart. Before a session forks itself onto newer versions, the newest
+// Restart update step: the update step of an outdated session's restart. Before a session forks itself onto newer versions, the newest
 // 50arms plugin and the newest `@50arms/platform-mcp` are installed, so the fork's MCP start finds them installed and recorded
 // (the launcher starts the recorded version). A failed update stops the restart: no fork starts on old versions.
 //

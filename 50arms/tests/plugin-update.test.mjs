@@ -1,5 +1,5 @@
 import "./designated-test-container.mjs";
-// CP-225 (PLAN-169) - scripts/lib/plugin-update.mjs: the update step of an outdated session's restart. A fake registry stands in for npm's
+// Test of scripts/lib/plugin-update.mjs: the update step of an outdated session's restart. A fake registry stands in for npm's
 // registry, and one injected spawn for npm and for the `claude` CLI; nothing here touches the network or the real plugin install.
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
