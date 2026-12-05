@@ -72,7 +72,7 @@ export function worktreeReadyLine(itemId: number, path: string, worktree: Worktr
   return `The plugin prepared queued job ${itemId}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}. Work there by its absolute path and \`git -C\`, and never cd into it.`
 }
 
-// The line it gains when the worktree could not be made. A connect's job went back to the queue with the error (CP-215, DEC-1483: the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan keeps the job with the session, which gives it back itself.
+// The line it gains when the worktree could not be made. A connect's job went back to the queue with the error (the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan keeps the job with the session, which gives it back itself.
 export function worktreeFailedLine(itemId: number | null, error: string, how: 'connect' | { accept: string } = 'connect'): string {
   const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
   if (how !== 'connect') return `The plugin could not prepare ${job}'s worktree: ${error}. Do not brief a sub-agent to fix it here. This session still holds the job beside its plan. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry (a repeat accept answers the same job and writes nothing). Otherwise, or when this folder is not the job's repo, give the job back with \`POST /api/dispatch-queue/fix-jobs/${how.accept}/give-back\` through 50arms_api so another session can take it, and tell the person what failed.`

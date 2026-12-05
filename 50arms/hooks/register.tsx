@@ -3106,7 +3106,7 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   if (!first) return ran
   if (gaveBack !== undefined) return line(gaveBackLine(itemId, told, gaveBack))
   if ('accepted' in via) return line(worktreeFailedLine(itemId, error, { accept: via.accepted.card }))
-  // CP-215 (DX-7788): a connect's job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
+  // A connect's job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
   const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: error } })
   return line(gave.ok ? worktreeFailedLine(itemId, error) : giveBackFailedLine(itemId, error, errText(gave)))
 }
