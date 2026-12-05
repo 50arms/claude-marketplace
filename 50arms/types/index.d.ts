@@ -267,6 +267,31 @@ export type Behavior = {
 // a sub-agent that finished and whose finish the main session has not been told yet: its id (the `sub_agent_id` slot of the bundle's `subagent.stop` texts) and the label the `Finished:` line names it by
 export type FinishedAgent = { id: string; label: string }
 
+// The restart of a desktop session onto a new version (hooks/restart/handshake.ts): its steps, in order.
+export type RestartStep = 'update' | 'waiting_for_quiet' | 'stopping' | 'forking' | 'handing_over' | 'detaching' | 'archiving' | 'done'
+
+// What the fork takes over, as the succession grant names it: the plan or card the session holds, or its ready place when it holds neither.
+export type RestartTarget = { plan_id: number } | { card_id: string } | { ready: true }
+
+// One restart: the release that started it (`release` names it once), the floors the refusal named, the step reached, how it ended (`reason` when it
+// failed or was not automatic), when the ask to wrap up entered the session (`askedAt`) and whether a main turn ended after it (`askEnded`: only then can the
+// session be at its quiet point), the session's own desktop session id (the restart record is named by it), and the succession grant and the fork once made (`fork.deadline`:
+// the epoch ms by which its report must arrive).
+export type RestartRun = {
+  release: string
+  mcp: { have: string | null; need: string } | null
+  plugin: { have: string | null; need: string } | null
+  step: RestartStep | null
+  outcome: 'running' | 'done' | 'failed' | 'not_automatic'
+  reason: string | null
+  startedAt: number
+  askedAt: number | null
+  askEnded: boolean
+  appSessionId: string | null
+  grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
+  fork: { sessionId: string; deadline: number } | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
     '50arms': {
@@ -379,6 +404,8 @@ declare module 'claude-code' {
       overflow: Record<string, { text: string; role: boolean; lead?: boolean }[]>
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
       connectHeld: { key: string; token: string } | null
+      // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.
+      restartRun: RestartRun | null
     }
   }
 }

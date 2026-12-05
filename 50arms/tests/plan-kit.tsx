@@ -564,6 +564,13 @@ export function dashboard(
     // plugin set, in order
     // `afterRead`: one function per get_session, in order, run right after that read answered (the app is renamed between a reader's read and its write, as a model's set_session_title does)
     appSession: { title: 'Tendai: PLAN-23 Agent mode', set: [] as string[], reads: 0, afterRead: [] as (() => void)[], failSet: undefined as string | undefined, setDelayMs: 0, unavailable: false, refused: 0 },
+    // CP-226: what else the app's session server answers and records for the restart: this session's id, permission mode and parent (a fork's), each detach and archive
+    // call (`moves`, in order, as `<tool> <session_id>`), and a refusal a test scripts for one tool
+    appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string> },
+    // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
+    appStart: { calls: [] as any[], answer: undefined as { text: string; isError?: boolean } | undefined },
+    // CP-226: answers a test scripts for a dashboard route by `<METHOD> <path>`, served before every other route
+    routeAnswers: {} as Record<string, { status: number; body: unknown }>,
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
     connectors: { reconnects: [] as string[] },
     // DX-4233: the plugin server's tools the session lists (see toolListAnswer)
@@ -679,6 +686,8 @@ export function dashboard(
   fixturesOf.set(on, [...(fixturesOf.get(on) ?? []), world])
 
   function route(method: string, path: string, body: any, query: any) {
+    const scripted = world.routeAnswers[`${method} ${path}`]
+    if (scripted !== undefined) return reply(scripted.body, scripted.status)
     if (method === 'GET' && path === '/api/plan-sessions/me') {
       // DX-4233: GET /api/plan-sessions/me answers this as its body, whatever its shape (a string makes the plugin's session read throw)
       if (world.plansBody !== undefined) return reply(world.plansBody)
@@ -1330,11 +1339,18 @@ export function dashboard(
       if (app.unavailable) return { value: { content: [{ type: 'text', text: 'Session state unavailable; cannot verify tool permissions.' }], isError: true } }
       if (e.tool === 'get_session') app.reads++
       if (e.tool === 'get_session') {
-        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_test', title: app.title }, null, 2) }], isError: false } }
+        const rec = world.appRecord
+        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: rec.sessionId, title: app.title, permissionMode: rec.permissionMode, parentSessionId: rec.parentSessionId }, null, 2) }], isError: false } }
         app.afterRead.shift()?.()
         return answer
       }
       if (e.tool === 'set_session_title' && app.failSet !== undefined) return { value: { content: [{ type: 'text', text: app.failSet }], isError: true } }
+      if (e.tool === 'detach_session' || e.tool === 'archive_session') {
+        const refused = world.appRecord.refuse[e.tool]
+        if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
+        world.appRecord.moves.push(`${e.tool} ${e.args.session_id}`)
+        return { value: { content: [{ type: 'text', text: e.tool === 'detach_session' ? `Session ${e.args.session_id} is now a top-level session.` : `Archived session ${e.args.session_id}.` }], isError: false } }
+      }
       if (e.tool === 'set_session_title') {
         // the app takes the title only after this long (a write in flight while another caller acts)
         if (app.setDelayMs > 0) await clock.sleep(app.setDelayMs)
@@ -1343,6 +1359,12 @@ export function dashboard(
         app.title = e.args.title
         return { value: { content: [{ type: 'text', text: `Renamed this session to "${app.title}" (was "${was}").` }], isError: false } }
       }
+    }
+    if (e.server === 'ccd_session' && e.tool === 'start_session') {
+      world.appStart.calls.push(e.args)
+      const scripted = world.appStart.answer
+      if (scripted !== undefined) return { value: { content: [{ type: 'text', text: scripted.text }], isError: scripted.isError === true } }
+      return { value: { content: [{ type: 'text', text: `Started session "${e.args.title}" (session_id: local_fork-1, name: fork). It runs on its own; you get a note here when its turn ends.` }], isError: false } }
     }
     if (e.server === 'ccd_connectors') {
       if (e.tool === 'reconnect_session_connector') {
@@ -1750,6 +1772,8 @@ export function dashboard(
     return { value: { exitCode: answer.exitCode ?? 0, stdout: answer.stdout, stderr: answer.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } } as any
   })
   on('session.id', () => ({ value: world.sessionId }) as any)
+  // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the plugin's data folder is what the restart reads the recorded platform MCP version under)
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId } }) as any)
   // DX-5222: every `$.session.send` the plugin makes (the recipient as the engine spells it, and the text), and how the host answers it: delivered, refused or a rejection
   const sends: { to: string; text: string }[] = []
   const sendMode = { current: 'delivered' as 'delivered' | 'refused' | 'throws' }
