@@ -1,16 +1,22 @@
 import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): the rules of a desktop session's restart onto a new version, as pure decisions (hooks/restart/handshake.ts): which refusal starts it, once
 // per release and only on a desktop session in auto or bypass permissions mode; the quiet-point gate; the step order; and the judgement of the fork's report,
-// whose every difference archives nothing (EV-699: a hook starts the fork itself, so the plugin runs every step).
+// whose every difference archives nothing (EV-699: a hook starts the fork itself, so the plugin runs every step); the second trigger, the session's own row
+// read saying the Upgrade required toast lists it; and the progress reports, the predecessor's and the fork's.
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
+  FORK_FOLLOW_MS,
+  PROGRESS_FAILED_MAX,
   RESTART_STEPS,
   advance,
   compareVersions,
   failRun,
+  failedStepToReport,
   firstConnectOf,
   forkReportPath,
+  forkStall,
+  forkStepsToReport,
   isRestartAppTool,
   judgeReport,
   newRun,
@@ -19,9 +25,12 @@ import {
   parseRecord,
   parseReport,
   permitsRestart,
+  progressBody,
   quietStep,
   recordText,
   recordedMcpVersionOf,
+  releaseOfAnswer,
+  releaseOfClientVersions,
   reportText,
   restartRecordPath,
   startedSessionIdOf,
@@ -38,7 +47,7 @@ const GRANT = { id: 'grant-1', agentId: 7, agentName: 'Wren', target: { plan_id:
 const FORK = 'local_fork-1'
 
 // a run that reached the hand-off: the grant written and the fork started
-const handingOver = (over: Partial<RestartRun> = {}): RestartRun => ({ ...newRun(RELEASE, 1_000), step: 'handing_over', appSessionId: 'local_old-1', grant: GRANT, fork: { sessionId: FORK, deadline: 200_000 }, ...over })
+const handingOver = (over: Partial<RestartRun> = {}): RestartRun => ({ ...newRun(RELEASE, 1_000), step: 'handover', appSessionId: 'local_old-1', grant: GRANT, fork: { sessionId: FORK, deadline: 200_000 }, ...over })
 const report = (over: Partial<ForkReport> = {}): ForkReport => ({ v: 1, fork_session_id: FORK, agent_id: 7, plan_id: 169, card_id: null, mcp_version: '0.1.648', plugin_version: '0.17.204', at: 5_000, ...over })
 
 describe('which refusal starts a restart', () => {
@@ -52,6 +61,33 @@ describe('which refusal starts a restart', () => {
     expect(outdatedReleaseOf(426, { error: 'other' })).toBeNull()
     expect(outdatedReleaseOf(426, { ...MCP_BEHIND, mcp: { have: '0.1.646', need: 'latest' } })).toBeNull()
     expect(outdatedReleaseOf(426, { ...MCP_BEHIND, mcp: null, plugin: null })).toBeNull()
+  })
+
+  test("the session's own row read names the release the toast lists it by, with the same key as a refusal naming the same floors", () => {
+    const row = (clientVersions: unknown) => ({ session: null, clientVersions })
+    const behind = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
+    expect(releaseOfClientVersions(row(behind))).toEqual(RELEASE)
+    expect(releaseOfClientVersions(row({ ...behind, mcp: { version: null, required: '0.1.648' } }))).toEqual({ key: 'mcp@0.1.648', mcp: { have: null, need: '0.1.648' }, plugin: null })
+    expect(releaseOfClientVersions(row({ ...behind, plugin: { version: '0.17.200', required: '0.17.204' } }))?.key).toBe('mcp@0.1.648 plugin@0.17.204')
+    // the same release a refusal named starts no second run
+    expect(startsRestart({ ...newRun(RELEASE, 1), outcome: 'failed' }, releaseOfClientVersions(row(behind)) as OutdatedRelease, true)).toBe(false)
+  })
+
+  test('a row that is not outdated, or whose clientVersions is missing or unreadable, names no release', () => {
+    const behind = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: null, required: null } }
+    expect(releaseOfClientVersions({ clientVersions: { ...behind, outdated: false } })).toBeNull()
+    expect(releaseOfClientVersions({ session: null })).toBeNull()
+    expect(releaseOfClientVersions({ clientVersions: { ...behind, mcp: { version: '0.1.646', required: 'latest' } } })).toBeNull()
+    expect(releaseOfClientVersions({ clientVersions: { ...behind, mcp: { version: '0.1.648', required: '0.1.648' } } })).toBeNull()
+  })
+
+  test('every answer is checked: a refusal on any route, the row read only on GET /api/plan-sessions/me answered ok', () => {
+    const body = { clientVersions: { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: null, required: null } } }
+    expect(releaseOfAnswer('POST', '/api/issues', 426, MCP_BEHIND)).toEqual(RELEASE)
+    expect(releaseOfAnswer('GET', '/api/plan-sessions/me', 200, body)).toEqual(RELEASE)
+    expect(releaseOfAnswer('get', '/api/plan-sessions/me', 200, body)).toEqual(RELEASE)
+    expect(releaseOfAnswer('GET', '/api/plans/23', 200, body)).toBeNull()
+    expect(releaseOfAnswer('GET', '/api/plan-sessions/me', 500, body)).toBeNull()
   })
 
   test('only a desktop session starts one, once per release, and never beside a run still going', () => {
@@ -75,19 +111,22 @@ describe('which refusal starts a restart', () => {
 describe('the quiet point', () => {
   const idle = { askEnded: true, turnRunning: false, subAgents: 0, shells: 0 }
   test('nothing forks before a turn has ended since the ask, or while a turn runs', () => {
-    expect(quietStep({ ...idle, askEnded: false })).toBe('waiting_for_quiet')
-    expect(quietStep({ ...idle, turnRunning: true })).toBe('waiting_for_quiet')
+    expect(quietStep({ ...idle, askEnded: false })).toBe('waiting')
+    expect(quietStep({ ...idle, turnRunning: true })).toBe('waiting')
   })
   test('a sub-agent or a background command still running is the stopping step', () => {
     expect(quietStep({ ...idle, subAgents: 1 })).toBe('stopping')
     expect(quietStep({ ...idle, shells: 2 })).toBe('stopping')
   })
   test('nothing running after the ask is the quiet point', () => {
-    expect(quietStep(idle)).toBe('quiet')
+    expect(quietStep(idle)).toBe('ready')
   })
 })
 
 describe('the step order', () => {
+  test('the steps are the progress route\'s, in its order', () => {
+    expect(RESTART_STEPS).toEqual(['update', 'quiet', 'stop', 'fork', 'handover', 'detach', 'archive', 'done'])
+  })
   test('a run takes each step once, forward only, and ends at done', () => {
     let run: RestartRun | null = newRun(RELEASE, 1)
     for (const step of RESTART_STEPS) {
@@ -97,11 +136,44 @@ describe('the step order', () => {
     }
     expect(run?.outcome).toBe('done')
   })
-  test('a step behind the one reached, or any step of a run that ended, is not taken', () => {
-    const forking = advance(advance(newRun(RELEASE, 1), 'update'), 'forking')
-    expect(advance(forking, 'stopping')).toBeNull()
-    expect(advance(failRun(forking as RestartRun, 'boom'), 'handing_over')).toBeNull()
+  test('a step behind the one reached, a step past the next one, or any step of a run that ended, is not taken', () => {
+    const updating = advance(newRun(RELEASE, 1), 'update')
+    expect(advance(updating, 'stop')).toBeNull()
+    expect(advance(newRun(RELEASE, 1), 'quiet')).toBeNull()
+    const forking = advance(advance(advance(updating, 'quiet'), 'stop'), 'fork')
+    expect(advance(forking, 'stop')).toBeNull()
+    expect(advance(failRun(forking as RestartRun, 'boom'), 'handover')).toBeNull()
     expect(failRun(failRun(forking as RestartRun, 'first'), 'second').reason).toBe('first')
+  })
+})
+
+describe('the progress reports', () => {
+  test('a report names its step, and a failure its reason, cut to what the route takes', () => {
+    expect(progressBody('quiet', null)).toEqual({ step: 'quiet' })
+    expect(progressBody('fork', 'the grant was refused')).toEqual({ step: 'fork', failed: 'the grant was refused' })
+    expect(progressBody('update', 'x'.repeat(400)).failed).toHaveLength(PROGRESS_FAILED_MAX)
+  })
+
+  test('the predecessor reports a failure up to handover (update before its first step); from detach on the fork does', () => {
+    expect(failedStepToReport(null)).toBe('update')
+    for (const step of ['update', 'quiet', 'stop', 'fork', 'handover'] as const) expect(failedStepToReport(step)).toBe(step)
+    for (const step of ['detach', 'archive', 'done'] as const) expect(failedStepToReport(step)).toBeNull()
+  })
+
+  test('the fork reports detach once it was detached, then archive and done once its predecessor is archived', () => {
+    expect(forkStepsToReport('handover', { detached: false, parentArchived: false })).toEqual([])
+    expect(forkStepsToReport('handover', { detached: true, parentArchived: false })).toEqual(['detach'])
+    expect(forkStepsToReport('handover', { detached: true, parentArchived: true })).toEqual(['detach', 'archive', 'done'])
+    expect(forkStepsToReport('detach', { detached: true, parentArchived: true })).toEqual(['archive', 'done'])
+    // never an archive before the detach
+    expect(forkStepsToReport('handover', { detached: false, parentArchived: true })).toEqual([])
+    expect(forkStepsToReport('done', { detached: true, parentArchived: true })).toEqual([])
+  })
+
+  test('a predecessor that did not finish in time is the next step failing, with why', () => {
+    expect(forkStall('handover')).toEqual({ step: 'detach', failed: `the previous session did not detach this fork within ${FORK_FOLLOW_MS / 1000} s` })
+    expect(forkStall('detach')).toEqual({ step: 'archive', failed: `the previous session was not archived within ${FORK_FOLLOW_MS / 1000} s` })
+    expect(forkStall('done')).toBeNull()
   })
 })
 

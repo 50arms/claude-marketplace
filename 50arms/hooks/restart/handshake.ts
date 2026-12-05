@@ -4,24 +4,34 @@
 // Why a restart. A session starts its platform MCP server once; after a release raises the floor, the dashboard refuses that server's calls (426
 // `mcp_outdated`) until the session runs a newer one, and only a new process starts one. So the session hands itself over to a fork of itself:
 //   1. update: the newest plugin and platform MCP are installed and recorded (the plugin's update step script), so the fork's server starts the new version;
-//   2. waiting_for_quiet, stopping: the model is asked once to stop its sub-agents and background commands and end its turn; the plugin waits until no turn,
+//   2. quiet, stop: the model is asked once to stop its sub-agents and background commands and end its turn; the plugin waits until no turn,
 //      no sub-agent and no background command of the session runs;
-//   3. forking: a succession grant is written (the fork signs in as this session's same team agent and takes over its plan or card, and this session's key
+//   3. fork: a succession grant is written (the fork signs in as this session's same team agent and takes over its plan or card, and this session's key
 //      ends at that moment), then the plugin starts the fork itself with the desktop app's start-session tool (`context: "fork"`): a hook may start a session,
 //      a fork included, with no model turn;
-//   4. handing_over: the fork's own plugin, once the fork's connect succeeded, writes a report (its session id, agent, plan or card, platform MCP and plugin
+//   4. handover: the fork's own plugin, once the fork's connect succeeded, writes a report (its session id, agent, plan or card, platform MCP and plugin
 //      versions) beside this session's restart record; this session judges it against the grant and the floor;
-//   5. detaching, archiving: only a report that matches detaches the fork to top level and archives this session. A fork that reports nothing in time, or
+//   5. detach, archive: only a report that matches detaches the fork to top level and archives this session. A fork that reports nothing in time, or
 //      reports another agent, another plan or card, or an old version, is stopped (archived, which ends its process), this session is not archived, and the
 //      failure is told.
 // Only a session in auto or bypass permissions mode restarts: in any other mode the app would ask a person to approve the archive, and no step may ask a person.
+// Every step is reported to the dashboard's restart progress route as it is taken (the "Upgrade required" toast shows it): this session reports update
+// through handover; its key ends when the fork connects, so the fork reports detach, archive and done itself, as it sees them happen.
 
 import type { RestartRun, RestartStep, RestartTarget } from '../../types'
 
 export type { RestartRun, RestartStep, RestartTarget }
 
-// The steps in the order they run; a run only ever moves forward through them.
-export const RESTART_STEPS: readonly RestartStep[] = ['update', 'waiting_for_quiet', 'stopping', 'forking', 'handing_over', 'detaching', 'archiving', 'done']
+// The steps in the order they run, named as the dashboard's restart progress route names them; a run moves forward through them one at a time.
+export const RESTART_STEPS: readonly RestartStep[] = ['update', 'quiet', 'stop', 'fork', 'handover', 'detach', 'archive', 'done']
+// The route a session reports each step on (`{step, failed?}`); it refuses a step that is not the one after the last reported.
+export const RESTART_PROGRESS_PATH = '/api/session-restart-progress'
+// The session's own row, whose `clientVersions` says whether the "Upgrade required" toast lists it.
+const SESSION_SELF_PATH = '/api/plan-sessions/me'
+// The longest failure reason the route takes.
+export const PROGRESS_FAILED_MAX = 300
+// The steps this session reports itself; the later ones are the fork's to report, since this session's key ends when the fork connects.
+export const PREDECESSOR_REPORTS: readonly RestartStep[] = ['update', 'quiet', 'stop', 'fork', 'handover']
 
 // How long the fork has, from its start, to report that it signed in as this session's agent: a process start, its MCP server's start and the fork's first connect.
 export const REPORT_DEADLINE_MS = 180_000
@@ -31,6 +41,8 @@ export const REPORT_POLL_MS = 2_000
 export const QUIET_CHECK_MS = 5_000
 // How long the fork's plugin looks for its predecessor's record after its connect (the predecessor names the fork in it right after the start answers).
 export const RECORD_WAIT_MS = 10_000
+// How long the fork, once it wrote its report, watches for its predecessor to detach it and archive itself before it reports the step that stalled.
+export const FORK_FOLLOW_MS = 60_000
 // The update step may run this long: it runs two package installs.
 export const UPDATE_TIMEOUT_MS = 600_000
 // The permission modes in which no step of the restart asks a person.
@@ -81,11 +93,40 @@ export type OutdatedRelease = { key: string; mcp: BehindClient | null; plugin: B
 // null for any other answer, and for such a refusal whose floors cannot be read (no release can be named from it).
 export function outdatedReleaseOf(status: number, body: unknown): OutdatedRelease | null {
   if (status !== 426 || !isObject(body) || body.error !== 'mcp_outdated') return null
-  const mcp = behindOf(body.mcp)
-  const plugin = behindOf(body.plugin)
+  return releaseOf(behindOf(body.mcp), behindOf(body.plugin))
+}
+
+// The release a session's own row names as behind: `GET /api/plan-sessions/me` answers `clientVersions` (`{outdated, mcp: {version, required}, plugin:
+// {version, required}}`, the check the "Upgrade required" toast lists a session by). A floor is per endpoint, so a session that never calls an endpoint whose
+// floor rose is never refused; this tells it all the same. Null when the row is not outdated, and when `clientVersions` is missing or cannot be read (no verdict).
+export function releaseOfClientVersions(body: unknown): OutdatedRelease | null {
+  const cv = isObject(body) ? body.clientVersions : undefined
+  if (!isObject(cv) || cv.outdated !== true) return null
+  return releaseOf(belowFloorOf(cv.mcp), belowFloorOf(cv.plugin))
+}
+
+// The release a dashboard answer names, from the refusal of any call or from the session's own row read: what every answer the session gets is checked by.
+export function releaseOfAnswer(method: string, path: string, status: number, body: unknown): OutdatedRelease | null {
+  const refused = outdatedReleaseOf(status, body)
+  if (refused !== null) return refused
+  return method.toUpperCase() === 'GET' && path === SESSION_SELF_PATH && status >= 200 && status < 300 ? releaseOfClientVersions(body) : null
+}
+
+// `key` lists each client behind with its floor, the same for a refusal and a row read naming the same floors, so the same release starts one run.
+function releaseOf(mcp: BehindClient | null | undefined, plugin: BehindClient | null | undefined): OutdatedRelease | null {
   if (mcp === undefined || plugin === undefined || (mcp === null && plugin === null)) return null
   const key = [mcp === null ? null : `mcp@${mcp.need}`, plugin === null ? null : `plugin@${plugin.need}`].filter(k => k !== null).join(' ')
   return { key, mcp, plugin }
+}
+
+// One client of `clientVersions` (`{version, required}`): behind when it reported no version or one below its floor; not behind with no floor (`required`
+// null, as the plugin's is when no plugin floor exists) or at or above it; undefined when either value is no strict version.
+function belowFloorOf(raw: unknown): BehindClient | null | undefined {
+  if (!isObject(raw)) return undefined
+  if (raw.required === null) return null
+  if (typeof raw.required !== 'string' || !STRICT_VERSION.test(raw.required)) return undefined
+  if (raw.version !== null && (typeof raw.version !== 'string' || !STRICT_VERSION.test(raw.version))) return undefined
+  return raw.version === null || compareVersions(raw.version, raw.required) < 0 ? { have: raw.version, need: raw.required } : null
 }
 
 function behindOf(raw: unknown): BehindClient | null | undefined {
@@ -110,12 +151,12 @@ export function newRun(release: OutdatedRelease, now: number): RestartRun {
 // Whether the session's permission mode, as the desktop app reports it, lets every step run with no person asked.
 export const permitsRestart = (mode: unknown): boolean => typeof mode === 'string' && AUTOMATIC_MODES.includes(mode)
 
-// The run moved on to `step`; null when that would not move it forward (a step already reached, or a run that ended): the caller then does nothing, so two
-// triggers racing (a turn end and the quiet timer) take a step once.
+// The run moved on to `step`; null unless `step` is the very next one (a step already reached, one further on, or a run that ended): the caller then does
+// nothing, so two triggers racing (a turn end and the quiet timer) take a step once, and no step is skipped (the progress route takes only the next one).
 export function advance(run: RestartRun | null, step: RestartStep): RestartRun | null {
   if (run === null || run.outcome !== 'running') return null
   const at = run.step === null ? -1 : RESTART_STEPS.indexOf(run.step)
-  if (RESTART_STEPS.indexOf(step) <= at) return null
+  if (RESTART_STEPS.indexOf(step) !== at + 1) return null
   return { ...run, step, ...(step === 'done' ? { outcome: 'done' as const } : {}) }
 }
 
@@ -129,13 +170,51 @@ export const notAutomatic = (run: RestartRun, mode: unknown): RestartRun => ({ .
 // sub-agents and its background commands.
 export type Activity = { askEnded: boolean; turnRunning: boolean; subAgents: number; shells: number }
 
-// Where a session waiting to restart stands: the model has not yet ended a turn since it was asked, or its turn runs (waiting for the quiet point); its turn
-// ended but sub-agents or background commands still run (they are stopping); or nothing runs (the quiet point: fork now). The ask's own turn must end
-// first, so a session that was idle when asked never forks before the model has stopped its work.
-export function quietStep(a: Activity): 'waiting_for_quiet' | 'stopping' | 'quiet' {
-  if (!a.askEnded || a.turnRunning) return 'waiting_for_quiet'
+// Where a session waiting to restart stands: the model has not yet ended a turn since it was asked, or its turn runs (still waiting for the quiet point); its
+// turn ended but sub-agents or background commands still run (they are stopping); or nothing runs (the quiet point: ready to fork). The ask's own turn must
+// end first, so a session that was idle when asked never forks before the model has stopped its work.
+export function quietStep(a: Activity): 'waiting' | 'stopping' | 'ready' {
+  if (!a.askEnded || a.turnRunning) return 'waiting'
   if (a.subAgents > 0 || a.shells > 0) return 'stopping'
-  return 'quiet'
+  return 'ready'
+}
+
+// The body of one progress report: the step, and the reason it failed when it did (cut to the longest the route takes).
+export function progressBody(step: RestartStep, failed: string | null): { step: RestartStep; failed?: string } {
+  return failed === null ? { step } : { step, failed: failed.slice(0, PROGRESS_FAILED_MAX) }
+}
+
+// The step a failed run reports as failed, when this session can still report it: the step it is on (`update` for a run that failed before its first
+// step); null from detach on, which the fork reports instead (this session's key ended at the fork's connect).
+export function failedStepToReport(step: RestartStep | null): RestartStep | null {
+  if (step === null) return 'update'
+  return PREDECESSOR_REPORTS.includes(step) ? step : null
+}
+
+// What the fork sees of its predecessor while it follows the hand-off: whether it was moved to top level (the app's `detached` on its own record) and
+// whether the predecessor is archived (`isArchived` on the predecessor's record).
+export type ForkSight = { detached: boolean; parentArchived: boolean }
+
+// The steps the fork reports now, after `last` (the last one reported; the predecessor reported handover before the fork's connect): detach once it was
+// detached, then archive and done once the predecessor is archived. The predecessor archives itself only after it detached the fork, so an archive is never
+// reported before the detach.
+export function forkStepsToReport(last: RestartStep, seen: ForkSight): RestartStep[] {
+  const steps: RestartStep[] = []
+  let at = last
+  if (at === 'handover' && seen.detached) {
+    steps.push('detach')
+    at = 'detach'
+  }
+  if (at === 'detach' && seen.parentArchived) steps.push('archive', 'done')
+  return steps
+}
+
+// The failure the fork reports when its predecessor did not finish in time: the step after the last one reported, with why.
+export function forkStall(last: RestartStep): { step: RestartStep; failed: string } | null {
+  const seconds = FORK_FOLLOW_MS / 1000
+  if (last === 'handover') return { step: 'detach', failed: `the previous session did not detach this fork within ${seconds} s` }
+  if (last === 'detach') return { step: 'archive', failed: `the previous session was not archived within ${seconds} s` }
+  return null
 }
 
 // The update step's outcome, from its exit code and the one JSON line it prints (`{step: "update", ok, detail, installed}`): installed, or the reason it failed.

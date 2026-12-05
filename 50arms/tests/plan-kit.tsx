@@ -566,7 +566,11 @@ export function dashboard(
     appSession: { title: 'Tendai: PLAN-23 Agent mode', set: [] as string[], reads: 0, afterRead: [] as (() => void)[], failSet: undefined as string | undefined, setDelayMs: 0, unavailable: false, refused: 0 },
     // CP-226: what else the app's session server answers and records for the restart: this session's id, permission mode and parent (a fork's), each detach and archive
     // call (`moves`, in order, as `<tool> <session_id>`), and a refusal a test scripts for one tool
-    appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string> },
+    appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string>,
+      // CP-226: whether this session was moved to top level (a fork's `detached`), and the records `get_session` answers for other sessions by id (a fork reads its parent's `isArchived`)
+      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>> },
+    // CP-226: what GET /api/plan-sessions/me answers as `clientVersions` (where the session's clients stand against the Upgrade required floors); left out while undefined
+    clientVersions: undefined as unknown,
     // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
     appStart: { calls: [] as any[], answer: undefined as { text: string; isError?: boolean } | undefined },
     // CP-226: answers a test scripts for a dashboard route by `<METHOD> <path>`, served before every other route
@@ -718,8 +722,11 @@ export function dashboard(
         // DX-6692: the session's ready loop and whether its job has ended, as the server judges it
         ready_loop: readyLoopView(),
         ...(options.dashboardUrl === NO_DASHBOARD_URL ? {} : { dashboard_url: options.dashboardUrl === undefined ? DASHBOARD_URL : options.dashboardUrl }),
+        ...(world.clientVersions === undefined ? {} : { clientVersions: world.clientVersions }),
       })
     }
+    // CP-226: the restart progress route takes every report (a test scripts a refusal through routeAnswers) and answers the step
+    if (method === 'POST' && path === '/api/session-restart-progress') return reply({ step: body?.step })
     const planOne = /^\/api\/plans\/(\d+)$/.exec(path)
     if (method === 'GET' && planOne) {
       const p = plans.find(x => x.id === Number(planOne[1]))
@@ -1340,7 +1347,10 @@ export function dashboard(
       if (e.tool === 'get_session') app.reads++
       if (e.tool === 'get_session') {
         const rec = world.appRecord
-        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: rec.sessionId, title: app.title, permissionMode: rec.permissionMode, parentSessionId: rec.parentSessionId }, null, 2) }], isError: false } }
+        const id = e.args?.session_id
+        const other = id !== 'self' && id !== rec.sessionId ? rec.others[id] : undefined
+        if (other !== undefined) return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: id, ...other }, null, 2) }], isError: false } }
+        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: rec.sessionId, title: app.title, isArchived: false, permissionMode: rec.permissionMode, parentSessionId: rec.parentSessionId, detached: rec.detached }, null, 2) }], isError: false } }
         app.afterRead.shift()?.()
         return answer
       }

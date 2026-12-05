@@ -267,8 +267,8 @@ export type Behavior = {
 // a sub-agent that finished and whose finish the main session has not been told yet: its id (the `sub_agent_id` slot of the bundle's `subagent.stop` texts) and the label the `Finished:` line names it by
 export type FinishedAgent = { id: string; label: string }
 
-// The restart of a desktop session onto a new version (hooks/restart/handshake.ts): its steps, in order.
-export type RestartStep = 'update' | 'waiting_for_quiet' | 'stopping' | 'forking' | 'handing_over' | 'detaching' | 'archiving' | 'done'
+// The restart of a desktop session onto a new version (hooks/restart/handshake.ts): its steps, in order, as the dashboard's restart progress route names them.
+export type RestartStep = 'update' | 'quiet' | 'stop' | 'fork' | 'handover' | 'detach' | 'archive' | 'done'
 
 // What the fork takes over, as the succession grant names it: the plan or card the session holds, or its ready place when it holds neither.
 export type RestartTarget = { plan_id: number } | { card_id: string } | { ready: true }
