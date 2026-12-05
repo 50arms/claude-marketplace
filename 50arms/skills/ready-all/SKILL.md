@@ -7,7 +7,7 @@ description: 'Read the queued work of the person''s team by repo, then start top
 
 The desktop app lets a session start other sessions only on a turn a person typed, so the person types this
 once and this session starts them. Work is queued per repo and goes only to a ready session open in that repo's
-own folder, so ready-all first reads where work waits and starts sessions only there (PLAN-116 GOAL-10, PBLM-6296).
+own folder, so ready-all first reads where work waits and starts sessions only there.
 Each child works in a repo's checkout folder, signs in with a launch grant (no token passes through you, no approval
 is asked) and is detached so it lives at the top level. Signing in puts a session on the ready list of its folder's
 repo, so a child is on the list once it has signed in: ready-all is only the way to start them.
