@@ -11,21 +11,21 @@ export type { Behavior }
 
 export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, owedMoments: [], queue: EMPTY_QUEUE, floorLoud: false, roleTold: null }
 
-// A moment occurrence owed once: an occurrence already owed (the same id) stays where it is.
-export const oweMoment = (owed: MomentAt[], at: MomentAt): MomentAt[] => (owed.some(o => o.momentId === at.momentId) ? owed : [...owed, at])
+// A moment occurrence owed once: an occurrence already owed (the same id) stays where it is. A new one waits behind those owed; `front`: an occurrence whose retry failed goes back to the front, before the later ones.
+export const oweMoment = (owed: MomentAt[], at: MomentAt, front = false): MomentAt[] => (owed.some(o => o.momentId === at.momentId) ? owed : front ? [at, ...owed] : [...owed, at])
 
 export const owe = (owed: Record<string, string[]>, key: string, event: string): Record<string, string[]> => {
   const list = owed[key] ?? []
   return list.includes(event) ? owed : { ...owed, [key]: [...list, event] }
 }
 
-// What a call that tells `event` does with the context's owed start events. `with`: it tells them too (the next prompt), `only`: it tells nothing but them (the refusal of the next tool call).
+// What a call that tells `event` does with the context's owed start events. `only`: it tells nothing but them (the refusal of the next tool call).
 // Any other call leaves them owed: it has no right to use them up. An owed event the call tells itself is told once, so it leaves the list either way.
-export type OwedTaking = 'none' | 'with' | 'only'
+export type OwedTaking = 'none' | 'only'
 
 export const settleOwed = (owed: Record<string, string[]>, key: string, event: string, taking: OwedTaking): { events: string[]; owed: Record<string, string[]> } => {
   const list = owed[key] ?? []
-  const events = taking === 'none' ? [] : list.filter(o => o !== event || taking === 'only')
+  const events = taking === 'none' ? [] : list
   const left = list.filter(o => !events.includes(o) && o !== event)
   if (left.length === list.length) return { events, owed }
   const { [key]: _taken, ...rest } = owed

@@ -376,9 +376,9 @@ export const momentDeliveries = (texts: readonly BundleComputed[], slots: Record
     return { event, mechanism: t.mechanism, text: filled.text, chars: t.chars, attachmentIds: [], rules: t.rules, computedKey: t.key, missingSlots: filled.missing }
   })
 
-// What the moment delivers from the bundle, and what each context has now been told. A compaction or clear starts the context again BEFORE the event is decided, so a once-only text is told again after one.
+// What a sub-agent's or a tool's event delivers from the bundle, and what each context has now been told. A sub-agent's compaction starts its context again BEFORE the event is decided, so a once-only text is told again after one. (The main conversation's start, resume, compaction and clear are `momentDeliveries`, never decided here.)
 // Decisions are made one at a time by the caller (two hooks firing together never both deliver a once-only text): this function only reads `told` and returns the next.
-// `fetched`: computed texts the plugin fetched itself for this moment (the requested endpoints of a compaction), delivered like the event's own computed sections, after them.
+// `fetched`: computed texts the plugin fetched itself for this event (a sub-agent's open refs after its compaction), delivered like the event's own computed sections, after them.
 export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: readonly BundleComputed[] = []): Decision {
   const event = bundle.events.find(e => e.event === moment.event)
   const base = startsNewContext(moment.event) ? NO_TOLD : told
@@ -399,7 +399,7 @@ export function decide(bundle: Bundle, moment: Moment, told: Told, fetched: read
     groups.set(a.mechanism, group)
   }
   for (const [mechanism, group] of groups) deliveries.push(delivery(bundle, event, mechanism, group.parts, group.ids, null, moment.slots))
-  // after the event's attachments: its computed sections (the plan's own text for it, the endpoints requested before a compaction), each by the mechanism and frequency the bundle names
+  // after the event's attachments: its computed sections (the plan's own text for it), then the call-time texts fetched for it, each by the mechanism and frequency the bundle names
   for (const c of [...event.computed, ...fetched]) {
     const key = `computed:${c.key}`
     if (!carried(c.mechanism) || !applies(c.frequency, key, moment.card, next)) continue

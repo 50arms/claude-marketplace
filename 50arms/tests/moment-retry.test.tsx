@@ -101,6 +101,48 @@ for (const surface of SURFACES) {
       expect(said(await tool($))).not.toContain('Compacted.')
     })
 
+    // CP-236: the deadline hands the occurrence over. A concurrent tool result takes the owed moment while the first read is still running; that read ends later and must change nothing
+    for (const ending of ['answers', 'fails'] as const) {
+      test(`a read that ends ${ending === 'answers' ? 'with its answer' : 'in an error'} after the deadline and after a concurrent tool result took the owed moment changes nothing: the moment and the role are told once, nothing is owed or held again`, async ($, on) => {
+        const d = await started($, on)
+        await firstPrompt($, 'startup')
+        await d.clock.settle()
+        d.world.momentDelayMs = CONTEXT_DEADLINE_MS + 4_000
+        const pending = firstPrompt($, 'compact')
+        await d.clock.advance(CONTEXT_DEADLINE_MS)
+        expect((await pending).context.join('\n')).toMatch(/loading/)
+        // the first read is still running; the next hook takes the owed moment and reads it at once
+        d.world.momentDelayMs = 0
+        const taken = said(await tool($))
+        expect(taken).toContain('compaction moment text')
+        expect(taken).toContain(ROLE_TEXT)
+        if (ending === 'fails') d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
+        await d.clock.advance(10_000)
+        d.world.momentOverride = undefined
+        await d.clock.settle()
+        const later = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
+        expect(later).not.toContain('compaction moment text')
+        expect(later).not.toContain(ROLE_TEXT)
+        expect(later).not.toMatch(/loading|CRITICAL/)
+        const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
+        expect(behavior.owedMoments).toEqual([])
+        expect(behavior.holds.main).toBeUndefined()
+        // one occurrence: every read of it names the same id
+        expect(new Set(d.world.momentReads.filter((m: any) => m.moment === 'compaction').map((m: any) => m.moment_id)).size).toBe(1)
+      })
+    }
+
+    test('a failed retry goes back to the front of the owed moments, before a later one', async ($, on) => {
+      const d = await started($, on)
+      await firstPrompt($, 'startup')
+      d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
+      await firstPrompt($, 'resume')
+      await firstPrompt($, 'compact')
+      await tool($)
+      const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
+      expect(behavior.owedMoments.map((m: any) => m.moment)).toEqual(['resume', 'compaction'])
+    })
+
     test('an occurrence has its own id: two compactions in a row, and a startup then a compaction, carry different ids', async ($, on) => {
       const d = await started($, on)
       await firstPrompt($, 'startup')

@@ -184,15 +184,13 @@ describe('when a held bundle may be used', () => {
 describe('owed start events', () => {
   const owed = { main: ['session.start', 'session.after_compaction'], a1: ['subagent.start'] }
 
-  test('a prompt tells them with its own event, the refusal of a tool call tells only them, any other call leaves them owed', () => {
-    expect(settleOwed(owed, 'main', 'prompt.submit', 'with')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
+  test('the refusal of a tool call tells only them, any other call leaves them owed', () => {
     expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
     expect(settleOwed(owed, 'main', 'turn.stop', 'none')).toEqual({ events: [], owed })
   })
 
   test('an owed event a call tells itself is told once: it leaves the list and is not told again with the owed ones', () => {
     expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: ['session.after_compaction'], a1: ['subagent.start'] } })
-    expect(settleOwed(owed, 'main', 'session.start', 'with')).toEqual({ events: ['session.after_compaction'], owed: { a1: ['subagent.start'] } })
   })
 })
 

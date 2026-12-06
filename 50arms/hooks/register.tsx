@@ -4163,7 +4163,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   const pending = await takePendingStart($)
   const signedIn = await signedInWithAgent($)
   // a prompt of the main conversation: what the bundle tells at a prompt (the time stamp is its `clock_time` slot; the start texts it was owed before this hook ride with it), or the line that holds it. It comes first: what a prompt carries begins with its time
-  const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { owed: 'with', waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
+  const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
   // the moments the conversation still owes ride with the prompt, as the start events it was owed did
   const owed = await owedMomentEntries($, budget)
   const owedItems = [...owed.items, ...(owed.held === null || owed.held.text === null ? [] : asItems([owed.held.text]))]
@@ -4514,7 +4514,10 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     return null
   })
   // reads that outlast the hook's deadline: the start is owed and the context held (AC 72591), never dropped; no restart notice, which has its own 8 s
-  if (done === null) return toldTexts([...(await fault(timeoutFailure(await relayDownOf($)))).lines, ...clear])
+  if (done === null) {
+    await handOver(at)
+    return toldTexts([...(await fault(timeoutFailure(await relayDownOf($)))).lines, ...clear])
+  }
   const notice = done.askRestart ? await restartNotice($, restartAsk(start)) : null
   return { groups: [...done.lines, ...asGroups(notice), ...clear], role: done.role }
 }
@@ -6236,7 +6239,7 @@ async function openHoldReport($: any, key: string, hold: Hold, now: number): Pro
 // `groups`: the number of the text each entry was cut from (the entries of one group are pieces of one text)
 type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[] } | { kind: 'signed-out' } | { kind: 'held'; text: string | null } | { kind: 'abandoned' }
 
-// `owes`: a start event, owed and told once a bundle arrives. `owed`: what the call does with the owed start events (`settleOwed`): only a prompt (`with`) and the notice beside a tool call (`only`) tell them.
+// `owes`: a start event, owed and told once a bundle arrives. `owed`: what the call does with the owed start events (`settleOwed`): only the notice beside a tool call (`only`) tells them.
 // `mechanisms`: the mechanisms this hook can carry; a text of another is never decided, so it is neither counted told nor reported delivered.
 // `abandoned`: asked after the slots are filled, before anything is decided; true gives the event up with nothing counted told or reported.
 // `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (`entriesOf`).
@@ -6394,7 +6397,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     await giveBackRole()
     if (!(err instanceof BundleShapeError)) throw err
     await rewind()
-    // a text that cannot be delivered (a bundle that cannot be evaluated, requested endpoints that could not be fetched, a file that could not be written) is no text: the context is held, as for a fetch that failed, and every start event this call took or told is owed again
+    // a text that cannot be delivered (a bundle that cannot be evaluated, a sub-agent's open refs that could not be fetched, a file that could not be written) is no text: the context is held, as for a fetch that failed, and every sub-agent start event this call took or told is owed again
     // the events owed again are recorded before the hold is placed: a hold for an owed event survives bundle answers until that event is delivered (the bundle is current, so nothing else would end it, and a hold every answer dropped would never leave the loading line)
     const owedAgain = moment.owes === true ? [...owed, event] : owed
     await update($, behavior, cur => ({ ...cur, owed: owedAgain.reduce((acc, o) => owe(acc, key, o), cur.owed) }))
@@ -6452,13 +6455,40 @@ type MomentOutcome = { kind: 'texts'; entries: string[]; groups: number[]; role:
 // 50 Arms before it records the moment), and records them as delivered, so the plugin reports none of them and drops none by what the context was told. They are told as an event's texts are (`entriesOf`: joined per mechanism within its cap), with the
 // plugin-only slots their `{{slot:…}}` markers name filled. With no current bundle, or a read that fails or passes the hook's deadline, the context is held and the occurrence owed: it is read again, with the same id, once a bundle and a read answer.
 // `waitMs` and `abandoned` are tellEvent's: the bundle wait, and a lookup given up after the read (nothing then counts as told, and the start is owed by its caller).
-async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean> } = {}): Promise<MomentOutcome> {
+async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean>; retry?: true } = {}): Promise<MomentOutcome> {
   await settleStartState($)
+  const key = MAIN_KEY
+  // CP-236: this attempt's hold on the occurrence. Whoever settles it first (the attempt's own failure, or the hook's deadline handing the occurrence over: `handOver`) owns what the attempt changed; a late attempt that finds it settled
+  // changes no state again, so it can neither put a told list back over a hook that already took the owed occurrence nor owe the occurrence a second time.
+  const attempt: MomentAttempt = { settled: false, undo: async () => {} }
+  attempts.set(at.momentId, attempt)
+  try {
+    return await tellMomentAttempt($, at, budget, given, attempt)
+  } finally {
+    if (attempts.get(at.momentId) === attempt) attempts.delete(at.momentId)
+  }
+}
+
+// The attempts at moments still running, by occurrence id: what the deadline hands over (`handOver`).
+type MomentAttempt = { settled: boolean; undo: () => Promise<void> }
+const attempts = new Map<string, MomentAttempt>()
+
+// The hook's deadline passed with the moment's read still running: the occurrence is owed to the next hook, so the running attempt's changes are put back now and it changes nothing when it ends.
+async function handOver(at: MomentAt): Promise<void> {
+  const attempt = attempts.get(at.momentId)
+  if (attempt === undefined || attempt.settled) return
+  attempt.settled = true
+  await attempt.undo()
+}
+
+async function tellMomentAttempt($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean>; retry?: true }, attempt: MomentAttempt): Promise<MomentOutcome> {
   const key = MAIN_KEY
   const ensured = await ensureBundle($, key, given.waitMs ?? BUNDLE_WAIT_MS, budget)
   if (ensured.kind === 'signed-out') return { kind: 'signed-out' }
   if (ensured.kind === 'held') {
-    await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at) }))
+    if (attempt.settled) return { kind: 'abandoned' }
+    attempt.settled = true
+    await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at, given.retry) }))
     return { kind: 'held', text: await holdNotice($, key, ensured.hold, await $.clock.now()) }
   }
   const bundle = ensured.bundle
@@ -6472,22 +6502,28 @@ async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?
     await giveBackRoleClaim($, roleClaim)
     if (before !== null) await update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } }))
   }
+  attempt.undo = undo
   let rendered: { entries: string[]; groups: number[] }
   let role: { entries: string[]; made: { d: Delivery; at: number }[] } = { entries: [], made: [] }
   try {
     const answer = await readMoment($, at, budget)
     const slots = await slotsOf($, event, slotNames(answer.texts.map(t => t.text)), {}, budget.deadlineAt)
     if (given.abandoned !== undefined && (await given.abandoned())) {
-      await undo()
+      if (!attempt.settled) {
+        attempt.settled = true
+        await undo()
+      }
       return { kind: 'abandoned' }
     }
     rendered = await renderEntries($, bundle, event, momentDeliveries(answer.texts, slots, event), false)
     if (roleClaim !== null && answer.role !== null) role = await renderRole($, bundle, answer.role, budget)
   } catch (err: any) {
+    if (attempt.settled) return { kind: 'abandoned' }
+    attempt.settled = true
     await undo()
     if (!(err instanceof BundleShapeError)) throw err
     // the moment is owed before the hold is placed: a hold for an owed moment survives bundle answers until the moment is delivered
-    await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at) }))
+    await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at, given.retry) }))
     const failure: Failure = err instanceof RoleFetchError ? err.failure : { reason: 'fetch_failed', detail: err.message.slice(0, CALL_ERROR_MAX), values: {} }
     const held = await holdContext($, key, failure, true)
     return { kind: 'held', text: await holdNotice($, key, held.hold, await $.clock.now()) }
@@ -6532,7 +6568,7 @@ async function owedMomentEntries($: any, budget: Budget): Promise<{ items: Item[
   const items: Item[] = []
   if (!(await signedInWithAgent($))) return { items, held: null }
   for (let at = await takeOwedMoment($); at !== null; at = await takeOwedMoment($)) {
-    const outcome = await tellMoment($, at, budget)
+    const outcome = await tellMoment($, at, budget, { retry: true })
     if (outcome.kind === 'texts') {
       items.push(...outcome.entries.map(text => ({ text, role: false })), ...outcome.role.map(text => ({ text, role: true })))
       continue
