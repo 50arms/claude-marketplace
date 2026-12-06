@@ -4,12 +4,13 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext, unfitLine } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsContextAgain, startsNewContext, unfitLine } from '../hooks/bundle/bundle'
+import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
-import { settleOwed } from '../hooks/bundle/state'
+import { NO_BEHAVIOR, settleOwed, startStateOfEarlierRelease } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
@@ -253,16 +254,21 @@ describe('deciding an event from the bundle', () => {
     expect(decide(b, moment('prompt.submit', { card: 'X-2' }), one.told).deliveries).toHaveLength(1)
   })
 
-  test('a compaction or clear starts the context again: once-only texts are told again on the first event after it', () => {
-    const b = bundle([event('session.after_compaction', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
-    const first = decide(b, moment('session.after_compaction'), {})
+  test("a sub-agent's compaction starts its context again: once-only texts are told again on the first event after it", () => {
+    const b = bundle([event('subagent.compacted', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
+    const first = decide(b, moment('subagent.compacted'), {})
     expect(first.deliveries).toHaveLength(1)
     // the same event again: the compaction itself restarts the count
-    expect(decide(b, moment('session.after_compaction'), first.told).deliveries).toHaveLength(1)
-    expect(startsNewContext('session.after_compaction')).toBe(true)
-    expect(startsNewContext('session.after_clear')).toBe(true)
+    expect(decide(b, moment('subagent.compacted'), first.told).deliveries).toHaveLength(1)
     expect(startsNewContext('subagent.compacted')).toBe(true)
     expect(startsNewContext('prompt.submit')).toBe(false)
+  })
+
+  // CP-236: the main conversation's compaction and clear are moments its role read is made at; the plugin no longer tells their events
+  test('a compaction and a clear start the main conversation again; a start and a resume do not, and the old events start nothing', () => {
+    expect(['start', 'resume', 'compaction', 'clear'].map(m => startsContextAgain(m as any))).toEqual([false, false, true, true])
+    expect(startsNewContext('session.after_compaction')).toBe(false)
+    expect(startsNewContext('session.after_clear')).toBe(false)
   })
 
   test('computed sections follow the attachments, by the mechanism and frequency the bundle names, with no attachment id', () => {
@@ -606,6 +612,93 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
   test('a text within the limit is one piece, unchanged', () => {
     expect(splitText('short', 10)).toEqual(['short'])
     expect(splitText('', 10)).toEqual([''])
+  })
+})
+
+// CP-236: the role read made at a session moment, the slots its texts name, the moment a start reads at, and the start state an earlier release left
+describe('the role read at a moment (CP-236)', () => {
+  const text = (key: string, value: string, mechanism = 'plugin.context') => ({ key, mechanism, frequency: 'every', text: value, chars: [...value].length, rules: [RULE] })
+  const ROLE = text('role', 'You orchestrate PLAN-9.')
+
+  test('the read names the plugin version, the moment and its occurrence', () => {
+    expect(momentQuery('0.17.300', { moment: 'compaction', momentId: 'occ-1' })).toEqual({ plugin_version: '0.17.300', moment: 'compaction', moment_id: 'occ-1' })
+  })
+
+  test('reads the role and the moment texts in their order, each of any kind the dashboard names, and a session with no role', () => {
+    const texts = [text('moment_text', 'Mantra.'), text('plan_event_text', 'Plan text.'), text('requested_endpoints', 'Endpoints.'), text('open_refs', 'Refs.', 'plugin.context')]
+    expect(readMomentBody({ computed: ROLE, moment_texts: texts })).toEqual({ role: ROLE, texts })
+    expect(readMomentBody({ computed: null, moment_texts: [] })).toEqual({ role: null, texts: [] })
+  })
+
+  test('refuses an answer with no moment_texts list, a text it cannot read, and a role of another key', () => {
+    expect(() => readMomentBody({ computed: null })).toThrow(BundleShapeError)
+    expect(() => readMomentBody({ computed: null, moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
+    expect(() => readMomentBody({ computed: text('moment_text', 'x'), moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
+  })
+
+  test('lists the slots texts name, each once, in the order of first use', () => {
+    expect(slotNames([])).toEqual([])
+    expect(slotNames(['No slot here.'])).toEqual([])
+    expect(slotNames(['Plan {{slot:plan_id}} {{slot:plan_name}}.'])).toEqual(['plan_id', 'plan_name'])
+    expect(slotNames(['{{slot:owed_list}} then {{slot:owed_list}} again.', 'Cards: {{slot:card_list}}, {{slot:owed_list}}.'])).toEqual(['owed_list', 'card_list'])
+    // a marker inside a call-time section counts the same
+    expect(slotNames(['Your open refs at {{slot:clock_time}}: DX-1.'])).toEqual(['clock_time'])
+  })
+
+  test('the moment a start reads at, by its source; the plugin\'s own clears read as a new session or a clear, and a fork or any other source reads at none', () => {
+    const at = (source: string, extra: { loopReset?: true; compactionClear?: true } = {}) => startMoment({ source, ...extra })
+    expect(['startup', 'sign-in', 'resume', 'compact', 'clear'].map(s => at(s))).toEqual(['start', 'start', 'resume', 'compaction', 'clear'])
+    expect(at('fork')).toBeNull()
+    expect(at('other')).toBeNull()
+    expect(at('clear', { loopReset: true })).toBe('start')
+    expect(at('clear', { compactionClear: true })).toBe('clear')
+  })
+
+  describe('the start state an earlier release left', () => {
+    let n = 0
+    const mint = () => `id-${++n}`
+    const earlier = (owed: Record<string, string[]>) => ({ ...NO_BEHAVIOR, owed, owedMoments: undefined })
+    const PENDING = { sessionId: 's', source: 'compact', transcriptPath: null, predecessorId: null }
+
+    test('each owed start naming one of the four session events becomes its owed moment, each with an id of its own; other owed events are kept', () => {
+      n = 0
+      const r = startStateOfEarlierRelease(earlier({ main: ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'], a1: ['subagent.start'] }), null, mint)
+      expect(r.behavior.owedMoments).toEqual([
+        { moment: 'start', momentId: 'id-1' },
+        { moment: 'resume', momentId: 'id-2' },
+        { moment: 'compaction', momentId: 'id-3' },
+        { moment: 'clear', momentId: 'id-4' },
+      ])
+      expect(r.behavior.owed).toEqual({ a1: ['subagent.start'] })
+      expect(r.pending).toBeNull()
+    })
+
+    test('a main conversation that owes another event keeps it, and one that owes none gains an empty list of moments', () => {
+      n = 0
+      expect(startStateOfEarlierRelease(earlier({ main: ['subagent.stop', 'session.start'] }), null, mint).behavior.owed).toEqual({ main: ['subagent.stop'] })
+      expect(startStateOfEarlierRelease(earlier({}), null, mint).behavior).toEqual({ ...NO_BEHAVIOR, owedMoments: [] })
+    })
+
+    test('a pending start with no id is given one; one with an id, and owed moments already in this shape, are untouched', () => {
+      n = 0
+      const r = startStateOfEarlierRelease(earlier({}), PENDING, mint)
+      expect(r.pending).toEqual({ ...PENDING, momentId: 'id-1' })
+      const held = { ...PENDING, momentId: 'kept' }
+      const shaped = { ...NO_BEHAVIOR, owedMoments: [{ moment: 'clear' as const, momentId: 'mine' }] }
+      const again = startStateOfEarlierRelease(shaped, held, mint)
+      expect(again.pending).toBe(held)
+      expect(again.behavior).toBe(shaped)
+    })
+
+    test('running it on its own output changes nothing and mints no id', () => {
+      n = 0
+      const once = startStateOfEarlierRelease(earlier({ main: ['session.after_compaction'] }), PENDING, mint)
+      const minted = n
+      const twice = startStateOfEarlierRelease(once.behavior, once.pending, mint)
+      expect(twice.behavior).toBe(once.behavior)
+      expect(twice.pending).toBe(once.pending)
+      expect(n).toBe(minted)
+    })
   })
 })
 

@@ -1,22 +1,22 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
-import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
+import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
 import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
-import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
+import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames, startsContextAgain, startsNewContext, unfitLine } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
-import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
+import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, Told } from './bundle/bundle'
 import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { NO_BEHAVIOR, owe, settleOwed } from './bundle/state'
-import type { Behavior, OwedTaking } from './bundle/state'
+import { NO_BEHAVIOR, owe, oweMoment, settleOwed, startStateOfEarlierRelease } from './bundle/state'
+import type { Behavior, EarlierBehavior, EarlierPendingStart, OwedTaking } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
 import { announcedBy, endedWithParent, finishedAgentLabel, isRecordWrite, spawnedAfter } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
@@ -330,7 +330,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     restartRun: read($, restartRun),
     forkWatch: read($, forkWatch),
     behavior: read($, behavior),
-    // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startsNewContext` in tellEvent)
+    // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startMainAgain`)
     overflow: read($, overflow),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
@@ -606,7 +606,8 @@ async function giveOwedMantra($: any): Promise<void> {
     return false
   })
   if (!owed) return
-  const start: NonNullable<PendingStart> = { sessionId: String(await $.session.id()), source: SIGN_IN_SOURCE, transcriptPath: null, predecessorId: null }
+  const start: NonNullable<PendingStart> = { sessionId: String(await $.session.id()), source: SIGN_IN_SOURCE, transcriptPath: null, predecessorId: null, momentId: mintMomentId() }
+  await settleStartState($)
   await update($, pendingStart, cur => cur ?? start)
 }
 
@@ -2921,6 +2922,9 @@ async function onSessionAttach($: any, e: any, next: any) {
 }
 
 async function onSessionStart($: any, e: any, next: any) {
+  // first: the start state a reload finds in $.state is rewritten from an earlier release's shape before any hook reads it (settleStartState)
+  startStateSettled = rewriteEarlierStartState($)
+  await startStateSettled
   // only ever raised here, never cleared. A reload of this module (the app's reload_plugins, paced to when the session is hidden) fires
   // session.start with the desktop detached (surfaces() is []); a flag set from that would forget the desktop hosts the session. `desktopHosted` is
   // $.state, which a reload keeps and a new process starts without.
@@ -3782,9 +3786,27 @@ async function timeLine($: any): Promise<string> {
   return line
 }
 
+// The id of one occurrence of a session moment, minted where the occurrence begins (a pending start is made) and sent on every read of it.
+const mintMomentId = (): string => `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`
+
+// The start state an earlier release left in $.state (a start owed by its session event's name, a pending start with no occurrence id) is rewritten to this release's shape ONCE per module instance, before anything reads it:
+// onSessionStart (which the engine fires when a reload brings this module in) starts it first, and every reader of the start state (taking or putting back a pending start, telling or owing a moment, tellEvent, the tool call's notice)
+// awaits it, so a hook that runs before onSessionStart still never meets the earlier shape. The delivery path reads only this release's shape.
+let startStateSettled: Promise<void> | null = null
+const settleStartState = ($: any): Promise<void> => (startStateSettled ??= rewriteEarlierStartState($))
+
+async function rewriteEarlierStartState($: any): Promise<void> {
+  const stored = { behavior: (await read($, behavior)) as EarlierBehavior, pending: (await read($, pendingStart)) as EarlierPendingStart }
+  const now = startStateOfEarlierRelease(stored.behavior, stored.pending, mintMomentId)
+  // each value is written only when it is in the earlier shape, and from what is stored at the write, so a write another hook made meanwhile is kept
+  if (now.behavior !== stored.behavior) await update($, behavior, cur => startStateOfEarlierRelease(cur as EarlierBehavior, null, mintMomentId).behavior)
+  if (now.pending !== stored.pending) await update($, pendingStart, cur => startStateOfEarlierRelease(NO_BEHAVIOR, cur as EarlierPendingStart, mintMomentId).pending)
+}
+
 // The one-shot state reads below take a value and clear it in one write, so two callers landing together get it once. The engine's scan wants each
 // `update` to name its atom, so each atom has its own take.
 async function takePendingStart($: any): Promise<PendingStart> {
+  await settleStartState($)
   let taken: PendingStart = null
   await update($, pendingStart, cur => {
     taken = cur
@@ -3834,21 +3856,24 @@ async function takeEndedSession($: any): Promise<string | null> {
 // would lose the time stamp beside it.
 // A start's texts as groups: the pieces of one text together (a long text is cut into pieces, `entriesOf`), so the resume prompt joins a group's pieces with nothing and the groups with a line break.
 type Texts = string[][]
+// What a start tells: its texts, and the role its moment's read answered, as entries of their own (none when the role was told already)
+type StartTold = { groups: Texts; role: string[] }
+const toldTexts = (groups: Texts): StartTold => ({ groups, role: [] })
 
-async function renderStart($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<Texts> {
+async function renderStart($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<StartTold> {
   try {
     return await sessionContext($, start, budget)
   } catch (err: any) {
     // a start that could not be read is no start told: the context is held with the failure and the start owed (the floor's loading line), never a line of the plugin's own
-    const event = startEventOf(start)
-    return event === null || !(await signedInWithAgent($)) ? [] : asGroups(await owedStart($, event, { reason: 'fetch_failed', detail: `reading what this start carries failed (${String(err?.message ?? err).slice(0, CALL_ERROR_MAX)})`, values: {} }))
+    const at = momentOfStart(start)
+    return toldTexts(at === null || !(await signedInWithAgent($)) ? [] : asGroups(await owedStart($, at, { reason: 'fetch_failed', detail: `reading what this start carries failed (${String(err?.message ?? err).slice(0, CALL_ERROR_MAX)})`, values: {} })))
   }
 }
 
 const asGroups = (line: string | null): Texts => (line === null ? [] : [[line]])
 
 // the groups of an outcome's texts (a held context's line is one text of one piece)
-function groupsOf(outcome: EventOutcome): Texts {
+function groupsOf(outcome: EventOutcome | MomentOutcome): Texts {
   if (outcome.kind !== 'texts') return asGroups(textsOrNotice(outcome)[0] ?? null)
   const groups: Texts = []
   outcome.entries.forEach((text, i) => {
@@ -3858,10 +3883,13 @@ function groupsOf(outcome: EventOutcome): Texts {
   return groups
 }
 
-// A conversation the plugin's own /clear opened (the ready loop's, or a compaction by clear) is fresh: it is told what a new session is told. Any other start is told by its source.
+// A conversation the plugin's own /clear opened (the ready loop's, or a compaction by clear) is fresh. Any other start is told by its source.
 const isFreshStart = (start: NonNullable<PendingStart>): boolean => start.loopReset === true || start.compactionClear === true
-// the bundle event a start is told (null: a start with no text of its own). A fresh conversation the plugin's own /clear opened for the ready loop is told what a new session is told; a clear (a person's, or a compaction by clear) is told the after-clear event
-const startEventOf = (start: NonNullable<PendingStart>): string | null => (start.compactionClear === true ? 'session.after_clear' : start.loopReset === true ? 'session.start' : sessionEvent(start.source))
+// the occurrence of the moment a start reads at (`startMoment`), with the id the start was minted; null for a start that reads at none (a fork)
+const momentOfStart = (start: NonNullable<PendingStart>): MomentAt | null => {
+  const moment = startMoment(start)
+  return moment === null ? null : { moment, momentId: start.momentId }
+}
 
 // the entries a hook adds to the model's context: the disk notice, the checkout-behind notice and, when there is one, the session start line. The time stamp is no entry of the
 // plugin's: it is the `clock_time` slot of the bundle's `prompt.submit` texts (AC 72124).
@@ -3871,10 +3899,10 @@ async function noticeStartEntries($: any, pending: PendingStart, trigger: 'promp
   // only the main agent is told its checkout is behind (the plugin knows the session's folder, never a sub-agent's own)
   const behind = agent === MAIN_AGENT ? await appVersionNotice($, budget) : []
   const head = [...disk, ...behind]
-  const start = pending === null ? [] : (await renderStart($, pending, budget)).flat()
-  // the role is an entry of its own, never joined with an event text (a connect reply that carried it whole has counted it told: `noteConnect`)
-  const role = agent === MAIN_AGENT ? await roleEntries($, budget) : []
-  return [...head, ...start].map(text => ({ text, role: false })).concat(role)
+  const start = pending === null ? toldTexts([]) : await renderStart($, pending, budget)
+  // the role is an entry of its own, never joined with an event text: the one the start's moment read answered, else told by its own rule (a connect reply that carried it whole has counted it told: `noteConnect`)
+  const role = agent === MAIN_AGENT ? [...start.role.map(text => ({ text, role: true })), ...(await roleEntries($, budget))] : []
+  return [...head, ...start.groups.flat()].map(text => ({ text, role: false })).concat(role)
 }
 
 // The session's role: fetched from the dashboard (`GET /api/plan-sessions/me/role`, as a file) and told as the `session.bind` event, to the main conversation once per role it holds (a plan, a card, or neither),
@@ -3901,8 +3929,11 @@ async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any):
 async function roleEntries($: any, budget: Budget): Promise<Item[]> {
   if (!(await signedInWithAgent($))) return []
   const key = await roleKeyNow($)
+  await settleStartState($)
   const now = await read($, behavior)
   if (now.roleTold === key) return []
+  // a moment still owed tells the role with its texts: its read is the role read of that moment, so no other is made beside it
+  if (now.owedMoments.length > 0) return []
   // a role that failed is told again by the hold's retell, the one retry (the next tool call): this hook starts no fetch of its own
   if ((now.holds[mainContext]?.retell ?? []).some(r => r.event === BIND_EVENT)) return []
   const outcome = await tellEvent($, BIND_EVENT, null, budget)
@@ -3917,24 +3948,34 @@ class RoleFetchError extends BundleShapeError {
   }
 }
 
-// The role, fetched when `session.bind` is told: the answer's one computed entry, or none for a session on neither a plan nor a card. `api()` reads the reply file and checks it against the sha256 the answer names, so a body that fails
-// the check is a failed call. A fetch that fails or ends past the hook's deadline throws, and the caller holds the context.
-async function fetchRole($: any, budget: Budget): Promise<BundleComputed[]> {
+// A read of the role route (`GET /api/plan-sessions/me/role`, as a file), with the plugin's version and what `query` adds, its body read by `readBody`. `api()` reads the reply file and checks it against the sha256 the answer names, so a body
+// that fails the check is a failed call. A read that fails or ends past the hook's deadline throws (`what` names it), and the caller holds the context. The deadline only stops the wait: the call itself runs to its end.
+async function readRoleRoute<T>($: any, budget: Budget, query: (pluginVersion: string) => Record<string, string>, readBody: (body: unknown) => T, what: string): Promise<T> {
   let failure: Failure | null = null
-  const source = await boundedBy($, budget.deadlineAt, briefingSource<BundleComputed | null>(async () => {
-    const r = await api($, 'GET', ROLE_PATH, { query: roleQuery(await pluginVersion($)), reply_to_file: true })
+  const source = await boundedBy($, budget.deadlineAt, briefingSource<T>(async () => {
+    const r = await api($, 'GET', ROLE_PATH, { query: query(await pluginVersion($)), reply_to_file: true })
     if (!r.ok) {
-      failure = await answerFailure($, r, `role fetch (GET ${ROLE_PATH})`)
+      failure = await answerFailure($, r, `${what} (GET ${ROLE_PATH})`)
       throw new Error(errText(r))
     }
-    return readRoleBody(r.body)
+    return readBody(r.body)
   }))
   if (!source.ok) {
-    const message = `bad_response: the role could not be fetched (${source.reason.slice(0, CALL_ERROR_MAX)})`
+    const message = `bad_response: the ${what} failed (${source.reason.slice(0, CALL_ERROR_MAX)})`
     throw new RoleFetchError(message, failure ?? { reason: 'fetch_failed', detail: message, values: {} })
   }
-  return source.value === null ? [] : [source.value]
+  return source.value
 }
+
+// The role, fetched when `session.bind` is told at a change of what the session holds: the answer's one computed entry, or none for a session on neither a plan nor a card.
+async function fetchRole($: any, budget: Budget): Promise<BundleComputed[]> {
+  const role = await readRoleRoute($, budget, roleQuery, readRoleBody, 'role fetch')
+  return role === null ? [] : [role]
+}
+
+// The role read made at a moment: the role and the moment's texts, its call-time sections among them. It names the moment's occurrence, so a read repeated after one the hook stopped waiting for (which the dashboard may have finished and
+// recorded) is answered that occurrence's texts again, recorded once.
+const readMoment = ($: any, at: MomentAt, budget: Budget): Promise<MomentAnswer> => readRoleRoute($, budget, version => momentQuery(version, at), readMomentBody, `read of the ${at.moment} texts`)
 
 // remember the app version a dashboard answer carried (`app_version`, which the MCP copies from the `X-50Arms-Version` header). It adds no request: only answers the session already got
 // are read, the model's own `50arms_api` / `session_connect` results and the plugin's own calls (both reach their tool's `tool.call` handler).
@@ -4123,12 +4164,15 @@ async function onPromptStamp($: any, e: any, next: any) {
   const signedIn = await signedInWithAgent($)
   // a prompt of the main conversation: what the bundle tells at a prompt (the time stamp is its `clock_time` slot; the start texts it was owed before this hook ride with it), or the line that holds it. It comes first: what a prompt carries begins with its time
   const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { owed: 'with', waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
+  // the moments the conversation still owes ride with the prompt, as the start events it was owed did
+  const owed = await owedMomentEntries($, budget)
+  const owedItems = [...owed.items, ...(owed.held === null || owed.held.text === null ? [] : asItems([owed.held.text]))]
   const entries = await noticeStartEntries($, pending, 'prompt', MAIN_AGENT, budget)
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
   const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
   const stopped = await subagentStopEntries($, budget, finished)
   // what the prompt tells is fitted to what one delivery carries; the rest waits for the next hook
-  const told = await fitContext($, MAIN_AGENT, [...asItems(bundled), ...entries, ...asItems(side), ...asItems(stopped)])
+  const told = await fitContext($, MAIN_AGENT, [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped)])
   return next({ ...e, context: [...(e.context ?? []), ...told.map(i => i.text)] })
 }
 
@@ -4401,8 +4445,8 @@ async function restartNotice($: any, asked: RestartAsk): Promise<string | null> 
   return toldLine(told, restartFailureLine)
 }
 
-// What the plugin's own reads of a session start came to: the line to tell, or that the restart notice is to be asked next.
-type StartReads = { lines: Texts; askRestart: boolean }
+// What the plugin's own reads of a session start came to: the lines and the role to tell, and whether the restart notice is to be asked next.
+type StartReads = { lines: Texts; role: string[]; askRestart: boolean }
 
 // A /clear: it has no event text, and it is a restart only when the session it ended was on a plan (that session's connection record is on disk),
 // which is also what names the predecessor to the server. Any other clear is quiet, the server is never asked.
@@ -4415,15 +4459,15 @@ async function clearNotice($: any, start: NonNullable<PendingStart>, deadlineAt:
   return restartNotice($, { kind: 'ask', args: { predecessor_id: ended } })
 }
 
-// The reads a pending start asks of the dashboard: the wait for the plugin's server, the plan read and the event text read share ONE deadline, the hook's (`budget.deadlineAt`), which the hook's own bundle wait obeys too. A session
-// the plan read finds signed in is told the event text, on a plan or not; one on no plan then also asks the restart notice. Whatever fails before
-// the plan read answers, a session KNOWN to be on a plan (its record on disk) is told in one warning line; any other stays silent and, on a start
+// The reads a pending start asks of the dashboard: the wait for the plugin's server, the plan read and the moment's read share ONE deadline, the hook's (`budget.deadlineAt`), which the hook's own bundle wait obeys too. A session
+// the plan read finds signed in is told the moment's texts, on a plan or not; one on no plan then also asks the restart notice. Whatever fails before
+// the plan read answers, a session KNOWN to be on a plan (its record on disk) is held with the moment owed; any other stays silent and, on a start
 // or resume, still asks the restart notice, which is the server's own lookup and needs neither the dashboard read nor a key.
-async function sessionContext($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<Texts> {
-  const event = startEventOf(start)
-  // a clear a person typed is told the after-clear texts and, when it ended a session on a plan, the restart notice
+async function sessionContext($: any, start: NonNullable<PendingStart>, budget: Budget): Promise<StartTold> {
+  const at = momentOfStart(start)
+  // a clear a person typed is told the clear's texts and, when it ended a session on a plan, the restart notice
   const clear = asGroups(start.source === 'clear' && !isFreshStart(start) ? await clearNotice($, start, budget.deadlineAt) : null)
-  if (event === null) return clear
+  if (at === null) return toldTexts(clear)
   const deadlineAt = budget.deadlineAt
   const connected = await isPlanConnected($, start.sessionId)
   // a sign-in's start is the same session going on: it asks no restart notice; a compaction and a clear are the same session too
@@ -4434,13 +4478,13 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
   const oweOnce = async (failure: Failure): Promise<string | null> => {
     if (owed) return null
     owed = true
-    return owedStart($, event, failure)
+    return owedStart($, at, failure)
   }
   // a start the plugin cannot read for: a session known to be signed in has no bundle for this context, so the start is owed and the context held (the loading line); any other stays silent
-  const fault = async (failure: Failure): Promise<StartReads> => ({ lines: asGroups(connected || (await signedInWithAgent($)) ? await oweOnce(failure) : null), askRestart: !connected && askRestart })
+  const fault = async (failure: Failure): Promise<StartReads> => ({ lines: asGroups(connected || (await signedInWithAgent($)) ? await oweOnce(failure) : null), role: [], askRestart: !connected && askRestart })
   const server = await serverState($, deadlineAt)
-  if (server === 'unloaded') return clear
-  if (server === 'not-yet') return [...(await fault(fetchFailureOf({ status: 0, body: {}, serverNotConnected: true, classifierRefused: false, keyRevoked: false, staleMcp: false, relayDown: await relayDownOf($) }))).lines, ...clear]
+  if (server === 'unloaded') return toldTexts(clear)
+  if (server === 'not-yet') return toldTexts([...(await fault(fetchFailureOf({ status: 0, body: {}, serverNotConnected: true, classifierRefused: false, keyRevoked: false, staleMcp: false, relayDown: await relayDownOf($) }))).lines, ...clear])
   // set when the deadline passes: the reads then go on in the background and tell nothing, since their texts would be used up with nobody to read them
   let expired = false
   const reads = async (): Promise<StartReads | null> => {
@@ -4450,19 +4494,19 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     // the bundle read waits only for what is left of the deadline: a lookup that ended after it would decide the start (count its once-only texts told) with no hook left to show them
     const left = deadlineAt - (await $.clock.now())
     // the plan read has said the session is signed in: a start given up from here, in time or late, is owed on that answer, whatever the view or the connection record say (`fault` owes only on those); the flag says whether the fallback already did
-    const gaveUp = async (): Promise<StartReads | null> => ({ lines: asGroups(await oweOnce(timeoutFailure(await relayDownOf($)))), askRestart: false })
+    const gaveUp = async (): Promise<StartReads | null> => ({ lines: asGroups(await oweOnce(timeoutFailure(await relayDownOf($)))), role: [], askRestart: false })
     const signedIn = plan.kind === 'connected' || plan.kind === 'not-connected'
     if (expired || left <= 0) return signedIn ? gaveUp() : null
     if (signedIn) {
-      // the bundle's texts for this start; a session on no plan also asks the restart notice, if it replaced one that was on a plan
-      const outcome = await tellEvent($, event, null, budget, { owes: true, waitMs: left, abandoned: async () => expired || deadlineAt - (await $.clock.now()) <= 0 })
+      // the moment's texts, read with the role; a session on no plan also asks the restart notice, if it replaced one that was on a plan
+      const outcome = await tellMoment($, at, budget, { waitMs: left, abandoned: async () => expired || deadlineAt - (await $.clock.now()) <= 0 })
       if (outcome.kind === 'abandoned') return gaveUp()
-      return { lines: groupsOf(outcome), askRestart: plan.kind === 'not-connected' && askRestart }
+      return { lines: groupsOf(outcome), role: outcome.kind === 'texts' ? outcome.role : [], askRestart: plan.kind === 'not-connected' && askRestart }
     }
     if (plan.kind === 'failed') return fault({ reason: 'fetch_failed', detail: `the session could not be read (${plan.reason.slice(0, CALL_ERROR_MAX)})`, values: {} })
     // a signed-out resume is the one a restart leaves without a key: the notice is for it. A signed-out startup carries the one invitation to sign in and nothing else: no notice, no lookup, no failure line
-    if (plan.kind === 'signed-out') return start.source === 'startup' ? { lines: [[SIGN_IN_INVITATION]], askRestart: false } : { lines: [], askRestart }
-    return { lines: [], askRestart }
+    if (plan.kind === 'signed-out') return start.source === 'startup' ? { lines: [[SIGN_IN_INVITATION]], role: [], askRestart: false } : { lines: [], role: [], askRestart }
+    return { lines: [], role: [], askRestart }
   }
   // `null`: the deadline passed, whether its timer fired first or a read ended after it
   const done = await withinDeadline<StartReads | null>($, Math.max(deadlineAt - (await $.clock.now()), 0), reads(), () => {
@@ -4470,19 +4514,20 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     return null
   })
   // reads that outlast the hook's deadline: the start is owed and the context held (AC 72591), never dropped; no restart notice, which has its own 8 s
-  if (done === null) return [...(await fault(timeoutFailure(await relayDownOf($)))).lines, ...clear]
+  if (done === null) return toldTexts([...(await fault(timeoutFailure(await relayDownOf($)))).lines, ...clear])
   const notice = done.askRestart ? await restartNotice($, restartAsk(start)) : null
-  return [...done.lines, ...asGroups(notice), ...clear]
+  return { groups: [...done.lines, ...asGroups(notice), ...clear], role: done.role }
 }
 
-// A start the plugin could not read for: the context is held with the failure, the start is owed, and the line told is the loading line (once per phase).
-async function owedStart($: any, event: string, failure: Failure): Promise<string | null> {
+// A start the plugin could not read for: the context is held with the failure, its moment is owed, and the line told is the loading line (once per phase).
+async function owedStart($: any, moment: MomentAt, failure: Failure): Promise<string | null> {
+  await settleStartState($)
   const at = await $.clock.now()
   let hold!: Hold
   await update($, behavior, cur => {
     const holds = holdOn(cur.holds, mainContext, failure, at)
     hold = holds[mainContext] as Hold
-    return { ...cur, holds, owed: owe(cur.owed, mainContext, event) }
+    return { ...cur, holds, owedMoments: oweMoment(cur.owedMoments, moment) }
   })
   keepRetrying($)
   return holdNotice($, mainContext, hold, at)
@@ -4593,6 +4638,7 @@ async function onClassicSessionStart($: any, e: any, next: any) {
     source: e.source,
     transcriptPath: path,
     predecessorId: ended,
+    momentId: mintMomentId(),
     ...(loopResetting && e.source === 'clear' ? { loopReset: true as const } : {}),
     ...(clearedHolds !== null ? { compactionClear: true as const, reconnect: clearedHolds.holds } : {}),
   }
@@ -4625,6 +4671,7 @@ async function reconnectHeld($: any, targets: string[]): Promise<string[]> {
 // stamp hook finds none (told once). A turn that began while the reads ran is the person's: the built briefing goes into that running turn as a note (no prompt queues
 // behind it); a note the session refuses puts the start back for the next tool result. A prompt the session refuses puts it back the same way.
 async function resumeAfterCompaction($: any): Promise<void> {
+  await settleStartState($)
   // checked before the start is taken: a session that is not on a plan leaves it for the prompt or tool result that tells it (or nothing)
   const pending = await read($, pendingStart)
   if (pending === null) return
@@ -4635,9 +4682,12 @@ async function resumeAfterCompaction($: any): Promise<void> {
   if (start === null) return
   // a clear that left the session unconnected (the new conversation has no connection record): it is connected again to what it held, and told when that was refused
   const reconnectFailures = connected ? [] : await reconnectHeld($, owed)
-  // the briefing is the bundle's texts for the start (the loading line when there is no bundle: the start is owed and told when one arrives); a start that said nothing starts no turn
+  // the briefing is the moment's texts (the loading line when they could not be read: the moment is owed and told when a read answers); a start that said nothing starts no turn
   // the groups are joined with a line break and the pieces of one text with nothing, so a cut at the limit is never given a break
-  const briefing = (await renderStart($, start, await hookBudget($))).map(g => g.join('')).join('\n') || null
+  const told = await renderStart($, start, await hookBudget($))
+  // the role the moment's read answered is told as it was after a compaction before the read carried it: by the conversation's next hook (this prompt's own, or the next tool result), as an entry of its own
+  await fitContext($, MAIN_KEY, told.role.map(text => ({ text, role: true })), true)
+  const briefing = told.groups.map(g => g.join('')).join('\n') || null
   if (briefing === null) return
   const text = reconnectFailures.length === 0 ? briefing : `${briefing}
 The clear left you unconnected and reconnecting failed (${reconnectFailures.join('; ')}): call session_connect for what you held first.`
@@ -6262,9 +6312,9 @@ async function renderEntries($: any, bundle: Bundle, event: string, deliveries: 
   return { entries: rendered, groups }
 }
 
-// The call-time reads the bundle names for an event (`BundleEvent.reads`: the requested endpoints after a compaction, the agent's open refs after a compaction, a clear and a sub-agent's compaction), each built by 50 Arms at the moment the event is told, never part of the bundle,
-// and like the bundle only a file. A sub-agent's event also names that sub-agent (`agent_id`). A read that answers nothing adds no text.
-// A fetch that fails or ends past the hook's deadline is a text that cannot be delivered: it throws, and the caller holds the context. The reads of an event are made before anything of it is counted told or reported, so the main agent's open refs are read in the context that just ended.
+// The call-time reads the bundle names for an event the plugin tells (`BundleEvent.reads`: a sub-agent's open refs after its compaction), each built by 50 Arms at the moment the event is told, never part of the bundle, and like the bundle only a
+// file. A sub-agent's event also names that sub-agent (`agent_id`). A read that answers nothing adds no text. The main conversation's moments make none: their role read carries their call-time sections (tellMoment).
+// A fetch that fails or ends past the hook's deadline is a text that cannot be delivered: it throws, and the caller holds the context. The reads of an event are made before anything of it is counted told or reported, so the open refs are read in the context that just ended.
 async function callTimeReads($: any, budget: Budget, reads: readonly BundleReadSpec[], agentId: string | null): Promise<BundleComputed[]> {
   const fetched: BundleComputed[] = []
   for (const read of reads) {
@@ -6281,6 +6331,7 @@ async function callTimeReads($: any, budget: Budget, reads: readonly BundleReadS
 
 // The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then its loading or hold line, once per phase (`owes`: a start event, owed and told once a bundle arrives).
 async function tellEvent($: any, event: string, agentId: unknown, budget: Budget, moment: MomentIn = {}): Promise<EventOutcome> {
+  await settleStartState($)
   const key = agentKeyOf(agentId)
   const ensured = await ensureBundle($, key, moment.waitMs ?? BUNDLE_WAIT_MS, budget)
   if (ensured.kind === 'signed-out') return { kind: 'signed-out' }
@@ -6298,34 +6349,14 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     return { ...cur, owed: settled.owed }
   })
   const events = [...owed.map(o => ({ event: o, matchers: {} as Record<string, string>, mechanisms: null as readonly string[] | null })), ...(taking === 'only' ? [] : [{ event, matchers: moment.matchers ?? {}, mechanisms: moment.mechanisms ?? null }])]
-  // a compaction or a clear of the main conversation starts it again: its role is told again (AC 76950)
-  if (events.some(m => startsNewContext(m.event))) {
-    if (key === mainContext) await update($, behavior, cur => ({ ...cur, roleTold: null }))
-    // what this context still waited to be told was counted told and reported delivered, so the new conversation is told it; only its role is dropped, since the role is told afresh, whole, to the new conversation
-    await dropKeptRole($, key)
-  }
-  // The role is fetched when `session.bind` is told, and the key the main conversation holds is claimed before the fetch, so two hooks landing together (or a hook and a retell) fetch and tell it once.
+  // a sub-agent's own compaction starts its context again: what it still waited to be told was counted told and reported delivered, so it is told; only a kept role would be dropped, since a role is told afresh, whole
+  if (events.some(m => startsNewContext(m.event))) await dropKeptRole($, key)
+  // The role is fetched when `session.bind` is told, and the key the main conversation holds is claimed before the fetch (`claimRole`), so two hooks landing together (or a hook and a retell) fetch and tell it once.
   // A role that is not delivered gives the claim back.
-  let roleClaim: { before: string | null } | null = null
+  const roleClaim = event === BIND_EVENT && key === mainContext ? await claimRole($) : null
   // the key is already told (or being told by another hook): this call delivers nothing, and still ends a hold that nothing keeps
-  let roleLost = false
-  if (event === BIND_EVENT && key === mainContext) {
-    const roleKey = await roleKeyNow($)
-    const claim: { won: boolean; before: string | null } = { won: false, before: null }
-    await update($, behavior, cur => {
-      if (cur.roleTold === roleKey) return cur
-      claim.won = true
-      claim.before = cur.roleTold
-      return { ...cur, roleTold: roleKey }
-    })
-    roleLost = !claim.won
-    if (claim.won) roleClaim = { before: claim.before }
-  }
-  const giveBackRole = async (): Promise<void> => {
-    if (roleClaim === null) return
-    const { before } = roleClaim
-    await update($, behavior, cur => ({ ...cur, roleTold: before }))
-  }
+  const roleLost = event === BIND_EVENT && key === mainContext && roleClaim === null
+  const giveBackRole = (): Promise<void> => giveBackRoleClaim($, roleClaim)
   // what this call decided, so a call that delivers nothing (the lookup was given up, or a text could not be delivered) puts back what it counted told: the owed event is then told in full when the context is released
   let toldBefore: Told | null = null
   let toldAfter: Told = {}
@@ -6384,10 +6415,146 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     const left = dropRetell(held.retell, event, moment.matchers ?? {})
     return { ...cur, holds: { ...cur.holds, [key]: left.length === 0 ? rest : { ...rest, retell: left } } }
   })
-  const after = await read($, behavior)
-  if (after.holds[key]?.undelivered === true && after.owed[key] === undefined && after.holds[key]?.retell === undefined) await releaseHolds($, [key], await $.clock.now(), await pluginVersion($), cur => cur, true)
+  await releaseWhenDelivered($, key)
   if (made.length > 0) detach($, 'Reporting what the plugin delivered', flushReports($))
   return { kind: 'texts', entries: rendered.entries, groups: rendered.groups }
+}
+
+// A hold placed for a text that could not be delivered ends once the context owes nothing more: no start event, no moment and no text to tell again.
+async function releaseWhenDelivered($: any, key: string): Promise<void> {
+  const after = await read($, behavior)
+  const owesMoment = key === MAIN_KEY && after.owedMoments.length > 0
+  if (after.holds[key]?.undelivered === true && after.owed[key] === undefined && !owesMoment && after.holds[key]?.retell === undefined) await releaseHolds($, [key], await $.clock.now(), await pluginVersion($), cur => cur, true)
+}
+
+// The role key the main conversation holds now, claimed for this call (`roleTold` set to it), so two hooks landing together tell the role once: null when it is told already, or being told by another hook. `before`: what the claim replaced, put back when the role is not delivered.
+async function claimRole($: any): Promise<{ before: string | null } | null> {
+  const roleKey = await roleKeyNow($)
+  const claim: { won: boolean; before: string | null } = { won: false, before: null }
+  await update($, behavior, cur => {
+    if (cur.roleTold === roleKey) return cur
+    claim.won = true
+    claim.before = cur.roleTold
+    return { ...cur, roleTold: roleKey }
+  })
+  return claim.won ? { before: claim.before } : null
+}
+
+async function giveBackRoleClaim($: any, claim: { before: string | null } | null): Promise<void> {
+  if (claim === null) return
+  await update($, behavior, cur => ({ ...cur, roleTold: claim.before }))
+}
+
+// What a moment told: its texts, as an event's are told (the entries cut from one text share a group), and the role its read answered, as entries of their own (none when the role was told already, or the bundle tells no `session.bind`).
+type MomentOutcome = { kind: 'texts'; entries: string[]; groups: number[]; role: string[] } | { kind: 'signed-out' } | { kind: 'held'; text: string | null } | { kind: 'abandoned' }
+
+// A moment of the main conversation (its start, a resume, a compaction, a clear): ONE role read naming the moment and its occurrence answers the role and every text the session is told then, the moment's call-time sections among them (built by
+// 50 Arms before it records the moment), and records them as delivered, so the plugin reports none of them and drops none by what the context was told. They are told as an event's texts are (`entriesOf`: joined per mechanism within its cap), with the
+// plugin-only slots their `{{slot:…}}` markers name filled. With no current bundle, or a read that fails or passes the hook's deadline, the context is held and the occurrence owed: it is read again, with the same id, once a bundle and a read answer.
+// `waitMs` and `abandoned` are tellEvent's: the bundle wait, and a lookup given up after the read (nothing then counts as told, and the start is owed by its caller).
+async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean> } = {}): Promise<MomentOutcome> {
+  await settleStartState($)
+  const key = MAIN_KEY
+  const ensured = await ensureBundle($, key, given.waitMs ?? BUNDLE_WAIT_MS, budget)
+  if (ensured.kind === 'signed-out') return { kind: 'signed-out' }
+  if (ensured.kind === 'held') {
+    await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at) }))
+    return { kind: 'held', text: await holdNotice($, key, ensured.hold, await $.clock.now()) }
+  }
+  const bundle = ensured.bundle
+  const event = MOMENT_EVENTS[at.moment]
+  // a compaction or a clear starts the main conversation again before anything of the moment is delivered
+  const before = startsContextAgain(at.moment) ? await startMainAgain($) : null
+  // the role this read answers is the role `session.bind` tells now: its key is claimed before the read, so a plain role read of a hook landing meanwhile finds it claimed and makes none
+  const roleClaim = await claimRole($)
+  // a read that delivers nothing puts back what this call changed: the role's claim, and what the conversation was told before it started again (unless a hook told something since: `rewindTold`), so a once-per-session text is told once
+  const undo = async (): Promise<void> => {
+    await giveBackRoleClaim($, roleClaim)
+    if (before !== null) await update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } }))
+  }
+  let rendered: { entries: string[]; groups: number[] }
+  let role: { entries: string[]; made: { d: Delivery; at: number }[] } = { entries: [], made: [] }
+  try {
+    const answer = await readMoment($, at, budget)
+    const slots = await slotsOf($, event, slotNames(answer.texts.map(t => t.text)), {}, budget.deadlineAt)
+    if (given.abandoned !== undefined && (await given.abandoned())) {
+      await undo()
+      return { kind: 'abandoned' }
+    }
+    rendered = await renderEntries($, bundle, event, momentDeliveries(answer.texts, slots, event), false)
+    if (roleClaim !== null && answer.role !== null) role = await renderRole($, bundle, answer.role, budget)
+  } catch (err: any) {
+    await undo()
+    if (!(err instanceof BundleShapeError)) throw err
+    // the moment is owed before the hold is placed: a hold for an owed moment survives bundle answers until the moment is delivered
+    await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at) }))
+    const failure: Failure = err instanceof RoleFetchError ? err.failure : { reason: 'fetch_failed', detail: err.message.slice(0, CALL_ERROR_MAX), values: {} }
+    const held = await holdContext($, key, failure, true)
+    return { kind: 'held', text: await holdNotice($, key, held.hold, await $.clock.now()) }
+  }
+  // only the role is reported: the read recorded the moment's texts
+  for (const { d, at: when } of role.made) await update($, behavior, cur => ({ ...cur, queue: enqueueDelivery(cur.queue, deliveryItem(bundle.version, d, new Date(when).toISOString()), key, when) }))
+  await releaseWhenDelivered($, key)
+  if (role.made.length > 0) detach($, 'Reporting what the plugin delivered', flushReports($))
+  return { kind: 'texts', entries: rendered.entries, groups: rendered.groups, role: role.entries }
+}
+
+// The role a moment's read answered, told as `session.bind` tells it (decided from the bundle, its slots filled, rendered as entries of its own); its deliveries are reported once the moment is delivered.
+async function renderRole($: any, bundle: Bundle, computed: BundleComputed, budget: Budget): Promise<{ entries: string[]; made: { d: Delivery; at: number }[] }> {
+  const slots = await slotsOf($, BIND_EVENT, namedSlots(bundle, BIND_EVENT), {}, budget.deadlineAt)
+  const card = (await read($, view)).card?.id ?? null
+  let decision!: Decision
+  await update($, behavior, cur => {
+    decision = decide(bundle, { event: BIND_EVENT, matchers: {}, slots, card, mechanisms: null }, cur.told[MAIN_KEY] ?? {}, [computed])
+    return { ...cur, told: { ...cur.told, [MAIN_KEY]: decision.told } }
+  })
+  const at = await $.clock.now()
+  const rendered = await renderEntries($, bundle, BIND_EVENT, decision.deliveries, false)
+  return { entries: rendered.entries, made: decision.deliveries.map(d => ({ d, at })) }
+}
+
+// A compaction or a clear starts the main conversation again: it holds none of what it was told (a once-per-session text of any event is told again), its role is told again, and a role kept waiting for its next hook is dropped (the role is
+// told afresh, whole, to the new conversation; what else waited was counted told and reported, so it is still told). Answers what the conversation was told before, for a read that then fails to put back.
+async function startMainAgain($: any): Promise<Told> {
+  let before: Told = {}
+  await update($, behavior, cur => {
+    before = cur.told[MAIN_KEY] ?? {}
+    return { ...cur, told: { ...cur.told, [MAIN_KEY]: {} }, roleTold: null }
+  })
+  await dropKeptRole($, MAIN_KEY)
+  return before
+}
+
+// The main conversation's owed moments, told with its next prompt or beside its next tool result: each is taken off the list before it is read (the take is the one owner of an occurrence, so two hooks landing together read it once) and read
+// again with its own id; a read that fails owes it again and stops there, so the moments not yet tried stay owed in their order. A session that is not signed in leaves them owed.
+// `held`: a read failed and the context is held (with its loading or hold line, null once that phase was told).
+async function owedMomentEntries($: any, budget: Budget): Promise<{ items: Item[]; held: { text: string | null } | null }> {
+  const items: Item[] = []
+  if (!(await signedInWithAgent($))) return { items, held: null }
+  for (let at = await takeOwedMoment($); at !== null; at = await takeOwedMoment($)) {
+    const outcome = await tellMoment($, at, budget)
+    if (outcome.kind === 'texts') {
+      items.push(...outcome.entries.map(text => ({ text, role: false })), ...outcome.role.map(text => ({ text, role: true })))
+      continue
+    }
+    if (outcome.kind === 'held') return { items, held: { text: outcome.text } }
+    // signed out between the check and the read: the moment stays owed for the sign-in
+    await update($, behavior, cur => ({ ...cur, owedMoments: [at as MomentAt, ...cur.owedMoments.filter(o => o.momentId !== (at as MomentAt).momentId)] }))
+    break
+  }
+  return { items, held: null }
+}
+
+async function takeOwedMoment($: any): Promise<MomentAt | null> {
+  await settleStartState($)
+  let taken: MomentAt | null = null
+  await update($, behavior, cur => {
+    const [first, ...rest] = cur.owedMoments
+    if (first === undefined) return cur
+    taken = first
+    return { ...cur, owedMoments: rest }
+  })
+  return taken
 }
 
 // the texts an event told a hook that carries them as context
@@ -6430,10 +6597,17 @@ async function noticeBeforeTool($: any, agentId: unknown, budget: Budget): Promi
     if (all.length === 0) return []
     return (told.length === 0 ? all : [{ text: OWED_ARRIVED, role: false }, ...all]).map(i => ({ ...i, lead: true }))
   }
+  await settleStartState($)
   if ((await read($, behavior)).owed[key] !== undefined) {
     const outcome = await tellEvent($, 'tool.before', agentId, budget, { owed: 'only' })
     if (outcome.kind === 'held') return withTold(outcome.text)
     if (outcome.kind === 'texts') told.push(...outcome.entries.map(text => ({ text, role: false })))
+  }
+  // the main conversation's owed moments arrive here too (a sub-agent's call takes none of them)
+  if (key === MAIN_KEY && (await read($, behavior)).owedMoments.length > 0) {
+    const moments = await owedMomentEntries($, budget)
+    told.push(...moments.items)
+    if (moments.held !== null) return withTold(moments.held.text)
   }
   // each is taken off the hold before it is told, so a failure puts back only itself and the ones not yet tried stay
   for (let again = await takeRetell($, key); again !== null; again = await takeRetell($, key)) {

@@ -3,7 +3,7 @@
 // start, resume, compaction and sub-agent texts, the plan's own event text); this file composes none of them, it only
 // decides which attachments apply to a moment, fills the slots the plugin owns, and keeps a once-only text from being told twice.
 
-import type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleReadSpec, BundleRule, BundleSection, Frequency, Held, RelayState, Told } from '../../types'
+import type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleReadSpec, BundleRule, BundleSection, Frequency, Held, MomentAt, RelayState, SessionMoment, Told } from '../../types'
 
 export type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleReadSpec, BundleRule, BundleSection, Frequency, Held, Told }
 
@@ -180,6 +180,24 @@ export function readRoleBody(body: unknown): BundleComputed | null {
   return computed
 }
 
+// The role read made at a session moment names the moment and its occurrence (`moment`, `moment_id`): it answers that moment's texts beside the role, and a read repeating an occurrence's id is answered that occurrence's texts again.
+export const momentQuery = (pluginVersion: string, at: MomentAt): Record<string, string> => ({ ...roleQuery(pluginVersion), moment: at.moment, moment_id: at.momentId })
+
+// What a role read made at a moment answers: the role (null for a session on neither a plan nor a card) and the moment's texts, in the order they are told, each in the bundle's computed form (`moment_texts`: the moment's own texts, the plan's
+// text for it and its call-time sections). Anything else is a BundleShapeError.
+export type MomentAnswer = { role: BundleComputed | null; texts: BundleComputed[] }
+
+export function readMomentBody(body: unknown): MomentAnswer {
+  const o = record(body, 'role answer')
+  return { role: readRoleBody(o), texts: list(o.moment_texts, 'role answer.moment_texts').map((t, i) => computedOf(t, `moment_texts[${i}]`)) }
+}
+
+// The plugin event a moment's texts were told as before the role read carried them. A line that names an event (a slot the plugin could not fill, a text over what one delivery carries) names a moment's text by it.
+export const MOMENT_EVENTS: Readonly<Record<SessionMoment, string>> = { start: 'session.start', resume: 'session.resume', compaction: 'session.after_compaction', clear: 'session.after_clear' }
+
+// A compaction or a clear starts the main conversation again: it holds none of what it was told before.
+export const startsContextAgain = (moment: SessionMoment): boolean => moment === 'compaction' || moment === 'clear'
+
 // The role a `session_connect` reply carries (`role` of the reply's envelope, in the shape the role read answers), when it carries it WHOLE: the computed text with the characters it counts. Anything else (no role, a role that cannot be read, a text shorter
 // than its own count: a cut preview) is null, and the role is then told as it always was, by the next hook.
 export function roleOfConnectReply(body: unknown): BundleComputed | null {
@@ -244,8 +262,8 @@ export const NO_TOLD: Told = {}
 export const mainContext = 'main'
 export const contextKey = (agentId: string | null): string => agentId ?? mainContext
 
-// The events that start a new context for the conversation they fire in: after a compaction or a clear it holds none of what it was told before. A sub-agent's own compaction does the same for that sub-agent.
-export const CONTEXT_STARTS = ['session.after_compaction', 'session.after_clear', 'subagent.compacted'] as const
+// The events that start a new context for the conversation they fire in: a sub-agent's own compaction leaves it holding none of what it was told before. The main conversation's compaction and clear are moments (`startsContextAgain`).
+export const CONTEXT_STARTS = ['subagent.compacted'] as const
 export const startsNewContext = (event: string): boolean => (CONTEXT_STARTS as readonly string[]).includes(event)
 
 // The moment as the hook saw it: the matcher fields (`tool_name`, `tool_command`, `tool_path`), the slots the plugin fills, the session's current card (for `once_per_card_per_session`) and the mechanisms the hook can carry (`null`: every one).
@@ -271,13 +289,20 @@ const SLOT_NAMED = /\{\{slot:([a-z_][a-z0-9_]*)\}\}/g
 // The section an attachment names by id; readBundleBody has proved every id is listed, so a miss here is a bundle that was not read through it.
 const sectionOfId = (bundle: Bundle, id: string): BundleSection => bundle.sections[id] ?? shape(`names the section "${id}", which it does not list`)
 
+// The slots texts name by their `{{slot:<name>}}` markers, each once, in the order of first use.
+export function slotNames(texts: readonly string[]): string[] {
+  const names = new Set<string>()
+  for (const text of texts) for (const m of text.matchAll(SLOT_NAMED)) names.add(m[1] as string)
+  return [...names]
+}
+
 // The slots an event's texts name (its attachments' sections and its computed sections), so the plugin reads only what a text needs.
 export function namedSlots(bundle: Bundle, event: string): string[] {
   const e = bundle.events.find(x => x.event === event)
   if (e === undefined) return []
   const names = new Set<string>()
   for (const a of e.attachments) for (const id of a.section_ids) for (const n of sectionOfId(bundle, id).slots) names.add(n)
-  for (const c of e.computed) for (const m of c.text.matchAll(SLOT_NAMED)) names.add(m[1] as string)
+  for (const n of slotNames(e.computed.map(c => c.text))) names.add(n)
   return [...names]
 }
 
@@ -329,14 +354,27 @@ function noted(told: Told, key: string, frequency: Frequency, card: string | nul
   told[key] = frequency === 'once_per_session' || seen.includes(card ?? '') ? seen : [...seen, card ?? '']
 }
 
+// A text with its slots filled and, when one could not be, the line naming the slots it misses
+function filledText(event: string, text: string, slots: Record<string, string>): { text: string; missing: string[] } {
+  const filled = fillSlots(text, slots)
+  return { text: filled.missing.length === 0 ? filled.text : `${filled.text}\n${missingSlotsLine(event, filled.missing)}`, missing: filled.missing }
+}
+
 function delivery(bundle: Bundle, event: BundleEvent, mechanism: string, parts: { text: string; chars: number; rules: BundleRule[] }[], attachmentIds: number[], computedKey: string | null, slots: Record<string, string>): Delivery {
-  const filled = fillSlots(parts.map(p => p.text).join('\n\n'), slots)
-  const text = filled.missing.length === 0 ? filled.text : `${filled.text}\n${missingSlotsLine(event.event, filled.missing)}`
+  const filled = filledText(event.event, parts.map(p => p.text).join('\n\n'), slots)
   mechanismOf(bundle, event, mechanism)
   const seen = new Set<string>()
   const rules = parts.flatMap(p => p.rules).filter(r => (seen.has(`${r.ref}@${r.content_hash}`) ? false : (seen.add(`${r.ref}@${r.content_hash}`), true)))
-  return { event: event.event, mechanism, text, chars: parts.reduce((n, p) => n + p.chars, 0), attachmentIds, rules, computedKey, missingSlots: filled.missing }
+  return { event: event.event, mechanism, text: filled.text, chars: parts.reduce((n, p) => n + p.chars, 0), attachmentIds, rules, computedKey, missingSlots: filled.missing }
 }
+
+// What a moment tells: every text its read answered, in order, each by its own mechanism with its slots filled. None is dropped by what the context was told before: the read has already recorded each as delivered, and every text of a moment is told
+// every time. `event` is the name the moment's lines give it (`MOMENT_EVENTS`).
+export const momentDeliveries = (texts: readonly BundleComputed[], slots: Record<string, string>, event: string): Delivery[] =>
+  texts.map(t => {
+    const filled = filledText(event, t.text, slots)
+    return { event, mechanism: t.mechanism, text: filled.text, chars: t.chars, attachmentIds: [], rules: t.rules, computedKey: t.key, missingSlots: filled.missing }
+  })
 
 // What the moment delivers from the bundle, and what each context has now been told. A compaction or clear starts the context again BEFORE the event is decided, so a once-only text is told again after one.
 // Decisions are made one at a time by the caller (two hooks firing together never both deliver a once-only text): this function only reads `told` and returns the next.

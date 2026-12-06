@@ -1,24 +1,29 @@
 import { ERROR_BODY_MAX } from '../plan/config'
 import { mcpText } from '../plan/mcp'
 
-// How a session start maps to the bundle's events, and the restart notice a session that replaced a connected one is told.
-// The wording of every event text is the bundle's; this file carries none.
+import type { SessionMoment } from '../../types'
 
-// The `source` of the pending start a sign-in leaves: the conversation began without a usable key, so the session start's text was not told then and is told now.
+// How a session start maps to the moment its texts are read at, and the restart notice a session that replaced a connected one is told.
+// The wording of every text is the dashboard's; this file carries none.
+
+// The `source` of the pending start a sign-in leaves: the conversation began without a usable key, so the session start's texts were not told then and are told now.
 export const SIGN_IN_SOURCE = 'sign-in'
 
-// The bundle event a SessionStart `source` is told as: a `fork` has none. A session that signs in after its start is told `session.start`.
-export function sessionEvent(source: unknown): string | null {
-  switch (source) {
+// The moment a start reads at. A conversation the plugin's own /clear opened is fresh: the ready loop's (`loopReset`) is told what a new session is told, and a compaction by clear (`compactionClear`) what a clear is told. Any other start
+// goes by its SessionStart `source`: a session that signs in after its start reads at its start, and a `fork` (or any other source) at no moment, so it reads and tells nothing.
+export function startMoment(start: { source: unknown; loopReset?: true; compactionClear?: true }): SessionMoment | null {
+  if (start.compactionClear === true) return 'clear'
+  if (start.loopReset === true) return 'start'
+  switch (start.source) {
     case 'startup':
     case SIGN_IN_SOURCE:
-      return 'session.start'
+      return 'start'
     case 'resume':
-      return 'session.resume'
+      return 'resume'
     case 'compact':
-      return 'session.after_compaction'
+      return 'compaction'
     case 'clear':
-      return 'session.after_clear'
+      return 'clear'
     default:
       return null
   }

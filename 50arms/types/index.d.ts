@@ -141,9 +141,16 @@ export type AppVersionState = { dashboard: string | null; checked: string | null
 // compaction's finish once `done`, and `done` is true once its compaction finished and its own briefing waits for its next tool result.
 export type CompactingState = { main: number | null; agents: Record<string, { at: number; done: boolean }> }
 
+// The moments of a session at which the plugin reads its role together with what the session is told then: its start (or its sign-in after one), a resume, a compaction and a clear.
+export type SessionMoment = 'start' | 'resume' | 'compaction' | 'clear'
+
+// One occurrence of a moment: `momentId` names it on every read of it (its retries, and a start read again after its delivery was refused), so the dashboard records its texts once and answers a repeated read with the same texts.
+export type MomentAt = { moment: SessionMoment; momentId: string }
+
 // `loopReset`: the ready-agent loop's own /clear, whose fresh conversation is told the start text as a new session is.
 // `compactionClear`: a /clear the plugin ran for a session that still held work (a compaction by clear, a natural-break clear): told the same, then the resume briefing. `reconnect`: what it held, to reconnect it to when the clear left it unconnected.
-export type PendingStart = { sessionId: string; source: string; transcriptPath: string | null; predecessorId: string | null; loopReset?: true; compactionClear?: true; reconnect?: string[] } | null
+// `momentId`: the id of this start's occurrence of its moment, minted where the start is made and kept while it is taken and put back.
+export type PendingStart = { sessionId: string; source: string; transcriptPath: string | null; predecessorId: string | null; momentId: string; loopReset?: true; compactionClear?: true; reconnect?: string[] } | null
 
 // what the reports remember between events: what this session reported opening and still owes a close. `agents`: by activity id
 // (`agent-<id>`), each running sub-agent whose start was posted, with the time (epoch ms) of its last post (the start or a liveness
@@ -254,6 +261,8 @@ export type Behavior = {
   holds: Holds
   // by agent context: the start events that fired while it had no bundle, in the order they fired; delivered once a bundle arrives
   owed: Record<string, string[]>
+  // the main conversation's moments whose texts could not be read yet, in the order they came, each with its occurrence's id: read again (with that id) and told once a read answers
+  owedMoments: MomentAt[]
   // the reports kept to send, and the failure the band shows
   queue: Queue
   // the floor send failed loudly in this session: it is not started again

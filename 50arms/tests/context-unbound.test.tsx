@@ -8,6 +8,9 @@ import { describe, expect } from 'claude-code/testing'
 import { SIGN_IN_INVITATION } from '../hooks/bundle/floor'
 import { test, BUNDLE_EVENT_KEY, EVENT_TEXT, TOLD, OTHER_SESSION, SURFACES, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
 
+// CP-236: the moment each SessionStart source reads at
+const MOMENT_OF: Record<string, string> = { startup: 'start', resume: 'resume', compact: 'compaction' }
+
 const NOTICE = 'This session replaced one on PLAN-23; 3 events wait.'
 const SOURCES = ['startup', 'resume', 'fork', 'clear', 'compact'] as const
 
@@ -44,7 +47,9 @@ for (const surface of SURFACES) {
         expect(first.context).toHaveLength(2)
         expect(first.context![1]).toBe(TOLD(event))
         await d.clock.settle()
-        expect(deliveredReports(d, BUNDLE_EVENT_KEY[event]!)).toHaveLength(1)
+        // read once, at the moment, by the role read: which records it, so the plugin reports nothing for the old event
+        expect(d.world.momentReads.map(m => m.moment)).toEqual([MOMENT_OF[source]])
+        expect(deliveredReports(d, BUNDLE_EVENT_KEY[event]!)).toEqual([])
         const second = await $.prompt.submit({ text: 'again' })
         expect(second.context).toHaveLength(1)
       })
@@ -69,17 +74,27 @@ for (const surface of SURFACES) {
       expect(d.restartCalls).toEqual([])
     })
 
-    test('two prompts landing together tell the start once', async ($, on) => {
-      await unboundStart($, on, 'startup')
+    test('two prompts landing together read the start moment once and tell the start once', async ($, on) => {
+      const { d } = await unboundStart($, on, 'startup')
       const both = await Promise.all([$.prompt.submit({ text: 'a' }), $.prompt.submit({ text: 'b' })])
       expect(both.map((r: any) => r.context.length).sort()).toEqual([1, 2])
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
+    })
+
+    test('a prompt and a tool result landing together read the start moment once and tell the start once', async ($, on) => {
+      on('tool.call', () => ({ result: {}, text: 'done' }) as any)
+      const { d } = await unboundStart($, on, 'startup')
+      const [prompt, tool] = await Promise.all([$.prompt.submit({ text: 'a' }), $.tool.call({ tool: 'Bash', command: 'ls' } as any)])
+      const told = [...((prompt.context ?? []) as string[]), ...((tool.context ?? []) as string[])].filter(t => t === EVENT_TEXT('session_start'))
+      expect(told).toHaveLength(1)
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
     })
 
     test('the start is recorded with its session id, source and transcript path, and cleared by the first prompt', async ($, on) => {
       const { d } = await unboundStart($, on, 'resume')
       await $.prompt.submit({ text: 'hello' })
       const writes = d.stateWrites.filter(w => w.key === 'pendingStart').map(w => w.value)
-      expect(writes).toEqual([{ sessionId: expect.any(String), source: 'resume', transcriptPath: '/work/main.jsonl', predecessorId: null }, null])
+      expect(writes).toEqual([{ sessionId: expect.any(String), source: 'resume', transcriptPath: '/work/main.jsonl', predecessorId: null, momentId: expect.any(String) }, null])
     })
 
     test('a compaction in the middle of a turn is told on the next tool result, once, and the next prompt does not repeat it', async ($, on) => {

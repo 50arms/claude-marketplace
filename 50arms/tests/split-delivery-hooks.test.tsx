@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // as the role told, and a text no delivery can carry is told once and reported, never held. The kit's stand-in dashboard is `plan-kit.tsx`.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, momentText, startSession } from './plan-kit'
 
 const ROLE = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
 const BOUND = (d: any, cap: number | undefined = 10_000) => (d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], cap === undefined ? {} : { cap }))
@@ -71,7 +71,7 @@ for (const surface of SURFACES) {
       const role = lines('ROLE', 1_300)
       const compacted = lines('COMPACTED', 150)
       d.world.role = ROLE(role)
-      d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', [compacted], { id: 330 })
+      d.world.momentTexts.compaction = [momentText(compacted)]
       await firstPrompt($, 'startup')
       const first = await firstPrompt($, 'compact')
       const sum = (c: string[]) => c.reduce((n, x) => n + [...x].length, 0)
@@ -85,7 +85,9 @@ for (const surface of SURFACES) {
       // and it is told once
       const third = ((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]
       expect(third.some(c => c.startsWith('ROLE'))).toBe(false)
-      expect(d.world.roleReads).toHaveLength(2)
+      // CP-236: the role came with each moment's texts, from the read made at it
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start', 'compaction'])
+      expect(d.world.roleReads).toEqual([])
     })
 
     test('the same on a tool result: the overflow is told by the context\'s next tool call, in order and whole', async ($, on) => {
@@ -94,7 +96,7 @@ for (const surface of SURFACES) {
       const role = lines('ROLE', 1_300)
       const compacted = lines('COMPACTED', 150)
       d.world.role = ROLE(role)
-      d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', [compacted], { id: 330 })
+      d.world.momentTexts.compaction = [momentText(compacted)]
       await firstPrompt($, 'startup')
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
       const first = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any
@@ -182,7 +184,7 @@ for (const surface of SURFACES) {
       BOUND(d, 99_000)
       const role = lines('ROLE', 1_300)
       d.world.role = ROLE(role)
-      d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', [lines('COMPACTED', 150)], { id: 330 })
+      d.world.momentTexts.compaction = [momentText(lines('COMPACTED', 150))]
       await firstPrompt($, 'startup')
       const first = await firstPrompt($, 'compact')
       expect(first.context.some(c => c.startsWith('ROLE'))).toBe(false)
@@ -221,7 +223,8 @@ for (const surface of SURFACES) {
       expect(((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).deny).toBeUndefined()
       const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
       expect(next.some(c => c.includes('more than the 132000'))).toBe(false)
-      expect(d.world.roleReads).toHaveLength(1)
+      expect(d.world.momentReads).toHaveLength(1)
+      expect(d.world.roleReads).toEqual([])
     })
 
     // CP-197 code-architecture round 2: the dashboard answers `naming: needed` on every first connect or move of a desktop session, and the plugin then makes its own `session_connect` to the same target with the title

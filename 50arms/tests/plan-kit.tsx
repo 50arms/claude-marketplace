@@ -206,8 +206,18 @@ export const MOMENT_EVENTS = [
 export const agentChangedText = (name: string) => `Your team agent lapsed and this session signed in again as ${name}. Sign as ${name} from now on.`
 /** What a finish is told as: the `subagent.finished` text, then the `subagent.stop` text. */
 export const finishedAgentsText = (labels: readonly string[], stopText: string) => `Finished: ${labels.join('; ')}.\n\n${stopText}`
-/** The bundle event a test sets (`world.bundle.events['session.after_clear']`) so a clear is followed by the cleared briefing: a plain /clear tells nothing in the kit's default bundle. */
-export const clearedEvent = () => bundleEvent('session.after_clear', [EVENT_TEXT('after_clear'), CLEARED_TEMPLATE], { id: 1200, slots: BRIEFING_SLOTS })
+/**
+ * CP-236: one text of a role read made at a moment (`moment_texts`), in the bundle's computed form: the moment's own text unless `key` names another kind (`plan_event_text`, `requested_endpoints`, `open_refs`), by `plugin.context` unless
+ * `mechanism` names another.
+ */
+export const momentText = (text: string, extra: { key?: string; mechanism?: string } = {}) => ({ key: extra.key ?? 'moment_text', mechanism: extra.mechanism ?? 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [{ ref: 'BPR-7000', content_hash: 'd'.repeat(64) }] })
+/** The texts a test sets for the clear moment (`world.momentTexts.clear`) so a clear is followed by the cleared briefing: a plain /clear tells nothing in the kit's default. */
+export const clearedMoment = () => [momentText(EVENT_TEXT('after_clear')), momentText(CLEARED_TEMPLATE)]
+/** CP-236: the four session events as DX-9464 leaves them in the bundle, with no attachment and no computed section: what a test sets (`world.bundle.events`) so a slot the plugin fills can come only from the moment texts' own markers. */
+export const RETIRED_SESSION_EVENTS = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear']
+export const retireSessionEvents = (d: { world: any }) => {
+  for (const event of RETIRED_SESSION_EVENTS) d.world.bundle.events[event] = bundleEvent(event, [], { reads: [] })
+}
 /** What the plugin reported delivering for one catalog event (`GET`-free: from the recorded `POST behavior-events` bodies); `await d.clock.settle()` first, the reports go out in the background. */
 export const deliveredReports = (d: { world: { deliveryReports: { body: any }[] } }, event: string): any[] =>
   d.world.deliveryReports.flatMap(r => r.body.reports as any[]).filter(r => r.kind === 'delivery' && r.event === event)
@@ -613,6 +623,16 @@ export function dashboard(
     role: null as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
+    // CP-236: the role read made at a moment (`moment`, `moment_id` in its query) answers `{computed: role, moment_texts}`. `momentTexts` are the texts a test made up for a moment (a moment it does not set answers the kit's default: the
+    // texts the bundle told for that moment's event before the role read carried them, `defaultMomentTexts`); `momentReads` each such read's query (`roleReads` lists only the reads with no moment); `momentsRecorded` each occurrence the
+    // stand-in recorded, once per id (as the dashboard records a repeated id's read nothing); `momentOverride` an error answer for every moment read while set (`roleOverride` answers them too, as it answers the whole route);
+    // `momentThrows` the engine's refusal of the call; `momentDelayMs` how long after it is asked a read answers (it records then, whether the plugin still waits or not)
+    momentTexts: {} as Record<string, unknown[]>,
+    momentReads: [] as { moment?: string; moment_id?: string; plugin_version?: string; reply_to_file?: boolean }[],
+    momentsRecorded: [] as { moment: string; moment_id: string }[],
+    momentOverride: undefined as undefined | { status: number; body?: unknown },
+    momentThrows: undefined as undefined | string,
+    momentDelayMs: 0,
     // DX-8226: the stand-in MCP answers a `reply_to_file` call inline instead of with the file form (a broken MCP), or names a sha256 that is not the file's
     inlineReplies: false,
     // the paths the stand-in MCP answered with the file form, in order; and whether the machine refuses the plugin's write of an over-cap text's carrier file
@@ -1053,8 +1073,26 @@ export function dashboard(
     return reply({ version: world.bundle.version, min_plugin_version: world.bundle.minPlugin, floor_lines_plugin_version: world.bundle.floorVersion, ...assembleBundle(events) })
   }
   const isRoleRead = (a: any) => a.method === 'GET' && a.path === '/api/plan-sessions/me/role'
+  const isMomentRead = (a: any) => isRoleRead(a) && a.query?.moment !== undefined
+  // CP-236: the kit's texts for a moment a test did not set: the moment event's text as the stand-in bundle tells it (the briefing after a compaction of a session on a plan), and the call-time sections the old reads answered (the requested
+  // endpoints after a compaction, the open refs after a compaction or a clear). A clear has no text of its own here, as the default bundle has none for it.
+  function defaultMomentTexts(moment: string): unknown[] {
+    const own = (name: string) => momentText(typeof world.eventText[name] === 'string' ? world.eventText[name] : EVENT_TEXT(name))
+    const texts = moment === 'start' ? [own('session_start')] : moment === 'resume' ? [own('session_resume')] : moment === 'compaction' ? [own('after_compaction'), ...(world.planId !== null ? [momentText(BRIEFING_TEMPLATE)] : [])] : []
+    const endpoints = moment === 'compaction' && world.requestedEndpoints !== null ? [world.requestedEndpoints] : []
+    const refs = (moment === 'compaction' || moment === 'clear') && world.openRefs !== null ? [world.openRefs] : []
+    return [...texts, ...endpoints, ...refs]
+  }
+  // the role route's override answers every read of the route, one made at a moment too; `momentOverride` answers only those
+  function momentAnswer(query: any) {
+    if (world.momentOverride !== undefined) return reply(world.momentOverride.body ?? { error: 'moment boom' }, world.momentOverride.status)
+    if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
+    if (!world.momentsRecorded.some(r => r.moment_id === query.moment_id)) world.momentsRecorded.push({ moment: query.moment, moment_id: query.moment_id })
+    return reply({ computed: world.role, moment_texts: world.momentTexts[query.moment] ?? defaultMomentTexts(query.moment) })
+  }
   function roleAnswer(a: any) {
     const query = a.query ?? {}
+    if (query.moment !== undefined) return momentAnswer(query)
     world.roleReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
     if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
     return reply({ computed: world.role })
@@ -1274,8 +1312,14 @@ export function dashboard(
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
       return { value: replied(e.args, openRefsAnswer(e.args)) }
     }
-    // CP-166: the session's role, read only when `session.bind` is told: kept out of `calls` and of the context reads
+    // CP-166: the session's role, read only when `session.bind` is told: kept out of `calls` and of the context reads. CP-236: a read made at a moment is recorded in `momentReads`, and may be refused or answer late
     if (e.server === SERVER && e.tool === '50arms_api' && isRoleRead(e.args)) {
+      if (isMomentRead(e.args)) {
+        const query = e.args.query
+        world.momentReads.push({ moment: query.moment, moment_id: query.moment_id, plugin_version: query.plugin_version, reply_to_file: e.args.reply_to_file })
+        if (world.momentThrows !== undefined) return { deny: world.momentThrows }
+        if (world.momentDelayMs > 0) await clock.sleep(world.momentDelayMs)
+      }
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
