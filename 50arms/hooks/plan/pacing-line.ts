@@ -44,7 +44,7 @@ export type PacingEnv = {
   agentGrade: (subagentType: string) => Promise<{ model: string | null; effort: string | null } | undefined>
   // every agent type this plugin defines, listed from its agent files with what each names. Rejects when the files cannot be listed or read.
   ownAgentTypes: () => Promise<{ type: string; model: string | null; effort: string | null }[]>
-  // the effort the Agent call of a structured brief's start names (CP-200), by the call's id, which its spawn carries as `tool_use_id`; null when no such call holds it
+  // the effort the Agent call of a structured brief's start names, by the call's id, which its spawn carries as `tool_use_id`; null when no such call holds it
   callEffort: (toolUseId: string) => string | null
   toast: (text: string) => void
   // called when the slot-refused state (slotWaiting) changes, so the session title is redrawn at once; a host that draws no title leaves it out

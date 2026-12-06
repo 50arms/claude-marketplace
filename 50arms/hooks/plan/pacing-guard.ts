@@ -123,7 +123,7 @@ export function isDesignerBrief(prompt: unknown): boolean {
   return firstLine(prompt)?.startsWith(`${DESIGNER_PROFILE} `) ?? false
 }
 
-// A designer start: the card it names (null when it names none) and whether its brief is the structured one (CP-200), whose effort is its Agent call's. Null for any other start: a
+// A designer start: the card it names (null when it names none) and whether its brief is the structured one, whose effort is its Agent call's. Null for any other start: a
 // structured brief of another profile, or one that cannot be read (its own Agent call hook has refused it), is no designer whatever its first line says.
 export type DesignerStart = { card: string | null; structured: boolean }
 export function designerStartOf(prompt: unknown): DesignerStart | null {

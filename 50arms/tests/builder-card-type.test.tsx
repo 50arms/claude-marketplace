@@ -1,5 +1,5 @@
 import "./run-tests-with-npm-test.generated"
-// CP-200 (AC 95937, 95938; EV-603, EV-624; DEC-4621 v5): a sub-agent whose brief is a JSON object naming an agent profile and a card (and a gate reviewer's gate) starts as its start's own
+// a sub-agent whose brief is a JSON object naming an agent profile and a card (and a gate reviewer's gate) starts as its start's own
 // agent type, registered in the engine's memory, whose system prompt is the plugin's base text, the profile's instruction for the card and the brief's system message. The type is offered only
 // from that start's own Agent call until its spawn has started (EV-624: a type never offered cannot be a rewrite's target, one always offered joins the orchestrator's list), and to a resume of
 // its sub-agent; the start is rewritten to it with the brief's message as its first message, and the call's model and effort stand. A later start never changes an earlier start's type. Each
@@ -354,6 +354,16 @@ describe('a start with a structured brief', () => {
 })
 
 describe('a start with an ordinary brief', () => {
+  test('a fork goes through the spawn and its failure untouched, even with a structured brief', async () => {
+    const types = fresh()
+    const passed: any[] = []
+    const next = async (e: any) => (passed.push(e), { model: 'm', agentId: 'a1' })
+    const spawn = { tool_use_id: 't1', prompt: brief(), description: 'x', subagentType: 'fork', background: false, fork: true } as any
+    expect(await types.onSpawn(spawn, next)).toEqual({ model: 'm', agentId: 'a1' })
+    expect(await types.onSpawnFailed(spawn, next)).toEqual({ model: 'm', agentId: 'a1' })
+    expect(passed).toEqual([spawn, spawn])
+  })
+
   test('goes on untouched and reads nothing: plain text, a profile and card first line, JSON with no profile, a fork', async () => {
     const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'gate-reviewer CP-200 code-architecture' }), call({ prompt: 'work CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ subagent_type: 'fork' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: undefined, effort: undefined })]
     for (const e of cases) {

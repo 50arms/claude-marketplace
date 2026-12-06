@@ -1,7 +1,7 @@
 import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
 
 // A sub-agent holds its agent role and its card's behavior policies in its system prompt, where its own compaction cannot remove them and nothing has to fetch them.
-// The orchestrator states what it wants in the Agent call's brief, a JSON object (DEC-4621 v5): `{"profile": "<agent profile>", "card": "<card id>", "gate": "...", "system_message": "...",
+// The orchestrator states what it wants in the Agent call's brief, a JSON object: `{"profile": "<agent profile>", "card": "<card id>", "gate": "...", "system_message": "...",
 // "message": "..."}`, the last three optional (`gate` names the quality gate of a gate reviewer's start, which the profile's instruction route needs). The plugin reads the profile's
 // instruction for the card (and gate) from the dashboard, as the dashboard answers it to the orchestrator's own key (one text for every caller: the plugin only places it), registers
 // one agent type for that start in the engine's memory (no file on disk) whose system prompt is the plugin's base text, that instruction and `system_message`, and starts the
@@ -13,7 +13,7 @@ import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
 // becomes has started (or, for a call that never reaches its spawn, until the call ends): a type never offered cannot be the target of a rewrite, and a type always offered
 // joins the orchestrator's list (measured on the desktop build). A foreground start's call lasts the sub-agent's whole run, which the offer does not.
 //
-// Its registration is made in that same `tool.call` hook, before the call goes on. A type is one start's own (CP-200: its prompt carries that start's `system_message`, and the
+// Its registration is made in that same `tool.call` hook, before the call goes on. A type is one start's own (its prompt carries that start's `system_message`, and the
 // engine resumes a finished sub-agent under its type): each start reads the instruction again and registers a type of its own, so each sub-agent is given the card's policies as they
 // are at its start, and a later start of the same profile and card never changes the system prompt an earlier sub-agent runs, or is resumed, under. Each registration also removes
 // the types of Done or Cancelled cards; every type ends with the session. The pure part is here; every `$` call is in the hooks module, which hands each call of this one its calls
@@ -62,7 +62,7 @@ export function briefOf(prompt: unknown): { brief: Brief } | { refuse: string } 
   const unknown = Object.keys(o).filter(k => !BRIEF_KEYS.includes(k))
   if (unknown.length > 0) return { refuse: `the brief has no field ${unknown.map(k => `"${k}"`).join(', ')}: its fields are ${BRIEF_KEYS.join(', ')}` }
   if (typeof o.profile !== 'string' || !NAME.test(o.profile)) return { refuse: '"profile" is not the name of an agent profile' }
-  if (typeof o.card !== 'string' || !CARD.test(o.card)) return { refuse: '"card" is not a card id (for example CP-200)' }
+  if (typeof o.card !== 'string' || !CARD.test(o.card)) return { refuse: '"card" is not a card id (for example ABC-12)' }
   if (o.gate !== undefined && (typeof o.gate !== 'string' || !NAME.test(o.gate))) return { refuse: '"gate" is not the name of a quality gate (for example code-architecture)' }
   for (const key of ['system_message', 'message']) if (o[key] !== undefined && typeof o[key] !== 'string') return { refuse: `"${key}" is not text` }
   return { brief: { profile: o.profile, card: o.card, gate: o.gate as string | undefined, systemMessage: o.system_message as string | undefined, message: o.message as string | undefined } }
@@ -169,6 +169,7 @@ export class CardTypes {
 
   // `agent.spawn`: a start whose call made a type runs as that type with its brief's message; any other start goes on unchanged. Once the start is answered, its call no longer holds the type offered.
   async onSpawn(e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> {
+    if (e.fork) return next(e)
     const hold = this.holds.get(e.tool_use_id)
     if (hold === undefined) return briefOf(e.prompt) === null ? next(e) : { deny: notPreparedReason() }
     try {
@@ -180,7 +181,7 @@ export class CardTypes {
 
   // `agent.spawn`, failed: a structured brief is refused, never started as the worker type.
   onSpawnFailed(e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> | AgentSpawnResult {
-    const read = briefOf(e.prompt)
+    const read = e.fork ? null : briefOf(e.prompt)
     if (read === null) return next(e)
     return { deny: 'refuse' in read ? briefRefusedReason(read.refuse) : typeFailedReason(read.brief) }
   }
@@ -214,20 +215,17 @@ export class CardTypes {
   }
 
   private async removeFinished(env: CardTypeEnv, except: string): Promise<void> {
-    const status = new Map<string, boolean>()
-    for (const [name, type] of [...this.types.entries()]) {
-      if (type.card === except) continue
-      let finished = status.get(type.card)
-      if (finished === undefined) {
-        try {
-          finished = FINISHED.includes(await env.statusOf(type.card))
-        } catch (err) {
-          env.warn(`The agent type of card ${type.card} was kept: its status could not be read (${messageOf(err)}).`)
-          continue
-        }
-        status.set(type.card, finished)
+    const cards = [...new Set([...this.types.values()].map(t => t.card))].filter(c => c !== except)
+    const finished = new Set<string>()
+    await Promise.all(cards.map(async card => {
+      try {
+        if (FINISHED.includes(await env.statusOf(card))) finished.add(card)
+      } catch (err) {
+        env.warn(`The agent type of card ${card} was kept: its status could not be read (${messageOf(err)}).`)
       }
-      if (!finished) continue
+    }))
+    for (const [name, type] of [...this.types.entries()]) {
+      if (!finished.has(type.card)) continue
       // a type the engine fails to drop stays registered and hidden, and is dropped again by the next registration: its failure is never this start's
       try {
         await type.dispose()
