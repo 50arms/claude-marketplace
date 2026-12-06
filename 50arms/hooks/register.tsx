@@ -2539,7 +2539,7 @@ async function abortSignInWatch($: any): Promise<void> {
 }
 
 async function onSessionEnd($: any, e: any, next: any) {
-  // a build sub-agent's card type lives only as long as the session that registered it
+  // a sub-agent's own agent type lives only as long as the session that registered it
   await cardTypes.endAll()
   if (PROCESS_ENDS.includes(e.reason)) {
     await endOpenHolds($)
@@ -4731,16 +4731,18 @@ function builderEnv($: any) {
   }
 }
 
-// A sub-agent's type for its profile and card (builder/card-type.ts). The types registered live in this module's memory and in the engine's, which drops a plugin's types when it unloads it, so a
-// reload starts with none on both sides.
-const cardTypes = new CardTypes()
+// A structured brief's start runs as its own agent type (builder/card-type.ts). The types registered live in this module's memory and in the engine's, which drops a plugin's types when it unloads it, so a
+// reload starts with none on both sides. Each load tags its types with a mark of its own, so a start after a reload never takes the name of a type a sub-agent started before it was
+// started as (its resume asks for that name).
+const cardTypes = new CardTypes(Math.random().toString(36).slice(2, 8))
 const CARD_TYPE_FAULT = 'A 50 Arms card agent type'
 
 function cardTypeEnv($: any): CardTypeEnv {
   return {
-    // one text for every caller: the profile's instruction for the card, read whole from its reply file; a profile or card the dashboard does not know answers its refusal
-    instruction: async (profile: string, card: string) => {
-      const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query: { card }, reply_to_file: true })
+    // one text for every caller: the profile's instruction for the card (and a gate reviewer's gate), read whole from its reply file; a profile, card or gate the dashboard does not
+    // know answers its refusal
+    instruction: async (profile: string, card: string, gate: string | undefined) => {
+      const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query: { card, ...(gate === undefined ? {} : { gate }) }, reply_to_file: true })
       if (!r.ok) throw new Error(errText(r))
       const text = r.body?.instruction
       if (typeof text !== 'string' || text === '') throw new Error('bad_response: the answer carried no instruction')
@@ -4763,6 +4765,8 @@ function pacingEnv($: any) {
   return {
     agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
     ownAgentTypes: () => ownAgentTypes($),
+    // a structured designer brief's effort is its Agent call's, which that call's own hook holds for the spawn
+    callEffort: (toolUseId: string) => cardTypes.callEffortOf(toolUseId),
     now: () => $.clock.now(),
     within: <T,>(ms: number, work: Promise<T>, late: () => T) => withinDeadline($, ms, work, late),
     // the pacing calls go to the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
@@ -6423,7 +6427,7 @@ export const register: Register = (on, options) => {
   // The one hook has a catch: a throw or an overrun refuses a builder start, so it is never started in the shared checkout, and any other start goes on as it would had no hook run
   on('agent.spawn', async ($, e, next) => {
     const env = pacingEnv($)
-    // a start whose brief names an agent profile and a card runs as that type: rewritten beneath the pacing claim, which judges the call's own model
+    // a start whose brief names an agent profile and a card runs as its own type: rewritten beneath the pacing claim, which judges the call's own model (and a designer's, its effort)
     const started = await builderGuard(builderEnv($))(e, x => spawnGuard(env)(x, y => cardTypes.onSpawn(y, next)))
     if (started.deny === undefined) {
       const now = await $.clock.now()
@@ -6449,7 +6453,7 @@ export const register: Register = (on, options) => {
     if (worktreeCard !== null) return { deny: guardFailedReason(worktreeCard) }
     return cardTypes.onSpawnFailed(e, next)
   })
-  // the Agent call of a start whose brief names an agent profile and a card: its type is registered again and offered until the spawn it becomes has started; the type is hidden from every
+  // the Agent call of a start whose brief names an agent profile and a card: the start's own type is registered and offered until the spawn it becomes has started; the type is hidden from every
   // other offer (the model's list included), but for a resume of an agent of it. The hook has a `.catch`: a throw or an overrun refuses such a start with its cause, and any other call goes on
   on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next)).catch(($, e, next) =>
     next.called ? next(e) : cardTypes.onAgentCallFailed(e as any, next.error, next),

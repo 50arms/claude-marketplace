@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // `agent.spawn` only: no tool call is ever held, so an agent can still commit, push and write its card.
 import { describe, expect } from 'claude-code/testing'
 
-import { PACED_STOP, REFUSAL_PREFIX, designerFloor, agentFileEffort, agentFileModel, decideSpawn, denyReason, designerCardOf, designerRefusal, designerShortfall, isDesignerBrief, isTight, ownAgentFile, requestedModelOf, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
+import { PACED_STOP, REFUSAL_PREFIX, designerFloor, agentFileEffort, agentFileModel, decideSpawn, denyReason, designerCallFix, designerCardOf, designerRefusal, designerShortfall, designerStartOf, isDesignerBrief, isTight, ownAgentFile, requestedModelOf, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
 // boards' plan-design review grades the designer floor follows
 const SONNET_MEDIUM = { model: 'sonnet', effort: 'medium' } as const
 const OPUS_HIGH = { model: 'opus', effort: 'high' } as const
@@ -244,13 +244,13 @@ describe('decideSpawn (the decision table)', () => {
     expect(agentFileModel('no frontmatter, model: sonnet')).toBeUndefined()
   })
 
-  // a claim the plugin can make (the figures carry no cap), the board's grade (Opus at high) and an env whose agent file names `agentGrade`
-  const guardEnv = (agentGrade: { model: string | null; effort: string | null } | undefined, call: () => Promise<unknown>): PacingEnv => ({
+  // a claim the plugin can make (the figures carry no cap), the board's grade (Opus at high) and an env whose agent file names `agentGrade`, and whose Agent call named `callEffort`
+  const guardEnv = (agentGrade: { model: string | null; effort: string | null } | undefined, call: () => Promise<unknown>, callEffort: string | null = null): PacingEnv => ({
     now: () => Promise.resolve(0), within: (_ms, work) => work, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true),
     call: ((method: string, path: string) =>
       path.endsWith('/quality-gates/plan-design/instruction') ? Promise.resolve({ ok: true, status: 200, body: OPUS_HIGH })
       : call()) as PacingEnv['call'],
-    sleep: () => Promise.resolve(), toast: () => {}, agentGrade: () => Promise.resolve(agentGrade),
+    sleep: () => Promise.resolve(), toast: () => {}, agentGrade: () => Promise.resolve(agentGrade), callEffort: () => callEffort,
     ownAgentTypes: () => Promise.resolve([{ type: '50arms:worker-opus-high', model: 'opus', effort: 'high' }]),
   })
   const claimedBody = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 2, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [], worst_limit: null, reason: null, claimed: true, claim_id: 'claim-1' }
@@ -274,6 +274,37 @@ describe('decideSpawn (the decision table)', () => {
     const r = await spawnGuard(env)(e, async (x: any) => { started = x; return { model: 'opus', agentId: 'a' } as any })
     expect(r.deny).toBeUndefined()
     expect(started?.model).toBeUndefined()
+  })
+
+  // CP-200 (code-architecture round 4): a structured brief whose profile is the designer's is a designer start, read through the one brief reader; its model and effort are its call's
+  test('a designer start is a structured brief of the designer profile, or a first line naming it; another profile or an unreadable brief is none', () => {
+    expect(designerStartOf(JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' }))).toEqual({ card: 'CP-1', structured: true })
+    expect(designerStartOf('gate-designer CP-1\n\nDraw.')).toEqual({ card: 'CP-1', structured: false })
+    expect(designerStartOf('gate-designer ')).toEqual({ card: null, structured: false })
+    expect(designerStartOf(JSON.stringify({ profile: 'work', card: 'CP-1', message: 'gate-designer CP-1' }))).toBeNull()
+    expect(designerStartOf('{"profile": "gate-designer", "card": "cp-1"}')).toBeNull()
+    expect(designerStartOf('Draw it.')).toBeNull()
+  })
+
+  const structuredDesigner = (model: string) => ({ prompt: JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' }), subagentType: '50arms:worker-haiku-low', model, description: 'd', tool_use_id: 't', fork: false, parentModel: 'opus', background: false }) as any
+
+  test('a structured designer brief below the floor on its call\'s effort is refused before any claim, naming what to pass in its call; no agent file is read', async () => {
+    resetPacing()
+    const env = { ...guardEnv({ model: 'haiku', effort: 'low' }, () => Promise.reject(new Error('never reached: a refused designer claims nothing')), 'medium'), agentGrade: () => Promise.reject(new Error('never read: the type carries no grade')) }
+    let started = false
+    const r = await spawnGuard(env)(structuredDesigner('opus'), async () => { started = true; return { model: 'm', agentId: 'a' } as any })
+    expect(started).toBe(false)
+    expect(r.deny).toBe(`${designerShortfall(OPUS_HIGH, 'opus', 'medium', '50arms:worker-haiku-low')} ${designerCallFix(OPUS_HIGH)}`)
+  })
+
+  test('a structured designer brief at the floor on its call\'s model and effort is started and never moved down, however tight the budget', async () => {
+    resetPacing()
+    const tight = { ...claimedBody, budget: 3, sub_agents: 2 }
+    const env = guardEnv({ model: 'haiku', effort: 'low' }, () => Promise.resolve({ ok: true, status: 200, body: tight }), 'high')
+    let started: any = null
+    const r = await spawnGuard(env)(structuredDesigner('opus'), async (x: any) => { started = x; return { model: 'opus', agentId: 'a' } as any })
+    expect(r.deny).toBeUndefined()
+    expect(started?.model).toBe('opus')
   })
 
   test('a designer whose agent type is not the plugin\'s own, and names no model, is refused before any claim: the plugin cannot tell its model', async () => {
@@ -720,7 +751,7 @@ describe('the agent.spawn hook', () => {
         resetPacing()
         const toasts: string[] = []
         const env: PacingEnv = {
-        agentGrade: () => Promise.resolve(undefined),
+        agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
           now: () => Promise.resolve(0),
           within: mode === 'times out' ? (_ms, _work, onTimeout) => onTimeout() : (_ms, work) => work,
           call: mode === 'times out' ? () => new Promise<never>(() => {}) : () => Promise.reject(new Error('boom')),
@@ -744,7 +775,7 @@ describe('the agent.spawn hook', () => {
       let clock = 0
       let n = 0
       const env: PacingEnv = {
-        agentGrade: () => Promise.resolve(undefined),
+        agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
         now: () => Promise.resolve(clock),
         within: (_ms, work) => work,
         call: () => {
@@ -770,7 +801,7 @@ describe('the agent.spawn hook', () => {
     test('a give-back still in flight across a new session start tells nothing', async () => {
       resetPacing()
       const toasts: string[] = []
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => { resetPacing(); return Promise.reject(new Error('boom')) }, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
+      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => { resetPacing(); return Promise.reject(new Error('boom')) }, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
       await releaseClaim(env, 'c1')
       expect(toasts).toEqual([])
     })
@@ -779,7 +810,7 @@ describe('the agent.spawn hook', () => {
       resetPacing()
       const toasts: string[] = []
       const answers = [{ ok: false, status: 500, body: { error: 'boom' } }, { ok: true, status: 200, body: { released: true } }, { ok: false, status: 500, body: { error: 'boom' } }]
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve(answers.shift()!), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
+      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve(answers.shift()!), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
       await releaseClaim(env, 'c1')
       await releaseClaim(env, 'c2')
       await releaseClaim(env, 'c3')
@@ -989,7 +1020,7 @@ describe('failures of the guard itself', () => {
   test('a hook error (a rejecting clock) is told once per text, never a toast per spawn, and the spawn is refused: it could not claim its slot', async () => {
     resetPacing()
     const toasts: string[] = []
-    const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), now: () => Promise.reject(new Error('clock down')), within: (_ms, work) => work, call: () => Promise.reject(new Error('never reached')), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(false), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
+    const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.reject(new Error('clock down')), within: (_ms, work) => work, call: () => Promise.reject(new Error('never reached')), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(false), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
     const started = { model: 'm', agentId: 'a' }
     const guard = spawnGuard(env)
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
@@ -1003,7 +1034,7 @@ describe('failures of the guard itself', () => {
   test('a claim 50 Arms refused whose verdict the plugin would allow is still refused, worded as held slots', async () => {
     resetPacing()
     const refused = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal: 'reserved' }
-    const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: refused } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
+    const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: refused } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     let started = false
     const r = await spawnGuard(env)(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
@@ -1016,7 +1047,7 @@ describe('failures of the guard itself', () => {
   test('a claim refused with a queue ticket names the ticket; an answer with no ticket names none', async () => {
     resetPacing()
     const queued = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 3, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [], worst_limit: null, reason: null, claimed: false, claim_id: null, refusal: 'budget', ticket: { id: 'tkt-7', place: 1, state: 'waiting' } }
-    const env = (body: object): PacingEnv => ({ agentGrade: () => Promise.resolve(undefined), now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} })
+    const env = (body: object): PacingEnv => ({ agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} })
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     const started = async () => ({ model: 'm', agentId: 'a' }) as any
     const r = await spawnGuard(env(queued))(e, started)
@@ -1037,7 +1068,7 @@ describe('failures of the guard itself', () => {
     const tokens: string[] = []
     const granted = { account: null, level: null, budget: null, resets_at: null, main_agents: null, sub_agents: null, reserved_agents: null, line: null, spend: null, limits: null, worst_limit: null, reason: null, claimed: true, claim_id: 'claim-9', refusal: null, ticket: null }
     const env: PacingEnv = {
-      agentGrade: () => Promise.resolve(undefined),
+      agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
       now: () => Promise.resolve(0),
       within: (_ms, work) => work,
       call: (method: string, path: string, body?: object) => {
@@ -1064,7 +1095,7 @@ describe('failures of the guard itself', () => {
     resetPacing()
     const calls: Array<[string, string, any]> = []
     const env: PacingEnv = {
-      agentGrade: () => Promise.resolve(undefined),
+      agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
       now: () => Promise.resolve(0),
       within: (_ms, work) => work,
       call: (method: string, path: string, body?: object) => {
@@ -1089,7 +1120,7 @@ describe('failures of the guard itself', () => {
     const answer = (refusal: unknown) => ({ account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal })
     const deny = async (refusal: unknown) => {
       resetPacing()
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: answer(refusal) } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
+      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: answer(refusal) } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
       return (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
     }
@@ -1102,7 +1133,7 @@ describe('failures of the guard itself', () => {
     for (const refusal of [undefined, null, 'full']) {
       resetPacing()
       const body = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal }
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
+      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
       const denied = (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
       expect(denied).toMatch(/could not claim its slot.*without naming a valid cause/)
@@ -1137,7 +1168,7 @@ describe('a second session in the same process', () => {
 describe('what register wires', () => {
   test('agent.spawn carries the pacing guard, and no tool.call handler can carry it', () => {
     const wired: { event: string; matcher: unknown }[] = []
-    // the one agent.spawn hook and the Agent tool.call hook have a catch (a builder start is refused when either throws), so `on` answers a registration that takes one
+    // the one agent.spawn hook and the Agent tool.call hook have a catch (a builder start, or a structured brief's start, is refused when either throws), so `on` answers a registration that takes one
     register(((event: string, ...rest: unknown[]) => (wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined }), { catch: () => undefined })) as any, {} as any)
     expect(wired.filter(w => w.event === 'agent.spawn')).toHaveLength(1)
     // every tool.call hook is matched to one dashboard tool, but the time stamp (DX-4234), which only adds context to a finished call and
@@ -1149,7 +1180,7 @@ describe('what register wires', () => {
     const toolOf = (w: { matcher: unknown }) => (w.matcher as { tool?: string })?.tool ?? ''
     // `Write` and `Skill` are the two other tools: onHandoffWrite and onReadySkill are pass-throughs that only append context after `next` (the skill's, only when the ready skill loads), so the guard never sits on them
     // CP-93: the desktop's `set_session_title` is the third: onModelSetTitle holds the title lock around the model's rename, a tool that writes no commit, push or card
-    // CP-200: `Agent` is the fourth: the card type's hook registers a build start's card type and offers it until that call's spawn has started; it acts on no other call and an Agent call writes no commit, push or card
+    // CP-200: `Agent` is the fourth: the hook registers a structured brief's start's own agent type and offers it until that call's spawn has started; it acts on no other call and an Agent call writes no commit, push or card
     for (const w of matched.filter(w => !/__50arms_api$/.test(toolOf(w)) && toolOf(w) !== 'Write' && toolOf(w) !== 'Skill' && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title' && toolOf(w) !== 'Agent')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
     expect(matched.filter(w => toolOf(w) === 'Agent')).toHaveLength(1)
     expect(wired.filter(w => w.event === 'agent.offer')).toHaveLength(1)

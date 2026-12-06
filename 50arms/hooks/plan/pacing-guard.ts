@@ -1,6 +1,7 @@
 import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
 
 import type { PacingVerdict } from '../../types'
+import { briefOf } from '../builder/card-type'
 import { claimSlot, releaseClaim, reportClaimFailure, type ClaimTicket } from './pacing-line'
 import { PACING_READ_DEADLINE_MS, reachDashboard } from './pacing-line'
 import type { PacingEnv } from './pacing-line'
@@ -11,14 +12,16 @@ import type { PacingEnv } from './pacing-line'
 // answer. `pacing-line.ts` makes the claim (one deadline-bound call); this module words a refusal, picks the haiku downgrade for a claimed spawn
 // (`decideSpawn`, pure) and wires the handler (`spawnGuard`); register.tsx only wires the handler in with its dashboard call.
 //
-// A SCREEN DESIGNER is a spawn whose brief names the designer profile (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
+// A SCREEN DESIGNER is a spawn whose brief names the designer profile (`designerStartOf`): a structured brief whose `profile` is it (`briefOf`, the one reader of that brief), or a
+// brief whose first line does (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
 // board says, so its floor is the higher of Opus and the model of the board's plan-design review grade, at that grade's effort: the model and effort that
 // `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. A designer is never moved to a smaller model: `decideSpawn` never downgrades it,
 // and a designer whose spawn runs below the floor on model or effort is refused before any claim (`designerShortfall`, `designerRefusal`), with a reason that is not a pacing
 // refusal (it does not start with the prefix below). A grade that cannot be read refuses the start too (`designerGradeFailedReason`): no default floor
 // stands in for it. The model a spawn runs on is read as the engine resolves it (`requestedModelOf`): the call's `model`, else the agent type's own model
 // from its agent file (`agentFileModel`), else the parent's. Its effort is the agent type's own (`agentFileEffort`): the Agent tool's own `effort`
-// argument is not in the spawn hook's input, so a lower one cannot be seen here.
+// argument is not in the spawn hook's input, so a lower one cannot be seen here. A structured brief's start runs as its own agent type, which carries no model and no effort: its
+// model is the call's `model` and its effort the call's `effort`, which the Agent call's own hook holds for its spawn (`callEffort`).
 //
 // BEHAVIOUR GUARD ONLY: it hooks `agent.spawn` and nothing else, never `tool.call`, so an agent can always save its work (commits, pushes, card
 // writes) however tight the budget. It FAILS CLOSED for a signed-in session: a claim that cannot be made (the deadline passed, an error or malformed
@@ -120,6 +123,15 @@ export function isDesignerBrief(prompt: unknown): boolean {
   return firstLine(prompt)?.startsWith(`${DESIGNER_PROFILE} `) ?? false
 }
 
+// A designer start: the card it names (null when it names none) and whether its brief is the structured one (CP-200), whose effort is its Agent call's. Null for any other start: a
+// structured brief of another profile, or one that cannot be read (its own Agent call hook has refused it), is no designer whatever its first line says.
+export type DesignerStart = { card: string | null; structured: boolean }
+export function designerStartOf(prompt: unknown): DesignerStart | null {
+  const read = briefOf(prompt)
+  if (read !== null) return 'brief' in read && read.brief.profile === DESIGNER_PROFILE ? { card: read.brief.card, structured: true } : null
+  return isDesignerBrief(prompt) ? { card: designerCardOf(prompt), structured: false } : null
+}
+
 // Effort levels, lowest first.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 type Effort = (typeof EFFORTS)[number]
@@ -138,6 +150,12 @@ export function designerCardOf(prompt: unknown): string | null {
   const first = firstLine(prompt)
   if (first === null || !first.startsWith(`${DESIGNER_PROFILE} `)) return null
   return first.slice(DESIGNER_PROFILE.length).trim().split(/\s+/)[0] || null
+}
+
+// What a structured designer brief below the floor changes: the model and the effort it names in its Agent call, since its type carries neither.
+export function designerCallFix(grade: DesignerGrade): string {
+  const floor = designerFloor(grade)
+  return `Start the designer again naming ${floor.model} or better and ${floor.effort} effort or higher in its Agent call.`
 }
 
 // Why a designer start is refused when the board's grade cannot be read (fail closed: no default floor stands in for it).
@@ -262,21 +280,23 @@ async function readOwnGrade(env: PacingEnv, e: AgentSpawnInput): Promise<{ own: 
 
 export function spawnGuard(env: PacingEnv) {
   return async (e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> => {
-    const designer = isDesignerBrief(e.prompt)
+    const designer = designerStartOf(e.prompt)
     // a designer below the board's grade is refused before any slot is claimed: nothing is counted, nothing is started
-    if (designer) {
-      const card = designerCardOf(e.prompt)
+    if (designer !== null) {
+      const card = designer.card
       if (card === null) return { deny: "A designer brief names its card on its first line (gate-designer <card id>); this one names none, so its board's grade cannot be read and the start is refused." }
       const graded = await readDesignerGrade(env, card)
       if ('deny' in graded) return { deny: graded.deny }
-      // a fork inherits the parent's model and runs on no agent file of its own: its effort cannot be told
-      let own: Own | undefined = { model: null, effort: null }
-      if (!e.fork) {
+      // a structured brief's start runs as its own type, which names no model or effort: the call's own stand. A fork inherits the parent's model and runs on no agent file of its own:
+      // its effort cannot be told
+      let own: Own | undefined = { model: null, effort: designer.structured ? env.callEffort(e.tool_use_id) : null }
+      if (!designer.structured && !e.fork) {
         const read = await readOwnGrade(env, e)
         if ('deny' in read) return { deny: read.deny }
         own = read.own
       }
       const shortfall = designerShortfall(graded.grade, requestedModelOf(e, own?.model ?? null), own?.effort ?? null, e.subagentType)
+      if (shortfall !== null && designer.structured) return { deny: `${shortfall} ${designerCallFix(graded.grade)}` }
       if (shortfall !== null) {
         try {
           return { deny: designerRefusal(graded.grade, shortfall, await env.ownAgentTypes()) }
@@ -293,7 +313,7 @@ export function spawnGuard(env: PacingEnv) {
     // 50 Arms refused the claim, so the spawn is refused, worded from 50 Arms' own cause whatever the plugin's reading of the verdict says
     if (claim.kind === 'refused') return { deny: denyReason(claim.pacing?.verdict ?? null, claim.why, claim.ticket) }
     let decision: SpawnDecision = { kind: 'allow' }
-    if (claim.kind === 'claimed') decision = decideSpawn(claim.pacing?.verdict ?? null, e.fork ? e.parentModel : e.model, designer)
+    if (claim.kind === 'claimed') decision = decideSpawn(claim.pacing?.verdict ?? null, e.fork ? e.parentModel : e.model, designer !== null)
     try {
       // a fork ignores `model`, so there is nothing to rewrite
       const started = await next(decision.kind === 'downgrade' && !e.fork ? { ...e, model: decision.model } : e)

@@ -37,7 +37,7 @@ export const HOLD_LINES: Record<HoldReason, string> = {
   classifier_refused: `${HELD_OPENING} The permission classifier refused the plugin's own call to 50 Arms: tell the person to allow the plugin's server in their permissions.`,
 }
 
-// What opens the system prompt of a sub-agent's type for its profile and card (hooks/builder/card-type.ts), before the agent profile instruction the plugin places after it: the sub-agent
+// What opens the system prompt of a sub-agent's own agent type, made for its start from a structured brief (hooks/builder/card-type.ts), before the agent profile instruction the plugin places after it: the sub-agent
 // starts with its role and its card's behavior policies already in hand, so it is told not to fetch them and not to hold the card. No bundle event reaches a system prompt.
 export const CARD_TYPE_BASE =
   "[50 ARMS] You are a sub-agent started by the agent that holds this card, for part of its work. Your agent role and the card's behavior policies follow, below this line, as the agent profile instruction gives them for the card: they are already yours, so never fetch that instruction, and never connect to, pick up or hold the card. Your task is the brief you are given."
