@@ -27,7 +27,7 @@ import {
   refreshInstall,
   registryUrl,
   renameRetrying,
-  resolveLatestVersion,
+  resolveTagVersion,
   startVersion,
   writeRecordedVersion,
 } from "../scripts/lib/dashboard-mcp-package.mjs";
@@ -73,6 +73,7 @@ function layDown(version, content = `installed ${version}`) {
  *   race    another session's install of the same version lands at the final path first, then ours under <stage>, exits 0
  *   no-bin  exits 0 leaving nothing
  *   fail    prints npm's error lines, exits 1
+ *   stale-cache  npm's own cached package index predates the version: fails ETARGET unless the install passes --prefer-online
  *   hang    never exits until killed
  *   error   the process cannot be started at all
  * `calls` records every spawn; `onSpawn(args)` runs at spawn time (to observe the filesystem then).
@@ -113,6 +114,15 @@ function fakeNpm(mode = "ok", onSpawn = () => {}) {
         case "fail":
           child.stderr.emit("data", "npm error code E404\nnpm error 404 Not Found - registry unreachable\n\n");
           return child.emit("close", 1, null);
+        case "stale-cache":
+          if (!args.includes("--prefer-online")) {
+            child.stderr.emit("data", `npm error code ETARGET
+npm error notarget No matching version found for ${args.at(-1)}.
+`);
+            return child.emit("close", 1, null);
+          }
+          lay(stage, "ours");
+          return child.emit("close", 0, null);
         case "hang":
           return undefined;
         case "error":
@@ -127,12 +137,12 @@ function fakeNpm(mode = "ok", onSpawn = () => {}) {
 const NPM = { command: "npm", args: [] };
 const oneLineOnly = (err) => assert.equal(err.message.includes("\n"), false, `ONE line: ${err.message}`);
 
-describe("resolveLatestVersion", () => {
+describe("resolveTagVersion", () => {
   test("asks GET <registry>/<name>/latest and returns the strict x.y.z it answers", async () => {
-    assert.equal(await resolveLatestVersion({ env }), "0.1.50");
+    assert.equal(await resolveTagVersion({ env }), "0.1.50");
     assert.deepEqual(registry.requests(), [LATEST_PATH]);
     registry.setVersion("12.345.6789");
-    assert.equal(await resolveLatestVersion({ env }), "12.345.6789");
+    assert.equal(await resolveTagVersion({ env }), "12.345.6789");
   });
 
   test("the registry base URL is overridden by the env (the test seam)", () => {
@@ -141,7 +151,7 @@ describe("resolveLatestVersion", () => {
 
   test("a non-200 throws naming the URL and the status", async () => {
     registry.setMode("status-500");
-    await assert.rejects(resolveLatestVersion({ env }), (err) => {
+    await assert.rejects(resolveTagVersion({ env }), (err) => {
       assert.ok(err.message.includes(`${registry.url}${LATEST_PATH}`), err.message);
       assert.match(err.message, /HTTP 500/);
       return true;
@@ -160,7 +170,7 @@ describe("resolveLatestVersion", () => {
   ]) {
     test(`a malformed answer (${label}) throws naming the URL and the reason`, async () => {
       registry.setMode("body", body);
-      await assert.rejects(resolveLatestVersion({ env }), (err) => {
+      await assert.rejects(resolveTagVersion({ env }), (err) => {
         assert.ok(err.message.includes(`${registry.url}${LATEST_PATH}`), err.message);
         assert.match(err.message, /not (valid JSON|a strict x\.y\.z version)/);
         return true;
@@ -172,7 +182,7 @@ describe("resolveLatestVersion", () => {
     const dead = registry.url;
     await registry.stop();
     registry = await startFakeRegistry(); // so afterEach has something to stop
-    await assert.rejects(resolveLatestVersion({ env: { ...env, [REGISTRY_BASE_URL_ENV]: dead } }), (err) => {
+    await assert.rejects(resolveTagVersion({ env: { ...env, [REGISTRY_BASE_URL_ENV]: dead } }), (err) => {
       assert.ok(err.message.includes(`${dead}${LATEST_PATH}`), err.message);
       assert.match(err.message, /network error/);
       return true;
@@ -181,7 +191,7 @@ describe("resolveLatestVersion", () => {
 
   test("a registry that never answers is cut off at the bound, naming it", async () => {
     registry.setMode("hang");
-    await assert.rejects(resolveLatestVersion({ env, timeoutMs: 300 }), (err) => {
+    await assert.rejects(resolveTagVersion({ env, timeoutMs: 300 }), (err) => {
       assert.ok(err.message.includes(LATEST_PATH), err.message);
       assert.match(err.message, /no answer within 300ms/);
       return true;
@@ -190,7 +200,7 @@ describe("resolveLatestVersion", () => {
 
   test("the env timeout seam bounds the request when no timeout is passed", async () => {
     registry.setMode("hang");
-    await assert.rejects(resolveLatestVersion({ env: { ...env, [REGISTRY_TIMEOUT_ENV]: "250" } }), /no answer within 250ms/);
+    await assert.rejects(resolveTagVersion({ env: { ...env, [REGISTRY_TIMEOUT_ENV]: "250" } }), /no answer within 250ms/);
   });
 });
 
@@ -341,7 +351,7 @@ describe("installVersion", () => {
     const [{ command, args, options }] = npm.calls;
     assert.equal(command, "/x/node");
     const stage = args[args.indexOf("--prefix") + 1];
-    assert.deepEqual(args, ["/x/npm-cli.js", "install", "--prefix", stage, "--no-audit", "--no-fund", "--no-save", "--loglevel=error", SPEC("0.1.50")]);
+    assert.deepEqual(args, ["/x/npm-cli.js", "install", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--no-save", "--loglevel=error", SPEC("0.1.50")]);
     assert.equal(path.dirname(stage), installRoot(), "the stage is beside the version directories (same filesystem: the rename is atomic)");
     assert.match(path.basename(stage), /^\.stage-/);
     assert.equal(existsSync(stage), false, "the stage was renamed into place");
@@ -387,6 +397,13 @@ describe("installVersion", () => {
     await assert.rejects(installing, /^Error: aborted: installing @50arms\/platform-mcp@0\.1\.50 was stopped$/);
     assert.equal(npm.children[0].killed, true);
     assert.deepEqual(readdirSync(installRoot()), [], "no stage and no version directory");
+  });
+
+  test("an install made right after a publish bypasses npm's stale cached package index (a cache without the version would fail ETARGET)", async () => {
+    const npm = fakeNpm("stale-cache");
+    const bin = await installVersion("0.1.51", { env, spawnFn: npm.spawnFn, npm: NPM });
+    assert.equal(readFileSync(bin, "utf8"), "ours");
+    assert.ok(npm.calls[0].args.includes("--prefer-online"));
   });
 
   test("an npm failure fails loudly with one line carrying npm's own last line, and nothing is left behind", async () => {

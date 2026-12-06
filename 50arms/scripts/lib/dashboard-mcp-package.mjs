@@ -3,7 +3,10 @@
 // from the recorded version and refreshes the record.
 // This file carries NO version literal.
 //
-// WHICH VERSION. The npm registry's `latest` for the package, recorded in `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/current`
+// WHICH VERSION. The npm registry's version for the session's dist-tag (`latest`, or the tag the session folder names in
+// `env.DANXBOT_MCP_DIST_TAG`, e.g. `canary`), recorded per tag: `latest` in `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/current`, any other tag in
+// `current-<tag>` beside it, so refreshing one tag's sessions never changes the version another tag's sessions start. The per-version
+// install directories are shared by every tag.
 // (temp file + rename, so a reader never sees a partial one). The launcher starts the server from the recorded version at
 // first (`startVersion`: the recorded one, or, with none recorded, the registry's answer, installed and recorded). Before the
 // server starts, the launcher runs the refresh from the registry (`refreshInstall`) in a detached child and waits for it a
@@ -24,6 +27,11 @@
 // that already holds an install, so the loser of two sessions installing at once discards its copy and uses the winner's.
 // The install is bounded (INSTALL_TIMEOUT_MS). How npm is started without a shell: `npmCommand`.
 //
+// The install passes `--prefer-online`. npm otherwise answers a package's index from its own disk cache, and a cache
+// taken before a publish has no entry for the new version, so an install made seconds after the publish failed ETARGET
+// ("No matching version found") for a version the registry had just served as `latest` (observed 2026-12-05).
+// `--prefer-online` revalidates the cached index with the registry first.
+//
 // A record that exists but is unreadable or not a strict x.y.z is a loud failure naming the file, never read as "no
 // record".
 //
@@ -35,6 +43,16 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const DASHBOARD_MCP_PACKAGE_NAME = "@50arms/platform-mcp";
+
+/** The dist-tag npm itself calls the default; a session whose folder names none runs it. */
+export const DEFAULT_DIST_TAG = "latest";
+/** The env key a session folder's settings name its dist-tag in (the same settings files that name `DANXBOT_DASHBOARD_URL`). */
+export const DIST_TAG_ENV = "DANXBOT_MCP_DIST_TAG";
+const DIST_TAG_NAME = /^[A-Za-z][A-Za-z0-9._-]*$/;
+/** Whether `tag` is a valid npm dist-tag name: a plain word, never a version (npm refuses a tag that parses as semver). */
+export function isDistTagName(tag) {
+  return typeof tag === "string" && DIST_TAG_NAME.test(tag) && !/^v?\d+\.\d+\.\d+/.test(tag);
+}
 
 export const DEFAULT_REGISTRY_BASE_URL = "https://registry.npmjs.org";
 export const REGISTRY_BASE_URL_ENV = "DASHBOARD_MCP_REGISTRY_BASE_URL";
@@ -120,20 +138,20 @@ const DAMAGED_RECORD_EXCERPT_CHARS = 40;
 /** Any message as one line: every failure here is reported in exactly one. */
 export const oneLine = (text) => String(text).replace(/\s+/g, " ").trim();
 
-/** `<registry>/<name>/latest`, the name's slash encoded the way the registry's own tooling writes it. */
-export function registryUrl(env = process.env) {
+/** `<registry>/<name>/<tag>`, the name's slash encoded the way the registry's own tooling writes it. */
+export function registryUrl(env = process.env, tag = DEFAULT_DIST_TAG) {
   const base = (env[REGISTRY_BASE_URL_ENV] || DEFAULT_REGISTRY_BASE_URL).replace(/\/+$/, "");
-  return `${base}/${DASHBOARD_MCP_PACKAGE_NAME.replace("/", "%2F")}/latest`;
+  return `${base}/${DASHBOARD_MCP_PACKAGE_NAME.replace("/", "%2F")}/${tag}`;
 }
 
 const specOf = (version) => `${DASHBOARD_MCP_PACKAGE_NAME}@${version}`;
 
 /**
- * The registry's current `latest` version, a strict `x.y.z`. Throws an Error naming the URL and the
+ * The registry's current version under dist-tag `tag` (`options.tag`, default `latest`), a strict `x.y.z`. Throws an Error naming the URL and the
  * reason on a network error, a timeout, a non-200 or a body that is not one.
  */
-export async function resolveLatestVersion({ env = process.env, fetchFn = fetch, timeoutMs } = {}) {
-  const url = registryUrl(env);
+export async function resolveTagVersion({ env = process.env, fetchFn = fetch, timeoutMs, tag = DEFAULT_DIST_TAG } = {}) {
+  const url = registryUrl(env, tag);
   const bound = timeoutMs ?? (Number(env[REGISTRY_TIMEOUT_ENV]) > 0 ? Number(env[REGISTRY_TIMEOUT_ENV]) : REGISTRY_TIMEOUT_MS);
   const fail = (reason) => new Error(`could not read ${url}: ${reason}`);
   const controller = new AbortController();
@@ -170,9 +188,9 @@ export function dataDirOf(env) {
 /** `${CLAUDE_PLUGIN_DATA}/dashboard-mcp`: the record, the per-version install directories and the staging directories. */
 const installRoot = (dataDir) => path.join(dataDir, "dashboard-mcp");
 
-/** `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/current` — beside the per-version install directories. */
-export function recordFile(env = process.env) {
-  return path.join(installRoot(dataDirOf(env)), "current");
+/** `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/current` (`latest`) or `current-<tag>` — beside the per-version install directories. */
+export function recordFile(env = process.env, tag = DEFAULT_DIST_TAG) {
+  return path.join(installRoot(dataDirOf(env)), tag === DEFAULT_DIST_TAG ? "current" : `current-${tag}`);
 }
 
 const BIN_REL = ["node_modules", ...DASHBOARD_MCP_PACKAGE_NAME.split("/"), "dist", "index.js"];
@@ -187,8 +205,8 @@ export function installedBin(dataDir, version) {
  * The recorded version; `null` ONLY when no record exists. A record that cannot be read or holds
  * something that is not a strict x.y.z throws, naming the file and the fix. No network.
  */
-export function recordedVersionOrNull(env = process.env) {
-  const file = recordFile(env);
+export function recordedVersionOrNull(env = process.env, tag = DEFAULT_DIST_TAG) {
+  const file = recordFile(env, tag);
   const fix = `delete ${file} so the next start records a fresh version`;
   let text;
   try {
@@ -233,8 +251,8 @@ export function renameRetrying(from, to, fsApi = fs, settled = () => false, slee
  * writers each use their own temp name. `fsApi` is the filesystem (a test seam for asserting the
  * mechanism).
  */
-export function writeRecordedVersion(version, env = process.env, fsApi = fs) {
-  const file = recordFile(env);
+export function writeRecordedVersion(version, env = process.env, fsApi = fs, tag = DEFAULT_DIST_TAG) {
+  const file = recordFile(env, tag);
   const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   const fail = (err) => new Error(`could not record version ${version} in ${file} (${err.code ?? err.message}); make ${path.dirname(file)} writable`);
   try {
@@ -331,7 +349,7 @@ export async function installVersion(version, { env = process.env, spawnFn = spa
   try {
     const result = await runNpm(
       npm ?? npmCommand(process.platform, process.execPath, fs.existsSync, env),
-      ["install", "--prefix", stage, "--no-audit", "--no-fund", "--no-save", "--loglevel=error", spec],
+      ["install", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--no-save", "--loglevel=error", spec],
       { env, spawnFn, timeoutMs: installTimeoutMs, label: `installing ${spec}`, abort },
     );
     if (result.code !== 0) {
@@ -430,26 +448,27 @@ export function pruneInstalls(keep, { env = process.env, now = Date.now(), alive
 
 /**
  * The version the launcher starts the server from, installed: the recorded one, with no registry request; with none
- * recorded, the registry's `latest`, installed and then recorded. Returns `{version, bin}`. Throws one line when nothing
+ * recorded, the registry's version for the tag, installed and then recorded. Returns `{version, bin}`. Throws one line when nothing
  * can start (no record and no registry answer, or a failed install).
  */
 export async function startVersion(options = {}) {
   const env = options.env ?? process.env;
-  const recorded = recordedVersionOrNull(env);
+  const tag = options.tag ?? DEFAULT_DIST_TAG;
+  const recorded = recordedVersionOrNull(env, tag);
   if (recorded !== null) return { version: recorded, bin: await installVersion(recorded, options) };
   let version;
   try {
-    version = await resolveLatestVersion(options);
+    version = await resolveTagVersion(options);
   } catch (err) {
     throw new Error(noVersionLine(oneLine(err.message)));
   }
   const bin = await installVersion(version, options);
-  writeRecordedVersion(version, env);
+  writeRecordedVersion(version, env, fs, tag);
   return { version, bin };
 }
 
 /**
- * The refresh the detached refresh child runs (it outlives the launcher): the registry's `latest` is installed, THEN
+ * The refresh the detached refresh child runs (it outlives the launcher): the registry's version for the session's dist-tag is installed, THEN
  * recorded (the record only ever names an installed version, so the next start never pays a cold install). Returns
  * the version recorded. The running server is never touched: a new version is adopted at the next session start. Throws (the
  * child appends one line to refresh.log, which the next launcher prints, and keeps the recorded version). `options.abort` stops an install in flight (installVersion). Pruning old installs is the
@@ -457,8 +476,8 @@ export async function startVersion(options = {}) {
  */
 export async function refreshInstall(options = {}) {
   const env = options.env ?? process.env;
-  const latest = await resolveLatestVersion(options);
-  await installVersion(latest, options);
-  writeRecordedVersion(latest, env);
-  return latest;
+  const resolved = await resolveTagVersion(options);
+  await installVersion(resolved, options);
+  writeRecordedVersion(resolved, env, fs, options.tag ?? DEFAULT_DIST_TAG);
+  return resolved;
 }

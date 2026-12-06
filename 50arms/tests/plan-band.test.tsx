@@ -192,7 +192,10 @@ for (const surface of SURFACES) {
       const d = dashboard(on)
       const { band } = await mounted($, d, surface)
       const tree: any = await band.drawn()
-      const row = tree.type === 'Box' && tree.children.some((c: any) => c?.props?.flexGrow === 1) ? tree : null
+      // the band's own row, found by its key: the engine may draw it inside the composed area above the prompt, beside other plugins' rows
+      const bandLine = (n: any): any => (n?.props?.key === 'band-line' ? n : (n?.children ?? []).map(bandLine).find((x: any) => x != null) ?? null)
+      const line = bandLine(tree)
+      const row = line?.type === 'Box' && line.children.some((c: any) => c?.props?.flexGrow === 1) ? line : null
       expect(row).not.toBeNull()
       const kids = row.children
       const spacerAt = kids.findIndex((c: any) => c?.type === 'Box' && c.props.flexGrow === 1)

@@ -8,6 +8,7 @@
 //   body       200 with `body` verbatim (a malformed answer)
 //   status-500 500
 //   hang       accepts the request and never answers
+//   (a `tags` map in the control file, `{canary: "0.1.9"}`, holds the other dist-tags; an unlisted tag answers 404)
 //   latest-only  answers `/latest` as `ok` does and never answers any other path (an npm install against it hangs)
 // Every response says `connection: close`: a client that reused a keep-alive socket after the test
 // stopped or moved the server would otherwise meet an ECONNRESET under load.
@@ -36,9 +37,18 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { "content-type": "application/json", connection: "close" });
       res.end(control.body);
       return;
-    default:
+    default: {
+      // CP-221: a dist-tag other than `latest` answers the version the control file's `tags` holds for it, else 404 (the registry holds no such tag)
+      const tag = req.url.split("/").at(-1);
+      const version = tag === "latest" ? control.version : control.tags?.[tag];
+      if (version === undefined) {
+        res.writeHead(404, { "content-type": "application/json", connection: "close" });
+        res.end(JSON.stringify({ error: "version not found" }));
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json", connection: "close" });
-      res.end(JSON.stringify({ name: "@50arms/platform-mcp", version: control.version }));
+      res.end(JSON.stringify({ name: "@50arms/platform-mcp", version }));
+    }
   }
 });
 server.listen(0, "127.0.0.1", () => process.stdout.write(`${server.address().port}\n`));

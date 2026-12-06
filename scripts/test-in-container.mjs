@@ -16,7 +16,7 @@
  * them, so none competes for the machine outside its queue. Before it builds the source archive or starts a container, this runner opens one connection to the box's entry for other repos' runs (scripts/lib/test-box-client.mjs),
  * naming this repo, its suite, its fixed memory room, the checkout's commit and tree, and the run's class, and waits for the grant, printing the box's wait lines. The container is then capped to the grant, pinned to the box's
  * core set, named on the box before it starts, and opens the box's hold before any test (scripts/test-container-hold.mjs). The connection stays open until the container has ended: the box takes the room back the moment it ends,
- * whoever ends it. When no box runs, the box refuses the run, or its code has no entry for other repos, `npm test` exits non-zero naming the cause and starts no container: there is no path that starts one without a grant.
+ * whoever ends it. When no box runs, the box refuses the run, takes its grant back, or its code has no entry for other repos, `npm test` exits RUN_NOT_MADE_EXIT (79) naming the cause and starts no container: there is no path that starts one without a grant.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -64,9 +64,18 @@ process.on("exit", () => {
   connection?.destroy();
 });
 
-const die = (message) => {
+/**
+ * CP-193: the exit code of a run that could not be made (no Docker, no box, a box that refuses or has no entry, an image, copy or container that could not be made): it
+ * judged nothing, and it is the landing runner's check-fault code (`BATTERY_FAULT_EXIT`), so a landing check that runs `npm test` passes it straight through as "no verdict".
+ * A run that started and failed ends with its own status, never this one.
+ */
+export const RUN_NOT_MADE_EXIT = 79;
+/** A bad invocation (a test path outside the repo): the caller's mistake, no fault of the machine. */
+const USAGE_EXIT = 64;
+
+const die = (message, code = RUN_NOT_MADE_EXIT) => {
   console.error(`test-in-container: ${message}`);
-  process.exit(2);
+  process.exit(code);
 };
 
 function docker(dockerArgs, options = {}) {
@@ -137,7 +146,7 @@ function buildImage() {
 function normalizeTestPaths(args) {
   return args.map((arg) => {
     const path = arg.replaceAll("\\", "/").replace(/^(\.\/)+/, "");
-    if (path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) die(`${arg} is not a path inside this repo; name test files relative to the repo root`);
+    if (path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) die(`${arg} is not a path inside this repo; name test files relative to the repo root`, USAGE_EXIT);
     return path;
   });
 }
@@ -248,7 +257,7 @@ async function main() {
     if (ended) return;
     console.error("test-in-container: the test box ended this run's connection, so its grant is gone: stopping the container");
     stopRun("SIGTERM");
-    process.exit(1); // the exit handler removes the container
+    process.exit(RUN_NOT_MADE_EXIT); // the exit handler removes the container
   });
   const image = buildImage();
   // The archive is built BEFORE the container exists, so a failure collecting it has no container to leak.

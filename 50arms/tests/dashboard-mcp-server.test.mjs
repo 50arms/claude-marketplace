@@ -14,8 +14,8 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DASHBOARD_MCP_PACKAGE_NAME, NPM_CLI_ENV, appendRefreshLog, drainRefreshLog, refreshLogFile, STALE_INSTALL_MS, installedBin, leaseVersion, recordedVersionOrNull, writeRecordedVersion } from "../scripts/lib/dashboard-mcp-package.mjs";
-import { PLUGIN_VERSION_ENV, REFRESH_FLAG, START_WAIT_ENV, START_WAIT_MS, dashboardChoice, dashboardUrl, launch, runRefresh, runRefreshProcess } from "../scripts/dashboard-mcp-server.mjs";
+import { DASHBOARD_MCP_PACKAGE_NAME, NPM_CLI_ENV, appendRefreshLog, drainRefreshLog, refreshLogFile, STALE_INSTALL_MS, installedBin, leaseVersion, recordedVersionOrNull, recordFile, writeRecordedVersion } from "../scripts/lib/dashboard-mcp-package.mjs";
+import { PLUGIN_VERSION_ENV, REFRESH_FLAG, START_WAIT_ENV, START_WAIT_MS, dashboardChoice, dashboardUrl, distTagChoice, launch, runRefresh, runRefreshProcess } from "../scripts/dashboard-mcp-server.mjs";
 import { REGISTRY_BASE_URL_ENV, startFakeRegistry } from "./fixtures/fake-registry.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -47,8 +47,10 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await registry.stop();
-  rmSync(dataDir, { recursive: true, force: true });
-  for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // A launcher test leaves its detached refresh child installing into the data folder for a moment: the removal retries while that child writes.
+  const gone = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+  rmSync(dataDir, gone);
+  for (const dir of folders.splice(0)) rmSync(dir, gone);
 });
 
 /** Records `version` the way the launcher does. */
@@ -89,7 +91,7 @@ function harness({ npmMode = "ok" } = {}) {
       const proc = new EventEmitter();
       const done = new Promise((resolve) => {
         setImmediate(() =>
-          runRefreshProcess(args[2], {
+          runRefreshProcess(args[2], args[3], {
             env: options.env,
             fetchFn,
             spawnFn,
@@ -278,7 +280,7 @@ describe("launch: the version the server starts from (DX-4235)", () => {
     assert.equal(h.refreshes.length, 1);
     const [{ command, args, options, child }] = h.refreshes;
     assert.equal(command, process.execPath, "this node, not a shell");
-    assert.deepEqual(args, [LAUNCHER, REFRESH_FLAG, A]);
+    assert.deepEqual(args, [LAUNCHER, REFRESH_FLAG, A, "latest"]);
     assert.equal(options.detached, true);
     assert.equal(options.shell, undefined);
     assert.equal(options.stdio, "ignore", "it holds none of the launcher's pipes open: its failure line goes to refresh.log");
@@ -554,7 +556,7 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
       const h = harness({ npmMode: "hang" });
       const proc = new EventEmitter();
       const exits = [];
-      const running = runRefreshProcess(A, { ...h.options, proc, exit: (code) => exits.push(code) });
+      const running = runRefreshProcess(A, "latest", { ...h.options, proc, exit: (code) => exits.push(code) });
       while (h.npms.length === 0) await new Promise((resolve) => setImmediate(resolve));
       assert.deepEqual(exits, [], "still installing");
       proc.emit(sig);
@@ -574,10 +576,23 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
     registry.setVersion(B);
     const h = harness();
     const exits = [];
-    await runRefreshProcess(A, { ...h.options, proc: new EventEmitter(), exit: (code) => exits.push(code) });
+    await runRefreshProcess(A, "latest", { ...h.options, proc: new EventEmitter(), exit: (code) => exits.push(code) });
     assert.deepEqual(exits, [0]);
     assert.equal(recordedVersionOrNull(env), B);
     assert.equal(existsSync(refreshLogFile(env)), false);
+  });
+
+  test("CP-221: a refresh started with no tag (an older launcher's) refreshes latest and leaves other tags' records alone", async () => {
+    recordAt(A);
+    layDown(A);
+    registry.setVersion(B);
+    registry.setTag("canary", "0.1.9");
+    const h = harness();
+    const exits = [];
+    await runRefreshProcess(A, undefined, { ...h.options, proc: new EventEmitter(), exit: (code) => exits.push(code) });
+    assert.deepEqual(exits, [0]);
+    assert.equal(recordedVersionOrNull(env), B);
+    assert.equal(recordedVersionOrNull(env, "canary"), null);
   });
 
   test("after the refresh, an old install no live process runs is pruned; one another session still runs is kept", async () => {
@@ -778,5 +793,80 @@ describe("the launcher process", () => {
       assert.doesNotMatch(source, /bash\.exe|GIT_BASH|spawn(Sync)?\(\s*["'`](ba)?sh["'`]/, file);
       assert.doesNotMatch(source, /\bshell:\s*true\s*[,}]/, file); // the option, never the docblock explaining why there is none
     }
+  });
+});
+
+describe("launch: a session folder's MCP dist-tag (CP-221)", () => {
+  const C = "0.1.9";
+  const folderNaming = (tag) => sessionFolder({ env: { DANXBOT_DASHBOARD_URL: "https://dash.example", ...(tag === undefined ? {} : { DANXBOT_MCP_DIST_TAG: tag }) } });
+  const startIn = (folder, h) => launch({ ...h.options, env: { ...env, CLAUDE_PROJECT_DIR: folder } });
+
+  test("a folder naming canary runs the canary version while a folder naming none runs latest, on one plugin data directory, each record left alone by the other's refresh", async () => {
+    registry.setTag("canary", C);
+    const canaryFolder = folderNaming("canary");
+    const plainFolder = folderNaming();
+
+    const canary = await startIn(canaryFolder, harness());
+    assert.equal(canary.version, C);
+    assert.equal(recordedVersionOrNull(env, "canary"), C);
+    assert.equal(recordedVersionOrNull(env), null, "a canary session never writes the latest record");
+
+    const latest = await startIn(plainFolder, harness());
+    assert.equal(latest.version, A);
+    assert.equal(recordedVersionOrNull(env), A);
+    assert.equal(recordedVersionOrNull(env, "canary"), C, "a latest session's refresh leaves the canary record alone");
+
+    registry.setVersion(B);
+    const refreshedLatest = await startIn(plainFolder, harness());
+    assert.equal(refreshedLatest.version, B);
+    assert.equal(recordedVersionOrNull(env, "canary"), C, "refreshing latest never moves canary");
+    assert.notEqual(recordFile(env, "canary"), recordFile(env));
+
+    registry.setTag("canary", "0.1.10");
+    const refreshedCanary = await startIn(canaryFolder, harness());
+    assert.equal(refreshedCanary.version, "0.1.10");
+    assert.equal(recordedVersionOrNull(env), B, "refreshing canary never moves latest");
+    assert.ok(existsSync(installedBin(dataDir, C)) && existsSync(installedBin(dataDir, A)), "one install directory per version, shared by the tags");
+  });
+
+  test("the refresh child is started with the folder's tag", async () => {
+    registry.setTag("canary", C);
+    recordAt(A);
+    const h = harness();
+    await startIn(folderNaming("canary"), h);
+    assert.equal(h.refreshes.length, 1);
+    assert.deepEqual(h.refreshes[0].args, [LAUNCHER, REFRESH_FLAG, C, "canary"]);
+  });
+
+  test("the committed .claude/settings.json names the tag when the local file names none", () => {
+    const dir = sessionFolder();
+    mkdirSync(path.join(dir, ".claude"), { recursive: true });
+    writeFileSync(path.join(dir, ".claude", "settings.json"), JSON.stringify({ env: { DANXBOT_MCP_DIST_TAG: "canary" } }));
+    assert.equal(distTagChoice({}, dir).tag, "canary");
+  });
+
+  test("a DANXBOT_MCP_DIST_TAG from the shell or a user setting, with no folder naming it, is refused naming where it came from", async () => {
+    const h = harness();
+    await assert.rejects(
+      launch({ ...h.options, env: { ...env, CLAUDE_PROJECT_DIR: folderNaming(), DANXBOT_MCP_DIST_TAG: "canary" } }),
+      (err) => /DANXBOT_MCP_DIST_TAG=canary is set in the shell or a user setting/.test(err.message) && err.message.includes("settings.local.json"),
+    );
+    assert.equal(h.servers.length, 0);
+  });
+
+  test("a value that is not a valid npm dist-tag name fails the start, naming the settings file and the value; it never falls back to latest", async () => {
+    const folder = folderNaming("1.2.3");
+    const h = harness();
+    await assert.rejects(startIn(folder, h), (err) => err.message.includes(path.join(folder, ".claude", "settings.local.json")) && err.message.includes('"1.2.3"'));
+    assert.equal(h.servers.length, 0);
+    assert.deepEqual(registry.requests(), []);
+  });
+
+  test("a tag the registry does not hold fails the start, naming the tag and the settings file; it never falls back to latest", async () => {
+    const folder = folderNaming("canary"); // the registry holds none under canary
+    const h = harness();
+    await assert.rejects(startIn(folder, h), (err) => err.message.includes("canary") && err.message.includes(path.join(folder, ".claude", "settings.local.json")) && /HTTP 404/.test(err.message));
+    assert.equal(h.servers.length, 0);
+    assert.equal(recordedVersionOrNull(env), null);
   });
 });
