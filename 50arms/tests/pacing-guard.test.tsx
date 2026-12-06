@@ -280,7 +280,7 @@ describe('decideSpawn (the decision table)', () => {
   test('a designer start is a structured brief of the designer profile, or a first line naming it; another profile or an unreadable brief is none', () => {
     expect(designerStartOf(JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' }))).toEqual({ card: 'CP-1', structured: true })
     expect(designerStartOf('gate-designer CP-1\n\nDraw.')).toEqual({ card: 'CP-1', structured: false })
-    expect(designerStartOf('gate-designer ')).toEqual({ card: null, structured: false })
+    expect(designerStartOf('gate-designer ')).toBeNull()
     expect(designerStartOf(JSON.stringify({ profile: 'work', card: 'CP-1', message: 'gate-designer CP-1' }))).toBeNull()
     expect(designerStartOf('{"profile": "gate-designer", "card": "cp-1"}')).toBeNull()
     expect(designerStartOf('Draw it.')).toBeNull()

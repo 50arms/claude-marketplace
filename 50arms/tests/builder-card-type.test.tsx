@@ -318,7 +318,7 @@ describe('a start with a structured brief', () => {
     const { env, world } = envOf()
     const passed: any[] = []
     const out = await types.onAgentCall(env, call({ prompt: brief({ card: 'nope' }) }), async e => (passed.push(e), {}))
-    expect(out.deny).toBe(briefRefusedReason('"card" is not a card id (for example CP-200)'))
+    expect(out.deny).toBe(briefRefusedReason('"card" is not a card id (for example ABC-12)'))
     expect(world.reads).toEqual([])
     expect(passed).toEqual([])
   })

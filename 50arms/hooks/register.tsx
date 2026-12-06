@@ -5014,7 +5014,7 @@ function builderEnv($: any) {
     // the session's folder is a checkout of the repo when its origin is the repo's GitHub remote
     hasCheckout: async (form: Declared) => {
       const origin = await sessionRemote($)
-      return origin !== null && form.remote !== null && remoteIs({ github_remote: form.remote }, origin)
+      return origin !== null && form.remote !== null && form.remote.owner.toLowerCase() === origin.owner.toLowerCase() && form.remote.repo.toLowerCase() === origin.repo.toLowerCase()
     },
     // the repo's command, from the session's checkout: it prints the worktree's path as its last line, and prints the same path again for a card that has its worktree
     makeWorktree: async (card: string, form: Declared) => {

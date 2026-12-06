@@ -1,7 +1,7 @@
 // A builder sub-agent starts inside its card's worktree. The `agent.spawn` guard (guard.ts) makes the worktree itself, at the start, with the command its card's repo declares: a process run
 // through `$` inside a spawn hook does not count against the hook's 10 s budget (measured on the desktop build: a 113 s `make add-worktree` finished and its `cwd` rewrite applied), so a repo's
 // real worktree setup fits. The plugin names no command of its own: the repo declares one (`worktree_card_command` on its dashboard row), an argument list with a `{card}` token that exits 0 and
-// prints the worktree's absolute path as its last line, the contract `worktree_command` has for a branch job (ready/offer.ts `worktreePathOf`). Running it again for a card that already has
+// prints the worktree's absolute path as its last line, the contract `worktree_command` has for a branch job. Running it again for a card that already has
 // its worktree prints the same path, so a second builder for the card re-enters it. The pure part is here; every `$` call is in the hooks module.
 
 // A builder's brief names its card on its first line: `work <card id>`. Any other start is not a builder start.
