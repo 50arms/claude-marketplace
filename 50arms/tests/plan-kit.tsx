@@ -647,6 +647,8 @@ export function dashboard(
     restart: {} as { json?: unknown; raw?: unknown; deny?: string; delayMs?: number; hangs?: boolean },
     // DX-4508: this session's sub-agents as `$.agent.list()` answers them (the engine's own list), none by default
     agents: [] as { id: string; type: string; description: string; status: string; parentId?: string }[],
+    // CP-236: how long after it is asked the engine answers that list, on the harness clock: the `agent_list` slot's read, which the hook's deadline does not bound, so a test can land a slot read after the deadline
+    agentListDelayMs: 0,
     titleSeen: undefined as string | undefined,
     // DX-4235: the boards GET /api/plans/mine names for the session's plan, each board's ToDo card rows as GET /api/issues answers them
     // (the ready-cards check), and a per-route override of a report or ready-cards answer (`<METHOD> <path>`): an error status (with
@@ -1646,6 +1648,8 @@ export function dashboard(
   // reaches the host: the way a test makes a turn start, a plan disconnect or a long wait land at one precise point of an async function
   const beforeStateRead = new Map<string, () => Promise<void>>()
   const beforeStateWrite = new Map<string, () => Promise<void>>()
+  // CP-236: a step before the first write of a key whose value passes `when` (once): the way a test lands a step, such as a wait on the harness clock the hook's deadline fires during, on one precise state change of the plugin's
+  const beforeStateWriteWhere: { key: string; when: (value: any) => boolean; step: () => Promise<void> }[] = []
   const takeStep = async (steps: Map<string, () => Promise<void>>, key: string) => {
     const step = steps.get(key)
     if (step === undefined) return
@@ -1654,6 +1658,8 @@ export function dashboard(
   }
   on('state.set', async (_$: any, e: any, next: any) => {
     if (beforeStateWrite.size > 0) await takeStep(beforeStateWrite, e.key)
+    const where = beforeStateWriteWhere.findIndex(w => w.key === e.key && w.when(e.value))
+    if (where !== -1) await beforeStateWriteWhere.splice(where, 1)[0].step()
     if (refuseNextWrite.delete(e.key)) return { deny: `${e.key} write refused` } as any
     // a write of the plugin's view that the host refuses: the one way a refresh can throw past its own catch
     if (flags.viewWriteFails && e.key === 'view') {
@@ -1835,6 +1841,7 @@ export function dashboard(
     return (sendMode.current === 'refused' ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }) as any
   })
   on('agent.list', async () => {
+    if (world.agentListDelayMs > 0) await clock.sleep(world.agentListDelayMs)
     return { value: world.agents } as any
   })
   // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
@@ -1970,7 +1977,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.

@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, firstPrompt, forceRefresh, momentText, startSession } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, momentText, startSession } from './plan-kit'
 
 const MIN = 60_000
 const MOMENTS = [
@@ -23,7 +23,7 @@ const holdReports = (d: any) => d.world.deliveryReports.flatMap((r: any) => r.bo
 
 for (const surface of SURFACES) {
   describe(`a moment read that fails on ${surface}`, () => {
-    async function started($: any, on: any, options: Parameters<typeof dashboard>[1] = {}) {
+    async function started($: any, on: any, options: Parameters<typeof dashboard>[1] = {}, prepare: (d: any) => void = () => {}) {
       on('classic.SessionStart', () => ({}) as any)
       on('classic.SubagentStart', () => ({}) as any)
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
@@ -33,6 +33,7 @@ for (const surface of SURFACES) {
       for (const [, moment] of MOMENTS) d.world.momentTexts[moment] = [momentText(`${moment} moment text`)]
       // the bundle carries each event's own text too: none may be told for a failed moment
       for (const event of ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear']) d.world.bundle.events[event] = bundleEvent(event, [`BUNDLE ${event}`], { id: 7000, reads: [] })
+      prepare(d)
       await startSession($, d, surface)
       return d
     }
@@ -131,6 +132,46 @@ for (const surface of SURFACES) {
         expect(new Set(d.world.momentReads.filter((m: any) => m.moment === 'compaction').map((m: any) => m.moment_id)).size).toBe(1)
       })
     }
+
+    // CP-236: the deadline passes while the try is still changing state, before its read: the plan read answered just in time and the role claim's write lands after the deadline. The hand-over waits for that write
+    // and gives the claim back, so the owed start tells the role (a claim left held would make the retry find the role told and tell it never)
+    test('a deadline that passes while the role claim is being written gives the claim back: the owed start then tells the role and its texts once', async ($, on) => {
+      const d = await started($, on)
+      d.beforeWriteWhere('behavior', (v: any) => typeof v?.roleTold === 'string', () => d.clock.sleep(CONTEXT_DEADLINE_MS + 1_000))
+      const pending = firstPrompt($, 'startup')
+      await d.clock.advance(CONTEXT_DEADLINE_MS + 1_000)
+      const r = await pending
+      expect(r.context.join('\n')).toMatch(/loading/)
+      expect(r.context.join('\n')).not.toContain(ROLE_TEXT)
+      await d.clock.settle()
+      const told = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
+      expect(told.split(ROLE_TEXT)).toHaveLength(2)
+      expect(told.split('start moment text')).toHaveLength(2)
+      expect(new Set(d.world.momentReads.map((m: any) => m.moment_id)).size).toBe(1)
+    })
+
+    // CP-236: the deadline passes during a slot read of the role, which the engine's agent list answers only after it. The try checks the deadline once every read is made, so it tells and reports nothing of the role;
+    // the owed start tells the role once and reports its delivery once (a late try that wrote its told list and queued its report would report it twice)
+    test('a role slot read that answers after the deadline tells and reports nothing: the owed start then tells the role once and reports it once', async ($, on) => {
+      const d = await started($, on, {}, d => {
+        d.world.bundle.events['session.bind'] = bundleEvent('session.bind', ['Sub-agents running: {{slot:agent_list}}.'], { id: 9100, slots: ['agent_list'] })
+      })
+      d.world.agentListDelayMs = CONTEXT_DEADLINE_MS + 2_000
+      const pending = firstPrompt($, 'startup')
+      await d.clock.advance(CONTEXT_DEADLINE_MS)
+      const r = await pending
+      expect(r.context.join('\n')).toMatch(/loading/)
+      expect(r.context.join('\n')).not.toContain(ROLE_TEXT)
+      // the late slot read answers; the try it belonged to was handed over
+      await d.clock.advance(5_000)
+      d.world.agentListDelayMs = 0
+      await d.clock.settle()
+      const told = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
+      await d.clock.settle()
+      expect(told.split(ROLE_TEXT)).toHaveLength(2)
+      expect(told.split('Sub-agents running:')).toHaveLength(2)
+      expect(deliveredReports(d, 'session.bind').filter((x: any) => x.attachment_ids.includes(9100))).toHaveLength(1)
+    })
 
     test('a failed retry goes back to the front of the owed moments, before a later one', async ($, on) => {
       const d = await started($, on)

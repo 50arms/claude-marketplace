@@ -4487,6 +4487,8 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
   if (server === 'not-yet') return toldTexts([...(await fault(fetchFailureOf({ status: 0, body: {}, serverNotConnected: true, classifierRefused: false, keyRevoked: false, staleMcp: false, relayDown: await relayDownOf($) }))).lines, ...clear])
   // set when the deadline passes: the reads then go on in the background and tell nothing, since their texts would be used up with nobody to read them
   let expired = false
+  // the moment's try, which the deadline hands over unless the try settled the occurrence first (`handOver`)
+  const attempt = newAttempt()
   const reads = async (): Promise<StartReads | null> => {
     const plan = await sessionPlan($)
     // a key that works asks for the start texts now; one that does not leaves the conversation owing them (giveOwedMantra)
@@ -4499,7 +4501,7 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     if (expired || left <= 0) return signedIn ? gaveUp() : null
     if (signedIn) {
       // the moment's texts, read with the role; a session on no plan also asks the restart notice, if it replaced one that was on a plan
-      const outcome = await tellMoment($, at, budget, { waitMs: left, abandoned: async () => expired || deadlineAt - (await $.clock.now()) <= 0 })
+      const outcome = await tellMoment($, at, budget, { waitMs: left, abandoned: async () => expired || deadlineAt - (await $.clock.now()) <= 0, attempt })
       if (outcome.kind === 'abandoned') return gaveUp()
       return { lines: groupsOf(outcome), role: outcome.kind === 'texts' ? outcome.role : [], askRestart: plan.kind === 'not-connected' && askRestart }
     }
@@ -4508,16 +4510,16 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     if (plan.kind === 'signed-out') return start.source === 'startup' ? { lines: [[SIGN_IN_INVITATION]], role: [], askRestart: false } : { lines: [], role: [], askRestart }
     return { lines: [], role: [], askRestart }
   }
-  // `null`: the deadline passed, whether its timer fired first or a read ended after it
-  const done = await withinDeadline<StartReads | null>($, Math.max(deadlineAt - (await $.clock.now()), 0), reads(), () => {
-    expired = true
-    return null
-  })
+  const pending = reads()
+  // `null`: the deadline passed, whether its timer fired first or a read ended after it, and the moment's try was handed over (its changes put back before anything owes the occurrence). A try that settled the occurrence first (delivered it,
+  // or owed it again itself) owns it: its answer is this hook's, however late, and nothing here owes the occurrence a second time.
+  const done =
+    (await withinDeadline<StartReads | null>($, Math.max(deadlineAt - (await $.clock.now()), 0), pending, () => {
+      expired = true
+      return null
+    })) ?? ((await handOver(attempt)) ? null : await pending)
   // reads that outlast the hook's deadline: the start is owed and the context held (AC 72591), never dropped; no restart notice, which has its own 8 s
-  if (done === null) {
-    await handOver(at)
-    return toldTexts([...(await fault(timeoutFailure(await relayDownOf($)))).lines, ...clear])
-  }
+  if (done === null) return toldTexts([...(await fault(timeoutFailure(await relayDownOf($)))).lines, ...clear])
   const notice = done.askRestart ? await restartNotice($, restartAsk(start)) : null
   return { groups: [...done.lines, ...asGroups(notice), ...clear], role: done.role }
 }
@@ -6454,73 +6456,52 @@ type MomentOutcome = { kind: 'texts'; entries: string[]; groups: number[]; role:
 // A moment of the main conversation (its start, a resume, a compaction, a clear): ONE role read naming the moment and its occurrence answers the role and every text the session is told then, the moment's call-time sections among them (built by
 // 50 Arms before it records the moment), and records them as delivered, so the plugin reports none of them and drops none by what the context was told. They are told as an event's texts are (`entriesOf`: joined per mechanism within its cap), with the
 // plugin-only slots their `{{slot:…}}` markers name filled. With no current bundle, or a read that fails or passes the hook's deadline, the context is held and the occurrence owed: it is read again, with the same id, once a bundle and a read answer.
-// `waitMs` and `abandoned` are tellEvent's: the bundle wait, and a lookup given up after the read (nothing then counts as told, and the start is owed by its caller).
-async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean>; retry?: true } = {}): Promise<MomentOutcome> {
+// `waitMs` and `abandoned` are tellEvent's: the bundle wait, and a lookup given up once every read is made (nothing then counts as told, and the start is owed by its caller). `attempt`: the caller's hold on this try, which the hook's deadline can hand over (`handOver`).
+// CP-236: the try is the occurrence's one owner until it settles. It changes state only through `attemptChange`, and settles by delivering the moment or owing it again itself (`settleAttempt`), or by being handed over, which puts back every change it made;
+// whichever comes first owns the occurrence, and a try settled by the other changes no state again: it neither puts a told list back over a hook that took the owed occurrence since, nor reports a delivery, nor owes the occurrence a second time.
+async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean>; retry?: true; attempt?: MomentAttempt } = {}): Promise<MomentOutcome> {
   await settleStartState($)
   const key = MAIN_KEY
-  // CP-236: this attempt's hold on the occurrence. Whoever settles it first (the attempt's own failure, or the hook's deadline handing the occurrence over: `handOver`) owns what the attempt changed; a late attempt that finds it settled
-  // changes no state again, so it can neither put a told list back over a hook that already took the owed occurrence nor owe the occurrence a second time.
-  const attempt: MomentAttempt = { settled: false, undo: async () => {} }
-  attempts.set(at.momentId, attempt)
-  try {
-    return await tellMomentAttempt($, at, budget, given, attempt)
-  } finally {
-    if (attempts.get(at.momentId) === attempt) attempts.delete(at.momentId)
-  }
-}
-
-// The attempts at moments still running, by occurrence id: what the deadline hands over (`handOver`).
-type MomentAttempt = { settled: boolean; undo: () => Promise<void> }
-const attempts = new Map<string, MomentAttempt>()
-
-// The hook's deadline passed with the moment's read still running: the occurrence is owed to the next hook, so the running attempt's changes are put back now and it changes nothing when it ends.
-async function handOver(at: MomentAt): Promise<void> {
-  const attempt = attempts.get(at.momentId)
-  if (attempt === undefined || attempt.settled) return
-  attempt.settled = true
-  await attempt.undo()
-}
-
-async function tellMomentAttempt($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean>; retry?: true }, attempt: MomentAttempt): Promise<MomentOutcome> {
-  const key = MAIN_KEY
+  const attempt = given.attempt ?? newAttempt()
   const ensured = await ensureBundle($, key, given.waitMs ?? BUNDLE_WAIT_MS, budget)
-  if (ensured.kind === 'signed-out') return { kind: 'signed-out' }
+  if (ensured.kind === 'signed-out') return settleAttempt(attempt) ? { kind: 'signed-out' } : abandon(attempt)
   if (ensured.kind === 'held') {
-    if (attempt.settled) return { kind: 'abandoned' }
-    attempt.settled = true
+    if (!settleAttempt(attempt)) return abandon(attempt)
     await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at, given.retry) }))
     return { kind: 'held', text: await holdNotice($, key, ensured.hold, await $.clock.now()) }
   }
   const bundle = ensured.bundle
   const event = MOMENT_EVENTS[at.moment]
-  // a compaction or a clear starts the main conversation again before anything of the moment is delivered
-  const before = startsContextAgain(at.moment) ? await startMainAgain($) : null
-  // the role this read answers is the role `session.bind` tells now: its key is claimed before the read, so a plain role read of a hook landing meanwhile finds it claimed and makes none
-  const roleClaim = await claimRole($)
-  // a read that delivers nothing puts back what this call changed: the role's claim, and what the conversation was told before it started again (unless a hook told something since: `rewindTold`), so a once-per-session text is told once
-  const undo = async (): Promise<void> => {
-    await giveBackRoleClaim($, roleClaim)
-    if (before !== null) await update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } }))
-  }
-  attempt.undo = undo
+  // a compaction or a clear starts the main conversation again before anything of the moment is delivered; put back when it is not delivered, unless a hook told something since (`rewindTold`), so a once-per-session text is told once
+  const startedAgain = !startsContextAgain(at.moment) || (await attemptChange(attempt, async () => {
+    const before = await startMainAgain($)
+    return () => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } }))
+  }))
+  if (!startedAgain) return abandon(attempt)
+  // the role this read answers is the role `session.bind` tells now: its key is claimed before the read, so a plain role read of a hook landing meanwhile finds it claimed and makes none; a moment not delivered gives the claim back
+  const claim: { role: { before: string | null } | null } = { role: null }
+  const claimed = await attemptChange(attempt, async () => {
+    claim.role = await claimRole($)
+    return () => giveBackRoleClaim($, claim.role)
+  })
+  if (!claimed) return abandon(attempt)
   let rendered: { entries: string[]; groups: number[] }
   let role: { entries: string[]; made: { d: Delivery; at: number }[] } = { entries: [], made: [] }
   try {
     const answer = await readMoment($, at, budget)
     const slots = await slotsOf($, event, slotNames(answer.texts.map(t => t.text)), {}, budget.deadlineAt)
-    if (given.abandoned !== undefined && (await given.abandoned())) {
-      if (!attempt.settled) {
-        attempt.settled = true
-        await undo()
-      }
-      return { kind: 'abandoned' }
-    }
+    // the role's slots too: every read is made before the check below, so a read that ends after the deadline is caught by it
+    const bind = claim.role !== null && answer.role !== null ? { computed: answer.role, slots: await slotsOf($, BIND_EVENT, namedSlots(bundle, BIND_EVENT), {}, budget.deadlineAt) } : null
+    if (given.abandoned !== undefined && (await given.abandoned())) return await abandon(attempt)
     rendered = await renderEntries($, bundle, event, momentDeliveries(answer.texts, slots, event), false)
-    if (roleClaim !== null && answer.role !== null) role = await renderRole($, bundle, answer.role, budget)
+    if (bind !== null) {
+      const told = await renderRole($, bundle, bind.computed, bind.slots, attempt)
+      if (told === null) return await abandon(attempt)
+      role = told
+    }
   } catch (err: any) {
-    if (attempt.settled) return { kind: 'abandoned' }
-    attempt.settled = true
-    await undo()
+    if (!settleAttempt(attempt)) return abandon(attempt)
+    await undoAttempt(attempt)
     if (!(err instanceof BundleShapeError)) throw err
     // the moment is owed before the hold is placed: a hold for an owed moment survives bundle answers until the moment is delivered
     await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at, given.retry) }))
@@ -6528,6 +6509,8 @@ async function tellMomentAttempt($: any, at: MomentAt, budget: Budget, given: { 
     const held = await holdContext($, key, failure, true)
     return { kind: 'held', text: await holdNotice($, key, held.hold, await $.clock.now()) }
   }
+  // the moment is delivered by this try, unless the deadline handed it over first
+  if (!settleAttempt(attempt)) return abandon(attempt)
   // only the role is reported: the read recorded the moment's texts
   for (const { d, at: when } of role.made) await update($, behavior, cur => ({ ...cur, queue: enqueueDelivery(cur.queue, deliveryItem(bundle.version, d, new Date(when).toISOString()), key, when) }))
   await releaseWhenDelivered($, key)
@@ -6535,15 +6518,73 @@ async function tellMomentAttempt($: any, at: MomentAt, budget: Budget, given: { 
   return { kind: 'texts', entries: rendered.entries, groups: rendered.groups, role: role.entries }
 }
 
-// The role a moment's read answered, told as `session.bind` tells it (decided from the bundle, its slots filled, rendered as entries of its own); its deliveries are reported once the moment is delivered.
-async function renderRole($: any, bundle: Bundle, computed: BundleComputed, budget: Budget): Promise<{ entries: string[]; made: { d: Delivery; at: number }[] }> {
-  const slots = await slotsOf($, BIND_EVENT, namedSlots(bundle, BIND_EVENT), {}, budget.deadlineAt)
+// CP-236: one try at a moment occurrence (`tellMoment`). `running` until it ends: `settled` by the try itself, which delivered the moment or owes it again (`settleAttempt`), or `handed-over` by the hook's deadline (`handOver`). `undos` put back the changes
+// it made, newest last; `underway` is the change being made now, which a hand-over waits for; `handing` the one putting back, which every caller of `handOver` waits for.
+type MomentAttempt = { phase: 'running' | 'settled' | 'handed-over'; undos: (() => Promise<unknown>)[]; underway: Promise<void> | null; handing: Promise<void> | null }
+const newAttempt = (): MomentAttempt => ({ phase: 'running', undos: [], underway: null, handing: null })
+
+// A change of the try's own, made only while it runs, with how to put it back recorded as it lands. False when the try no longer runs once the change is made: it was handed over before or during it (and a change made during it is put back by the hand-over).
+async function attemptChange(attempt: MomentAttempt, make: () => Promise<() => Promise<unknown>>): Promise<boolean> {
+  if (attempt.phase !== 'running') return false
+  const underway = make().then(undo => void attempt.undos.push(undo))
+  attempt.underway = underway
+  try {
+    await underway
+  } finally {
+    attempt.underway = null
+  }
+  return attempt.phase === 'running'
+}
+
+// The try settles the occurrence itself, before it writes the end it owns (the role's report, or the occurrence owed again): false when the hand-over came first, and the try then writes nothing.
+function settleAttempt(attempt: MomentAttempt): boolean {
+  if (attempt.phase !== 'running') return false
+  attempt.phase = 'settled'
+  return true
+}
+
+// Every change the try made, put back newest first.
+async function undoAttempt(attempt: MomentAttempt): Promise<void> {
+  for (const undo of [...attempt.undos].reverse()) await undo()
+  attempt.undos = []
+}
+
+// The hook's deadline passed: the occurrence is taken from the try, which changes nothing from now on, and every change it made is put back, a change under way once it lands. True when the occurrence was handed over (its caller then owes it,
+// after this returns); false when the try had settled it first, and its own answer is then the hook's. The deadline and a try that finds the deadline passed both call it, and both wait for the same putting back.
+async function handOver(attempt: MomentAttempt): Promise<boolean> {
+  if (attempt.phase === 'settled') return false
+  attempt.phase = 'handed-over'
+  attempt.handing ??= (async () => {
+    // a change that failed recorded nothing to put back; its error is the try's own, thrown where the try made it
+    await attempt.underway?.catch(() => {})
+    await undoAttempt(attempt)
+  })()
+  await attempt.handing
+  return true
+}
+
+// a try that was handed over ends having changed nothing, once the hand-over has put back what it made
+async function abandon(attempt: MomentAttempt): Promise<MomentOutcome> {
+  await handOver(attempt)
+  return { kind: 'abandoned' }
+}
+
+// The role a moment's read answered, told as `session.bind` tells it (decided from the bundle with its slots, already read, rendered as entries of its own); its deliveries are reported once the moment is delivered. The told list is written as a change of
+// the try's (`attemptChange`), so a try handed over meanwhile has it put back; null when the try was handed over and nothing of the role is told.
+async function renderRole($: any, bundle: Bundle, computed: BundleComputed, slots: Record<string, string>, attempt: MomentAttempt): Promise<{ entries: string[]; made: { d: Delivery; at: number }[] } | null> {
   const card = (await read($, view)).card?.id ?? null
   let decision!: Decision
-  await update($, behavior, cur => {
-    decision = decide(bundle, { event: BIND_EVENT, matchers: {}, slots, card, mechanisms: null }, cur.told[MAIN_KEY] ?? {}, [computed])
-    return { ...cur, told: { ...cur.told, [MAIN_KEY]: decision.told } }
+  const decided = await attemptChange(attempt, async () => {
+    let before: Told = {}
+    await update($, behavior, cur => {
+      before = cur.told[MAIN_KEY] ?? {}
+      decision = decide(bundle, { event: BIND_EVENT, matchers: {}, slots, card, mechanisms: null }, before, [computed])
+      return { ...cur, told: { ...cur.told, [MAIN_KEY]: decision.told } }
+    })
+    const mine = decision.told
+    return () => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [MAIN_KEY]: rewindTold(cur.told[MAIN_KEY] ?? {}, before, mine) } }))
   })
+  if (!decided) return null
   const at = await $.clock.now()
   const rendered = await renderEntries($, bundle, BIND_EVENT, decision.deliveries, false)
   return { entries: rendered.entries, made: decision.deliveries.map(d => ({ d, at })) }
