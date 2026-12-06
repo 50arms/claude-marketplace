@@ -7,7 +7,7 @@ import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
 import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
-import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext, unfitLine } from './bundle/bundle'
+import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
 import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
@@ -6243,12 +6243,6 @@ async function renderEntries($: any, bundle: Bundle, event: string, deliveries: 
   const groups: number[] = []
   for (const entry of entriesOf(bundle, deliveries, subAgentStart)) {
     groups.push(entry.group)
-    // a text that cannot be told even split is told once as a line saying so and reported to the person: the session keeps working, nothing is held for it
-    if (entry.unfit !== null) {
-      rendered.push(unfitLine(event, entry.unfit))
-      $.ui.toast(`50 Arms: a text of the "${event}" event is ${entry.unfit} characters, more than one delivery can carry, so it was not delivered.`.slice(0, TOAST_ERROR_MAX))
-      continue
-    }
     if (entry.overCap === null) {
       rendered.push(entry.text)
       continue

@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext, unfitLine } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
@@ -553,7 +553,7 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     const b = bundle([event('session.start', [attachment(1, full)])])
     const entries = entriesOf(b, decide(b, moment('session.start'), {}).deliveries)
     expect(entries.length).toBeGreaterThan(1)
-    expect(entries.every(e => e.mechanism === 'plugin.context' && e.overCap === null && e.unfit === null)).toBe(true)
+    expect(entries.every(e => e.mechanism === 'plugin.context' && e.overCap === null)).toBe(true)
     expect(entries.every(e => [...e.text].length <= 100)).toBe(true)
     expect(entries.map(e => deliveredText(e, null)).join('')).toBe(full)
     // cut at a line break where one is in reach: no rule is cut between two entries
@@ -583,8 +583,8 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     const served = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: POINTER } }, ...MECHANISMS.slice(1)])
     const deliveries = decide(served, moment('subagent.start'), {}).deliveries
     const [start] = entriesOf(served, deliveries, true)
-    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, unfit: null })
-    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, unfit: null, group: 0 }])
+    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, })
+    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, group: 0 }])
     // a sub_agent with no pointer is split within its own cap
     const split = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: null } }, ...MECHANISMS.slice(1)])
     expect(entriesOf(split, decide(split, moment('subagent.start'), {}).deliveries, true).map(e => [...e.text].length)).toEqual([10_000, 10_000, 10_000])
@@ -593,14 +593,13 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     expect(entriesOf(today, decide(today, moment('subagent.start'), {}).deliveries, true).every(e => e.overCap === null && [...e.text].length <= 10_000)).toBe(true)
   })
 
-  test('a text over what one delivery carries (132,000) cannot be told even split: it is unfit, never cut into entries', () => {
-    const b = bundle([event('session.bind', [attachment(1, 'r'.repeat(132_001))])])
+  test('a text over what one delivery carries (132,000) is split into pieces within the entry cap, in order and whole, never dropped (CP-230)', () => {
+    const text = 'r'.repeat(200_000)
+    const b = bundle([event('session.bind', [attachment(1, text)])])
     const entries = entriesOf(b, decide(b, moment('session.bind'), {}).deliveries)
-    expect(entries).toHaveLength(1)
-    expect(entries[0]).toMatchObject({ unfit: 132_001, overCap: null })
-    expect(unfitLine('session.bind', 132_001)).toContain('132001 characters')
-    const exact = bundle([event('session.bind', [attachment(2, 'r'.repeat(132_000))])])
-    expect(entriesOf(exact, decide(exact, moment('session.bind'), {}).deliveries).every(e => e.unfit === null)).toBe(true)
+    expect(entries.length).toBeGreaterThan(1)
+    expect(entries.every(e => e.overCap === null && [...e.text].length <= 99_000)).toBe(true)
+    expect(entries.map(e => e.text).join('')).toBe(text)
   })
 
   test('a text within the limit is one piece, unchanged', () => {
