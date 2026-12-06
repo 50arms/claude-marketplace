@@ -6472,19 +6472,29 @@ async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?
   }
   const bundle = ensured.bundle
   const event = MOMENT_EVENTS[at.moment]
-  // a compaction or a clear starts the main conversation again before anything of the moment is delivered; put back when it is not delivered, unless a hook told something since (`rewindTold`), so a once-per-session text is told once
-  const startedAgain = !startsContextAgain(at.moment) || (await attemptChange(attempt, async () => {
-    const before = await startMainAgain($)
-    return () => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } }))
-  }))
-  if (!startedAgain) return abandon(attempt)
-  // the role this read answers is the role `session.bind` tells now: its key is claimed before the read, so a plain role read of a hook landing meanwhile finds it claimed and makes none; a moment not delivered gives the claim back
+  // the two changes before the read are inside one try: a state write that throws settles the try, puts back what landed and owes the occurrence (the error is then thrown where the hook fails loudly), never dropping the moment
   const claim: { role: { before: string | null } | null } = { role: null }
-  const claimed = await attemptChange(attempt, async () => {
-    claim.role = await claimRole($)
-    return () => giveBackRoleClaim($, claim.role)
-  })
-  if (!claimed) return abandon(attempt)
+  try {
+    // a compaction or a clear starts the main conversation again before anything of the moment is delivered; put back when it is not delivered, unless a hook told something since (`rewindTold`), so a once-per-session text is told once
+    const startedAgain =
+      !startsContextAgain(at.moment) ||
+      (await attemptChange(attempt, async record => {
+        await startMainAgain($, before => record(() => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } }))))
+      }))
+    if (!startedAgain) return abandon(attempt)
+    // the role this read answers is the role `session.bind` tells now: its key is claimed before the read, so a plain role read of a hook landing meanwhile finds it claimed and makes none; a moment not delivered gives the claim back
+    const claimed = await attemptChange(attempt, async record => {
+      claim.role = await claimRole($)
+      record(() => giveBackRoleClaim($, claim.role))
+    })
+    if (!claimed) return abandon(attempt)
+  } catch (err: any) {
+    // CP-236 (100533): handed over meanwhile, the hand-over owns the occurrence and puts back what landed
+    if (!settleAttempt(attempt)) return abandon(attempt)
+    await undoAttempt(attempt)
+    await update($, behavior, cur => ({ ...cur, owedMoments: oweMoment(cur.owedMoments, at, given.retry) }))
+    throw err
+  }
   let rendered: { entries: string[]; groups: number[] }
   let role: { entries: string[]; made: { d: Delivery; at: number }[] } = { entries: [], made: [] }
   try {
@@ -6524,9 +6534,9 @@ type MomentAttempt = { phase: 'running' | 'settled' | 'handed-over'; undos: (() 
 const newAttempt = (): MomentAttempt => ({ phase: 'running', undos: [], underway: null, handing: null })
 
 // A change of the try's own, made only while it runs, with how to put it back recorded as it lands. False when the try no longer runs once the change is made: it was handed over before or during it (and a change made during it is put back by the hand-over).
-async function attemptChange(attempt: MomentAttempt, make: () => Promise<() => Promise<unknown>>): Promise<boolean> {
+async function attemptChange(attempt: MomentAttempt, make: (record: (undo: () => Promise<unknown>) => void) => Promise<void>): Promise<boolean> {
   if (attempt.phase !== 'running') return false
-  const underway = make().then(undo => void attempt.undos.push(undo))
+  const underway = make(undo => void attempt.undos.push(undo))
   attempt.underway = underway
   try {
     await underway
@@ -6574,7 +6584,7 @@ async function abandon(attempt: MomentAttempt): Promise<MomentOutcome> {
 async function renderRole($: any, bundle: Bundle, computed: BundleComputed, slots: Record<string, string>, attempt: MomentAttempt): Promise<{ entries: string[]; made: { d: Delivery; at: number }[] } | null> {
   const card = (await read($, view)).card?.id ?? null
   let decision!: Decision
-  const decided = await attemptChange(attempt, async () => {
+  const decided = await attemptChange(attempt, async record => {
     let before: Told = {}
     await update($, behavior, cur => {
       before = cur.told[MAIN_KEY] ?? {}
@@ -6582,7 +6592,7 @@ async function renderRole($: any, bundle: Bundle, computed: BundleComputed, slot
       return { ...cur, told: { ...cur.told, [MAIN_KEY]: decision.told } }
     })
     const mine = decision.told
-    return () => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [MAIN_KEY]: rewindTold(cur.told[MAIN_KEY] ?? {}, before, mine) } }))
+    record(() => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [MAIN_KEY]: rewindTold(cur.told[MAIN_KEY] ?? {}, before, mine) } })))
   })
   if (!decided) return null
   const at = await $.clock.now()
@@ -6592,12 +6602,14 @@ async function renderRole($: any, bundle: Bundle, computed: BundleComputed, slot
 
 // A compaction or a clear starts the main conversation again: it holds none of what it was told (a once-per-session text of any event is told again), its role is told again, and a role kept waiting for its next hook is dropped (the role is
 // told afresh, whole, to the new conversation; what else waited was counted told and reported, so it is still told). Answers what the conversation was told before, for a read that then fails to put back.
-async function startMainAgain($: any): Promise<Told> {
+// `reset` is called with that list as soon as the reset lands, so a caller records how to put it back before `dropKeptRole` can fail.
+async function startMainAgain($: any, reset?: (before: Told) => void): Promise<Told> {
   let before: Told = {}
   await update($, behavior, cur => {
     before = cur.told[MAIN_KEY] ?? {}
     return { ...cur, told: { ...cur.told, [MAIN_KEY]: {} }, roleTold: null }
   })
+  reset?.(before)
   await dropKeptRole($, MAIN_KEY)
   return before
 }

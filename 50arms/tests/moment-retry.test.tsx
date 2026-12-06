@@ -173,6 +173,24 @@ for (const surface of SURFACES) {
       expect(deliveredReports(d, 'session.bind').filter((x: any) => x.attachment_ids.includes(9100))).toHaveLength(1)
     })
 
+    // CP-236 (100533): a state write of the try's own changes throws (the host refuses the role claim's write, after a compaction's reset landed): the hook fails loudly, but the try settles, puts the reset back and owes the
+    // occurrence, so the next hook tells the compaction's text and the role once instead of the moment being dropped
+    test('a state write that throws while the try changes state owes the moment again: the next hook tells its texts and the role once', async ($, on) => {
+      const d = await started($, on)
+      await firstPrompt($, 'startup')
+      await d.clock.settle()
+      d.beforeWriteWhere('behavior', (v: any) => typeof v?.roleTold === 'string', async () => d.refuseNextWrite('behavior'))
+      // the engine skips the hook that threw (it fails loudly), telling nothing
+      expect((await firstPrompt($, 'compact')).context).toEqual([])
+      await d.clock.settle()
+      const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
+      expect(behavior.owedMoments.map((m: any) => m.moment)).toEqual(['compaction'])
+      const told = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
+      expect(told.split('compaction moment text')).toHaveLength(2)
+      expect(told.split(ROLE_TEXT)).toHaveLength(2)
+      expect(new Set(d.world.momentReads.filter((m: any) => m.moment === 'compaction').map((m: any) => m.moment_id)).size).toBe(1)
+    })
+
     test('a failed retry goes back to the front of the owed moments, before a later one', async ($, on) => {
       const d = await started($, on)
       await firstPrompt($, 'startup')
