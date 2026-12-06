@@ -176,15 +176,24 @@ for (const surface of SURFACES) {
     // CP-236 (100533): a state write of the try's own changes throws (the host refuses the role claim's write, after a compaction's reset landed): the hook fails loudly, but the try settles, puts the reset back and owes the
     // occurrence, so the next hook tells the compaction's text and the role once instead of the moment being dropped
     test('a state write that throws while the try changes state owes the moment again: the next hook tells its texts and the role once', async ($, on) => {
-      const d = await started($, on)
+      // a once-per-session text told before the compaction: the reset empties the told list, and the put-back restores it
+      const d = await started($, on, {}, d => void (d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['Once.'], { id: 310, frequency: 'once_per_session' })))
       await firstPrompt($, 'startup')
       await d.clock.settle()
-      d.beforeWriteWhere('behavior', (v: any) => typeof v?.roleTold === 'string', async () => d.refuseNextWrite('behavior'))
-      // the engine skips the hook that threw (it fails loudly), telling nothing
-      expect((await firstPrompt($, 'compact')).context).toEqual([])
+      expect(said(await tool($))).toContain('Once.')
+      await d.clock.settle()
+      const toldBefore = (d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any).told
+      expect(Object.keys(toldBefore.main).length).toBeGreaterThan(0)
+      // the claim write is the first one with a role told after the compaction's reset (the one with none)
+      let reset = false
+      d.beforeWriteWhere('behavior', (v: any) => (reset ||= v?.roleTold === null) && typeof v?.roleTold === 'string', async () => d.refuseNextWrite('behavior'))
+      // the hook says the instructions are loading, naming the failed write
+      expect((await firstPrompt($, 'compact')).context.join(' ')).toMatch(/loading.*behavior write refused/)
       await d.clock.settle()
       const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
       expect(behavior.owedMoments.map((m: any) => m.moment)).toEqual(['compaction'])
+      // the compaction's reset was put back: what the conversation was told before it is told still
+      expect(behavior.told.main).toEqual(toldBefore.main)
       const told = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
       expect(told.split('compaction moment text')).toHaveLength(2)
       expect(told.split(ROLE_TEXT)).toHaveLength(2)
