@@ -262,6 +262,10 @@ for (const surface of SURFACES) {
       await d.clock.settle()
       const writes = d.stateWrites.filter((w: any) => w.key === 'pendingStart')
       expect((writes[writes.length - 1].value as any).sessionId).toBe('sess-newer')
+      // CP-236: the newer start keeps its own moment id, never the refused attempt's
+      const ids = writes.map((w: any) => (w.value as any)?.momentId).filter((id: unknown) => id !== undefined)
+      expect(new Set(ids).size).toBe(2)
+      expect((writes[writes.length - 1].value as any).momentId).not.toBe(d.world.momentReads[0].moment_id)
     })
 
     test('a note the running turn refuses puts the start back for its next tool result', async ($, on) => {
@@ -275,6 +279,11 @@ for (const surface of SURFACES) {
       expect(d.relay.submitted).toEqual([])
       d.world.contextDelayMs = 0
       expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context![0]).toContain(COMPACTED_MARK)
+      // CP-236: the put-back start is read again with the SAME moment id as the refused attempt, so the dashboard records the compaction once
+      const reads = d.world.momentReads.filter((m: any) => m.moment === 'compaction')
+      expect(reads.length).toBeGreaterThanOrEqual(2)
+      expect(new Set(reads.map((m: any) => m.moment_id)).size).toBe(1)
+      expect(d.world.momentsRecorded.filter((m: any) => m.moment === 'compaction')).toHaveLength(1)
     })
 
     test('a startup, resume or clear starts no prompt', async ($, on) => {

@@ -940,9 +940,10 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.start', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect((await tool($)).deny).toBeUndefined()
+        // the kit's relay does not stream, so a failed role read is the failed check for a change, as a failed role fetch is (`answerFailure`)
       })
 
       test('a moment text over its mechanism\'s cap whose file cannot be written was not delivered: the context is held, never told a warning in its place, and the moment is told once the file can be written', async ($, on) => {

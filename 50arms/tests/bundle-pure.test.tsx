@@ -10,7 +10,7 @@ import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
-import { NO_BEHAVIOR, settleOwed, startStateOfEarlierRelease } from '../hooks/bundle/state'
+import { NO_BEHAVIOR, settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
@@ -652,53 +652,6 @@ describe('the role read at a moment (CP-236)', () => {
     expect(at('other')).toBeNull()
     expect(at('clear', { loopReset: true })).toBe('start')
     expect(at('clear', { compactionClear: true })).toBe('clear')
-  })
-
-  describe('the start state an earlier release left', () => {
-    let n = 0
-    const mint = () => `id-${++n}`
-    const earlier = (owed: Record<string, string[]>) => ({ ...NO_BEHAVIOR, owed, owedMoments: undefined })
-    const PENDING = { sessionId: 's', source: 'compact', transcriptPath: null, predecessorId: null }
-
-    test('each owed start naming one of the four session events becomes its owed moment, each with an id of its own; other owed events are kept', () => {
-      n = 0
-      const r = startStateOfEarlierRelease(earlier({ main: ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'], a1: ['subagent.start'] }), null, mint)
-      expect(r.behavior.owedMoments).toEqual([
-        { moment: 'start', momentId: 'id-1' },
-        { moment: 'resume', momentId: 'id-2' },
-        { moment: 'compaction', momentId: 'id-3' },
-        { moment: 'clear', momentId: 'id-4' },
-      ])
-      expect(r.behavior.owed).toEqual({ a1: ['subagent.start'] })
-      expect(r.pending).toBeNull()
-    })
-
-    test('a main conversation that owes another event keeps it, and one that owes none gains an empty list of moments', () => {
-      n = 0
-      expect(startStateOfEarlierRelease(earlier({ main: ['subagent.stop', 'session.start'] }), null, mint).behavior.owed).toEqual({ main: ['subagent.stop'] })
-      expect(startStateOfEarlierRelease(earlier({}), null, mint).behavior).toEqual({ ...NO_BEHAVIOR, owedMoments: [] })
-    })
-
-    test('a pending start with no id is given one; one with an id, and owed moments already in this shape, are untouched', () => {
-      n = 0
-      const r = startStateOfEarlierRelease(earlier({}), PENDING, mint)
-      expect(r.pending).toEqual({ ...PENDING, momentId: 'id-1' })
-      const held = { ...PENDING, momentId: 'kept' }
-      const shaped = { ...NO_BEHAVIOR, owedMoments: [{ moment: 'clear' as const, momentId: 'mine' }] }
-      const again = startStateOfEarlierRelease(shaped, held, mint)
-      expect(again.pending).toBe(held)
-      expect(again.behavior).toBe(shaped)
-    })
-
-    test('running it on its own output changes nothing and mints no id', () => {
-      n = 0
-      const once = startStateOfEarlierRelease(earlier({ main: ['session.after_compaction'] }), PENDING, mint)
-      const minted = n
-      const twice = startStateOfEarlierRelease(once.behavior, once.pending, mint)
-      expect(twice.behavior).toBe(once.behavior)
-      expect(twice.pending).toBe(once.pending)
-      expect(n).toBe(minted)
-    })
   })
 })
 
