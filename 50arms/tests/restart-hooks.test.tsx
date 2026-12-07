@@ -13,6 +13,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath, waitingPath } from '../hooks/restart/handshake'
+import { BACKOFF_MS } from '../hooks/relay/config'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -26,8 +27,10 @@ const RECORD = restartRecordPath(HOME_DIR, 'local_test') as string
 const REPORT = forkReportPath(HOME_DIR, 'local_test') as string
 const ARCHIVE_REFUSED = archiveRefusedPath(HOME_DIR, 'local_test') as string
 const WAITING = waitingPath(HOME_DIR, 'local_test') as string
-// what the desktop app answers, as an ordinary answer and not an error, when it keeps a pinned session for the person
-const PINNED_ANSWER = 'Session "Tendai: PLAN-23 Agent mode" was not archived: the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
+// what the desktop app says when it keeps a pinned session for the person: seen live as an error (2026-12-07), with the session's id and title before the reason
+const PINNED_REASON = 'the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
+const REAL_PINNED_REFUSAL = `Session local_c9bad9c5-edbf-4c8e-9f10-f6ba3d3c25e5 ("Wren: PLAN-169 Seamless session restart") was not archived: ${PINNED_REASON}`
+const PINNED_ANSWER = `Session "Tendai: PLAN-23 Agent mode" was not archived: ${PINNED_REASON}`
 const AGENT_HELD = JSON.stringify({ state: 'agent_held', instruction: 'You hold your team agent.' })
 // the session's row behind the toast's platform MCP floor, and a current one, as GET /api/plan-sessions/me answers `clientVersions`
 const BEHIND_ROW = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
@@ -383,17 +386,36 @@ describe('the restart onto a new version', () => {
     expect(progress(d)).toHaveLength(4)
   })
 
-  test("the app keeping a pinned session answers an ordinary answer, never an error: the archive step fails with the app's words, this session stays open, and the person is told which session to close", async ($, on) => {
+  // the app keeping a pinned session refuses the archive as an error (the shape seen live) or as an ordinary answer: the same failed step either way
+  for (const [shape, refuse] of [
+    ['an error', (d: any) => void (d.world.appRecord.refuse.archive_session = REAL_PINNED_REFUSAL)],
+    ['an ordinary answer', (d: any) => void (d.world.appRecord.declined.archive_session = REAL_PINNED_REFUSAL)],
+  ] as const) {
+    test(`the app refusing to archive a pinned session as ${shape}: the archive step fails with the app's words before any cut, this session stays open, and the person is told which session to close`, async ($, on) => {
+      const d = await forked($, on)
+      d.world.appSession.title = 'Wren: PLAN-169 Seamless session restart'
+      refuse(d)
+      d.world.files[REPORT] = forkReport()
+      d.world.signedOut = 'lapsed'
+      await d.clock.advance(REPORT_POLL_MS)
+      expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
+      const toast = d.toasts.find((t: string) => t.includes('"archive" failed')) as string
+      expect(toast).toContain('Archive the session "Wren: PLAN-169 Seamless session restart" by hand')
+      expect(toast).toContain('the app is keeping it for the user')
+      // its key has ended with the take-over: the reason, without the app's session id, is left for its fork to report, and this session reports nothing
+      expect(JSON.parse(d.world.files[ARCHIVE_REFUSED])).toEqual({ v: 1, reason: PINNED_REASON, fork_session_id: 'local_fork-1' })
+      expect(progress(d)).toHaveLength(4)
+    })
+  }
+
+  test('an archive the app answers with words of no known refusal is still a failed step when this session is still open afterwards: nothing is taken as done', async ($, on) => {
     const d = await forked($, on)
-    d.world.appRecord.declined.archive_session = PINNED_ANSWER
+    d.world.appRecord.declined.archive_session = 'Archive queued.'
     d.world.files[REPORT] = forkReport()
     d.world.signedOut = 'lapsed'
     await d.clock.advance(REPORT_POLL_MS)
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('the app is keeping it for the user (pinned or in use)') && t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
-    // its key has ended with the take-over: the reason is left for the fork to report, and this session reports nothing
-    expect(JSON.parse(d.world.files[ARCHIVE_REFUSED]).reason).toContain('the app is keeping it for the user (pinned or in use)')
-    expect(progress(d)).toHaveLength(4)
+    expect(JSON.parse(d.world.files[ARCHIVE_REFUSED])).toMatchObject({ reason: 'Archive queued.', fork_session_id: 'local_fork-1' })
+    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('Archive queued.'))).toBe(true)
   })
 
   // the take-over proven, the old session handing off while the person had it pinned
@@ -448,9 +470,9 @@ describe('the restart onto a new version', () => {
   })
 
   // the relay's wait is answered `stopped` once an event wakes it (the real dashboard ends the listener at the take-over)
-  const stopListener = async (d: any, atStop: () => void = () => {}) => {
-    d.relay.server.script.push(() => {
-      atStop()
+  const stopListener = async (d: any, atStop: (n: number) => void = () => {}, times = 1) => {
+    for (let n = 1; n <= times; n++) d.relay.server.script.push(() => {
+      atStop(n)
       return { value: { content: [{ type: 'text', text: JSON.stringify({ stopped: { reason: 'listener_ended', detail: 'the dashboard ended this listener', fix: 'call session_connect again to mint a new listener ticket for this session' } }) }], isError: false } }
     })
     d.relay.push({ cursor: 'wake-1', text: 'wake' })
@@ -469,6 +491,44 @@ describe('the restart onto a new version', () => {
     await stopListener(d)
     expect(stoppedLines(d)).toHaveLength(1)
     expect(stoppedLines(d)[0]).toContain('call session_connect again to mint a new listener ticket')
+  })
+
+  test('a listener that ends while the own key read proves nothing is read again after the backoff: once the key is seen ended the session is told nothing', async ($, on) => {
+    const d = await forked($, on)
+    d.world.routeAnswers[ROW] = UNREACHABLE
+    await stopListener(d, n => {
+      if (n === 2) {
+        delete d.world.routeAnswers[ROW]
+        d.world.signedOut = 'superseded'
+      }
+    }, 2)
+    expect(stoppedLines(d)).toEqual([])
+    await d.clock.advance(BACKOFF_MS[0] + 1)
+    expect(d.relay.calls.length).toBeGreaterThanOrEqual(3)
+    expect(stoppedLines(d)).toEqual([])
+  })
+
+  test('a listener whose own key read proves nothing for as long as the restart waits when undecided is read again that long, then told as any lost listener is', async ($, on) => {
+    const d = await forked($, on)
+    d.world.routeAnswers[ROW] = UNREACHABLE
+    await stopListener(d, () => {}, 30)
+    await d.clock.advance(UNDECIDED_WAIT_MS - 20_000)
+    expect(stoppedLines(d)).toEqual([])
+    await d.clock.advance(60_000)
+    expect(stoppedLines(d)).toHaveLength(1)
+  })
+
+  test("an archive refused while this session's own record cannot be read keeps the app's reason: the step fails with it and the reason is left for the fork", async ($, on) => {
+    const d = await forked($, on)
+    d.world.appRecord.declined.archive_session = PINNED_ANSWER
+    d.world.appRecord.afterCall = tool => void (tool === 'archive_session' && (d.world.appRecord.selfReadFails = true))
+    d.world.files[REPORT] = forkReport()
+    d.world.signedOut = 'lapsed'
+    await d.clock.advance(REPORT_POLL_MS)
+    const left = JSON.parse(d.world.files[ARCHIVE_REFUSED])
+    expect(left.reason).toContain(PINNED_REASON)
+    expect(left.reason).toContain('could not be read: get_session: connection closed')
+    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('the app is keeping it for the user'))).toBe(true)
   })
 
   test('a detach the app did not carry out (the fork still nests under this session) fails the detach step and archives nothing, since the fork would be archived with this session', async ($, on) => {
@@ -762,12 +822,24 @@ describe("the fork's side of the hand-off", () => {
     const d = await connectedFork($, on)
     d.world.appRecord.others.local_test = { isArchived: false, title: 'Wren: PLAN-169' }
     d.world.appRecord.detached = true
-    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user (pinned or in use). Wait or ask the user.', at: 1 })
+    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user (pinned or in use). Wait or ask the user.', fork_session_id: 'local_fork-1' })
     await d.clock.advance(REPORT_POLL_MS)
     expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }, { step: 'archive', failed: 'the previous session could not be archived: the app is keeping it for the user (pinned or in use). Wait or ask the user.' }])
     expect(d.toasts.some((t: string) => t.includes('close the previous session "Wren: PLAN-169" by hand') && t.includes('pinned or in use'))).toBe(true)
     await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
     expect(progress(d)).toHaveLength(3)
+  })
+
+  test('a reason an earlier restart left for another fork is no reason: this fork waits for its predecessor as usual', async ($, on) => {
+    const d = await connectedFork($, on)
+    d.world.appRecord.detached = true
+    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user (pinned or in use).', fork_session_id: 'local_fork-0' })
+    await d.clock.advance(REPORT_POLL_MS)
+    expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }])
+    expect(d.toasts.some((t: string) => t.includes('close the previous session'))).toBe(false)
+    d.world.appRecord.others.local_test = { isArchived: true }
+    await d.clock.advance(REPORT_POLL_MS)
+    expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }, { step: 'archive' }, { step: 'done' }])
   })
 
   // a session that waited on the ready list held neither a plan nor a card: the fork's first call is a connect with only the grant, which the platform MCP

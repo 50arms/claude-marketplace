@@ -21,9 +21,10 @@
 //   5. detach, archive: a report from this run's fork showing the grant's team agent and target proves the take-over (the dashboard moves the agent at the
 //      fork's first connect, and one agent is held by one session), so this session detaches the fork to top level and archives itself at once, since it
 //      holds nothing any more. A fork that has taken over is never archived by the restart: it holds the agent's work, and it reports any failure of its own.
-//      The app answers a detach or archive it will not carry out as an ordinary answer, never an error (a pinned session is kept for the person): the fork's
-//      own record shows whether it was detached, and an archive answer saying the session "was not archived" is the archive step failing. This session's key has
-//      ended, so it leaves the app's reason beside the record; the fork reports the archive step failed with it and tells the person which session to close.
+//      The app refuses a detach or archive it will not carry out, as an error or as an ordinary answer (a pinned session is kept for the person), so neither is
+//      taken as done: the fork's own record shows whether it was detached, and this session's own record whether it is archived. A session still open after the
+//      archive failed that step, with the app's words as the reason. This session's key has ended, so it leaves the reason beside the record, naming its fork;
+//      the fork reports the archive step failed with it and tells the person which session to close.
 //      The app keeps a pinned session for the person, so the pin moves with the work: when this session is pinned, the fork is pinned first, then this session is
 //      unpinned, then it is archived (a pin is never left on neither); a session that was not pinned is archived alone. A refused move ends there as a failed archive step.
 //      Before the take-over this session still holds everything: a fork that reports another agent or hold is archived, this session keeps running, and this
@@ -446,7 +447,8 @@ export function judgeTakeOver(record: Pick<RestartRecord, 'agent_id' | 'agent_na
   const planId = typeof session?.plan_id === 'number' ? session.plan_id : null
   const cardId = typeof session?.card_id === 'string' ? session.card_id : null
   const t = record.target
-  const held = 'plan_id' in t ? planId === t.plan_id : 'card_id' in t ? cardId === t.card_id : planId === null && cardId === null
+  // a session that waited on the ready list held nothing to take over: its agent alone proves the take-over, and a job given to the fork before its row is read is no mismatch
+  const held = 'plan_id' in t ? planId === t.plan_id : 'card_id' in t ? cardId === t.card_id : true
   if (!held) return { ok: false, reason: `this fork holds ${planId !== null ? `PLAN-${planId}` : cardId ?? 'nothing'}, not what the previous session held` }
   const cv = isObject(me) ? me.clientVersions : undefined
   if (!isObject(cv) || typeof cv.outdated !== 'boolean') return { ok: false, reason: "the dashboard named no clientVersions for this fork, so its running version is unknown" }
@@ -502,40 +504,40 @@ export function judgeReport(run: RestartRun, report: ForkReport): { ok: true } |
   if (report.read_failed !== null) return { ok: false, reason: `the fork could not read its own session row: ${report.read_failed}` }
   if (report.agent_id !== grant.agentId) return { ok: false, reason: `the fork signed in as agent ${report.agent_id ?? 'none'}, not ${grant.agentName} (${grant.agentId})` }
   const t = grant.target
-  const held = 'plan_id' in t ? report.plan_id === t.plan_id : 'card_id' in t ? report.card_id === t.card_id : report.plan_id === null && report.card_id === null
+  const held = 'plan_id' in t ? report.plan_id === t.plan_id : 'card_id' in t ? report.card_id === t.card_id : true
   if (!held) return { ok: false, reason: `the fork holds ${report.plan_id !== null ? `PLAN-${report.plan_id}` : report.card_id ?? 'nothing'}, not what this session held` }
   return { ok: true }
 }
 
-// The desktop app answers a call it will not carry out as an ordinary answer, never as an error: archiving a session it keeps for the user (pinned, open on
-// screen, still working) answers that the session "was not archived" and why. The reason, in the app's own words; null for any other answer.
+// Why the app did not archive a session, in its own words, from what it said: a session it keeps for the user (pinned, open on screen, still working) is
+// refused as an error or as an ordinary answer ("Session ... was not archived: <why>"), and the text comes either way. The words after "not archived" are the
+// reason, so a toast cut short still shows it; any other wording is kept whole. Whether the session was archived is the session's own record's to say, never this text.
 const NOT_ARCHIVED = /\bnot archived\b:?/i
 const ARCHIVE_REASON_MAX = 300
-export function archiveRefusalOf(answer: string): string | null {
-  const said = answer.trim()
-  const found = NOT_ARCHIVED.exec(said)
-  if (found === null) return null
-  const reason = said.slice(found.index + found[0].length).trim()
-  return (reason === '' ? said : reason).slice(0, ARCHIVE_REASON_MAX)
+export function archiveReasonOf(said: string): string {
+  const text = said.trim()
+  const found = NOT_ARCHIVED.exec(text)
+  const reason = found === null ? text : text.slice(found.index + found[0].length).trim()
+  return (reason === '' ? 'the app gave no reason' : reason).slice(0, ARCHIVE_REASON_MAX)
 }
 
-// What the predecessor leaves for its fork when it could not archive itself: the app's reason.
-export const archiveRefusalText = (reason: string, at: number): string => JSON.stringify({ v: 1, reason, at })
+// What the predecessor leaves for its fork when it could not archive itself: the app's reason, and the fork it is for (a later restart's fork ignores it).
+export const archiveRefusalText = (reason: string, forkSessionId: string): string => JSON.stringify({ v: 1, reason, fork_session_id: forkSessionId })
 
 // A refusal as the predecessor wrote it; null for a text that is not one (it may be one still being written: it is read again).
-export function parseArchiveRefusal(text: string): { reason: string } | null {
+export function parseArchiveRefusal(text: string): { reason: string; fork_session_id: string } | null {
   let r: any
   try {
     r = JSON.parse(text)
   } catch {
     return null
   }
-  return isObject(r) && r.v === 1 && isText(r.reason) ? { reason: r.reason } : null
+  return isObject(r) && r.v === 1 && isText(r.reason) && isText(r.fork_session_id) ? { reason: r.reason, fork_session_id: r.fork_session_id } : null
 }
 
 // The fork's one toast when the previous session could not be archived: which session to close first, then why.
 export const archiveRefusedToast = (title: string | null, reason: string): string =>
-  `50 Arms restart: close the previous session${title === null ? '' : ` "${title}"`} by hand; this session took over its work, but the app did not archive it: ${reason}`
+  `50 Arms restart: close the previous session${title === null ? '' : ` "${title}"`} by hand, the app would not archive it: ${reason}`
 
 // The person is told a failed restart in one toast: which step, and why. Before the take-over the session keeps working as it was; after it (detach or
 // archive failing) the fork already carries the work on, and this session holds nothing.

@@ -15,7 +15,7 @@ import {
   RESTART_STEPS,
   MAX_RESTART_ASKS,
   advance,
-  archiveRefusalOf,
+  archiveReasonOf,
   archiveRefusalText,
   archiveRefusedToast,
   askedOutText,
@@ -255,18 +255,21 @@ describe('the progress reports', () => {
     expect(failureToast('archive', 'refused')).toContain('Archive this session by hand')
   })
 
-  test("an archive the app declines is an ordinary answer: its reason is read from the app's words, and any other answer is no refusal", () => {
-    const answer = 'Session "Wren" was not archived: the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
-    expect(archiveRefusalOf(answer)).toBe('the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.')
-    expect(archiveRefusalOf('The session is not archived because a command runs')).toBe('because a command runs')
-    expect(archiveRefusalOf('Archived session local_x.')).toBeNull()
-    expect(archiveRefusalOf('')).toBeNull()
+  test("the reason an archive was refused is read from the app's words, the same for an error and an ordinary answer; any other wording is kept whole", () => {
+    const reason = 'the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
+    const answer = `Session local_c9bad9c5-edbf-4c8e-9f10-f6ba3d3c25e5 ("Wren: PLAN-169") was not archived: ${reason}`
+    expect(archiveReasonOf(answer)).toBe(reason)
+    expect(archiveReasonOf(`archive_session: ${answer}`)).toBe(reason)
+    expect(archiveReasonOf('The session is not archived because a command runs')).toBe('because a command runs')
+    expect(archiveReasonOf('archive_session: Session state unavailable')).toBe('archive_session: Session state unavailable')
+    expect(archiveReasonOf('')).toBe('the app gave no reason')
   })
 
-  test('the reason the predecessor leaves for its fork is read back, and a half-written file is no reason', () => {
-    expect(parseArchiveRefusal(archiveRefusalText('pinned', 5))).toEqual({ reason: 'pinned' })
+  test('the reason the predecessor leaves for its fork is read back with the fork it is for, and a half-written file is no reason', () => {
+    expect(parseArchiveRefusal(archiveRefusalText('pinned', 'local_fork-1'))).toEqual({ reason: 'pinned', fork_session_id: 'local_fork-1' })
     expect(parseArchiveRefusal('{"v":1,"rea')).toBeNull()
     expect(parseArchiveRefusal(JSON.stringify({ v: 1, reason: '' }))).toBeNull()
+    expect(parseArchiveRefusal(JSON.stringify({ v: 1, reason: 'pinned' }))).toBeNull()
   })
 
   test("the fork's toast for an archive the app refused says which session to close, then why", () => {
@@ -306,6 +309,9 @@ describe('the hand-off', () => {
     expect(judgeReport(card, report({ plan_id: null, card_id: 'CP-9' })).ok).toBe(true)
     const ready = handingOver({ grant: { ...GRANT, target: { ready: true } } })
     expect(judgeReport(ready, report({ plan_id: null })).ok).toBe(true)
+    // a waiting session held nothing: its agent alone proves the take-over, even when the fork was already given a job
+    expect(judgeReport(ready, report({ plan_id: null, card_id: 'CP-9' })).ok).toBe(true)
+    expect(judgeTakeOver(record({ target: { ready: true } }), { session: { agent: { id: 7, name: 'Wren' }, plan_id: null, card_id: 'CP-9' }, clientVersions: { ...BEHIND, outdated: false, mcp: { version: '0.1.648', required: '0.1.648' } } })).toEqual({ ok: true })
   })
 
   test("after it, the fork judges itself from its own row: the record's agent and hold, and no longer listed as behind", () => {

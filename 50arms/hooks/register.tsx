@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, NO_WAIT, PREDECESSOR_REPORTS, QUIET_CHECK_MS, READY_SUB_AGENT_REFUSED, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, SESSION_SELF_PATH, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveRefusalOf, askedOutText, archiveRefusalText, backgroundWorkOf, inFlightOf, readyAnswer, waitingOn, waitingPath, waitingRecordText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, runningSubAgentsOf, startedSessionIdOf, startsRestart, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
+import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, NO_WAIT, PREDECESSOR_REPORTS, QUIET_CHECK_MS, READY_SUB_AGENT_REFUSED, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, SESSION_SELF_PATH, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveReasonOf, askedOutText, archiveRefusalText, backgroundWorkOf, inFlightOf, readyAnswer, waitingOn, waitingPath, waitingRecordText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, runningSubAgentsOf, startedSessionIdOf, startsRestart, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, InFlightTask, OutdatedSignal, ReadySaid, RestartRecord, RestartRun, RestartStep, RestartWait, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -429,7 +429,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
 // `lacking`: the run's failed waits in a row whose evidence is "the plugin server lists tools but not plan_events_wait" (count, and when the first came).
 // `planId: null` is the relay of a signed-in session on no plan (session records only: pacing, auto-resume).
 // `beat` is the wall-clock time of the loop's last step (0 before the first), what the stall watch judges.
-type RelayRun = { planId: number | null; dead: boolean; told: string | null; lacking: { count: number; since: number } | null; beat: number }
+type RelayRun = { planId: number | null; dead: boolean; told: string | null; lacking: { count: number; since: number } | null; beat: number; unprovenSince: number | null }
 let relayRun: RelayRun | null = null
 // the events the poll loop has taken and the pump has not delivered yet (relay/outbox.ts says why they are not delivered by the loop). Handles
 // (the delivery promises), so a module variable: a reload starts with none, and `restoreOutbox` rebuilds it from the `relayOutbox` atom, the copy $.state keeps.
@@ -905,7 +905,9 @@ async function settleUnsettled($: any, outcome: Api): Promise<void> {
 
 // A failed run is told once: the toast names the step and why, and the step is reported failed while this session can still report it (failedStepToReport).
 async function tellFailure($: any, run: RestartRun, reason: string): Promise<void> {
-  $.ui.toast(failureToast(run.step, reason, run.step === 'detach' || run.step === 'archive' ? await appTitleOf($) : null).slice(0, FAILURE_TOAST_MAX))
+  // the title only names the session to archive: a read the app refuses leaves it unnamed, never the failure untold
+  const named = run.step === 'detach' || run.step === 'archive' ? await readAppTitle($).catch(() => null) : null
+  $.ui.toast(failureToast(run.step, reason, named).slice(0, FAILURE_TOAST_MAX))
   const step = failedStepToReport(run.step)
   if (step !== null) await reportRestartProgress($, step, reason)
 }
@@ -925,16 +927,6 @@ async function restartHoldsSignIn($: any): Promise<boolean> {
 // The desktop app's record of this session (`get_session` with `self`), parsed; it throws when the app refuses it.
 async function appSelf($: any): Promise<any> {
   return appSession($, 'self')
-}
-
-// This session's title as the desktop app shows it (the name the person looks for in the sidebar); null when the app does not answer.
-async function appTitleOf($: any): Promise<string | null> {
-  try {
-    const held = (await appSelf($))?.title
-    return typeof held === 'string' && held.trim() !== '' ? held.trim() : null
-  } catch {
-    return null
-  }
 }
 
 // The desktop app's record of a session (`get_session`: its `isArchived`, and for a session another started its `parentSessionId` and `detached`), parsed;
@@ -1210,10 +1202,15 @@ async function endFork($: any, reason: string): Promise<void> {
   const run = await endRun($, reason, { kind: 'fork_archived' })
   if (run === null || run.fork === null) return
   let stopped = ''
+  // the app refuses an archive as an error or as an ordinary answer: the text is the reason either way, and the fork's own record says whether it was archived
+  let said = ''
   try {
-    // the app answers an archive it will not make as an ordinary answer, never an error (archiveRefusalOf)
-    const refused = archiveRefusalOf(mcpText(await desktopCall($, 'archive_session', { session_id: run.fork.sessionId, reason: 'A restart fork that failed its hand-off' })))
-    if (refused !== null) stopped = `; the app did not archive the fork either: ${refused}`
+    said = mcpText(await desktopCall($, 'archive_session', { session_id: run.fork.sessionId, reason: 'A restart fork that failed its hand-off' }))
+  } catch (err) {
+    said = errMessage(err)
+  }
+  try {
+    if ((await appSession($, run.fork.sessionId))?.isArchived !== true) stopped = `; the app did not archive the fork either: ${archiveReasonOf(said)}`
   } catch (err) {
     stopped = `; stopping the fork failed too: ${errMessage(err)}`
   }
@@ -1231,10 +1228,11 @@ async function endUndecided($: any, reason: string): Promise<void> {
 }
 
 // The fork took over: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a failed step:
-// the fork keeps running and carries the work on, this session stays with nothing held, and nothing retries. The app answers a call it will not carry out as an
-// ordinary answer, never an error, so neither answer is taken as done: the fork's own record shows whether it was moved to top level (a fork still nested here
-// would be archived with this session), and an archive answer saying the session "was not archived" is the failure, with the app's reason (a pinned session is
-// kept for the person). The fork cannot ask this session why (its key has ended), so the reason is left beside the restart record for the fork to report.
+// the fork keeps running and carries the work on, this session stays with nothing held, and nothing retries. The app refuses a call it will not carry out as an
+// error or as an ordinary answer, so neither is taken as done: the fork's own record shows whether it was moved to top level (a fork still nested here would be
+// archived with this session), and this session's own record whether it is archived (a pinned session is kept for the person): one still open after the archive
+// failed that step, with the app's words as the reason. The fork cannot ask this session why (its key has ended), so the reason is left beside the restart record
+// for the fork to report.
 async function handOff($: any, forkId: string): Promise<void> {
   if (!(await takeRestartStep($, 'detach'))) return
   stopRestartTicker()
@@ -1246,24 +1244,29 @@ async function handOff($: any, forkId: string): Promise<void> {
     return failRestart($, `detach failed: ${errMessage(err)}`)
   }
   if (!(await takeRestartStep($, 'archive'))) return
-  let refused: string
+  let said = ''
   try {
     await movePinToFork($, forkId)
-    const said = mcpText(await desktopCall($, 'archive_session', { session_id: 'self', reason: 'Restarted onto the new 50 Arms version; its fork carries on the work' }))
-    const reason = archiveRefusalOf(said)
-    // a session that is archived ends with this answer: a run that goes on past it was refused
-    if (reason === null) return void (await takeRestartStep($, 'done'))
-    refused = reason
+    said = mcpText(await desktopCall($, 'archive_session', { session_id: 'self', reason: 'Restarted onto the new 50 Arms version; its fork carries on the work' }))
   } catch (err) {
-    refused = errMessage(err)
+    said = errMessage(err)
   }
+  // the record is read inside its own try: a read that fails (the app closes a session it archives right after answering) never costs the app's reason
+  let archived: boolean | string
+  try {
+    archived = (await appSelf($))?.isArchived === true
+  } catch (err) {
+    archived = errMessage(err)
+  }
+  if (archived === true) return void (await takeRestartStep($, 'done'))
+  const refused = typeof archived === 'string' ? `${archiveReasonOf(said)} (this session's own record could not be read: ${archived})` : archiveReasonOf(said)
   await leaveArchiveRefusal($, refused)
   await failRestart($, refused)
 }
 
 // The app keeps a pinned session for the person, so a pin moves with the work: when this session is pinned, the fork is pinned first, then this session is
-// unpinned (so a pin is never on neither), and a session that was not pinned moves nothing. The app answers a pin it will not set as an ordinary answer, so each
-// move is checked against the session's own record; a move that did not happen ends the hand-off there (the caller's failed archive step).
+// unpinned (so a pin is never on neither), and a session that was not pinned moves nothing. The app refuses a pin it will not set as an error or as an ordinary
+// answer, so each move is checked against the session's own record; a move that did not happen ends the hand-off there (the caller's failed archive step).
 async function movePinToFork($: any, forkId: string): Promise<void> {
   if ((await appSelf($))?.pinned !== true) return
   await setPinned($, forkId, true, 'the fork')
@@ -1280,7 +1283,7 @@ async function leaveArchiveRefusal($: any, reason: string): Promise<void> {
   const home = await homeDir($)
   const run = await read($, restartRun)
   const path = home === null || run?.appSessionId == null ? null : archiveRefusedPath(home, run.appSessionId)
-  if (path !== null) await $.fs.write(path, archiveRefusalText(reason, await $.clock.now()))
+  if (path !== null && run?.fork != null) await $.fs.write(path, archiveRefusalText(reason, run.fork.sessionId))
 }
 
 async function redeliverAsk($: any): Promise<void> {
@@ -1392,8 +1395,8 @@ async function lookAtPredecessor($: any): Promise<void> {
       await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: step }))
     }
     if (last === 'done') return endForkWatch($)
-    // the predecessor was detached and could not archive itself: it left the app's reason, which ends the wait, since waiting longer changes nothing
-    const refused = last === 'detach' ? await readArchiveRefusal($, watch.parent) : null
+    // the predecessor was detached and could not archive itself: it left the app's reason for this fork, which ends the wait, since waiting longer changes nothing
+    const refused = last === 'detach' ? await readArchiveRefusal($, watch.parent, watch.self) : null
     if (refused !== null) {
       $.ui.toast(archiveRefusedToast(parentTitle, refused).slice(0, FAILURE_TOAST_MAX))
       await reportRestartProgress($, 'archive', `the previous session could not be archived: ${refused}`)
@@ -1408,12 +1411,14 @@ async function lookAtPredecessor($: any): Promise<void> {
   }
 }
 
-// Why the predecessor could not archive itself, as it left it beside the restart record; null while there is none (or one still being written).
-async function readArchiveRefusal($: any, parent: string): Promise<string | null> {
+// Why the predecessor could not archive itself, as it left it beside the restart record for this fork; null while there is none (or one still being written),
+// and for one left for another fork (an earlier restart's), as a report from another fork is no report.
+async function readArchiveRefusal($: any, parent: string, fork: string): Promise<string | null> {
   const home = await homeDir($)
   const path = home === null ? null : archiveRefusedPath(home, parent)
   if (path === null || !(await $.fs.exists(path))) return null
-  return parseArchiveRefusal(await $.fs.read(path))?.reason ?? null
+  const left = parseArchiveRefusal(await $.fs.read(path))
+  return left !== null && left.fork_session_id === fork ? left.reason : null
 }
 
 // The fork's judgement of its own take-over, from its own row read. A read that does not answer proves nothing: the fork connected by the grant, so it may
@@ -2244,7 +2249,7 @@ function startRelay($: any, planId: number | null): void {
   if (outbox[0] !== head) outboxFailure = null
   // every start of a run (a stall restart, a replacing session_connect, a plan move) starts the refusal backoff afresh: earlier refusals do not lengthen the new run's first wait
   outboxRefusals = 0
-  const run: RelayRun = { planId, dead: false, told: null, lacking: null, beat: 0 }
+  const run: RelayRun = { planId, dead: false, told: null, lacking: null, beat: 0, unprovenSince: null }
   relayRun = run
   if (stallTicker === null) stallTicker = $.clock.every(RELAY_STALL_CHECK_MS, () => detach($, 'Plan event relay stall check', checkRelayStall($)))
   detach($, 'Plan event relay', relayLoop($, run))
@@ -3016,6 +3021,7 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
   if (got.kind === 'events') {
     // an ended run takes nothing (its events are the new run's to ask for)
     if (run.dead) return { next: 'end', cursor }
+    run.unprovenSince = null
     // the events are queued, never delivered here; the poll goes on at once from the newest cursor taken
     // a wait answered, so the calls are allowed again: a blocked view is replaced by a real load
     if ((await read($, view)).phase === 'blocked') detach($, 'Plan refresh', refresh($, true))
@@ -3044,11 +3050,21 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     return { next: 'retry', cursor }
   }
   // a listener the dashboard ended because this session's restart fork took over its agent is no fault to repair: the session is told nothing (it would be
-  // told to connect again, for work its fork now holds), exactly as for a key that ended. Only the session's own key says so (endedByTakeOver), never the
-  // timing; any other stopped listener is told as before.
-  if (got.kind === 'stopped' && (await endedByTakeOver($))) {
-    if (await setRelay($, run, 'off', null)) relayHalted = { planId: run.planId }
-    return { next: 'end', cursor }
+  // told to connect again, for work its fork now holds), exactly as for a key that ended. Only the session's own key says so (takeOverOf), never the
+  // timing; any other stopped listener is told as before. A read that proves nothing (an unreachable dashboard) is read again after the backoff, for as long as
+  // the restart gives its own undecided wait, before the stop is told.
+  if (got.kind === 'stopped') {
+    const takeOver = await takeOverOf($)
+    if (takeOver === 'ended') {
+      if (await setRelay($, run, 'off', null)) relayHalted = { planId: run.planId }
+      return { next: 'end', cursor }
+    }
+    if (takeOver === 'unproven') {
+      // the same bound the restart gives its own undecided wait: past it the stop is told as any lost listener is
+      const now = await $.clock.now()
+      run.unprovenSince ??= now
+      if (now < run.unprovenSince + UNDECIDED_WAIT_MS) return { next: 'retry', cursor }
+    }
   }
   if (got.kind === 'stopped' || got.kind === 'old-server') {
     const detail = got.kind === 'stopped' ? got.detail : OLD_SERVER_DETAIL
@@ -3061,10 +3077,12 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
 }
 
 // Whether a stopped listener is the take-over of a restart's fork: this session's restart reached the fork (it may have handed over, or ended not knowing) and its
-// own key has ended, which is the dashboard's own proof that the fork holds its agent. A key that still answers, or a read that proves nothing, is no take-over.
-async function endedByTakeOver($: any): Promise<boolean> {
-  if (!holdsSignIn(await read($, restartRun))) return false
-  return keyEndedOf(await api($, 'GET', SESSION_SELF_PATH)) === 'ended'
+// own key has ended, which is the dashboard's own proof that the fork holds its agent (`ended`). A key that still answers, or no restart that reached its fork, is
+// no take-over (`none`); a read that proves nothing is `unproven`, and is read again.
+async function takeOverOf($: any): Promise<'ended' | 'unproven' | 'none'> {
+  if (!(await restartHoldsSignIn($))) return 'none'
+  const key = keyEndedOf(await api($, 'GET', SESSION_SELF_PATH))
+  return key === 'ended' ? 'ended' : key === 'unknown' ? 'unproven' : 'none'
 }
 
 async function relayLoop($: any, run: RelayRun): Promise<void> {
@@ -3764,8 +3782,8 @@ async function onSessionConnect($: any, e: any, next: any) {
   await noteDashboardVersion($, answerOf(ran).appVersion)
   await noteOutdated($, isOutdatedRefusal(answerOf(ran).status, answerOf(ran).body) ? { kind: 'refused' } : null)
   // the model's own connect succeeded: when this session is a restart's fork, it takes the restart up (judges its own take-over, reports, follows the predecessor's detach and archive)
-  // (a fork that held neither a plan nor a card is answered by its team agent's claim, `agent_held`, which is no envelope: signedInAnswer reads it)
-  if (!raisedByPlugin(next.origin) && e.disconnect !== true && (answerOf(ran).ok || signedInAnswer(ran)) && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
+  // (signedInAnswer reads both answers a fork gets: an ok envelope for the plan or card it holds, and for a fork that held neither the bare `agent_held` state of its team agent's claim)
+  if (!raisedByPlugin(next.origin) && e.disconnect !== true && signedInAnswer(ran) && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
   // the model's own leave of a plan or card, accepted, is a natural break (a pause never is: the dashboard always gives it an expiry); the band's Disconnect (the plugin's own call) is a person's press and clears nothing
   if (isModelLeave(e, target, next.origin)) {
     const outcome = answerOf(ran)
