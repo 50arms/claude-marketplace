@@ -3829,7 +3829,7 @@ async function rewriteEarlierStartState($: any): Promise<void> {
 
 // The whole of a hook that tells the context `key` something. `build` takes the tries (`takeTry`, into the hook's `budget`) and builds what the hook will say; one last write (state.ts `hookTold`) then decides what of it the answer carries, and makes those tries
 // told for good. Whatever throws before that write leaves them undelivered, for the next hook to put back (`settleMoments`). `defers`: nothing is told now, all of it waits for the context's next hook.
-async function tellContext($: any, budget: Budget, key: string, build: () => Promise<{ items: Item[]; defers?: boolean }>): Promise<Delivered> {
+async function hookTells($: any, budget: Budget, key: string, build: () => Promise<{ items: Item[]; defers?: boolean }>): Promise<Delivered> {
   try {
     const { items, defers = false } = await build()
     // nothing taken, nothing kept and nothing to keep: no write
@@ -3981,7 +3981,7 @@ async function noticeStartEntries($: any, pending: MomentTry | null, trigger: 'p
   return [...asItems(head), ...momentItems({ ...start, entries: start.groups.flat() }), ...role]
 }
 
-// what a try told, as the hook's entries: each names its try, whose end before the hook's last write takes them along (`tellContext`)
+// what a try told, as the hook's entries: each names its try, whose end before the hook's last write takes them along (`hookTells`)
 const momentItems = ({ entries, role, tryId }: { entries: string[]; role: string[]; tryId?: string }): Item[] => [...entries.map(text => ({ text, role: false, tryId })), ...role.map(text => ({ text, role: true, tryId }))]
 
 // The session's role: fetched from the dashboard (`GET /api/plan-sessions/me/role`, as a file) and told as the `session.bind` event, to the main conversation once per role it holds (a plan, a card, or neither),
@@ -4249,7 +4249,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
   const budget = await hookBudget($, next.signal)
   // the start is taken and the clock stamped in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the start also takes the first stamp
-  const told = await tellContext($, budget, MAIN_KEY, async () => ({ items: await promptItems($, e, budget) }))
+  const told = await hookTells($, budget, MAIN_KEY, async () => ({ items: await promptItems($, e, budget) }))
   let entered = false
   try {
     const r = await next({ ...e, context: [...(e.context ?? []), ...told.items.map(i => i.text)] })
@@ -4352,7 +4352,7 @@ async function onToolStamp($: any, e: any, next: any) {
   let r: any
   try {
     // the call runs inside: what is told before it is told for good only with its result, so a call the person stops, however long it ran, loses none of it
-    const told = await tellContext($, budget, key, async () => {
+    const told = await hookTells($, budget, key, async () => {
       // dan, 2026-11-28: every call runs. A held context is told so beside the result (noticeBeforeTool), never refused
       notice = await noticeBeforeTool($, e.agentId, budget)
       r = await next(e)
@@ -4582,11 +4582,10 @@ async function clearNotice($: any, start: NonNullable<PendingStart>, deadlineAt:
 // the plan read answers, the moment is owed: a session KNOWN to be on a plan (its record on disk) is also held; any other is told nothing and, on a start
 // or resume, still asks the restart notice, which is the server's own lookup and needs neither the dashboard read nor a key.
 async function sessionContext($: any, taken: MomentTry, budget: Budget): Promise<StartTold> {
-  const at = taken.at
+  const at = taken.at as MomentAt
   const start = taken.start as NonNullable<PendingStart>
   // a clear a person typed is told the clear's texts and, when it ended a session on a plan, the restart notice
   const clear = asGroups(start.source === 'clear' && !isFreshStart(start) ? await clearNotice($, start, budget.deadlineAt) : null)
-  if (at === null) return toldTexts(clear)
   const deadlineAt = budget.deadlineAt
   const connected = await isPlanConnected($, start.sessionId)
   // a sign-in's start is the same session going on: it asks no restart notice; a compaction and a clear are the same session too
@@ -4802,7 +4801,7 @@ async function resumeAfterCompaction($: any): Promise<void> {
   const connected = await isPlanConnected($, pending.sessionId)
   if (!connected && owed.length === 0) return
   const made: { resume: { text: string; told: MomentTry | null } | null } = { resume: null }
-  const { tries } = await tellContext($, budget, MAIN_KEY, async () => {
+  const { tries } = await hookTells($, budget, MAIN_KEY, async () => {
     const { role, ...resume } = await resumeText($, budget, connected ? [] : owed)
     if (resume.text !== null) made.resume = { text: resume.text, told: resume.told }
     // the role the moment's read answered is told as it was after a compaction before the read carried it: by the conversation's next hook (this prompt's own, or the next tool result), as an entry of its own

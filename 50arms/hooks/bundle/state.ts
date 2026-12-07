@@ -10,7 +10,6 @@ import type { Behavior, MomentAt, MomentTry, PendingStart, RoleClaim, SessionMom
 
 export type { Behavior, MomentTry, RoleClaim }
 
-
 export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, pendingStart: null, owedMoments: [], telling: [], kept: {}, conversation: 0, emptied: false, queue: EMPTY_QUEUE, floorLoud: false, roleTold: null, partsTold: null }
 
 // Who tells a context something: one hook (or the plugin's own resume prompt), by the conversation it began in and whether the engine gave its dispatch up (`next.signal`: the person's Stop, a hook above that answered first, its time running out).
