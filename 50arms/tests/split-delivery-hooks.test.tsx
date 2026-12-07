@@ -400,8 +400,9 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toEqual([])
       })
 
-      // CP-236: the parts of the plan moved to still wait for the next hook when the compaction is read again, so the retry may neither count the role and parts untold (told twice) nor drop what waits (never told)
-      test('a compaction whose moment read fails after a move to another plan told its role and parts: the retry tells the compaction text, and the role and the parts of that plan arrive once, whole', async ($, on) => {
+      // CP-236: the session moves to another plan while the compaction is being read, and that read fails. The retry is the one role read: it tells what the connect's reply did not carry of the plan moved to, and nothing the reply did
+      for (const carried of [false, true]) {
+      test(`a compaction whose moment read fails after a connect to another plan whose reply ${carried ? 'told the role and left the parts out' : 'carried no role'}: the retry tells the compaction text and the rest, once, whole`, async ($, on) => {
         const d = await started($, on)
         bindRole(d, 99_000)
         const role = textLines('ROLE', 1_200)
@@ -416,18 +417,18 @@ for (const surface of SURFACES) {
         const compacted = firstPrompt($, 'compact')
         await read.reached
         d.world.roleOverride = undefined
-        // too long for the connect's own result: the next hook, the prompt whose moment read fails, carries the role, and the part waits for the one after it
-        expect(((((await connectTo($, 24)) as any).context ?? []) as string[]).some(isTold)).toBe(false)
+        connectReply = carried ? envelope({ computed: roleEntry(role) }, 24, undefined, 'the reply would pass 199000 characters') : envelope(undefined, 24)
+        const moved = await toolContext($, MOVE)
         read.release()
         const prompted = (await compacted).context
-        expect(told(prompted, 'ROLE').join('') === role).toBe(true)
-        expect(told(prompted, 'PARTA')).toHaveLength(0)
         await d.clock.settle()
-        const later = [...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($))]
-        expect(told(later, 'Compacted.')).toHaveLength(1)
-        expect(told(later, 'ROLE')).toHaveLength(0)
-        expect(told(later, 'PARTA').join('') === part).toBe(true)
+        const all = [...moved, ...prompted, ...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($))]
+        expect(told(all, 'Compacted.')).toHaveLength(1)
+        expect(told(all, 'ROLE').join('') === (carried ? '' : role)).toBe(true)
+        expect(told(all, 'PARTA').join('') === part).toBe(true)
+        expect(d.world.roleReads).toEqual([])
       })
+      }
 
       test('a start after a connect reply that told the role and left the parts out tells the parts alone, from its moment read', async ($, on) => {
         const d = await started($, on)
