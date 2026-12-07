@@ -13,6 +13,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SLOW_WATCH_MS, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
 import { BACKOFF_MS } from '../hooks/relay/config'
+import { STARTUP_DEADLINE_MS } from '../hooks/plan/startup'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -764,14 +765,13 @@ describe("the fork's side of the hand-off", () => {
   })
 
   test('a failed read of the old session changes nothing: no report, no toast, and the watch goes on', async ($, on) => {
-    const d = await reloadedFork($, on, { told: true }, d => {
-      d.world.appRecord.others.local_test = { isArchived: true }
-      d.setAppReady(false)
-    })
+    const d = await reloadedFork($, on, { told: true }, d => void (d.world.appRecord.others.local_test = { isArchived: true }))
+    d.setAppReady(false)
     // (the app being unavailable raises toasts of its own; none of them is about the old session)
-    const about = () => d.toasts.filter((t: string) => /restart|previous session/i.test(t)).length
+    const about = () => d.toasts.filter((t: string) => /archive|previous session/i.test(t)).length
     const before = about()
-    await d.clock.advance(REPORT_POLL_MS * 2)
+    // the app's calls wait out the session's startup window before they fail
+    await d.clock.advance(STARTUP_DEADLINE_MS + REPORT_POLL_MS * 2)
     expect(progress(d)).toEqual([])
     expect(about()).toBe(before)
     expect(d.stateWrites.filter((w: any) => w.key === 'forkWatch').at(-1)?.value).toMatchObject({ failed: 'archive' })
