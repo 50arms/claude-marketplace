@@ -9,9 +9,6 @@ export type HeldCard = { id: string; title: string }
 // A card of the detail's `cards` (every card this session holds), as `heldIdleOf` judges it.
 type DetailCard = { id: string; title: string; activity: string | null }
 
-export const MAX_LISTED_CARDS = 5
-export const MAX_TITLE_CHARS = 80
-
 export function detailPath(planId: number): string {
   return `/api/plans/${planId}/connected-session/detail`
 }
@@ -109,18 +106,6 @@ export function heldIdleOf(body: unknown, worked: ReadonlySet<string>): Read<Hel
     if (isHeldIdle({ id: c.id, title: c.title, activity: c.activity }, worked)) idle.push({ id: c.id, title: c.title })
   }
   return { ok: true, value: idle }
-}
-
-function truncate(title: string): string {
-  const points = Array.from(title.replace(/\s+/g, ' ').trim())
-  return points.length > MAX_TITLE_CHARS ? `${points.slice(0, MAX_TITLE_CHARS).join('')}…` : points.join('')
-}
-
-// The slots of the held-idle Stop reason (`turn.stop.held_idle`, `cards` at least one): the count and the first few cards named, the rest counted. The words are the policy's, and the floor's when none arrives.
-export function heldIdleSlots(cards: readonly HeldCard[]): Record<string, string> {
-  const listed = cards.slice(0, MAX_LISTED_CARDS).map(c => `${c.id} ${truncate(c.title)}`)
-  const more = cards.length > listed.length ? `, and ${cards.length - listed.length} more` : ''
-  return { card_count: String(cards.length), card_list: `${listed.join('; ')}${more}` }
 }
 
 export function heldSkippedLine(reason: string): string {

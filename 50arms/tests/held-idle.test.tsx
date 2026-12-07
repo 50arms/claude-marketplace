@@ -4,8 +4,8 @@ import "./run-tests-with-npm-test.generated"
 // a failed or slow read never blocks.
 import { describe, expect } from 'claude-code/testing'
 
-import { BRIEF_PENDING_TTL_MS, NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardIdsIn, workedCards, heldIdleOf, heldIdleSlots } from '../hooks/reports/held-idle'
-import { READY_CARDS_DEADLINE_MS, readyCardSlots } from '../hooks/reports/ready-cards'
+import { BRIEF_PENDING_TTL_MS, NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardIdsIn, workedCards, heldIdleOf } from '../hooks/reports/held-idle'
+import { READY_CARDS_DEADLINE_MS, cardListSlots } from '../hooks/reports/ready-cards'
 import { workflowText } from '../hooks/bundle/floor'
 import { test, SURFACES, answerReportEvents, dashboard, startSession } from './plan-kit'
 
@@ -14,8 +14,8 @@ const DETAIL = '/api/plans/23/connected-session/detail'
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 const held = (id: string, activity: string | null, title = `Card ${id}`) => ({ id, title, activity })
 // the stand-in bundle carries no policy for these events, so a Stop reason is the event's floor line with the plugin's slots filled
-const heldIdleReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.held_idle', slots: heldIdleSlots(cards) }, null)
-const blockReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.ready_cards', slots: readyCardSlots(cards) }, null)
+const heldIdleReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.held_idle', slots: cardListSlots(cards) }, null)
+const blockReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.ready_cards', slots: cardListSlots(cards) }, null)
 
 describe('held idle (pure)', () => {
   test("a held card with no activity and no sub-agent briefed on it is idle; a sub-agent or tool on it, or a card the session has worked, makes it active", () => {
@@ -67,8 +67,8 @@ describe('held idle (pure)', () => {
 
   test('the slots name the count and at most five cards, and count the rest', () => {
     const cards = Array.from({ length: 7 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
-    expect(heldIdleSlots(cards)).toEqual({ card_count: '7', card_list: 'DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more' })
-    expect(heldIdleSlots([cards[0]])).toEqual({ card_count: '1', card_list: 'DX-1 Card 1' })
+    expect(cardListSlots(cards)).toEqual({ card_count: '7', card_list: 'DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more' })
+    expect(cardListSlots([cards[0]])).toEqual({ card_count: '1', card_list: 'DX-1 Card 1' })
   })
 })
 

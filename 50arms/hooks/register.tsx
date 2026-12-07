@@ -113,9 +113,9 @@ import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVENESS_MS, agentRow, endedShe
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
-import { READY_CARDS_DEADLINE_MS, issuesQuery, planOf, readyCardSlots, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
+import { READY_CARDS_DEADLINE_MS, cardListSlots, issuesQuery, planOf, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
 import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldIdleSlots, heldSkippedLine } from './reports/held-idle'
+import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
 import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
 import { OLDER_DASHBOARD_LINE, PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
 import type { PauseRead } from './reports/pause'
@@ -5171,8 +5171,10 @@ function pacingEnv($: any, signal: AbortSignal | null) {
 
 // The reason of a refused sub-agent start, told to the loop that asked for it (`agentId`, undefined for the main conversation): its parts in order, each worded by `workflowWords`, all within one hook deadline. A loading or hold line
 // met on the way ends the reason, so it is never lost. Never rejects: the start is refused whatever the bundle does, so a fault is shown to the person and the reason is the floor lines.
+// A session not signed in with an agent (a dispatched orchestrator, which has the server `platform` only) reads no bundle: its reason is the floor lines at once, as the Stop's is (CP-182).
 async function refusalWords($: any, parts: readonly WorkflowPart[], agentId: string | undefined, signal: AbortSignal | null): Promise<string> {
   try {
+    if (!(await signedInWithAgent($))) return parts.map(part => workflowText(part, null)).join('\n\n')
     const budget = await hookBudget($, signal)
     const words: string[] = []
     const notices: string[] = []
@@ -5483,8 +5485,8 @@ async function onReportStop($: any, e: any, next: any) {
   if (verdict.kind !== 'cards') return r
   // one block carries every reason that has cards, each the text of its own event
   const parts: WorkflowPart[] = [
-    ...(verdict.held.length > 0 ? [{ event: 'turn.stop.held_idle' as const, slots: heldIdleSlots(verdict.held) }] : []),
-    ...(verdict.cards.length > 0 ? [{ event: 'turn.stop.ready_cards' as const, slots: readyCardSlots(verdict.cards) }] : []),
+    ...(verdict.held.length > 0 ? [{ event: 'turn.stop.held_idle' as const, slots: cardListSlots(verdict.held) }] : []),
+    ...(verdict.cards.length > 0 ? [{ event: 'turn.stop.ready_cards' as const, slots: cardListSlots(verdict.cards) }] : []),
     ...(verdict.reviewable.length > 0 ? [{ event: 'turn.stop.review_runnable' as const, slots: reviewCardSlots(verdict.reviewable) }] : []),
   ]
   if (parts.length === 0) return r
@@ -5493,7 +5495,7 @@ async function onReportStop($: any, e: any, next: any) {
   const reasons: string[] = []
   for (const part of parts) {
     const worded = await workflowWords($, part, null, 'plugin.stop_block', budget)
-    // a context that turned out held at this stop is told so beside its tool results, never by a pick-up-cards block. What was worded before it was counted told, so the block still carries that
+    // a context that turned out held at this stop gets no block for it, and the loading line this read marked told is dropped, not told beside its next tool result (the hold line, after two minutes, still is). What was worded before it was counted told, so the block still carries that
     if (worded.outcome.kind === 'held') break
     reasons.push(worded.words)
   }

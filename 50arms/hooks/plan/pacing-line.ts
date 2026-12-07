@@ -245,10 +245,10 @@ function ticketIdOf(id: unknown): string | null {
   return typeof id === 'string' && id !== '' ? id : null
 }
 
-// The ticket an answer names: null when it names none (an older server has no `ticket` key), 'invalid' when the ticket is malformed.
+// The ticket an answer names: null when it names none (the route always answers the key, `null` for none), 'invalid' when the key is missing or the ticket is malformed.
 function ticketOf(body: any): ClaimTicket | null | 'invalid' {
   const t = body.ticket
-  if (t === undefined || t === null) return null
+  if (t === null) return null
   if (typeof t !== 'object') return 'invalid'
   const id = ticketIdOf(t.id)
   if (id === null) return 'invalid'

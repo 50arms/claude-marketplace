@@ -129,9 +129,9 @@ function truncate(title: string): string {
   return points.length > MAX_TITLE_CHARS ? `${points.slice(0, MAX_TITLE_CHARS).join('')}…` : points.join('')
 }
 
-// The slots of the ready-cards Stop reason (`turn.stop.ready_cards`, `cards` at least one): the count and the first few cards named, the rest counted. The words are the policy's, and the floor's when none arrives.
-// The check decides the refusal, so it stays code; the seeded behavior policy that states it is `profile.orchestrator.pausing.5` (never pause while an unclaimed ready card exists).
-export function readyCardSlots(cards: readonly ReadyCard[]): Record<string, string> {
+// The slots of the ready-cards and the held-idle Stop reasons (`turn.stop.ready_cards`, `turn.stop.held_idle`, `cards` at least one): the count and the first few cards named, the rest counted. The words are the policy's, and the floor's when none arrives.
+// The check decides the refusal, so it stays code; the seeded behavior policy that states the ready-cards one is `profile.orchestrator.pausing.5` (never pause while an unclaimed ready card exists).
+export function cardListSlots(cards: readonly { id: string; title: string }[]): Record<string, string> {
   const listed = cards.slice(0, MAX_LISTED_CARDS).map(c => `${c.id} ${truncate(c.title)}`)
   const more = cards.length > listed.length ? `, and ${cards.length - listed.length} more` : ''
   return { card_count: String(cards.length), card_list: `${listed.join('; ')}${more}` }
