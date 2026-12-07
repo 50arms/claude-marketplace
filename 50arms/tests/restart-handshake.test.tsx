@@ -19,7 +19,13 @@ import {
   archiveRefusalText,
   archiveRefusedToast,
   askedOutText,
+  backgroundWorkOf,
   compareVersions,
+  inFlightOf,
+  readyAnswer,
+  waitingOn,
+  waitingPath,
+  waitingRecordText,
   failRun,
   failedStepToReport,
   forkedRun,
@@ -136,10 +142,44 @@ describe('the quiet point', () => {
 
 describe("the engine's own list of agents decides which sub-agents still run", () => {
   test("a sub-agent starting, in a turn, or waiting on work of its own runs; one that ended or rests does not, and a teammate is not the session's work", () => {
-    const agent = (id: string, status: string, type = 'general-purpose') => ({ id, type, status })
+    const agent = (id: string, status: string, type = 'general-purpose') => ({ id, type, status, description: `task ${id}` })
     expect(
       runningSubAgentsOf([agent('pending-1', 'pending'), agent('turn-1', 'running'), agent('waiting-1', 'waiting'), agent('done-1', 'completed'), agent('failed-1', 'failed'), agent('killed-1', 'killed'), agent('idle-1', 'idle'), agent('mate-1', 'running', 'teammate')]),
-    ).toEqual(['pending-1', 'turn-1', 'waiting-1'])
+    ).toEqual(['task pending-1 (pending-1)', 'task turn-1 (turn-1)', 'task waiting-1 (waiting-1)'])
+  })
+})
+
+describe('the background work the restart waits for', () => {
+  const task = (id: string, type: string, status: string, description = '') => ({ id, type, status, description })
+  test("the Stop snapshot's running or pending work other than sub-agents is in flight: a command, a monitor, a workflow; ended work and sub-agents are not", () => {
+    expect(
+      inFlightOf([task('sh1', 'shell', 'running', 'npm run dev'), task('mon1', 'monitor', 'pending', 'watch the log'), task('wf1', 'workflow', 'running', 'review'), task('sh2', 'shell', 'completed'), task('sh3', 'shell', 'killed'), task('sub1', 'subagent', 'running')]).map(t => t.id),
+    ).toEqual(['sh1', 'mon1', 'wf1'])
+  })
+  test('a command the plugin saw start that no snapshot lists yet still counts, each piece of work named once', () => {
+    const named = backgroundWorkOf(['sh1', 'sh9'], [{ id: 'sh1', type: 'shell', description: 'npm run dev' }, { id: 'wf1', type: 'workflow', description: 'review' }])
+    expect(named).toEqual(['shell npm run dev (sh1)', 'workflow review (wf1)', 'background command (sh9)'])
+  })
+})
+
+describe('what a waiting run says it waits on', () => {
+  const idle = { ready: true, askEnded: true, turnRunning: false, subAgents: [] as string[], shells: [] as string[] }
+  test('each thing that runs is named, and a run that is at its quiet point or only waits for an answer says so', () => {
+    expect(waitingOn({ ...idle, ready: false, subAgents: ['review (a1)'], shells: ['shell npm run dev (sh1)'], turnRunning: true }, 1)).toBe('a turn runs, sub-agents review (a1), background work shell npm run dev (sh1) (the agent has not said it is ready)')
+    expect(waitingOn(idle, 1)).toContain('quiet point')
+    expect(waitingOn({ ...idle, ready: false }, 2)).toContain(`asked 2 of ${MAX_RESTART_ASKS} times`)
+    expect(waitingOn({ ...idle, ready: false, askEnded: false }, 1)).toContain('not yet ended a turn')
+  })
+  test('the record beside the restart record is named by the desktop session id and carries what the run waits on', () => {
+    expect(waitingPath('/h', 'local_x-1')).toBe('/h/.config/danxbot/restart/local_x-1.waiting.json')
+    expect(waitingPath('/h', '../x')).toBeNull()
+    expect(JSON.parse(waitingRecordText({ release: 'r', at: 5, asks: 1, ready: false, askedAt: 2, askEnded: false, waitingOn: 'a turn runs' }))).toMatchObject({ v: 1, asks: 1, waitingOn: 'a turn runs' })
+  })
+  test('the ready tool answers with each thing that still runs, by name, and names none when nothing runs or no restart waits', () => {
+    const labels = ['shell npm run dev (sh1)', 'workflow review (wf1)']
+    for (const said of ['noted', 'again'] as const) for (const label of labels) expect(readyAnswer(said, labels)).toContain(label)
+    expect(readyAnswer('noted', [])).not.toContain('(sh1)')
+    expect(readyAnswer('none', labels)).not.toContain('(sh1)')
   })
 })
 

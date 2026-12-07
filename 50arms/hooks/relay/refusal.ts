@@ -65,8 +65,9 @@ export function isStaleMcpRefusal(message: string): boolean {
 // organization `ceiling` of `ask` also stands, as the ceiling is the most permissive verdict it lets the tool reach.
 // also the three tools of the desktop's Browser pane the plan-tab keepalive calls (relay/browser.ts): a look at the pane and the plan page opened
 // again, raised by this plugin only; the model's own call to the same tool keeps the engine's verdict.
-// also the desktop app's session tools the restart onto a new version calls (restart/handshake.ts): starting the fork, reading this session, detaching the
-// fork, archiving this session, and archiving a fork that failed its hand-off; raised by this plugin only, the model's own calls keep the engine's verdict.
+// also the desktop app's tools the restart onto a new version calls (restart/handshake.ts RESTART_APP_TOOLS): starting the fork, reading a session, detaching the
+// fork, moving a pin from this session to the fork, and archiving this session or a fork that failed its hand-off; raised by this plugin only, the model's own calls
+// keep the engine's verdict.
 // the tool the restart lists for the model to say it is ready is the plugin's own, and its one effect is a flag on the restart run: the model's own call of it is
 // allowed as well, since a restart runs only in auto or bypass permission mode and the auto mode classifier would otherwise judge a tool it has never seen.
 export function isOwnServerCall(origin: { plugin: string }, tool: string): boolean {

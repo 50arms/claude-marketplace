@@ -5,8 +5,8 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, READY_ANSWERS, READY_SUB_AGENT_REFUSED, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, SESSION_SELF_PATH, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveRefusalOf, askedOutText, archiveRefusalText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, runningSubAgentsOf, startedSessionIdOf, startsRestart, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
-import type { ForkWatch, OutdatedSignal, QuietStep, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
+import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, NO_WAIT, PREDECESSOR_REPORTS, QUIET_CHECK_MS, READY_SUB_AGENT_REFUSED, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, SESSION_SELF_PATH, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveRefusalOf, askedOutText, archiveRefusalText, backgroundWorkOf, inFlightOf, readyAnswer, waitingOn, waitingPath, waitingRecordText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, runningSubAgentsOf, startedSessionIdOf, startsRestart, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
+import type { ForkWatch, InFlightTask, OutdatedSignal, ReadySaid, RestartRecord, RestartRun, RestartStep, RestartWait, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
@@ -258,6 +258,10 @@ const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as con
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
 // this session's restart onto a new version (restart/handshake.ts), once a release below the floor started one. $.state, so a reload mid-restart neither starts a second fork nor loses the one started.
 const restartRun = atom({ plugin: '50arms', key: 'restartRun' } as const, null as RestartRun | null)
+// what that restart has asked and heard and what it waits on (restart/handshake.ts NO_WAIT): its own atom with real starting values, so a run an earlier release of the plugin started is simply asked afresh. Reset when a run starts.
+const restartWait = atom({ plugin: '50arms', key: 'restartWait' } as const, NO_WAIT as RestartWait)
+// the background work the last Stop or SubagentStop snapshot listed as in flight, other than sub-agents (the engine's own agent list is the authority for those): the restart waits for it
+const inFlight = atom({ plugin: '50arms', key: 'inFlight' } as const, [] as InFlightTask[])
 // this session, a restart's fork that took over, following its predecessor's detach and archive (restart/handshake.ts). $.state, so a reload mid-watch picks it up again.
 const forkWatch = atom({ plugin: '50arms', key: 'forkWatch' } as const, null as ForkWatch | null)
 
@@ -328,6 +332,8 @@ async function carryAcrossConversation($: any): Promise<void> {
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
     restartRun: read($, restartRun),
+    restartWait: read($, restartWait),
+    inFlight: read($, inFlight),
     forkWatch: read($, forkWatch),
     behavior: read($, behavior),
     // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startsNewContext` in tellEvent)
@@ -398,6 +404,8 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, restartRun, () => carried.restartRun),
+    update($, restartWait, () => carried.restartWait),
+    update($, inFlight, () => carried.inFlight),
     update($, forkWatch, () => carried.forkWatch),
     update($, behavior, () => carried.behavior),
     update($, overflow, () => carried.overflow),
@@ -795,6 +803,7 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
   })
   if (!started) return
   restartDriven = true
+  await update($, restartWait, () => NO_WAIT)
   detach($, '50 Arms restart', guardRestart($, runRestart($)))
 }
 
@@ -950,7 +959,7 @@ async function runRestart($: any): Promise<void> {
   if (!(await takeRestartStep($, 'quiet'))) return
   await offerReadyTool($)
   armRestartQuiet($)
-  await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' ? cur : { ...cur, asks: cur.asks + 1 }))
+  await update($, restartWait, cur => ({ ...cur, asks: cur.asks + 1 }))
   const notTold = await deliverAsk($)
   if (notTold !== null) return failRestart($, `the session could not be asked to say it is ready: ${notTold}`)
 }
@@ -972,9 +981,10 @@ async function askAgain($: any): Promise<void> {
   await update($, restartRun, cur => {
     if (cur === null || cur.outcome !== 'running' || cur.askedAt === null || !cur.askEnded) return cur
     asking = true
-    return { ...cur, asks: cur.asks + 1, askEnded: false, askedAt: null }
+    return { ...cur, askEnded: false, askedAt: null }
   })
   if (!asking) return
+  await update($, restartWait, cur => ({ ...cur, asks: cur.asks + 1 }))
   const notTold = await deliverAsk($)
   if (notTold !== null) await failRestart($, `the session could not be asked again to say it is ready: ${notTold}`)
 }
@@ -1002,13 +1012,16 @@ async function withdrawReadyTool(): Promise<void> {
 // at its next quiet point. A sub-agent's call is refused, and one with no restart waiting is told so.
 async function onRestartReady($: any, e: any) {
   if (e.agentId !== undefined) return { deny: READY_SUB_AGENT_REFUSED }
-  let said: keyof typeof READY_ANSWERS = 'none'
-  await update($, restartRun, cur => {
-    if (cur === null || cur.outcome !== 'running' || (cur.step !== 'quiet' && cur.step !== 'stop')) return cur
+  const run = await read($, restartRun)
+  if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop')) return { result: readyAnswer('none', []) }
+  let said: ReadySaid = 'noted'
+  await update($, restartWait, cur => {
     said = cur.ready ? 'again' : 'noted'
     return cur.ready ? cur : { ...cur, ready: true }
   })
-  return { result: READY_ANSWERS[said] }
+  // what the plugin still sees running goes into the answer, so the agent can end what would never end by itself before it ends its turn
+  const running = await activityOf($, run)
+  return { result: readyAnswer(said, [...running.subAgents, ...running.shells]) }
 }
 
 // The plugin's update step (scripts/update-for-restart.mjs): the newest plugin and platform MCP installed and recorded, so the fork's server starts the new version.
@@ -1027,23 +1040,34 @@ function armRestartQuiet($: any): void {
   restartTicker = $.clock.every(QUIET_CHECK_MS, () => detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($))))
 }
 
-// A main turn ended: the model has ended a turn since it was last asked, and this may be the quiet point (or the point to ask again).
+// A main turn ended: the model has ended a turn since it was last asked, and this may be the quiet point (or the point to ask again). The turn end looks at once;
+// only the quiet timer's looks (`afterTurnEnd` false) can find that work still ran, since the Stop that clears a finished command follows the turn end.
 async function restartTurnEnded($: any): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || run.askedAt === null || (run.step !== 'quiet' && run.step !== 'stop')) return
   if (!run.askEnded) await update($, restartRun, cur => (cur === null ? cur : { ...cur, askEnded: true }))
-  detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($)))
+  detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($, true)))
 }
 
 // Where the session stands while it waits for its quiet point (quietStep): it stays at `quiet` for as long as its work takes. A turn end with nothing running and no
-// ready said asks again; the last such turn end fails the run at `quiet`.
-async function checkRestartQuiet($: any): Promise<void> {
+// ready said asks again; the last such turn end fails the run at `quiet`. A turn that ended with work still running did not answer the ask (the agent has not had the
+// result of that work), so the first look of the timer that still finds work running takes that turn end back: the ask is repeated only after a turn end that left
+// the session idle. What the run waits on is kept (noteWaiting) whenever it changes.
+async function checkRestartQuiet($: any, afterTurnEnd = false): Promise<void> {
   const run = await read($, restartRun)
-  if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop') || run.askedAt === null) return
-  const where = await quietStepOf($, run)
+  if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop')) return
+  const wait = await read($, restartWait)
+  if (run.askedAt === null) return noteWaiting($, run, wait, 'the ask has not yet entered the session (it waits behind the running turn)')
+  const activity = await activityOf($, run, wait)
+  await noteWaiting($, run, wait, waitingOn(activity, wait.asks))
+  const where = quietStep(activity, wait.asks)
   if (where === 'ask_again') return askAgain($)
-  if (where === 'asked_out') return failRestart($, askedOutText(run.asks))
-  if (where === 'finishing' || forkStarting) return
+  if (where === 'asked_out') return failRestart($, askedOutText(wait.asks))
+  if (where === 'finishing') {
+    if (!afterTurnEnd && run.askEnded) await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' || !cur.askEnded ? cur : { ...cur, askEnded: false }))
+    return
+  }
+  if (forkStarting) return
   forkStarting = true
   try {
     await startFork($)
@@ -1052,9 +1076,21 @@ async function checkRestartQuiet($: any): Promise<void> {
   }
 }
 
-async function quietStepOf($: any, run: RestartRun): Promise<QuietStep> {
-  const activity = { ready: run.ready, askEnded: run.askEnded, turnRunning: (await read($, turn)).isRunning, subAgents: runningSubAgentsOf(await $.agent.list()), shells: await read($, readyShells) }
-  return quietStep(activity, run.asks)
+// What the session is doing now, for the quiet point: its turn, the sub-agents the engine's own list shows running, and the background work the plugin saw start or the last
+// snapshot listed in flight.
+async function activityOf($: any, run: RestartRun, wait?: RestartWait) {
+  const kept = wait ?? (await read($, restartWait))
+  return { ready: kept.ready, askEnded: run.askEnded, turnRunning: (await read($, turn)).isRunning, subAgents: runningSubAgentsOf(await $.agent.list()), shells: backgroundWorkOf(await read($, readyShells), await read($, inFlight)) }
+}
+
+// What the run waits on, kept in the atom and in the file beside the restart record whenever it changes (not on every look), so a run that never reaches its quiet point
+// explains itself: the file names the asks, whether the agent said it is ready and each thing that still runs.
+async function noteWaiting($: any, run: RestartRun, wait: RestartWait, text: string): Promise<void> {
+  if (wait.waitingOn === text) return
+  await update($, restartWait, cur => ({ ...cur, waitingOn: text }))
+  const home = await homeDir($)
+  const path = home === null || run.appSessionId === null ? null : waitingPath(home, run.appSessionId)
+  if (path !== null) await $.fs.write(path, waitingRecordText({ release: run.release, at: await $.clock.now(), asks: wait.asks, ready: wait.ready, askedAt: run.askedAt, askEnded: run.askEnded, waitingOn: text }))
 }
 
 // the quiet point's fork start is under way (its install runs for a while): the quiet timer and a turn end looking meanwhile start nothing
@@ -1068,7 +1104,9 @@ async function startFork($: any): Promise<void> {
   const updated = await runUpdateStep($)
   if (!updated.ok) return failRestart($, updated.reason)
   const run = await read($, restartRun)
-  if (run === null || run.outcome !== 'running' || run.step !== 'stop' || (await quietStepOf($, run)) !== 'ready') return
+  if (run === null || run.outcome !== 'running' || run.step !== 'stop') return
+  const wait = await read($, restartWait)
+  if (quietStep(await activityOf($, run, wait), wait.asks) !== 'ready') return
   if (!(await takeRestartStep($, 'fork'))) return
   stopRestartTicker()
   await withdrawReadyTool()
@@ -1245,6 +1283,11 @@ async function leaveArchiveRefusal($: any, reason: string): Promise<void> {
   if (path !== null) await $.fs.write(path, archiveRefusalText(reason, await $.clock.now()))
 }
 
+async function redeliverAsk($: any): Promise<void> {
+  const notTold = await deliverAsk($)
+  if (notTold !== null) await failRestart($, `the session could not be asked to say it is ready: ${notTold}`)
+}
+
 // After a reload of the module: a run waiting for its quiet point or its take-over takes that up again. A run cut off inside a step that awaits the outside
 // world (the update, the fork's start, the detach or the archive) cannot know where that step got to, so it ends there: never a second fork.
 async function resumeRestart($: any): Promise<void> {
@@ -1253,11 +1296,12 @@ async function resumeRestart($: any): Promise<void> {
   if (run === null || run.outcome !== 'running') return
   restartDriven = true
   if (run.step === 'quiet' || run.step === 'stop') {
-    // a reload drops what the plugin listed, so the ready tool is listed again; an ask the reload cut off while it was being delivered is delivered again
+    // a reload drops what the plugin listed, so the ready tool is listed again. An ask the reload cut off while it was being delivered is delivered again, detached:
+    // it settles only when it enters the session, after the running turn, and the rest of the session's start never waits for that.
     await offerReadyTool($)
     armRestartQuiet($)
-    const notTold = run.askedAt === null ? await deliverAsk($) : null
-    return notTold === null ? undefined : failRestart($, `the session could not be asked to say it is ready: ${notTold}`)
+    if (run.askedAt === null) detach($, '50 Arms restart', guardRestart($, redeliverAsk($)))
+    return
   }
   if (run.step === 'handover') return armRestartReport($)
   await failRestart($, `the plugin reloaded during ${run.step === null ? 'its start' : `"${run.step}"`}; not retried, so no second fork starts`)
@@ -5342,6 +5386,8 @@ async function reportShellEnds($: any, event: 'Stop' | 'SubagentStop', e: any): 
   if (Array.isArray(e.background_tasks)) {
     const ended = endedShells(await read($, readyShells), e.background_tasks)
     if (ended.length > 0) await update($, readyShells, cur => cur.filter(s => !ended.includes(s)))
+    // what the snapshot lists in flight, whatever its kind (a monitor or a workflow has no command id the plugin saw): a restart waits for it
+    await update($, inFlight, () => inFlightOf(e.background_tasks))
   }
   const state = await reportingState($)
   if (state === 'off') return forgetReports($)
