@@ -62,6 +62,8 @@ export const LOCK_STALE_MS = LOAD_DEADLINE_MS + LOAD_ORPHAN_WAIT_MS + LOCK_TAIL_
 
 // how often a session start looks for the plugin's own server in the session's tool list, until the start's deadline (CONTEXT_DEADLINE_MS)
 export const SERVER_POLL_MS = 500
+// How long a refresh after a sign-in waits for the session's tool list to show the dashboard tools: the app updates the list a little after the key is stored, and a read before that finds a signed-in session's server still listing only its bootstrap tools.
+export const SIGN_IN_TOOLS_WAIT_MS = 15_000
 
 // Truncation lengths, each for one place.
 // the band's plan name is cut to the columns the band has left after its controls (`bandLabelCols` in words.ts), never to a fixed

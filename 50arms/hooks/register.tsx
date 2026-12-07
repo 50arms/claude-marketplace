@@ -66,6 +66,9 @@ import {
   BLOCKED_LINE,
   SERVER,
   SERVER_POLL_MS,
+  SIGN_IN_TOOLS_WAIT_MS,
+  SIGNED_OUT_MARK,
+  serverToolName,
   toolName,
   NOTE_MARKER,
   TOAST_ERROR_MAX,
@@ -139,6 +142,8 @@ const modelPlan = atom({ plugin: '50arms', key: 'modelPlan' } as const, null as 
 // ends (approved, denied, expired and renewed, or the conversation ended). The band draws it as a Markdown link and the
 // code the moment it exists. Also what tells a watch is running.
 const signInRequest = atom({ plugin: '50arms', key: 'signInRequest' } as const, null as ApprovalRequest | null)
+// when the window of a completed sign-in ends (epoch ms): until then a session whose tool list lacks the dashboard tools is not read as signed out (serverStanding). $.state, so a reload of the module keeps it.
+const signInDueUntil = atom({ plugin: '50arms', key: 'signInDueUntil' } as const, null as number | null)
 // the machine's registration while the person has not accepted it (its link and claim code, drawn by the band; `noted`: the model was told to send the person to it,
 // so it is woken once when the person accepts). The same answer on every session of the machine. Cleared when the machine is registered or the conversation ended.
 const machineRegistration = atom({ plugin: '50arms', key: 'machineRegistration' } as const, null as { url: string; code: string; noted: boolean } | null)
@@ -283,6 +288,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     modelPlan: read($, modelPlan),
     connectHeld: read($, connectHeld),
     signInRequest: read($, signInRequest),
+    signInDueUntil: read($, signInDueUntil),
     machineRegistration: read($, machineRegistration),
     permissionRequests: read($, permissionRequests),
     transcript: read($, transcript),
@@ -352,6 +358,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, modelPlan, () => carried.modelPlan),
     update($, connectHeld, () => carried.connectHeld),
     update($, signInRequest, () => carried.signInRequest),
+    update($, signInDueUntil, () => carried.signInDueUntil),
     update($, machineRegistration, () => carried.machineRegistration),
     update($, permissionRequests, () => carried.permissionRequests),
     update($, transcript, () => carried.transcript),
@@ -462,7 +469,10 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   try {
     res = await $.mcp.call(server, '50arms_api', { method, path, ...extra, background: true })
   } catch (err: any) {
-    return failedCall(err)
+    const failed = failedCall(err)
+    // the engine's "no connected MCP tool" is the server absent, a session with no key, or a sign-in whose tool list is still due: serverStanding tells them apart, and only the second is signed out
+    if (failed.unreachable === true && (await serverStanding($, server)) === 'signed-out') return { ok: false, status: 0, body: { error: SIGNED_OUT_MARK } }
+    return failed
   }
   const outcome = await wholeAnswer($, toolOutcome(res), extra.reply_to_file === true)
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
@@ -470,6 +480,63 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
   await settleUnsettled($, outcome)
   return outcome
+}
+
+// The names of the server's own tools in the session's tool list; null when the list cannot be read (not bound).
+async function ownToolNames($: any, server: string): Promise<string[] | null> {
+  try {
+    return (await $.tool.list()).map((t: any) => t.name).filter((name: string) => name.startsWith(serverToolName(server, '')))
+  } catch {
+    return null
+  }
+}
+
+// What the session's tool list says about the dashboard server: the ONE place the three states are told apart, because the engine words a tool a connected server lacks the same as a server that is
+// not connected ("no connected MCP tool"). `absent`: none of the server's tools are listed (not connected yet, or gone). `signed-out`: it lists tools but not `50arms_api`, which is what a session with no
+// key is served (only `session_connect` and `restart_notice`), whatever the session did before. `sign-in-due`: that same list, within the window of a sign-in that has just been completed (signInCompleted),
+// whose tools the app lists a little later. `ready`: `50arms_api` is listed, or the list cannot be read (the call itself will say).
+type ServerStanding = 'absent' | 'signed-out' | 'sign-in-due' | 'ready'
+async function serverStanding($: any, server: string): Promise<ServerStanding> {
+  const own = await ownToolNames($, server)
+  if (own === null) return 'ready'
+  if (own.length === 0) return 'absent'
+  const due = await read($, signInDueUntil)
+  if (own.includes(serverToolName(server, '50arms_api'))) {
+    // the list shows the key: the window is over
+    if (due !== null) await update($, signInDueUntil, () => null)
+    return 'ready'
+  }
+  return due !== null && (await $.clock.now()) < due ? 'sign-in-due' : 'signed-out'
+}
+
+// A sign-in completed (the key is stored): until the app lists the dashboard tools, or SIGN_IN_TOOLS_WAIT_MS has passed, a call that finds none answers unreachable (the relay retries, the spawn claim stays
+// strict) and not signed out. It is $.state, so a reload of the module in the middle finds it, and it ends by the clock alone when the list never changes.
+async function signInCompleted($: any): Promise<void> {
+  const until = (await $.clock.now()) + SIGN_IN_TOOLS_WAIT_MS
+  await update($, signInDueUntil, () => until)
+}
+
+// The ONE wait on the session's tool list, polled every SERVER_POLL_MS until `done` accepts the standing or `deadlineAt` passes (the standing then). 'unloaded': the wait rejected because the plugin's
+// environment was unloaded (a reload), which ends the caller's work with it.
+async function untilStanding($: any, deadlineAt: number, done: (standing: ServerStanding) => boolean): Promise<ServerStanding | 'unloaded'> {
+  for (;;) {
+    const standing = await serverStanding($, SERVER)
+    if (done(standing)) return standing
+    const left = deadlineAt - (await $.clock.now())
+    if (left <= 0) return standing
+    try {
+      await $.clock.sleep(Math.min(SERVER_POLL_MS, left))
+    } catch {
+      return 'unloaded'
+    }
+  }
+}
+
+// the plan refresh that follows a sign-in, once the app lists the dashboard tools (or the sign-in's window is over)
+async function refreshAfterSignIn($: any): Promise<void> {
+  const due = await read($, signInDueUntil)
+  if (due !== null && (await untilStanding($, due, standing => standing !== 'sign-in-due')) === 'unloaded') return
+  await refresh($, true)
 }
 
 // A 50arms_api answer comes as `reply_file` with no body when the call asked for a file (`reply_to_file`) or the answer was over the MCP's 40,000-character inline limit: its body is read from that file and checked against
@@ -1775,9 +1842,13 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
       if (shown === null) throw new Error('sign-in watch: the model path has no shown request')
       return shown
     }
+    // a person's press says so (`person_sign_in`) on its first call only: it lifts the stop of a revoked key once, and the calls that go on waiting must not lift one a person sets while the request is open
+    const { person_sign_in: _firstCallOnly, ...waiting } = watch.args as { person_sign_in?: boolean }
+    let args: object = watch.args
     try {
       for (;;) {
-        const round = await watchCall($, watch.args, ended, err => toastCallFailedAndReload($, 'Sign in failed', err))
+        const round = await watchCall($, args, ended, err => toastCallFailedAndReload($, 'Sign in failed', err))
+        args = waiting
         if (round === null) return
         const { r, startedAt } = round
         const step = signInStep(r)
@@ -1814,16 +1885,19 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
           return
         }
         if (step.kind === 'stop') {
+          // a refused team agent is a signed-in session (the key is stored): its tool list is due like any sign-in's
+          if (step.signedIn === true) await signInCompleted($)
           $.ui.toast(step.message)
           return
         }
-        // signed in (even if the plan was refused): the view reads the truth
+        // signed in (even if the plan was refused): the key is stored, and the view reads the truth
+        await signInCompleted($)
         if (step.kind !== 'done') $.ui.toast(step.message)
         // the model did not press Sign in, so it is told it is signed in (and where), as connect tells it
         const target = typeof (watch.args as any).target === 'string' ? (watch.args as any).target : null
         if (!watch.byPress) await tell(shown, signInApprovedNote(shownRequest().code, target))
         else if (watch.wasSignedOut) await tell(shown, signInNote(target, step.kind === 'done'))
-        await refresh($, true)
+        await refreshAfterSignIn($)
         return
       }
     } finally {
@@ -1846,7 +1920,8 @@ async function startSignIn($: any): Promise<void> {
 }
 
 // The sign-in's own `session_connect` arguments: the session's title, and the plan it was on (its `target`). On a revoked key the press also says a person
-// is signing in (`person_sign_in`), the one flag that makes the MCP leave its stop and ask; no other call sends it.
+// is signing in (`person_sign_in`), the one flag that makes the MCP leave its stop and ask; no other call sends it. A signed-out view sends it too: a key a person revoked while the session was closed is served
+// as a session with no key, so the view cannot tell the two apart, and the flag changes nothing for a session whose key was never revoked.
 async function signInArgs($: any): Promise<object> {
   const sessionTitle = await read($, title)
   const current = await read($, view)
@@ -1854,7 +1929,7 @@ async function signInArgs($: any): Promise<object> {
   return {
     ...(resume !== null ? { target: planTarget(resume) } : {}),
     ...(sessionTitle ? { title: sessionTitle } : {}),
-    ...(current.phase === 'key-revoked' ? { person_sign_in: true } : {}),
+    ...(current.phase === 'key-revoked' || current.phase === 'signed-out' ? { person_sign_in: true } : {}),
   }
 }
 
@@ -2769,20 +2844,6 @@ async function checkRelayStall($: any): Promise<void> {
   startRelay($, run.planId)
 }
 
-// the engine words a tool the server lacks the same as a server that is not connected ("no connected MCP tool"), so that answer is told
-// apart by the session's tool list: the plugin server's tools listed without the relay's is evidence of an old pinned server; none listed (the
-// server is not connected yet or has gone), or a list that cannot be read (not bound), is none.
-async function serverLacksRelayTool($: any): Promise<boolean> {
-  let names: string[]
-  try {
-    names = (await $.tool.list()).map((t: any) => t.name)
-  } catch {
-    return false
-  }
-  const ownTools = names.filter(name => name.startsWith(toolName('')))
-  return ownTools.length > 0 && !ownTools.includes(toolName(RELAY_TOOL))
-}
-
 // what the evidence (a failed wait with the plugin server's tools listed but not the relay's) comes to. It is proof only after
 // OLD_SERVER_AFTER_FAILURES of them in a row spanning OLD_SERVER_AFTER_MS: with the backoff that is the 4th failure (3 counted, the 8 s passed). Then the
 // dashboard is asked afresh, because the list is dynamic: it lags a sign-in or a grant, and shrinks to the bootstrap tools at a key loss.
@@ -2809,7 +2870,9 @@ async function waitForEvents($: any, run: RelayRun, cursor: string | null): Prom
     return got
   } catch (err: any) {
     const message = errMessage(err)
-    const lacksTool = isServerNotConnected(message) && (await serverLacksRelayTool($))
+    // the server's tools listed without the relay's: the evidence below (an old pinned server, or a session with no key, which the dashboard read in the verdict then says)
+    const own = isServerNotConnected(message) ? await ownToolNames($, SERVER) : null
+    const lacksTool = own !== null && own.length > 0 && !own.includes(toolName(RELAY_TOOL))
     if (!lacksTool) {
       run.lacking = null
       return classifyText(message)
@@ -3489,9 +3552,10 @@ function answerOf(ran: any) {
 // (`disconnect: true`) refreshes the view so the card clears, but reports nothing, the session holding neither a plan nor a card.
 async function afterCardConnect($: any, e: any, next: any) {
   const ran = await next(e)
+  if (keyStoredAnswer(ran)) await signInCompleted($)
   if (!answerOf(ran).ok) return ran
   if (e.disconnect !== true) await reportActivityOnConnect($)
-  detach($, 'Plan refresh', refresh($, true))
+  detach($, 'Plan refresh', refreshAfterSignIn($))
   return ran
 }
 
@@ -3512,6 +3576,8 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
     throw err
   }
   const answer = answerOf(ran)
+  const signedIn = keyStoredAnswer(ran)
+  if (signedIn) await signInCompleted($)
   // the plan the answer says the session is on now, read once: whether the move happened, the relay, the loop's job, and what the blocked view names when the plugin's own reads are refused
   const modelConnected = connectedPlanOf(answer)
   await settleLeave($, closes, leaving ? answer.ok : modelConnected !== null && modelConnected.id === plan?.id, why)
@@ -3523,8 +3589,19 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
   if (modelConnected !== null) await reportActivityOnConnect($)
   if (modelConnected !== null) await update($, modelPlan, () => modelConnected)
   else if (leaving && answer.ok) await update($, modelPlan, () => null)
-  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)))
+  detach($, 'Plan refresh', (signedIn ? refreshAfterSignIn($) : refresh($, true)).then(() => reportUsageNow($)))
   return ran
+}
+
+// Whether a connect's answer says the key is stored, by what it says about the sign-in and not by a list of refusals: it connected or only signed in, the dashboard refused its plan or card (an answer from the
+// dashboard, so the key was accepted), or no team agent could be taken (the key exists). Not an approval request, a denial, a stop for a revoked or missing key, or a call that failed before the dashboard.
+const keyStoredAnswer = (ran: any): boolean => {
+  const text = typeof ran.text === 'string' ? ran.text : ''
+  const isError = ran.isError === true || ran.deny !== undefined
+  const step = signInStep({ content: [{ type: 'text', text }], isError })
+  if (step.kind === 'done') return true
+  if (step.kind === 'stop') return step.signedIn === true
+  return step.kind === 'refused' && textOutcome(text, isError).status !== 0
 }
 
 // whether a tool answer shows the session signed in, as the sign-in watch reads it (signInStep)
@@ -4498,30 +4575,13 @@ async function readLegacySettings($: any): Promise<string[]> {
 // What a session start's wait for the plugin's server came to: it is there, its environment was unloaded, or the deadline came first.
 type ServerState = 'ready' | 'unloaded' | 'not-yet'
 
-// A session START may reach its hook before the plugin's own server has connected: the server's `50arms_api` shows in the
-// session's tool list once it has. Polled until `deadlineAt`, the hook's one deadline (its `Budget`), and not a tick
-// after. A
-// sub-agent's start is mid-session and does not call this.
+// A session START may reach its hook before the plugin's own server has connected: one of the server's tools shows in the session's tool list once it has (a session with no key is served only the
+// bootstrap tools, so that is a server that is there, not an absent one). Polled until `deadlineAt`, the hook's one deadline (its `Budget`), and not a tick after. A sub-agent's start is mid-session
+// and does not call this.
 async function serverState($: any, deadlineAt: number): Promise<ServerState> {
-  const own = toolName('50arms_api')
-  for (;;) {
-    let names: string[]
-    try {
-      names = (await $.tool.list()).map((t: any) => t.name)
-    } catch {
-      // a tool list that cannot be read cannot say: the call itself will
-      return 'ready'
-    }
-    if (names.includes(own)) return 'ready'
-    const left = deadlineAt - (await $.clock.now())
-    if (left <= 0) return 'not-yet'
-    try {
-      await $.clock.sleep(Math.min(SERVER_POLL_MS, left))
-    } catch {
-      // the wait rejects when the plugin's environment is unloaded (a reload): this start's lookup ends with it
-      return 'unloaded'
-    }
-  }
+  const standing = await untilStanding($, deadlineAt, s => s !== 'absent')
+  // the wait rejects when the plugin's environment is unloaded (a reload): this start's lookup ends with it
+  return standing === 'unloaded' ? 'unloaded' : standing === 'absent' ? 'not-yet' : 'ready'
 }
 
 // ONE deadline over the plugin's own work in a context lookup, as the bash hook's `timeout 8s` was: a hung dashboard answers `late()` instead of
@@ -4605,8 +4665,11 @@ async function sessionContext($: any, taken: MomentTry, budget: Budget): Promise
   const reads = async (): Promise<StartReads> => {
     const heldBefore = await read($, connectHeld)
     const plan = await sessionPlan($)
-    if (plan.kind === 'failed' || plan.kind === 'unreachable') {
-      const failure: Failure = plan.kind === 'failed' ? { reason: 'fetch_failed', detail: `the session could not be read (${plan.reason.slice(0, CALL_ERROR_MAX)})`, values: {} } : await unreachable()
+    // the server lists its tools but cannot be asked: a sign-in has just been completed and the dashboard tools are not listed yet (or the server went away since). The start is owed like any other that could not be read, and the first hook after the
+    // load that finds the session signed in reads it, with the id it has. It asks no restart notice, as a sign-in's start asks none
+    if (plan.kind === 'unreachable') return { lines: (await fault(await unreachable())) ?? [], role: [], askRestart: false }
+    if (plan.kind === 'failed') {
+      const failure: Failure = { reason: 'fetch_failed', detail: `the session could not be read (${plan.reason.slice(0, CALL_ERROR_MAX)})`, values: {} }
       return { lines: (await fault(failure)) ?? [], role: [], askRestart: !connected && askRestart }
     }
     if (plan.kind === 'signed-out' || plan.kind === 'silent') {
@@ -5161,6 +5224,7 @@ function pacingEnv($: any) {
     call: async (method: string, path: string, body?: object, query?: object) => api($, method, path, { ...(body === undefined ? {} : { body }), ...(query === undefined ? {} : { query }) }, await liveServer($)),
     reading: () => currentUsageBody($),
     signedIn: async () => dashboardAnswered || isSignedIn(await read($, view)),
+    signInDue: async () => (await serverStanding($, SERVER)) === 'sign-in-due',
     sleep: (ms: number) => $.clock.sleep(ms),
     toast: (text: string) => $.ui.toast(text),
     // the hourglass is the title's: a change of the slot-refused state redraws it (desktop; a terminal's title follows at each prompt)
