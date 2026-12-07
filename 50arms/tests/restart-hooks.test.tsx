@@ -1,8 +1,9 @@
 import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): a desktop session's restart onto a new version, as the engine runs the hooks. The session's own row read (GET /api/plan-sessions/me)
 // saying the Upgrade required toast lists it starts it once per release (a 426 refusal asks for that read), on a desktop session in auto or bypass
-// permissions mode only: the update step runs, the model is asked once to wrap up, and at the quiet point (a turn ended since the ask, no sub-agent, no
-// background command; failed past the stop deadline) the plugin writes the succession grant and starts the fork itself (EV-699). A report from the fork
+// permissions mode only: the update step runs, the model is asked to finish its work and to say when it is ready (a call of the tool the plugin lists for it),
+// and at the quiet point (it said so, no turn, no sub-agent, no background command of the session runs; however long that takes) the plugin writes the succession
+// grant and starts the fork itself (EV-699). A report from the fork
 // showing the grant's agent and target is the take-over: this session detaches the fork and archives itself at once. Any other report, or none by the
 // deadline, is decided by this session's own row read before anything is archived (DEC-5066): its key ended (each platform MCP version's own halt text) is
 // the take-over and the fork is kept; a read that answers means none, so the fork is archived and this session keeps running; a read that proves nothing
@@ -11,7 +12,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
+import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -74,10 +75,18 @@ describe('the restart onto a new version', () => {
     return d
   }
 
-  // the refusal, its row read, the update, the ask, the ask's turn ending at a quiet point: the fork has started and the take-over is awaited
+  // the agent says it is ready, by the tool the restart lists for it
+  const sayReady = async ($: any, d: any, over: Record<string, unknown> = {}) => {
+    const said = await $.tool.call({ tool: RESTART_READY_TOOL, ...over } as any)
+    await d.clock.settle()
+    return said
+  }
+  const running = (id: string, status = 'running') => ({ id, type: '50arms:worker-sonnet-high', description: 'a task', status })
+  // the refusal, its row read, the update, the ask, the agent saying it is ready and its turn ending at a quiet point: the fork has started and the take-over is awaited
   async function forked($: any, on: any) {
     const d = await behindLater($, on)
     await callDashboard($, d)
+    await sayReady($, d)
     await endTurn($, d)
     return d
   }
@@ -135,28 +144,120 @@ describe('the restart onto a new version', () => {
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'update', failed: 'installing the newest platform MCP failed: ETARGET' }])
   })
 
-  test('nothing forks while a sub-agent still runs; the fork starts once it has stopped', async ($, on) => {
+  test('the restart lists the ready tool for the model and names it in the ask; it orders nothing to be stopped', async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
-    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+    expect(d.listedTools).toEqual([RESTART_READY_NAME])
+    expect(restartAskText()).toContain(RESTART_READY_TOOL)
+    expect(restartAskText()).not.toContain('TaskStop')
+  })
+
+  test("nothing forks while a sub-agent the engine lists as running still works, even after the agent said it is ready and ended its turn; the fork starts once it has finished", async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    d.world.agents = [running('a1b2c3')]
+    await sayReady($, d)
     await endTurn($, d)
     await d.clock.advance(QUIET_CHECK_MS * 2)
     expect(d.world.appStart.calls).toHaveLength(0)
-    await $.turn.complete({ ...TURN, agentId: 'a1b2c3' })
+    d.world.agents = [running('a1b2c3', 'completed')]
     await d.clock.advance(QUIET_CHECK_MS)
     expect(d.world.appStart.calls).toHaveLength(1)
   })
 
-  test('a sub-agent still running past the stop deadline fails the stop step, naming it; nothing forks', async ($, on) => {
+  test("a sub-agent waiting on a command of its own is not finished: it holds the fork until the engine lists it ended", async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
-    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+    d.world.agents = [running('a1b2c3', 'waiting')]
+    await sayReady($, d)
     await endTurn($, d)
-    await d.clock.advance(STOP_DEADLINE_MS + QUIET_CHECK_MS)
+    await d.clock.advance(QUIET_CHECK_MS * 3)
     expect(d.world.appStart.calls).toHaveLength(0)
-    const last = progress(d).at(-1)
-    expect(last.step).toBe('stop')
-    expect(last.failed).toContain('a1b2c3')
+    d.world.agents = []
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test("a background command the engine's Stop snapshot lists as running holds the fork; one it lists as finished does not, so a finished command never holds it", async ($, on) => {
+    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    await $.tool.call({ tool: 'Bash', command: 'make test', run_in_background: true } as any)
+    await sayReady($, d)
+    await endTurn($, d)
+    const task = (status: string) => ({ id: 'bg1', type: 'shell', status, description: 'make test' })
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [task('running')] } as any)
+    await d.clock.advance(QUIET_CHECK_MS * 3)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [task('completed')] } as any)
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('work that runs for hours is waited for, never failed: the run stays at quiet and forks when it is done', async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    d.world.agents = [running('a1b2c3')]
+    await sayReady($, d)
+    await endTurn($, d)
+    await d.clock.advance(6 * 60 * 60 * 1000)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    expect(d.toasts.some((t: string) => t.includes('restart onto the new version failed'))).toBe(false)
+    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
+    d.world.agents = []
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('a turn that starts after the agent said it is ready only delays the fork: it starts once that turn ends and nothing runs', async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    await sayReady($, d)
+    await $.turn.start({ prompt: 'a message', turnId: 't2' } as any)
+    await d.clock.advance(QUIET_CHECK_MS * 3)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    await endTurn($, d)
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('a turn ended with nothing running and no ready said asks the agent again, once per such turn end; no sub-agent is stopped', async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    expect(asks(d)).toHaveLength(1)
+    await endTurn($, d)
+    expect(asks(d)).toHaveLength(2)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    await d.clock.advance(QUIET_CHECK_MS * 3)
+    expect(asks(d)).toHaveLength(2)
+  })
+
+  test('an agent that ends its turns without ever saying it is ready fails the run at quiet after the last ask; nothing forks', async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    for (let i = 0; i < MAX_RESTART_ASKS; i++) await endTurn($, d)
+    expect(asks(d)).toHaveLength(MAX_RESTART_ASKS)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    expect(progress(d).at(-1)).toMatchObject({ step: 'quiet' })
+    expect(progress(d).at(-1).failed).toContain(`${MAX_RESTART_ASKS} times`)
+    expect(d.toasts.some((t: string) => t.includes('"quiet"') && t.includes('restart it by hand'))).toBe(true)
+  })
+
+  test("the ready tool is the main session's: a sub-agent's call is refused and does not say the session is ready", async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    const said = await sayReady($, d, { agentId: 'a1b2c3' })
+    expect(said.deny).toBeDefined()
+    await endTurn($, d)
+    expect(d.world.appStart.calls).toHaveLength(0)
+  })
+
+  test('the ready tool called with no restart waiting says so and starts nothing', async ($, on) => {
+    const d = await started($, on, OK)
+    const said = await sayReady($, d)
+    expect(said.result).toContain('No restart is waiting')
+    await endTurn($, d)
+    expect(d.world.appStart.calls).toHaveLength(0)
   })
 
   test('at the quiet point: the succession grant, the record naming what the fork must hold, then the fork, started by the plugin with the grant in its prompt', async ($, on) => {
@@ -173,6 +274,8 @@ describe('the restart onto a new version', () => {
   test('each step this session takes is reported as it is taken, update through fork; handover on is the fork\'s to report', async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
+    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
+    await sayReady($, d)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
     await endTurn($, d)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }, { step: 'stop' }, { step: 'fork' }])
@@ -435,6 +538,7 @@ describe('the restart onto a new version', () => {
     const d = await behindLater($, on)
     d.world.appStart.answer = { text: 'this session cannot start sessions that way', isError: true }
     await callDashboard($, d)
+    await sayReady($, d)
     await endTurn($, d)
     expect(d.world.appRecord.moves).toEqual([])
     expect(d.toasts.some((t: string) => t.includes('cannot start sessions that way'))).toBe(true)
@@ -444,6 +548,7 @@ describe('the restart onto a new version', () => {
     const d = await behindLater($, on)
     d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`] = { status: 409, body: { error: 'restart_out_of_order', message_values: { step: 'update', last: 'none' }, message: 'out of order' } }
     await callDashboard($, d)
+    await sayReady($, d)
     await endTurn($, d)
     expect(d.toasts.some((t: string) => t.includes('could not report the restart step "update"'))).toBe(true)
     expect(d.world.appStart.calls).toHaveLength(1)

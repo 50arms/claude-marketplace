@@ -1,7 +1,7 @@
 import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): the rules of a desktop session's restart onto a new version, as pure decisions (hooks/restart/handshake.ts): which answer starts it (the
 // session's own row read, once per release by the floors the session must reach; a refusal only asks for that read), only on a desktop session in auto or
-// bypass permissions mode; the quiet-point gate and its deadline; the step order; the progress reports, the predecessor's and the fork's; the sign-in hold;
+// bypass permissions mode; the quiet-point gate (the agent said it is ready, nothing of the session runs) and the asks; the step order; the progress reports, the predecessor's and the fork's; the sign-in hold;
 // the two judgements of the hand-off: the predecessor's of the fork's report (which is the take-over itself), and the fork's own of its row; and what one
 // of the session's own dashboard answers proves about its key (keyEndedOf), from the answers each platform MCP version really gives (DEC-5066).
 import { describe, expect, test } from 'claude-code/testing'
@@ -11,12 +11,14 @@ import {
   FORK_JUDGE_WAIT_MS,
   FORK_READ_WAIT_MS,
   PROGRESS_FAILED_MAX,
+  RESTART_READY_TOOL,
   RESTART_STEPS,
-  STOP_DEADLINE_MS,
+  MAX_RESTART_ASKS,
   advance,
   archiveRefusalOf,
   archiveRefusalText,
   archiveRefusedToast,
+  askedOutText,
   compareVersions,
   failRun,
   failedStepToReport,
@@ -47,7 +49,7 @@ import {
   restartRecordPath,
   startedSessionIdOf,
   startsRestart,
-  stillRunning,
+  runningSubAgentsOf,
   successionGrantOf,
   undecidedToast,
   updateOutcomeOf,
@@ -111,24 +113,33 @@ describe('which answer starts a restart', () => {
 })
 
 describe('the quiet point', () => {
-  const idle = { askEnded: true, turnRunning: false, subAgents: [] as string[], shells: [] as string[] }
-  test('nothing forks before a turn has ended since the ask, or while a turn runs', () => {
-    expect(quietStep({ ...idle, askEnded: false })).toBe('waiting')
-    expect(quietStep({ ...idle, turnRunning: true })).toBe('waiting')
+  const said = { ready: true, askEnded: true, turnRunning: false, subAgents: [] as string[], shells: [] as string[] }
+  test('the agent having said it is ready with nothing running is the quiet point, whatever turns came before', () => {
+    expect(quietStep(said, 1)).toBe('ready')
+    expect(quietStep({ ...said, askEnded: false }, 1)).toBe('ready')
   })
-  test('a sub-agent or a background command still running is the stopping step', () => {
-    expect(quietStep({ ...idle, subAgents: ['a1b2c3'] })).toBe('stopping')
-    expect(quietStep({ ...idle, shells: ['bash-1', 'bash-2'] })).toBe('stopping')
+  test('anything running is finishing, however long it takes and however often it was asked', () => {
+    for (const running of [{ turnRunning: true }, { subAgents: ['a1b2c3'] }, { shells: ['bash-1', 'bash-2'] }]) {
+      expect(quietStep({ ...said, ...running }, 1)).toBe('finishing')
+      expect(quietStep({ ...said, ready: false, ...running }, MAX_RESTART_ASKS)).toBe('finishing')
+    }
   })
-  test('nothing running after the ask is the quiet point', () => {
-    expect(quietStep(idle)).toBe('ready')
+  test('a session that has not said it is ready is asked again after a turn ended with nothing running, until the asks are spent', () => {
+    const silent = { ...said, ready: false }
+    expect(quietStep({ ...silent, askEnded: false }, 1)).toBe('finishing')
+    expect(quietStep(silent, 1)).toBe('ask_again')
+    expect(quietStep(silent, MAX_RESTART_ASKS - 1)).toBe('ask_again')
+    expect(quietStep(silent, MAX_RESTART_ASKS)).toBe('asked_out')
+    expect(askedOutText(MAX_RESTART_ASKS)).toContain(`${MAX_RESTART_ASKS} times`)
   })
-  test('a session past the stop deadline is told what still runs, by name', () => {
-    const said = stillRunning({ ...idle, subAgents: ['a1b2c3'], shells: ['bash-7'] })
-    expect(said).toContain(`${STOP_DEADLINE_MS / 60_000} minutes`)
-    expect(said).toContain('sub-agents a1b2c3')
-    expect(said).toContain('background commands bash-7')
-    expect(stillRunning({ ...idle, askEnded: false })).toContain('the turn asked to wrap up has not ended')
+})
+
+describe("the engine's own list of agents decides which sub-agents still run", () => {
+  test('a sub-agent starting, in a turn, or waiting on work of its own runs; one that ended or rests does not, and a teammate is not the session's work', () => {
+    const agent = (id: string, status: string, type = 'general-purpose') => ({ id, type, status })
+    expect(
+      runningSubAgentsOf([agent('pending-1', 'pending'), agent('turn-1', 'running'), agent('waiting-1', 'waiting'), agent('done-1', 'completed'), agent('failed-1', 'failed'), agent('killed-1', 'killed'), agent('idle-1', 'idle'), agent('mate-1', 'running', 'teammate')]),
+    ).toEqual(['pending-1', 'turn-1', 'waiting-1'])
   })
 })
 
@@ -347,6 +358,10 @@ describe("the plugin's own calls to the desktop app's session tools", () => {
       expect(isOwnServerCall({ plugin: 'engine' }, tool)).toBe(false)
     }
     expect(isOwnServerCall(plugin, 'mcp__ccd_session_mgmt__delete_session')).toBe(false)
+  })
+  test("the ready tool the restart lists passes the permission check for the model's own call too, and no other tool of the plugin's name does", () => {
+    expect(isOwnServerCall({ plugin: 'engine' }, RESTART_READY_TOOL)).toBe(true)
+    expect(isOwnServerCall({ plugin: 'engine' }, 'mcp__50arms__another_tool')).toBe(false)
   })
 })
 
