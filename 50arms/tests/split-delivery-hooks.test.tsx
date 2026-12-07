@@ -361,6 +361,28 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toHaveLength(1)
       })
 
+      test('a role read that fails while only the parts are owed: the next tool call reads again and tells the parts once, never the role again', async ($, on) => {
+        const { partsTold: _absent, ...older } = NO_BEHAVIOR
+        const d = await started($, on, { ...older, roleTold: 'plan:23' })
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE alone.')
+        d.world.cardPolicies = [PART('PARTA alone.')]
+        d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        const failed = ((await $.prompt.submit({ text: 'one' })).context ?? []) as string[]
+        expect(failed.join('
+')).toMatch(/are loading/)
+        expect(failed.some(isTold)).toBe(false)
+        d.world.roleOverride = undefined
+        const arrived = await toolContext($)
+        expect(told(arrived, 'PARTA')).toEqual(['PARTA alone.'])
+        const later = [...(await toolContext($)), ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[])]
+        expect(later.some(isTold)).toBe(false)
+        expect(told(arrived, 'ROLE')).toEqual([])
+        expect(later.join('
+')).not.toMatch(/are loading|could not deliver/)
+        expect(d.world.roleReads).toHaveLength(2)
+      })
+
       test('a body without the key tells the role alone', async ($, on) => {
         const d = await started($, on)
         BOUND(d, 99_000)
