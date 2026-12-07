@@ -374,7 +374,7 @@ declare module 'claude-code' {
       diskHome: DiskHome
       // the dashboard's app version and the last checkout comparison (see AppVersionState).
       appVersion: AppVersionState
-      // where a release before CP-236 kept the start to be told, with no `momentId`: moved into `behavior` as this module loads (startStateOfEarlierRelease), null from then on. CP-237 removes it.
+      // where an earlier release kept the start to be told, with no `momentId`: moved into `behavior` as this module loads (startStateOfEarlierRelease), null from then on.
       pendingStart: Omit<NonNullable<PendingStart>, 'momentId'> | null
       // the mantra this conversation is still owed: its start found the session without a usable key (see giveOwedMantra).
       mantraOwed: boolean

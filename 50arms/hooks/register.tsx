@@ -175,7 +175,7 @@ const turn = atom({ plugin: '50arms', key: 'turn' } as const, IDLE as TurnState)
 const finishedAgents = atom({ plugin: '50arms', key: 'finishedAgentRecords' } as const, [] as FinishedAgent[])
 // the last time stamp handed to the model (a prompt's), which the next one counts its +delta and its date from.
 const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as StampState)
-// where a release before CP-236 kept the start to be told; moved into `behavior.pendingStart` as this module loads (settleStartState), and null from then on. CP-237 removes it
+// where an earlier release kept the start to be told; moved into `behavior.pendingStart` as this module loads (settleStartState), and null from then on. It goes with that conversion, once no session can hold the earlier form
 const earlierPendingStart = atom({ plugin: '50arms', key: 'pendingStart' } as const, null as EarlierPendingStart)
 // the start texts this conversation is still owed: a start that found the session without a usable key (signed out, or its key revoked) could not ask 50 Arms for them. The first load that finds the
 // session signed in turns this into a pending start (`source: 'sign-in'`), so the start texts reach the model on its next prompt or tool result, from the moment it signs in.
