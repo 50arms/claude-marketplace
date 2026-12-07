@@ -1,0 +1,338 @@
+import "./run-tests-with-npm-test.generated"
+// The worktree check in a session: a card session is in its card's worktree before it edits or starts a sub-agent, no fault leaves it unable to do either, and it is taken out when it lets go of the card. The order of
+// the check alone is tested in builder-worktree.test.tsx.
+import { describe, expect } from 'claude-code/testing'
+
+import { test, answerEngineClear, dashboard, engineClears, forceRefresh, startSession } from './plan-kit'
+
+const CARD = 'AB-7'
+const REPO = '/work/repo'
+const WORKTREE = `${REPO}/.claude/worktrees/AB-7`
+const JOB_WORKTREE = `${REPO}/.claude/worktrees/landing-fix`
+const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
+const FIX_JOB = { item_id: 41, repo: 'app', worktree: { branch: 'landing-fix', commit: 'abc123' }, worktree_command: ['make', 'add-worktree', 'BRANCH={branch}', 'AT={commit}'] }
+const PACING = { account: 'a', level: 'on_pace', budget: 9, resets_at: '2026-10-08T12:00:00.000Z', main_agents: 1, sub_agents: 0, reserved_agents: 0, line: 'ok', spend: null, limits: null, worst_limit: null, reason: null }
+
+const spawn = ($: any) => $.agent.spawn({ prompt: 'Build it.', description: 'build', subagentType: 'general-purpose', background: false } as any)
+const edit = ($: any, tool = 'Write') => $.tool.call({ tool, file_path: `${REPO}/a.ts`, content: 'x' } as any)
+const enter = ($: any, path = WORKTREE) => $.tool.call({ tool: 'EnterWorktree', path } as any)
+const leaveCard = async ($: any, d: any) => {
+  d.world.card = null
+  const left = await $.tool.call({ tool: CONNECT, target: CARD, disconnect: true } as any)
+  await d.clock.settle()
+  return left
+}
+// the model has read the answers and sends its next message
+const nextMessage = (d: any) => d.clock.advance(2000)
+const makeRuns = (d: any) => d.runFolders.filter((r: any) => r.argv[0] === 'make')
+const toldOf = (d: any): string[] => d.relay.told.filter((t: string) => t.includes(CARD))
+// real time, for the one behaviour that depends on it: a hook's own 10 s
+const realTime = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+// The session holds the card, whose repo `app` declares a card form, and starts in that repo's main checkout. The folders answer git as the real ones do; the app's EnterWorktree moves the session.
+function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {}) {
+  const app = {
+    entered: [] as string[],
+    exited: 0,
+    // the app's refusal of an EnterWorktree or an ExitWorktree, and whether an accepted move shows in the session's folder
+    refusesEnter: null as string | null,
+    refusesExit: null as string | null,
+    moveShows: true,
+    origin: 'git@github.com:Acme/App.git',
+    branches: { [WORKTREE]: 'card/AB-7', [JOB_WORKTREE]: 'landing-fix', [`${REPO}/.claude/worktrees/XY-9`]: 'card/XY-9' } as Record<string, string>,
+    claimsWhenMade: [] as number[],
+  }
+  const d = dashboard(on, { pacingLine: { body: PACING }, ...(over.stateSteps === true ? { stateSteps: true } : {}) })
+  d.world.card = over.card === null ? null : { id: CARD, title: 'the card' }
+  d.world.boards = { 9: { repo_name: 'app' } }
+  d.world.cardBoards = { [CARD]: 9 }
+  d.world.repos = [{ name: 'app', github_remote: { owner: 'acme', repo: 'app' }, worktree_card_command: ['make', 'add-worktree', 'ID={card}'] }]
+  d.world.processes['git'] = (argv, cwd = '') => {
+    if (argv[1] !== 'rev-parse') return { stdout: `${app.origin}\n` }
+    const top = Object.keys(app.branches).find(folder => cwd === folder || cwd.startsWith(`${folder}/`))
+    return { stdout: top === undefined ? `${REPO}/.git\n${REPO}/.git\n${REPO}\nmain\n` : `${REPO}/.git/worktrees/x\n${REPO}/.git\n${top}\n${app.branches[top]}\n` }
+  }
+  d.world.processes['make'] = argv => {
+    app.claimsWhenMade.push(d.claimsAllowed.length)
+    return { stdout: `linking node_modules\n${argv.some(a => a.startsWith('BRANCH=')) ? JOB_WORKTREE : WORKTREE}\n` }
+  }
+  const standsIn = (path: string) => {
+    d.world.cwd = path
+    d.world.root = path
+  }
+  on('agent.spawn', async (_$: any, e: any) => ({ model: e.model ?? 'm', agentId: `a${d.claimsAllowed.length}` }) as any)
+  on('tool.call', { tool: 'EnterWorktree' }, (_$: any, e: any) => {
+    if (app.refusesEnter !== null) return { result: undefined, text: app.refusesEnter, isError: true } as any
+    app.entered.push(e.path)
+    if (app.moveShows) standsIn(e.path)
+    return { result: {}, text: `Entered worktree at ${e.path}` } as any
+  })
+  on('tool.call', { tool: 'ExitWorktree' }, () => {
+    if (app.refusesExit !== null) return { result: undefined, text: app.refusesExit, isError: true } as any
+    app.exited++
+    standsIn(REPO)
+    return { result: {}, text: 'Exited worktree' } as any
+  })
+  on('tool.call', { tool: /^(Edit|Write|NotebookEdit|Bash)$/ }, () => ({ result: {}, text: 'done' }) as any)
+  on('tool.call', { tool: CONNECT }, (_$: any, e: any) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: CARD }, ...(d.world.cardConnect[CARD] ?? {}) } }) }) as any)
+  return { d, app, standsIn }
+}
+
+describe('a card session in its repo\'s main checkout', () => {
+  test('three sub-agents started together share ONE move, and every claim of a pacing slot is made after it', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    const started = await Promise.all([spawn($), spawn($), spawn($)])
+    expect(started.map((s: any) => s.deny)).toEqual([undefined, undefined, undefined])
+    expect(makeRuns(d).map((r: any) => r.argv)).toEqual([['make', 'add-worktree', 'ID=AB-7']])
+    expect(app.entered).toEqual([WORKTREE])
+    expect(app.claimsWhenMade).toEqual([0])
+    expect(d.claimsAllowed).toHaveLength(3)
+    expect(d.claimsReleased).toEqual([])
+  })
+
+  test("three started together still share the move when making the worktree takes longer than a hook's own 10 s", async ($, on) => {
+    const { d, app } = build(on)
+    // a stand-in is a hook with 10 s of its own too, so the 12 s are two processes: the check of the folder's origin and the repo's command
+    const git = d.world.processes['git'] as (argv: string[], cwd?: string) => { stdout: string }
+    d.world.processes['git'] = async (argv, cwd) => (argv[1] === 'remote' ? (await realTime(6000), git(argv, cwd)) : git(argv, cwd))
+    d.world.processes['make'] = async () => (await realTime(6000), { stdout: `${WORKTREE}\n` })
+    d.world.processes['node'] = async () => (await realTime(1000), { stdout: '' })
+    await startSession($, d, 'desktop')
+    const started = await Promise.all([spawn($), spawn($), spawn($)])
+    expect(started.map((s: any) => s.deny)).toEqual([undefined, undefined, undefined])
+    expect(app.entered).toEqual([WORKTREE])
+    expect(makeRuns(d)).toHaveLength(1)
+  })
+
+  test('the same three are refused with no slot claimed when the worktree cannot be made', async ($, on) => {
+    const { d, app } = build(on)
+    d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'damaged install' }
+    await startSession($, d, 'desktop')
+    for (const refused of await Promise.all([spawn($), spawn($), spawn($)])) expect(refused.deny).toContain('damaged install')
+    expect(d.claimAttempts.n).toBe(0)
+    expect(app.entered).toEqual([])
+  })
+
+  test('a first edit moves the session and is refused once, with the folder; the repeat goes through and reads nothing of 50 Arms', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    expect((await edit($)).deny).toContain(WORKTREE)
+    expect(app.entered).toEqual([WORKTREE])
+    await nextMessage(d)
+    const reads = d.api.length
+    expect((await edit($, 'Edit')).deny).toBeUndefined()
+    expect(d.api.length).toBe(reads)
+    expect(makeRuns(d)).toHaveLength(1)
+  })
+
+  test("only an edit and a start of a session that holds a card are held: a Bash command, a sub-agent's own edit and a session with no card are not", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    expect((await $.tool.call({ tool: 'Bash', command: 'git status' } as any)).deny).toBeUndefined()
+    expect((await $.tool.call({ tool: 'Write', file_path: `${REPO}/a.ts`, content: 'x', agentId: 'sub-1' } as any)).deny).toBeUndefined()
+    await leaveCard($, d)
+    expect((await edit($)).deny).toBeUndefined()
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(app.entered).toEqual([])
+    expect(makeRuns(d)).toEqual([])
+  })
+
+  test("a shell that went into the card's worktree has not moved the session: the plugin still does", async ($, on) => {
+    const { d, app } = build(on)
+    d.world.cwd = WORKTREE
+    await startSession($, d, 'desktop')
+    expect((await edit($)).deny).toContain(WORKTREE)
+    expect(app.entered).toEqual([WORKTREE])
+  })
+
+  // the project root as the app describes it, and as it would be if it followed the shell
+  for (const root of [REPO, `${REPO}/frontend`]) {
+    test(`the command runs in the checkout when the shell went into a subfolder and the project root is ${root}`, async ($, on) => {
+      const { d } = build(on)
+      d.world.cwd = `${REPO}/frontend`
+      d.world.root = root
+      await startSession($, d, 'desktop')
+      expect((await spawn($)).deny).toBeUndefined()
+      expect(makeRuns(d).map((r: any) => r.cwd)).toEqual([REPO])
+    })
+  }
+})
+
+describe('no fault leaves a card session unable to edit or to start a sub-agent', () => {
+  test("in an outage of the whole dashboard a session in the shared checkout is refused with the way out, also after a load failed, and goes through once it entered the card's worktree by itself", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    d.world.dashboardDown = true
+    await forceRefresh($, d)
+    expect((await edit($)).deny).toContain('EnterWorktree')
+    expect((await spawn($)).deny).toContain('EnterWorktree')
+    expect(app.entered).toEqual([])
+    await nextMessage(d)
+    await enter($)
+    expect((await edit($)).deny).toBeUndefined()
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(makeRuns(d)).toEqual([])
+  })
+
+  test('a repo known to declare no command stays untouched through an outage, however long', async ($, on) => {
+    const { d } = build(on)
+    d.world.repos[0].worktree_card_command = null
+    await startSession($, d, 'desktop')
+    expect((await edit($)).deny).toBeUndefined()
+    d.world.dashboardDown = true
+    for (let i = 0; i < 2; i++) {
+      await d.clock.advance(120_000)
+      expect((await edit($)).deny).toBeUndefined()
+    }
+    expect(toldOf(d)).toEqual([])
+  })
+
+  test("a session in another repo's folder, whose card's repo cannot be read: the app refuses its way out, and its next step goes on and it is told", async ($, on) => {
+    const { d, app } = build(on)
+    app.origin = 'git@github.com:Acme/Other.git'
+    app.refusesEnter = 'Cannot enter worktree: not a registered worktree of this repository'
+    await startSession($, d, 'desktop')
+    d.world.dashboardDown = true
+    await edit($)
+    await nextMessage(d)
+    expect((await enter($)).isError).toBe(true)
+    expect((await edit($)).deny).toBeUndefined()
+    expect(toldOf(d)).toHaveLength(1)
+    await nextMessage(d)
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(toldOf(d)).toHaveLength(1)
+  })
+
+  test("a folder that is not shown to be the card's repo is never refused: another repo's checkout, and one with an origin that names no repo", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    app.origin = '/srv/git/app.git'
+    expect((await edit($)).deny).toBeUndefined()
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(toldOf(d)).toHaveLength(1)
+    expect(makeRuns(d)).toEqual([])
+  })
+
+  test('a move the app accepts but does not show is refused once and then goes on, and the session is told', async ($, on) => {
+    const { d, app } = build(on)
+    app.moveShows = false
+    await startSession($, d, 'desktop')
+    expect((await edit($)).deny).toContain(WORKTREE)
+    await nextMessage(d)
+    expect((await edit($)).deny).toBeUndefined()
+    await nextMessage(d)
+    expect((await edit($)).deny).toBeUndefined()
+    expect(toldOf(d)).toHaveLength(1)
+  })
+
+  test("a fault in the check itself refuses once with the way out; when nothing can be written down the step goes on", async ($, on) => {
+    const { d, app } = build(on)
+    app.moveShows = false
+    await startSession($, d, 'desktop')
+    // the check's own write of the move fails
+    d.refuseNextWrite('cardWorktree')
+    expect((await edit($)).deny).toContain('EnterWorktree')
+    await nextMessage(d)
+    app.refusesEnter = 'refused by the app'
+    expect((await edit($)).deny).toBeUndefined()
+  })
+})
+
+describe('a Job card', () => {
+  test('one with no worktree of its own is left as it is: no card worktree is made', async ($, on) => {
+    const { d, app } = build(on)
+    d.world.cardTypes[CARD] = 'Job'
+    await startSession($, d, 'desktop')
+    expect((await edit($)).deny).toBeUndefined()
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(makeRuns(d)).toEqual([])
+    expect(app.entered).toEqual([])
+  })
+
+  test("a fix job's session is moved into the worktree its connect prepared, and stays right there with another card's branch checked out", async ($, on) => {
+    const { d, app } = build(on, { card: null })
+    d.world.cardTypes[CARD] = 'Job'
+    d.world.cardConnect[CARD] = { queueItem: { purpose: 'build', context: null }, fixJob: FIX_JOB }
+    await startSession($, d, 'desktop')
+    d.world.card = { id: CARD, title: 'the job' }
+    await $.tool.call({ tool: CONNECT, target: CARD, title: 'A fix job' } as any)
+    await d.clock.settle()
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(app.entered).toEqual([JOB_WORKTREE])
+    app.branches[JOB_WORKTREE] = 'card/DX-5'
+    for (const step of [edit, spawn, edit]) {
+      await nextMessage(d)
+      expect((await step($)).deny).toBeUndefined()
+    }
+    expect(app.entered).toEqual([JOB_WORKTREE])
+    expect(makeRuns(d)).toHaveLength(1)
+  })
+})
+
+describe('leaving the worktree', () => {
+  test('a session that lets go of its card is taken out, once', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    await leaveCard($, d)
+    expect(app.exited).toBe(1)
+    await forceRefresh($, d)
+    expect(app.exited).toBe(1)
+  })
+
+  test("a session that entered its card's worktree by itself after a refusal is taken out too", async ($, on) => {
+    const { d, app } = build(on)
+    d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'damaged install' }
+    await startSession($, d, 'desktop')
+    await edit($)
+    await enter($)
+    await nextMessage(d)
+    expect((await edit($)).deny).toBeUndefined()
+    await leaveCard($, d)
+    expect(app.exited).toBe(1)
+  })
+
+  test('a load that shows 50 Arms ended the hold takes it out; a load that read nothing of the session, or no agent, does not', async ($, on) => {
+    const { d, app } = build(on)
+    d.world.agent = { id: 6, name: 'Tendai', avatar_url: null }
+    await startSession($, d, 'desktop')
+    await spawn($)
+    d.world.dashboardDown = true
+    await forceRefresh($, d)
+    d.world.dashboardDown = false
+    d.world.agentGate = 'agent_not_held'
+    await forceRefresh($, d)
+    expect(app.exited).toBe(0)
+    d.world.agentGate = null
+    d.world.card = null
+    await forceRefresh($, d)
+    expect(app.exited).toBe(1)
+  })
+
+  test('a clear while the card is held keeps the session in, and letting go afterwards still takes it out', async ($, on) => {
+    answerEngineClear(on)
+    const { d, app } = build(on, { stateSteps: true })
+    await startSession($, d, 'desktop')
+    await spawn($)
+    await engineClears($, d)
+    expect(app.exited).toBe(0)
+    await leaveCard($, d)
+    expect(app.exited).toBe(1)
+  })
+
+  test('a leave the app refuses is told and the release goes on; a session that had entered no worktree has nothing to leave and is told nothing', async ($, on) => {
+    const { d, app, standsIn } = build(on)
+    await startSession($, d, 'desktop')
+    standsIn(WORKTREE)
+    app.refusesExit = 'No-op: there is no active EnterWorktree session to exit.'
+    await edit($)
+    await leaveCard($, d)
+    expect(toldOf(d)).toEqual([])
+    d.world.card = { id: CARD, title: 'the card' }
+    await forceRefresh($, d)
+    app.refusesExit = 'refused by the app'
+    expect((await leaveCard($, d)).deny).toBeUndefined()
+    expect(toldOf(d)).toHaveLength(1)
+  })
+})

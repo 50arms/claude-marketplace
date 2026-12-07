@@ -526,6 +526,10 @@ export function dashboard(
     // the team's boards by id (GET /api/boards/:id), and the board each card lives on (GET /api/issues/:id with board_id)
     boards: {} as Record<number, { repo_name: string }>,
     cardBoards: {} as Record<string, number>,
+    // the type of each card that is not a Story
+    cardTypes: {} as Record<string, string>,
+    // the whole dashboard answers nothing but an error: every route call of the session and of the plugin
+    dashboardDown: false,
     repos: [] as { name: string; github_remote: { owner: string; repo: string } | null; worktree_card_command?: string[] | null }[],
     cardStatus: {} as Record<string, string>,
     // card id -> the acceptance-criteria counts GET /api/issues/<id> answers when `fields` names them (none seeded: a card with no criteria),
@@ -716,8 +720,11 @@ export function dashboard(
     cardConnect: {} as Record<string, Record<string, unknown>>,
     // CP-215 (DX-7788): what DELETE /api/plan-sessions/me/connect (a fix Job card given back with its worktree error) answers: the dashboard's accepted answer by default
     giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
-    // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv, for a program a test answers per command.
-    processes: {} as Record<string, ProcessAnswer | ((argv: string[]) => ProcessAnswer)>,
+    // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv and the folder it runs in, for a program a test answers per command.
+    processes: {} as Record<string, ProcessAnswer | ((argv: string[], cwd: string | undefined) =>ProcessAnswer | Promise<ProcessAnswer>)>,
+    // the folder the session's shell is in, and the session's project root
+    cwd: '/work/repo',
+    root: '/work/repo',
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     // DX-4423: null while the session holds a key
@@ -767,6 +774,7 @@ export function dashboard(
   fixturesOf.set(on, [...(fixturesOf.get(on) ?? []), world])
 
   function route(method: string, path: string, body: any, query: any) {
+    if (world.dashboardDown) return reply({ error: 'the dashboard is down' }, 503)
     const scripted = world.routeAnswers[`${method} ${path}`]
     if (scripted !== undefined) return reply(scripted.body, scripted.status)
     if (method === 'GET' && path === '/api/plan-sessions/me') {
@@ -842,7 +850,7 @@ export function dashboard(
       })
     }
     const cardBoard = /^\/api\/issues\/([A-Z][A-Z0-9]*-[0-9]+)$/.exec(path)
-    if (method === 'GET' && cardBoard && query?.fields?.board_id === true && world.cardBoards[cardBoard[1]] !== undefined) return reply({ id: cardBoard[1], board_id: world.cardBoards[cardBoard[1]] })
+    if (method === 'GET' && cardBoard && query?.fields?.board_id === true && world.cardBoards[cardBoard[1]] !== undefined) return reply({ id: cardBoard[1], type: world.cardTypes[cardBoard[1]] ?? 'Story', board_id: world.cardBoards[cardBoard[1]] })
     const issue = /^\/api\/issues\/([A-Z]+-\d+)$/.exec(path)
     if (method === 'GET' && issue && [options.cardFails ?? []].flat().includes(issue[1])) return reply({ error: 'boom' }, 500)
     if (method === 'GET' && issue && options.cardOversize === issue[1]) return text({ oversize: true })
@@ -1876,20 +1884,23 @@ export function dashboard(
     return { value: undefined } as any
   })
   on('env.get', (_$: any, e: any) => ({ value: liveEnv[e.name] }) as any)
-  on('session.cwd', () => ({ value: '/work/repo' }) as any)
-  // Every `$.process.run` the plugin makes, as its argv
+  on('session.cwd', () => ({ value: world.cwd }) as any)
+  on('session.root', () => ({ value: world.root }) as any)
+  // Every `$.process.run` the plugin makes, as its argv, and the folder each ran in
   const runCalls: string[][] = []
+  const runFolders: { argv: string[]; cwd: string | undefined }[] = []
   // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
   // no implementation of its own)
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
   on('process.run', async (_$: any, e: any) => {
     runCalls.push([...e.argv])
+    runFolders.push({ argv: [...e.argv], cwd: e.init?.cwd })
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))
     if (processHold !== -1) await world.processHolds.splice(processHold, 1)[0].hold
     const given = world.processes[e.argv[0]]
     // where the session stands, by default: in a linked worktree on the held card's own branch, so the worktree check goes on in a test that is not about it
     const standing: ProcessAnswer = { stdout: `/work/.git/worktrees/kit\n/work/.git\n/work/.claude/worktrees/kit\ncard/${world.card?.id ?? 'KIT-1'}\n` }
-    const answer: ProcessAnswer = typeof given === 'function' ? given([...e.argv]) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : world.gitStatus))
+    const answer: ProcessAnswer = typeof given === 'function' ? await given([...e.argv], e.init?.cwd) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : world.gitStatus))
     if (answer.throws !== undefined) return { deny: answer.throws } as any
     return { value: { exitCode: answer.exitCode ?? 0, stdout: answer.stdout, stderr: answer.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } } as any
   })
@@ -2044,7 +2055,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, runFolders, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.

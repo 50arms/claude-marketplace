@@ -4,11 +4,13 @@
 // names no command of its own. The pure part is here; every `$` call is in the hooks module.
 
 // The repo of a card is its board's `repo_name`: the card's `board_id` (`GET /api/issues/<card>`) and the board's row (`GET /api/boards/<board_id>`). Both reads need only the permission to view cards,
-// where the boards list needs another one an agent's key does not have until a person approves it. An answer that names no board, or a board that names no repo, is a failure, never a default repo.
-export function boardIdOf(issue: unknown, card: string): number {
-  const id = (issue as { board_id?: unknown } | null)?.board_id
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw new Error(`bad_response: the read of ${card} answered no board_id`)
-  return id
+// where the boards list needs another one an agent's key does not have until a person approves it. An answer that names no board or no type, or a board that names no repo, is a failure, never a default.
+// `isJob`: a Job card of any kind (a red batch, a failed deploy, a runner start, a task), for which no card worktree is ever made.
+export function cardRowOf(issue: unknown, card: string): { boardId: number; isJob: boolean } {
+  const { board_id: boardId, type } = (issue ?? {}) as { board_id?: unknown; type?: unknown }
+  if (typeof boardId !== 'number' || !Number.isSafeInteger(boardId) || boardId <= 0) throw new Error(`bad_response: the read of ${card} answered no board_id`)
+  if (!isText(type)) throw new Error(`bad_response: the read of ${card} answered no type`)
+  return { boardId, isJob: type === 'Job' }
 }
 
 export function repoOfBoard(board: unknown, id: number): string {
@@ -17,9 +19,8 @@ export function repoOfBoard(board: unknown, id: number): string {
   return repo
 }
 
-// What a card's repo declares: nothing (its sessions are left as they are), or the argument list that makes a card's worktree, and the repo's GitHub remote that the session's checkout is matched with.
-export type CardForm = { kind: 'none' } | { kind: 'declared'; repo: string; template: string[]; remote: { owner: string; repo: string } | null }
-export type Declared = Extract<CardForm, { kind: 'declared' }>
+// What a card's repo declares: nothing (its sessions are left as they are), or the argument list that makes a card's worktree, and the repo's GitHub remote (`owner/repo`) that the session's checkout is matched with.
+export type CardForm = { kind: 'none' } | { kind: 'declared'; repo: string; template: string[]; remote: string | null }
 
 const isText = (x: unknown): x is string => typeof x === 'string' && x !== ''
 
@@ -31,28 +32,33 @@ export function cardFormOf(repo: string, row: unknown): CardForm {
     throw new Error('bad_response: the repo row answered no worktree_card_command (null, or an argument list naming {card})')
   }
   const remote = (row as { github_remote?: { owner?: unknown; repo?: unknown } | null }).github_remote
-  return { kind: 'declared', repo, template: declared, remote: isText(remote?.owner) && isText(remote?.repo) ? { owner: remote.owner, repo: remote.repo } : null }
+  return { kind: 'declared', repo, template: declared, remote: isText(remote?.owner) && isText(remote?.repo) ? `${remote.owner}/${remote.repo}` : null }
 }
 
 export const cardArgv = (template: readonly string[], card: string): string[] => template.map(arg => arg.replaceAll('{card}', card))
 
-// What the plugin keeps of a session's worktree, in `$.state` so a module reload keeps it: the card it concerns, whether the plugin accepted the worktree the session stands in as that card's, whether the plugin
-// moved the session in (only then does it move it out), a fix job's own worktree (`path` null: the job has none), what was last told about a failure (told once), and the shared checkout it judged to be another repo's.
-export type CardWorktree = { card: string; accepted: boolean; entered: boolean; job: { path: string | null } | null; told: string | null; other: string | null }
+// What the session holds and where it works on it, in `$.state` so a module reload keeps it. `card`: the card 50 Arms last answered the session holds, so a load that could not read it changes nothing (no record: it
+// answered none). `job`: the worktree a fix job's connect prepared. `stays`: the folder the check goes on in for this card, the one the plugin moved the session into or the one it settled on after a failure. `last`: what the
+// check's last decision did, until a step finds the session in the right place.
+export type CardWorktree = { card: string; job: string | null; stays: string | null; last: 'refused' | 'moved' | null }
 
 // Where the session stands, from ONE git call: `git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel --abbrev-ref HEAD`. The first two differ in a linked worktree and are equal in a
 // main checkout. The branch is `HEAD` while it is detached (a rebase, a checkout of a commit): then there is none. Git that cannot answer (no checkout, no git, a repo with no commit) is `unknown`, never a guess.
 export const GIT_QUESTION = ['git', 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel', '--abbrev-ref', 'HEAD'] as const
-export type Standing = { kind: 'main'; top: string } | { kind: 'linked'; branch: string | null; folder: string } | { kind: 'unknown'; why: string }
+export type Standing = { kind: 'main'; top: string } | { kind: 'linked'; top: string; branch: string | null } | { kind: 'unknown'; top: ''; why: string }
+export const unknownStanding = (why: string): Standing => ({ kind: 'unknown', top: '', why })
 
 export function standingOf(run: { exitCode: number; stdout: string; stderr: string }): Standing {
-  if (run.exitCode !== 0) return { kind: 'unknown', why: `git exited ${run.exitCode}${run.stderr.trim() === '' ? '' : `: ${run.stderr.trim().slice(0, 200)}`}` }
+  if (run.exitCode !== 0) return unknownStanding(`git exited ${run.exitCode}${run.stderr.trim() === '' ? '' : `: ${run.stderr.trim().slice(0, 200)}`}`)
   const lines = run.stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l !== '')
-  if (lines.length !== 4) return { kind: 'unknown', why: `git answered ${lines.length} lines, not 4` }
+  if (lines.length !== 4) return unknownStanding(`git answered ${lines.length} lines, not 4`)
   const [gitDir, common, top, head] = lines
-  if (gitDir === common) return { kind: 'main', top }
-  return { kind: 'linked', branch: head === 'HEAD' ? null : head, folder: top.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) ?? '' }
+  return gitDir === common ? { kind: 'main', top } : { kind: 'linked', top, branch: head === 'HEAD' ? null : head }
 }
+
+// The same folder as text: paths differ in slashes and case on Windows. Two texts this cannot match cost one more decision, never a refusal for ever (guard.ts, rows 4 and 9).
+const plain = (path: string) => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
+export const sameFolder = (a: string, b: string): boolean => plain(a) === plain(b)
 
 const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
 
@@ -63,38 +69,28 @@ export const otherCardOf = (standing: Standing, card: string): string | null => 
   return m !== null && m[1] !== card ? m[1] : null
 }
 
-// A worktree is the card's when its branch is `card/<card>`, its folder is named after the card, or the plugin already accepted it for this card (paths are never compared: they differ in slashes and case
-// on Windows). Once accepted, only another card's branch or a main checkout ends that.
-export function isCardsWorktree(standing: Standing, card: string, accepted: boolean): boolean {
-  if (standing.kind !== 'linked') return false
-  if (standing.branch === `card/${card}` || standing.folder.toLowerCase() === card.toLowerCase()) return true
-  return accepted && otherCardOf(standing, card) === null
-}
+// Where the session may work on its card: a worktree on the card's branch or named after the card, and, whatever branch is checked out there, a fix job's own worktree and the folder the check goes on in.
+export const isRightPlace = (standing: Standing, { card, job, stays }: CardWorktree): boolean =>
+  [job, stays].some(folder => folder !== null && sameFolder(folder, standing.top)) || (standing.kind === 'linked' && (standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase()))
 
-// The only places a step is ever refused for a worktree: a repo's main checkout and another card's branch. Both have a way out the session takes by itself (EnterWorktree goes straight from one worktree to another of
-// the same repo).
-export const refusable = (standing: Standing, card: string): boolean => standing.kind === 'main' || otherCardOf(standing, card) !== null
+// The only places a step is ever refused for a worktree: a repo's main checkout and another card's branch. From both the app lets the session enter a worktree of the same repo.
+export const isRefusable = (standing: Standing, card: string): boolean => standing.kind === 'main' || otherCardOf(standing, card) !== null
 
-const whereOf = (standing: Standing, card: string): string => {
-  const other = otherCardOf(standing, card)
-  return other !== null ? `in the worktree of ${other}` : standing.kind === 'main' ? "in the repo's shared checkout" : 'in another folder'
-}
-
-// The way out of every refusal: it needs nothing from 50 Arms.
-const wayOut = (card: string) => `To go on: find or make ${card}'s worktree by this repo's own instructions and call EnterWorktree with its path; every step then goes through.`
-
-// The refusals. Each names the cause, then the one way out.
+// The refusal of a failed move: the cause, then the way out, which needs nothing from 50 Arms.
 // Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.
-export const refusedText = (card: string, standing: Standing, cause: string): string =>
-  `This step is refused: ${cause}, and this session, which holds ${card}, stands ${whereOf(standing, card)}, not in ${card}'s worktree. ${wayOut(card)}`
+export function refusedText(card: string, standing: Standing, cause: string): string {
+  const other = otherCardOf(standing, card)
+  const where = other === null ? 'a shared checkout' : `the worktree of ${other}`
+  return `This step is refused: ${cause}, and this session, which holds ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions and call EnterWorktree with its path; every step then goes through. Only if the worktree cannot be made, or that call is refused, repeat this step: it then goes on where the session stands.`
+}
 
 // Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.
 export const movedText = (card: string, path: string): string =>
-  `This edit was not made: the session has just been moved into ${card}'s worktree at ${path}, so a path chosen before the move may name the shared copy. Repeat the same edit on the same file under ${path}; later edits go through.`
+  `This edit was not made: the session has just been moved into ${card}'s worktree at ${path}, so a path chosen before the move may name the shared copy. Repeat the edit: on the same file under ${path}, or on the same path when the file is outside the repo.`
 
-// told when the step goes on after a failure: where the session stands needs no refusal
+// told once, when a step goes on although the session is not in its card's worktree
 export const wentOnText = (card: string, cause: string): string =>
-  `The plugin could not put this session in ${card}'s worktree (${cause}). This step goes on where the session stands. If ${card} has a worktree, work in it by its full path.`
+  `The plugin could not put this session in ${card}'s worktree (${cause}). Its edits and sub-agent starts go on where it stands, and the plugin does not try again there. Work in ${card}'s worktree by its full path, or enter it with EnterWorktree once that is possible.`
 
 // told when taking the session out of the worktree failed: the one call to make
 export const leaveFailedText = (card: string, cause: string): string =>

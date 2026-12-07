@@ -1,29 +1,38 @@
-import { isCardsWorktree, movedText, refusable, refusedText, wentOnText, type CardForm, type CardWorktree, type Declared, type Standing } from './worktree'
+import { isRefusable, isRightPlace, movedText, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
 
-// The worktree check of a card session. It decides for the main conversation of a session that holds a card, at two steps: just before it starts a sub-agent and just before it edits a file (Edit, Write,
-// NotebookEdit). It reads the card the session holds, never one named in a brief, and it never reads a path a call names or looks at a Bash command. In this order:
-//  1. the session holds no card: the step goes on;
-//  2. git alone says the session stands in a linked worktree that is the card's: the step goes on, with no read of 50 Arms;
-//  3. otherwise the repo's command makes the worktree and the session is moved into it. A sub-agent start then goes on, so the sub-agent begins there; an edit is refused once, naming the folder, and repeated;
-//  4. anything in step 3 failed: the step is refused only while git shows a repo's main checkout or another card's branch, with the cause and the way out. Anywhere else, or when git cannot answer, the step goes on,
-//     the session is told, and the worktree it stands in is remembered as accepted.
-// Calls that arrive together share one decision, the git question included: the first registers it before anything is awaited.
-export type Made = { path: string } | { error: string; otherRepo: boolean }
+// The worktree check of a card session. It decides for the main conversation of a session that holds a card, just before it starts a sub-agent and just before it edits a file (Edit, Write, NotebookEdit). It reads
+// the card the session holds, never one named in a brief, and never a path a call names or a Bash command.
+//
+// THE RULE: no fault leaves a session unable to edit or to start a sub-agent. A step is refused only with a way out the session takes by itself, and never twice in a row for a failure. The first row that fits decides.
+// "Told": one line to the session. "Settled": the folder is remembered, so later steps there go on and nothing is tried again for this card.
+//  1. no card is known to be held, or the plugin's own state cannot be read: goes on;
+//  2. the right place (`isRightPlace`: the card's worktree, a fix job's, the one the plugin moved the session to, a settled folder): goes on, with no read of 50 Arms;
+//  3. git cannot say where the session is: goes on, told, settled;
+//  4. the app accepted the plugin's move at the last decision and git does not show the session there: goes on, told, settled;
+//  5. a Job card with no worktree, or a repo that declares no command: goes on, untouched;
+//  6. the worktree is made and the app accepts the move: a start goes on, so the sub-agent begins there; an edit is refused once, to be repeated there;
+//  7. the move failed in a worktree that is not on another card's branch: goes on, told, settled;
+//  8. the move failed because the folder is not shown to be the card's repo, whose worktrees the app would refuse it: goes on, told, settled;
+//  9. the move failed in a main checkout or on another card's branch, and the last decision was a refusal already: goes on, told, settled;
+// 10. the same and it was not, 50 Arms being unreadable included: refused, with the cause and the way out.
+// Whatever the check throws, or running past its time, is a failed move like any other (`faultVerdict`).
 export type CheckEnv = {
-  // the card the session holds, or null; throws when it cannot be read
-  heldCard: () => Promise<string | null>
+  // what the session holds, as 50 Arms last answered it, and what the check did about it; null: no card
   record: () => Promise<CardWorktree | null>
-  remember: (record: CardWorktree) => Promise<void>
+  // changes the record while the session still holds that card
+  remember: (card: string, change: Partial<CardWorktree>) => Promise<void>
   // ONE git call: where the session stands now
   standing: () => Promise<Standing>
-  // what the card's repo declares; throws when it cannot be read
-  declaration: (card: string) => Promise<CardForm>
-  // the declared command from the session's checkout of the repo: the folder it printed, or why it made none
-  makeWorktree: (card: string, form: Declared) => Promise<Made>
+  // the card's worktree, made from the checkout `top` by the command its repo declares; null: none is wanted (row 5). Throws when 50 Arms cannot be read
+  worktree: (card: string, top: string) => Promise<{ path: string } | { error: string; isCardsRepo: boolean } | null>
   // the engine's own EnterWorktree: null when the session is in, else why not
   enter: (path: string) => Promise<{ error: string } | null>
-  // tells the session something it must know
   tell: (text: string) => Promise<void>
+  now: () => Promise<number>
+  // waits for what another hook is doing without spending this hook's own 10 s
+  waitFor: <T>(run: Promise<T>) => Promise<T>
+  // aborted when the engine gave this hook up (a person's Stop)
+  signal: AbortSignal
 }
 
 // The starts the check acts on: those of the main conversation that begin an agent of their own. A fork, a resumed agent, a teammate and a workflow agent already have their folder, and an agent a sub-agent starts
@@ -31,99 +40,89 @@ export type CheckEnv = {
 export const isCheckedStart = (e: { parentAgentId?: unknown; fork?: unknown; resume?: unknown; isTeammate?: unknown; workflow?: unknown }): boolean =>
   e.parentAgentId === undefined && e.fork !== true && e.resume === undefined && e.isTeammate !== true && e.workflow === undefined
 
-export type Verdict ={ go: true; moved?: string } | { go: false; deny: string }
-export type Step = 'start' | 'edit'
+export type Verdict = { go: true; moved?: string } | { go: false; deny: string }
 
-type Attempt = { kind: 'moved'; path: string } | { kind: 'none' } | { kind: 'failed'; cause: string; otherRepo: boolean }
-
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err))
-
-// The attempt of step 3. A fix job's session is put on the worktree its connect prepared; a fix job without one is left as it is, and no card worktree is ever made for it.
-async function attemptMove(env: CheckEnv, card: string, record: CardWorktree | null): Promise<Attempt> {
-  let path: string
-  if (record?.job) {
-    if (record.job.path === null) return { kind: 'none' }
-    path = record.job.path
-  } else {
-    let form: CardForm
-    try {
-      form = await env.declaration(card)
-    } catch (err) {
-      return { kind: 'failed', cause: `the card worktree declaration of ${card}'s repo could not be read: ${errText(err)}`, otherRepo: false }
-    }
-    if (form.kind === 'none') return { kind: 'none' }
-    const made = await env.makeWorktree(card, form)
-    if ('error' in made) return { kind: 'failed', cause: made.error, otherRepo: made.otherRepo }
-    path = made.path
-  }
-  const refused = await env.enter(path)
-  return refused === null ? { kind: 'moved', path } : { kind: 'failed', cause: `the move into ${path} failed: ${refused.error}`, otherRepo: false }
-}
-
-// What is done about a session whose folder is another repo's checkout: its repo's command cannot run there and the engine refuses a worktree of another repo, so no refusal could ever be cleared by the
-// session. It is never refused: the step goes on and the session is told once. This is the one place that handles that case.
-const refusedWhenOtherRepo = (otherRepo: boolean): boolean => !otherRepo
-
-async function decide(env: CheckEnv, card: string): Promise<Verdict> {
+async function decide(env: CheckEnv, record: CardWorktree): Promise<Verdict> {
+  const { card } = record
   const standing = await env.standing()
-  const kept = await env.record()
-  const record = kept !== null && kept.card === card ? kept : null
-  if (standing.kind === 'unknown') {
-    await goOn(env, card, record, standing, `git could not say where this session stands: ${standing.why}`, false)
+  if (isRightPlace(standing, record)) {
+    // what an earlier decision left is over: the shared checkout, also one the session had settled in, is judged afresh when it goes back there
+    if (record.last !== null || !sameFolder(record.stays ?? '', standing.top)) await env.remember(card, { stays: standing.top, last: null })
     return { go: true }
   }
-  if (isCardsWorktree(standing, card, record?.accepted === true)) return { go: true }
-  // a shared checkout already judged another repo's, and told: nothing to try again
-  if (standing.kind === 'main' && record?.other === standing.top) return { go: true }
-  const attempt = await attemptMove(env, card, record)
-  if (attempt.kind === 'none') return { go: true }
-  if (attempt.kind === 'moved') {
-    await env.remember({ card, accepted: true, entered: true, job: record?.job ?? null, told: null, other: null })
-    return { go: true, moved: attempt.path }
-  }
-  if (refusable(standing, card) && refusedWhenOtherRepo(attempt.otherRepo)) return { go: false, deny: refusedText(card, standing, attempt.cause) }
-  await goOn(env, card, record, standing, attempt.cause, attempt.otherRepo)
+  if (standing.kind === 'unknown') return goOn(env, card, standing, `git could not say where this session stands: ${standing.why}`)
+  if (record.last === 'moved') return goOn(env, card, standing, 'the app accepted the move, but git does not show the session there')
+  const made = record.job === null ? await env.worktree(card, standing.top) : { path: record.job }
+  // the command can run for minutes: for a session that was stopped or let go of the card meanwhile, nothing is done
+  if (made === null || env.signal.aborted || (await env.record())?.card !== card) return { go: true }
+  if ('error' in made) return failed(env, record, standing, made.error, made.isCardsRepo)
+  const refused = await env.enter(made.path)
+  if (refused !== null) return failed(env, record, standing, `the move into ${made.path} failed: ${refused.error}`)
+  await env.remember(card, { stays: made.path, last: 'moved' })
+  return { go: true, moved: made.path }
+}
+
+// Rows 7 to 10. The refusal is written down before it is given: one that could not be would be given for ever.
+async function failed(env: CheckEnv, { card, last }: CardWorktree, standing: Standing, cause: string, isCardsRepo = true): Promise<Verdict> {
+  if (last === 'refused' || !isCardsRepo || !isRefusable(standing, card)) return goOn(env, card, standing, cause)
+  await env.remember(card, { last: 'refused' })
+  return { go: false, deny: refusedText(card, standing, cause) }
+}
+
+async function goOn(env: CheckEnv, card: string, standing: Standing, cause: string): Promise<Verdict> {
+  await env.remember(card, { stays: standing.top, last: null })
+  await env.tell(wentOnText(card, cause))
   return { go: true }
 }
 
-// The step goes on: the session is told what failed (once per cause) and the folder is remembered, so the next step asks nothing more.
-async function goOn(env: CheckEnv, card: string, record: CardWorktree | null, standing: Standing, cause: string, otherRepo: boolean): Promise<void> {
-  const next: CardWorktree = {
-    card,
-    accepted: standing.kind === 'linked' || record?.accepted === true,
-    entered: record?.entered === true,
-    job: record?.job ?? null,
-    told: cause,
-    other: otherRepo && standing.kind === 'main' ? standing.top : (record?.other ?? null),
-  }
-  await env.remember(next)
-  if (record?.told !== cause) await env.tell(wentOnText(card, cause))
-}
-
-let flight: { card: string; run: Promise<Verdict> } | null = null
-
-export async function worktreeCheck(env: CheckEnv, step: Step): Promise<Verdict> {
-  const card = await env.heldCard()
-  if (card === null) return { go: true }
-  if (flight === null || flight.card !== card) {
-    const started: { card: string; run: Promise<Verdict> } = { card, run: Promise.resolve({ go: true } as Verdict) }
-    started.run = decide(env, card).finally(() => {
-      if (flight === started) flight = null
-    })
-    flight = started
-  }
-  const verdict = await flight.run
-  return step === 'edit' && verdict.go && verdict.moved !== undefined ? { go: false, deny: movedText(card, verdict.moved) } : verdict
-}
-
-// The hook's own fault (it threw, or ran past its budget): git alone decides, as in step 4, and nothing of 50 Arms is read. A session that is not known to hold a card, or whose standing git cannot say, goes on.
-export async function failedCheck(env: Pick<CheckEnv, 'heldCard' | 'standing'>, fault: string): Promise<{ deny: string } | null> {
+// The check failed: git and the record decide, and nothing of 50 Arms is read. What cannot be read or written down goes on.
+export async function faultVerdict(env: CheckEnv, fault: string): Promise<Verdict> {
+  let card: string | null = null
   try {
-    const card = await env.heldCard()
-    if (card === null) return null
+    const record = await env.record()
+    if (record === null) return { go: true }
+    card = record.card
     const standing = await env.standing()
-    return refusable(standing, card) ? { deny: refusedText(card, standing, `the check that puts this session in its card's worktree failed (${fault})`) } : null
+    return isRightPlace(standing, record) ? { go: true } : await failed(env, record, standing, fault)
   } catch {
-    return null
+    if (card !== null) await env.tell(wentOnText(card, fault)).catch(() => undefined)
+    return { go: true }
   }
+}
+
+// ONE decision serves every call that arrives while it is made and for SAME_MESSAGE_MS after it: the calls of one message, which the model wrote before it read any answer. Edits run one after the other, so without that second
+// the second edit of a message would meet row 9 before the model has read the first one's refusal. `run` is null when the hook that was deciding was stopped: its calls may never settle, so what waits on it is let go.
+const SAME_MESSAGE_MS = 1000
+type Shared = { card: string; run: Promise<Verdict | null>; endedAt: number | null }
+let shared: Shared | null = null
+
+const stopOf = (signal: AbortSignal) => new Promise<null>(resolve => (signal.aborted ? resolve(null) : signal.addEventListener('abort', () => resolve(null), { once: true })))
+
+async function share(env: CheckEnv, record: CardWorktree, mine: Shared): Promise<Verdict | null> {
+  try {
+    const verdict = await Promise.race([decide(env, record).catch(err => faultVerdict(env, err instanceof Error ? err.message : String(err))), stopOf(env.signal)])
+    if (verdict !== null) mine.endedAt = await env.now()
+    return verdict
+  } finally {
+    if (mine.endedAt === null && shared === mine) shared = null
+  }
+}
+
+export async function worktreeCheck(env: CheckEnv, step: 'start' | 'edit'): Promise<Verdict> {
+  const record = await env.record()
+  if (record === null) return { go: true }
+  const now = await env.now()
+  // nothing is awaited between this look and the new decision's place in `shared`
+  const other = shared !== null && shared.card === record.card && (shared.endedAt === null || now - shared.endedAt < SAME_MESSAGE_MS) ? shared : null
+  let verdict: Verdict | null
+  if (other !== null) {
+    verdict = await (other.endedAt === null ? env.waitFor(other.run) : other.run)
+    if (verdict === null) return worktreeCheck(env, step)
+  } else {
+    const mine: Shared = { card: record.card, run: Promise.resolve(null), endedAt: null }
+    shared = mine
+    mine.run = share(env, record, mine)
+    verdict = (await mine.run) ?? { go: true }
+  }
+  return step === 'edit' && verdict.go && verdict.moved !== undefined ? { go: false, deny: movedText(record.card, verdict.moved) } : verdict
 }

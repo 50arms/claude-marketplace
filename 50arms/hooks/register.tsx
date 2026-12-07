@@ -103,8 +103,8 @@ import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERV
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
-import { failedCheck, isCheckedStart, worktreeCheck, type CheckEnv, type Made } from './builder/guard'
-import { boardIdOf, cardArgv, cardFormOf, GIT_QUESTION, leaveFailedText, repoOfBoard, standingOf, type CardForm, type CardWorktree, type Declared } from './builder/worktree'
+import { faultVerdict, isCheckedStart, worktreeCheck, type CheckEnv } from './builder/guard'
+import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, isRightPlace, leaveFailedText, repoOfBoard, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -257,7 +257,7 @@ const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
 // the worktree failures of a connected fix job already told to the model (ready/connect-job.ts): a repeat of the same job's identical failure adds no line to its connect answer
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
-// the held card and the worktree the plugin accepted or moved the session into for it (builder/worktree.ts `CardWorktree`): what the check and the leave read. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
+// the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
 const cardWorktree = atom({ plugin: '50arms', key: 'cardWorktree' } as const, null as CardWorktree | null)
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
@@ -585,8 +585,8 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   // a loaded view that began after the connect knows what the session holds, whatever it names (the server may have moved since): the connect's key is stale from here. Cleared only once that view is stored, so
   // the role key never reads the view before it does; one conditional update, so a connect noted while this load ran (another token) is kept for the load that follows it
   if (loaded.phase === 'ready' && heldAtStart !== null) await update($, connectHeld, cur => (cur !== null && cur.token === heldAtStart.token ? null : cur))
-  // a load that shows the session no longer holds the card (50 Arms ended the hold) lets go of its worktree too; a load that could not read what it holds leaves it
-  if (loaded.phase === 'ready') await leaveWorktree($)
+  // a load that read the session's row says which card it holds; any other (a failed one, one the agent gate answered) says nothing of it
+  if (loaded.phase === 'ready' && loaded.agentBlock === null) await noteCard($, await cardNow($))
   for (const t of told) $.ui.toast(t.slice(0, TOAST_ERROR_MAX))
   // what this load proves about the start-up steps (the MCP tools not connected yet or down at the deadline, the dashboard answering)
   await startupOf($).afterLoad(loaded.phase)
@@ -2954,7 +2954,7 @@ async function onSessionStart($: any, e: any, next: any) {
   await update($, machineRegistration, () => null)
   // a new session starts with its start-up window open and nothing known up: before any read below, so a fault one meets is held, not told at once
   sessionUp = false
-  worktreeReads = { repos: {}, forms: {} }
+  cardForm = null
   await startupOf($).begin()
   // no plan polling timer (the relay's events, the turns and the sub-agents refresh the view).
   startUsageTicker($, USAGE_TICK_MS)
@@ -3453,7 +3453,7 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
 async function resetCleared($: any, sessionId: string, releaseId: string): Promise<boolean> {
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, phase: 'resetting', rejoining: true }))
   // the card is finished: the session leaves its worktree before the clear, so the repo's cleanup can remove the folder
-  await leaveWorktree($, true)
+  await noteCard($, null)
   const { refused, failure } = await clearCommand($)
   if (refused !== null && stoppedByPerson(refused)) {
     await leaveReady($, READY_STOPPED, true)
@@ -3620,19 +3620,14 @@ async function onSessionConnect($: any, e: any, next: any) {
 // The longest the repo's worktree command may run: the engine's own limit for one process
 const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
 
-// How a repo's declared worktree command is run and read, for a fix job's connect and for a card session's check alike: from the session's folder, its last line of output the worktree's path.
-async function runWorktreeCommand($: any, argv: readonly string[]): Promise<{ path: string } | { error: string }> {
+// How a repo's declared worktree command is run and read, for a fix job's connect and for a card session's check alike: in the checkout `top`, its last line of output the worktree's path.
+async function runWorktreeCommand($: any, argv: readonly string[], top: string): Promise<{ path: string } | { error: string }> {
   try {
-    const out = await $.process.run([...argv], { cwd: await $.session.cwd(), timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
+    const out = await $.process.run([...argv], { cwd: top, timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
     return worktreePathOf(argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
   } catch (err: any) {
     return { error: commandFailed(argv, errMessage(err)) }
   }
-}
-
-// A fix job's connect or accept answered its worktree (`path`) or none (null): the check moves the session onto it and makes no card worktree for a Job card. What the session already holds of this card is kept.
-async function noteJobWorktree($: any, card: string, path: string | null): Promise<void> {
-  await update($, cardWorktree, cur => ({ ...(cur !== null && cur.card === card ? cur : { card, accepted: false, entered: false, told: null, other: null }), job: { path } }))
 }
 
 // A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
@@ -3656,8 +3651,9 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
     error = plan.malformed
   } else {
     itemId = plan.itemId
+    const top = (await sessionStanding($)).top || (await $.session.root())
     // an accept beside a plan: the command never runs in a folder that is another repo's
-    const folder = accepted === null ? null : await folderRepoError($, jobRepoOf(body))
+    const folder = accepted === null ? null : await folderRepoError($, jobRepoOf(body), top)
     error = folder === null ? null : folder.error
     // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
     if (folder !== null && folder.other && accepted !== null) {
@@ -3665,16 +3661,17 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
       gaveBack = back.ok ? null : errText(back)
     }
     if (error === null) {
-      const made = await runWorktreeCommand($, plan.argv)
+      const made = await runWorktreeCommand($, plan.argv, top)
       if (!('error' in made)) {
         await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
-        await noteJobWorktree($, card, made.path)
+        // the worktree check moves the session that holds the job there; a job accepted beside a plan is no card it holds
+        const held = connectedCardOf(outcome) ?? card
+        await update($, cardWorktree, cur => (cur?.card === held ? { ...cur, job: made.path } : cur))
         return line(worktreeReadyLine(card, made.path, plan.worktree, accepted === null))
       }
       error = made.error
     }
   }
-  await noteJobWorktree($, card, null)
   const told = error
   let first = false
   await update($, jobFailuresTold, cur => {
@@ -3689,27 +3686,26 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   return line(gave.ok ? worktreeFailedLine(card, error) : giveBackFailedLine(card, error, errText(gave)))
 }
 
-// Whether the session's folder is the checkout of `repo`, the job's or the card's registered repo: the folder's origin against the repo row's GitHub remote (`knownRemote`: the remote a caller already read, or null for a repo
-// that registers none; left out, the repo row is read). Null when it is, else why not (never a guess).
-// `other`: the folder is proven another repo's checkout (a fix job is given back; the card check never refuses such a session); any other reason is a doubt the model is told.
-async function folderRepoError($: any, repo: string | null, knownRemote?: string | null): Promise<{ error: string; other: boolean } | null> {
-  if (repo === null) return { error: folderIsRepoError(null, { error: 'no repo' }, null)!, other: false }
-  let folder: FolderRepo
+// The GitHub repo the checkout `top` was cloned from, or why that is not known
+async function folderRepo($: any, top: string): Promise<FolderRepo> {
   try {
-    const out = await $.process.run(['git', 'remote', 'get-url', 'origin'], { cwd: await $.session.cwd(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
+    const out = await $.process.run(['git', 'remote', 'get-url', 'origin'], { cwd: top, timeoutMs: GIT_STATUS_TIMEOUT_MS })
     const origin = out.exitCode === 0 ? parseGithubOrigin(String(out.stdout)) : null
-    folder = origin === null ? { error: out.exitCode === 0 ? 'its origin is not a GitHub remote' : 'it has no origin remote' } : { origin: `${origin.owner}/${origin.repo}` }
+    return origin === null ? { error: out.exitCode === 0 ? 'its origin is not a GitHub remote' : 'it has no origin remote' } : { origin: `${origin.owner}/${origin.repo}` }
   } catch (err: any) {
-    folder = { error: errMessage(err) }
+    return { error: errMessage(err) }
   }
-  let repoRemote: string | null
-  if (knownRemote !== undefined) repoRemote = knownRemote
-  else {
-    const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } })
-    if (!row.ok) return { error: `the repo ${repo} could not be read (${errText(row)})`, other: false }
-    const remote = row.body?.github_remote
-    repoRemote = typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null
-  }
+}
+
+// Whether the checkout `top` is the one of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
+// `other`: the folder is proven another repo's checkout (the hook gives the job back); any other reason is a doubt the model is told.
+async function folderRepoError($: any, repo: string | null, top: string): Promise<{ error: string; other: boolean } | null> {
+  if (repo === null) return { error: folderIsRepoError(null, { error: 'no repo' }, null)!, other: false }
+  const folder = await folderRepo($, top)
+  const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } })
+  if (!row.ok) return { error: `the repo ${repo} could not be read (${errText(row)})`, other: false }
+  const remote = row.body?.github_remote
+  const repoRemote = typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null
   const reason = folderIsRepoError(repo, folder, repoRemote)
   return reason === null ? null : { error: reason, other: folderIsOtherRepo(folder, repoRemote) }
 }
@@ -4036,9 +4032,11 @@ const cardNow = async ($: any): Promise<string | null> => cardOfKey(await roleKe
 
 // `asked`: what was noted when the answer naming this key was asked for; one noted since is newer, and stands
 async function noteRoleKey($: any, key: string, asked?: { token: string } | null): Promise<void> {
-  if (key === (await roleKeyNow($))) return
-  const token = `${await $.clock.now()}:${Math.random().toString(36).slice(2)}`
-  await update($, connectHeld, cur => (asked !== undefined && cur?.token !== asked?.token ? cur : { key, token }))
+  if (key !== (await roleKeyNow($))) {
+    const token = `${await $.clock.now()}:${Math.random().toString(36).slice(2)}`
+    await update($, connectHeld, cur => (asked !== undefined && cur?.token !== asked?.token ? cur : { key, token }))
+  }
+  await noteCard($, await cardNow($))
 }
 
 // an accepted connect, the model's or the plugin's own, that changes what the session holds is noted as the role key (`connectHeld`), so a hook that runs before the view's refresh lands, or after it failed, finds the key the connect named.
@@ -4050,8 +4048,6 @@ async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any):
   if (named === null) return
   await noteRoleKey($, named)
   await update($, behavior, cur => heldNow(cur, named))
-  // what the session holds changed: a worktree the plugin moved it into for a card it no longer holds is left
-  await leaveWorktree($)
 }
 
 async function roleEntries($: any, budget: Budget): Promise<Item[]> {
@@ -5182,95 +5178,107 @@ async function ownAgentTypes($: any): Promise<{ type: string; model: string | nu
   )
 }
 
-// The worktree check's reads. The card's board names its repo (the card's `board_id`, then the board's `repo_name`: two reads that need only the permission to view cards) and the repo's row names its
-// card-form worktree command. The repo of a card and the form of a repo are each kept for a minute, so a repo that declares none is read once a minute and not at every edit; a read that failed is never kept. A process
-// run through `$` inside a hook does not count against the hook's 10 s budget, so the repo's real worktree command runs there.
-const WORKTREE_READ_TTL_MS = 60_000
-type Kept<T> = { at: number; value: T }
-let worktreeReads: { repos: Record<string, Kept<string>>; forms: Record<string, Kept<CardForm>> } = { repos: {}, forms: {} }
-
-async function readRepoOfCard($: any, card: string): Promise<string> {
-  const now = await $.clock.now()
-  const kept = worktreeReads.repos[card]
-  if (kept !== undefined && now - kept.at < WORKTREE_READ_TTL_MS) return kept.value
-  const issue = await api($, 'GET', `/api/issues/${card}`, { query: { fields: { board_id: true } } })
-  if (!issue.ok) throw new Error(errText(issue))
-  const id = boardIdOf(issue.body, card)
-  const board = await api($, 'GET', `/api/boards/${id}`)
-  if (!board.ok) throw new Error(errText(board))
-  const repo = repoOfBoard(board.body, id)
-  worktreeReads.repos[card] = { at: now, value: repo }
-  return repo
-}
+// What the repo of the held card declares, read once a minute and not at every edit. The card names its board (`board_id`) and its type, the board its repo (`repo_name`: two reads that need only the permission to view
+// cards), and the repo's row its card-form worktree command; a Job card wants none. While 50 Arms cannot be read, what it last answered for this card stands, and is asked again a minute later.
+const CARD_FORM_TTL_MS = 60_000
+let cardForm: { card: string; at: number; form: CardForm } | null = null
 
 async function readCardForm($: any, card: string): Promise<CardForm> {
-  const repo = await readRepoOfCard($, card)
   const now = await $.clock.now()
-  const kept = worktreeReads.forms[repo]
-  if (kept !== undefined && now - kept.at < WORKTREE_READ_TTL_MS) return kept.value
-  const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true, worktree_card_command: true } } })
-  if (!row.ok) throw new Error(errText(row))
-  const form = cardFormOf(repo, row.body)
-  worktreeReads.forms[repo] = { at: now, value: form }
+  const kept = cardForm?.card === card ? cardForm.form : null
+  if (kept !== null && now - cardForm!.at < CARD_FORM_TTL_MS) return kept
+  const get = async (path: string, extra?: object): Promise<unknown> => {
+    const r = await api($, 'GET', path, extra)
+    if (!r.ok) throw new Error(`50 Arms could not be read for ${card}'s worktree command: ${errText(r)}`)
+    return r.body
+  }
+  let form: CardForm
+  try {
+    const { boardId, isJob } = cardRowOf(await get(`/api/issues/${card}`, { query: { fields: { board_id: true } } }), card)
+    const repo = isJob ? null : repoOfBoard(await get(`/api/boards/${boardId}`), boardId)
+    form = repo === null ? { kind: 'none' } : cardFormOf(repo, await get(`/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true, worktree_card_command: true } } }))
+  } catch (err) {
+    if (kept === null) throw err
+    form = kept
+  }
+  cardForm = { card, at: now, form }
   return form
 }
 
-// ONE git call: where the session stands. A call that fails to run is `unknown`, never a guess.
-async function sessionStanding($: any) {
+// ONE git call: where the session stands, asked in its project root, which a shell's `cd` does not move and a worktree move does. A call that fails to run is `unknown`, never a guess.
+async function sessionStanding($: any): Promise<Standing> {
   try {
-    const out = await $.process.run([...GIT_QUESTION], { cwd: await $.session.cwd(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
+    const out = await $.process.run([...GIT_QUESTION], { cwd: await $.session.root(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
     return standingOf({ exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
   } catch (err: any) {
-    return { kind: 'unknown' as const, why: errMessage(err) }
+    return unknownStanding(errMessage(err))
   }
 }
 
-// The engine's own EnterWorktree, through the plugin's tool call: null when the session is in, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
-async function enterWorktree($: any, path: string): Promise<{ error: string } | null> {
+// The engine's own EnterWorktree or ExitWorktree, through the plugin's tool call: null when the session was moved, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
+async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' }): Promise<{ error: string } | null> {
   try {
-    const out = await $.tool.call({ tool: 'EnterWorktree', path })
-    if (out.deny !== undefined) return { error: String(out.deny) }
-    return out.isError === true ? { error: String(out.text ?? 'the engine refused') } : null
+    const out = await $.tool.call(call)
+    return out.deny !== undefined || out.isError === true ? { error: String(out.deny ?? out.text ?? 'the engine refused') } : null
   } catch (err: any) {
     return { error: errMessage(err) }
   }
 }
 
-// The card worktree check's environment: every `$` call of the check (builder/guard.ts is the pure order of its steps)
-function checkEnv($: any): CheckEnv {
+// Waits for what another hook is doing. A hook's own 10 s stand still only while a `$` call of its own is in flight, and `$.clock.sleep` is the one call that does not stop them, so the wait is a process that does nothing
+// for a few seconds, again until the other hook is done. Where that process does not run, what is left of the 10 s is the wait.
+const WAIT_ARGV = ['node', '-e', 'setTimeout(() => {}, 5000)']
+async function waitForHook<T>($: any, run: Promise<T>): Promise<T> {
+  const done = run.then(() => 'done', () => 'done')
+  const waited = () => $.process.run(WAIT_ARGV).then((r: any) => (r.exitCode === 0 ? 'waited' : 'broken'), () => 'broken')
+  while ((await Promise.race([done, waited()])) === 'waited');
+  return run
+}
+
+// The card worktree check's environment: every `$` call of the check (builder/guard.ts is the pure order of its steps). A process run through `$` does not count against the hook's 10 s, so the repo's real command runs here.
+function checkEnv($: any, signal: AbortSignal): CheckEnv {
   return {
-    heldCard: () => cardNow($),
     record: () => read($, cardWorktree),
-    remember: async record => void (await update($, cardWorktree, () => record)),
+    remember: async (card, change) => void (await update($, cardWorktree, cur => (cur?.card === card ? { ...cur, ...change } : cur))),
     standing: () => sessionStanding($),
-    declaration: card => readCardForm($, card),
-    makeWorktree: async (card: string, form: Declared): Promise<Made> => {
-      const folder = await folderRepoError($, form.repo, form.remote === null ? null : `${form.remote.owner}/${form.remote.repo}`)
-      if (folder !== null) return { error: folder.error, otherRepo: folder.other }
-      const made = await runWorktreeCommand($, cardArgv(form.template, card))
-      return 'error' in made ? { error: made.error, otherRepo: false } : made
+    worktree: async (card, top) => {
+      const form = await readCardForm($, card)
+      if (form.kind === 'none') return null
+      const notItsRepo = folderIsRepoError(form.repo, await folderRepo($, top), form.remote)
+      if (notItsRepo !== null) return { error: notItsRepo, isCardsRepo: false }
+      const made = await runWorktreeCommand($, cardArgv(form.template, card), top)
+      return 'error' in made ? { ...made, isCardsRepo: true } : made
     },
-    enter: path => enterWorktree($, path),
+    enter: path => moveSession($, { tool: 'EnterWorktree', path }),
     tell: text => tellModel($, text),
+    now: () => $.clock.now(),
+    waitFor: run => waitForHook($, run),
+    signal,
   }
 }
 
-// What the session's hold on a card no longer needs: when it holds another card now (or `force`: the ready loop's clear after a finished job), a worktree the plugin moved it into is left with the engine's own
-// ExitWorktree and `keep`, and the record is dropped. A leave that fails is told with the one call to make, and nothing waits for it. The worktree itself is never removed: the repo's cleanup does that.
-async function leaveWorktree($: any, force = false): Promise<void> {
-  const record = await read($, cardWorktree)
-  if (record === null) return
-  if (!force && (await cardNow($)) === record.card) return
-  await update($, cardWorktree, cur => (cur !== null && cur.card === record.card ? null : cur))
-  if (!record.entered) return
-  try {
-    // a session that already stands outside a worktree has nothing to leave
-    if ((await sessionStanding($)).kind !== 'linked') return
-    const out = await $.tool.call({ tool: 'ExitWorktree', action: 'keep' })
-    if (out.deny !== undefined || out.isError === true) throw new Error(String(out.deny ?? out.text ?? 'the engine refused'))
-  } catch (err: any) {
-    await tellModel($, leaveFailedText(record.card, errMessage(err)))
-  }
+// The answer of a registration whose worktree check threw or ran out of time (a timeout has no message of its own)
+async function afterCheckFault($: any, e: any, next: any): Promise<any> {
+  const verdict = await faultVerdict(checkEnv($, next.signal), `the worktree check failed (${next.error.message ?? next.error.kind})`)
+  return verdict.go ? next(e) : { deny: verdict.deny }
+}
+
+// The card the session holds, as 50 Arms just answered it (null: none, or the ready loop clears a finished job). One update changes the record, so of two callers one sees the old card go and leaves its worktree, when the
+// session stands in it, with the engine's own ExitWorktree and `keep`. A leave that fails is told with the one call to make, and nothing waits for it. The worktree itself is never removed: the repo's cleanup does that.
+async function noteCard($: any, card: string | null): Promise<void> {
+  const before: { record: CardWorktree | null } = { record: null }
+  await update($, cardWorktree, cur => {
+    before.record = cur
+    if ((cur?.card ?? null) === card) return cur
+    return card === null ? null : { card, job: null, stays: null, last: null }
+  })
+  const left = before.record
+  if (left === null || left.card === card) return
+  const standing = await sessionStanding($)
+  if (standing.kind !== 'linked' || !isRightPlace(standing, left)) return
+  const refused = await moveSession($, { tool: 'ExitWorktree', action: 'keep' })
+  // a session opened in the worktree entered none: the engine answers that as an error which says `No-op`, and there is nothing to leave
+  if (refused !== null && !/\bno-op\b/i.test(refused.error)) await tellModel($, leaveFailedText(left.card, refused.error))
 }
 
 // the engine calls the pacing guard makes, as closures (the engine follows `$` only into a function in this file). `signal`: whether the engine gave the hook up (`hookBudget`), for the words of a refusal it tells.
@@ -6969,30 +6977,6 @@ async function boundedBy<T>($: any, deadlineAt: number, read: Promise<Source<T>>
 // the starts the worktree check already passed on, by the Agent call's id: a fault later in the hook (usage pacing, the records) is not the check's, and its catch never refuses such a start
 const passedStarts = new Set<string>()
 
-// a sub-agent start judged by usage pacing (never a tool call: saving work stays possible), then kept in the plugin's records
-async function pacedStart($: any, e: any, next: any) {
-  const env = pacingEnv($, next.signal)
-  const started = await spawnGuard(env)(e, next)
-  if (started.deny === undefined) {
-    const now = await $.clock.now()
-    await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
-    // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs is kept under it
-    if (typeof started.agentId === 'string' && started.agentId !== '') {
-      const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
-      const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent }
-      let evicted: string[] = []
-      await update($, spawnedAgents, cur => {
-        const after = spawnedAfter(cur, started.agentId, spawned)
-        evicted = after.evicted
-        return after.agents
-      })
-      // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
-      for (const gone of evicted) await endAgentContext($, gone, false)
-    }
-  }
-  return started
-}
-
 // the plugin's `dashboard_url` option, as the engine passed it to register (the last resort of blockedOrigin)
 let dashboardOption: string | undefined
 
@@ -7026,29 +7010,47 @@ export const register: Register = (on, options) => {
   // one agent.spawn hook below: the engine refuses a second agent.spawn registration without a matcher)
   on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, async ($, e, next) => {
     if (e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
-    const verdict = await worktreeCheck(checkEnv($), 'edit')
+    const verdict = await worktreeCheck(checkEnv($, next.signal), 'edit')
     return verdict.go ? next(e) : { deny: verdict.deny }
   }).catch(async ($, e, next) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
-    return (await failedCheck(checkEnv($), errMessage(next.error))) ?? next(e)
+    return afterCheckFault($, e, next)
   })
   // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a
   // minute), and a start the check refuses never holds a slot. The engine refuses a second agent.spawn registration without a matcher, so the order is the order of the steps of this one hook, not of two registrations. A fault of the
-  // check itself is judged by git alone (`failedCheck`) and never touches a start the check already passed on, whatever usage pacing then does.
+  // check itself is judged by git and the record alone (`faultVerdict`) and never touches a start the check already passed on, whatever usage pacing then does.
   on('agent.spawn', async ($, e, next) => {
     if (isCheckedStart(e)) {
-      const verdict = await worktreeCheck(checkEnv($), 'start')
+      const verdict = await worktreeCheck(checkEnv($, next.signal), 'start')
       if (!verdict.go) return { deny: verdict.deny }
       passedStarts.add(e.tool_use_id)
     }
-    try {
-      return await pacedStart($, e, next)
-    } finally {
-      passedStarts.delete(e.tool_use_id)
+    // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
+    const env = pacingEnv($, next.signal)
+    const started = await spawnGuard(env)(e, next)
+    if (started.deny === undefined) {
+      const now = await $.clock.now()
+      await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
+      // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs is kept under it
+      if (typeof started.agentId === 'string' && started.agentId !== '') {
+        const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
+        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent }
+        let evicted: string[] = []
+        await update($, spawnedAgents, cur => {
+          const after = spawnedAfter(cur, started.agentId, spawned)
+          evicted = after.evicted
+          return after.agents
+        })
+        // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
+        for (const gone of evicted) await endAgentContext($, gone, false)
+      }
     }
+    passedStarts.delete(e.tool_use_id)
+    return started
   }).catch(async ($, e, next) => {
-    if (next.called || !isCheckedStart(e) || passedStarts.has(e.tool_use_id)) return next(e)
-    return (await failedCheck(checkEnv($), errMessage(next.error))) ?? next(e)
+    // the id is taken out here after a fault, so a start that threw is found as well as one that ran out of time
+    if (passedStarts.delete(e.tool_use_id) || next.called || !isCheckedStart(e)) return next(e)
+    return afterCheckFault($, e, next)
   })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
