@@ -373,6 +373,39 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toHaveLength(1)
       })
 
+      test('two role reads that both fail while the session moves to another plan and back leave the role and the parts owed: they are told once the dashboard answers', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        const hold = () => {
+          let release!: () => void
+          const reached = new Promise<void>(atRead => {
+            d.world.roleHold = { reached: atRead, until: new Promise<void>(r => (release = r)) }
+          })
+          return { reached, release }
+        }
+        const a = hold()
+        const first = $.prompt.submit({ text: 'one' })
+        await a.reached
+        const b = hold()
+        connectReply = envelope(undefined, 24)
+        const move = $.tool.call(MOVE)
+        await b.reached
+        a.release()
+        await first
+        b.release()
+        await move
+        connectReply = envelope(undefined, 23)
+        const back = (((await $.tool.call(CONNECT)) as any).context ?? []) as string[]
+        await d.clock.settle()
+        d.world.roleOverride = undefined
+        const later = [...back, ...(await toolContext($)), ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[]), ...(await toolContext($))]
+        expect(told(later, 'ROLE')).toEqual(['ROLE from the role route.'])
+        expect(told(later, 'PARTA')).toEqual(['PARTA from the role route.'])
+      })
+
       test('a role read that fails while only the parts are owed: the next tool call reads again and tells the parts once, never the role again', async ($, on) => {
         const { partsTold: _absent, ...older } = NO_BEHAVIOR
         const d = await started($, on, { ...older, roleTold: 'plan:23' })
