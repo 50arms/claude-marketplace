@@ -71,6 +71,18 @@ export const MAX_RESTART_ASKS = 3
 // once, so the ask is not on its way; the engine's submit answer, which says when it entered, may never come: a live session once stayed at `quiet` for hours). Each such
 // window uses one of the MAX_RESTART_ASKS, so the wait is bounded by them. A turn or running work resets the window: the ask may be waiting behind it, for as long as it takes.
 export const ASK_ENTRY_IDLE_MS = 60_000
+// How long a dashboard call the restart waits on (a progress report, the succession grant, this session's own row read) may take before the restart goes on without its answer: a call
+// the engine drops (cancelled as a new turn starts) never answers, and a report decides nothing, so no wait on one may last for ever. The reports stay in order, each waited for at most this long.
+export const RESTART_CALL_MS = 30_000
+// How long the desktop app's start-session tool may take to answer before the run ends undecided (a fork may or may not exist, so neither session is archived).
+export const START_SESSION_WAIT_MS = 120_000
+// How often an ask the person's Stop is holding (the engine drops every plugin prompt until the person's next message) is tried again: the engine drops each try cheaply.
+export const ASK_HELD_RETRY_MS = 10_000
+// How long the main session must have been idle, with no sub-agent running, before the agent is told again what the restart waits for, and the longest gap between two such
+// reminders (each doubles the wait, so an agent that leaves a dev server running is not woken every two minutes). A reminder never counts as an ask, so it never fails a run:
+// work that is listed has no deadline.
+export const REMIND_IDLE_MS = 120_000
+export const REMIND_MAX_MS = 1_800_000
 // What a restart's ask and ready count start from: the run's own record holds neither (a run a release of the plugin before this one started has none, and is simply
 // asked with the present text).
 export const NO_WAIT: RestartWait = { asks: 0, ready: false, waitingOn: null }
@@ -252,6 +264,17 @@ export function askEntryStep(idleMs: number | null, asks: number): AskEntryStep 
   if (idleMs === null || idleMs < ASK_ENTRY_IDLE_MS) return 'waiting'
   return asks < MAX_RESTART_ASKS ? 'ask_again' : 'asked_out'
 }
+
+// Whether the agent is told again what the restart waits for: the main session has been idle (`idleMs`, null while a turn or a sub-agent runs) for the wait, which doubles with
+// each reminder already sent (`reminders`) up to REMIND_MAX_MS.
+export function reminderDue(idleMs: number | null, reminders: number): boolean {
+  if (idleMs === null) return false
+  return idleMs >= Math.min(REMIND_IDLE_MS * 2 ** Math.min(reminders, 10), REMIND_MAX_MS)
+}
+
+// What the agent is told when the session sits idle while the restart still waits: what it waits for, and the two ways on. Nothing is stopped for it.
+export const restartReminderText = (waiting: string): string =>
+  `[50 ARMS] The restart onto the new 50 Arms version is still waiting: ${waiting}. Nothing is stopped for you. End yourself anything that would never finish on its own (a dev server, a watcher, a log tail, a monitor), let the rest finish, and when your work is at a safe point to switch, call the tool \`${RESTART_READY_TOOL}\` once, then end your turn. Say nothing else about it.`
 
 // Why a run failed at `quiet` when none of its asks was ever counted as entered, though the session was idle each time.
 export const unheardOutText = (asks: number): string => `the ask never entered the session, though it was idle for ${ASK_ENTRY_IDLE_MS / 1000} s each of the ${asks} times it was sent`
