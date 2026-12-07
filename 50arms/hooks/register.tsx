@@ -6,7 +6,7 @@ import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSi
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
 import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, READY_ANSWERS, READY_SUB_AGENT_REFUSED, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, SESSION_SELF_PATH, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveRefusalOf, askedOutText, archiveRefusalText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, runningSubAgentsOf, startedSessionIdOf, startsRestart, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
-import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
+import type { ForkWatch, OutdatedSignal, QuietStep, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, Told } from './bundle/bundle'
@@ -1035,18 +1035,41 @@ async function restartTurnEnded($: any): Promise<void> {
   detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($)))
 }
 
-// Where the session stands while it waits for its quiet point (quietStep): it stays at `quiet` for as long as its work takes. At the quiet point `stop` is taken (the
-// progress route takes its steps in order; nothing was stopped) and the fork starts, once (the steps are taken before it). A turn end with nothing running and no
+// Where the session stands while it waits for its quiet point (quietStep): it stays at `quiet` for as long as its work takes. A turn end with nothing running and no
 // ready said asks again; the last such turn end fails the run at `quiet`.
 async function checkRestartQuiet($: any): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop') || run.askedAt === null) return
-  const activity = { ready: run.ready, askEnded: run.askEnded, turnRunning: (await read($, turn)).isRunning, subAgents: runningSubAgentsOf(await $.agent.list()), shells: await read($, readyShells) }
-  const where = quietStep(activity, run.asks)
+  const where = await quietStepOf($, run)
   if (where === 'ask_again') return askAgain($)
   if (where === 'asked_out') return failRestart($, askedOutText(run.asks))
-  if (where === 'finishing') return
-  if (!(await takeRestartStep($, 'stop')) || !(await takeRestartStep($, 'fork'))) return
+  if (where === 'finishing' || forkStarting) return
+  forkStarting = true
+  try {
+    await startFork($)
+  } finally {
+    forkStarting = false
+  }
+}
+
+async function quietStepOf($: any, run: RestartRun): Promise<QuietStep> {
+  const activity = { ready: run.ready, askEnded: run.askEnded, turnRunning: (await read($, turn)).isRunning, subAgents: runningSubAgentsOf(await $.agent.list()), shells: await read($, readyShells) }
+  return quietStep(activity, run.asks)
+}
+
+// the quiet point's fork start is under way (its install runs for a while): the quiet timer and a turn end looking meanwhile start nothing
+let forkStarting = false
+
+// At the quiet point `stop` is taken (nothing was stopped; the progress route takes its steps in order). The newest plugin and platform MCP are then installed again:
+// the wait may have lasted hours, a newer release may have come meanwhile, and the fork's server starts the version recorded, so the one restart lands on the newest.
+// The quiet point is looked at once more (a turn may have begun during the install: it only delays the fork) and then the fork starts, once.
+async function startFork($: any): Promise<void> {
+  if ((await read($, restartRun))?.step === 'quiet' && !(await takeRestartStep($, 'stop'))) return
+  const updated = await runUpdateStep($)
+  if (!updated.ok) return failRestart($, updated.reason)
+  const run = await read($, restartRun)
+  if (run === null || run.outcome !== 'running' || run.step !== 'stop' || (await quietStepOf($, run)) !== 'ready') return
+  if (!(await takeRestartStep($, 'fork'))) return
   stopRestartTicker()
   await withdrawReadyTool()
   return forkSession($)
