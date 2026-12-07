@@ -1765,7 +1765,7 @@ export function dashboard(
   const runCalls: string[][] = []
   // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
   // no implementation of its own)
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId } }) as any)
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
   on('process.run', async (_$: any, e: any) => {
     runCalls.push([...e.argv])
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))

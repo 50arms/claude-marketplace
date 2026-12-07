@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { installedBin, recordedVersionOrNull } from "../scripts/lib/dashboard-mcp-package.mjs";
-import { pluginInstallOf, updateForRestart } from "../scripts/lib/plugin-update.mjs";
+import { executableOfPid, pluginInstallOf, updateForRestart } from "../scripts/lib/plugin-update.mjs";
 import { REGISTRY_BASE_URL_ENV, startFakeRegistry } from "./fixtures/fake-registry.mjs";
 
 const CLAUDE = "/opt/claude";
@@ -138,10 +138,67 @@ describe("updateForRestart", () => {
     assert.equal(recordedVersionOrNull(env), null);
   });
 
-  test("a marketplace install with no CLAUDE_CODE_EXECPATH fails loudly", async () => {
-    const outcome = await updateForRestart({ env, root, claude: undefined, spawnFn: fakeSpawn().spawnFn, npm: NPM });
+  // CP-238: the environment `$.process.hookEnv` answers in a real session (measured on 2.1.335): CLAUDE_PID, no CLAUDE_CODE_EXECPATH.
+  const hookEnv = (extra = {}) => {
+    const { CLAUDE_CODE_EXECPATH: _gone, ...rest } = env;
+    return { ...rest, CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", CLAUDE_PID: "4242", ...extra };
+  };
+
+  test("a marketplace install given only the hook's environment finds claude through CLAUDE_PID and runs the update commands with it", async () => {
+    const spawn = fakeSpawn();
+    const asked = [];
+    const exeOfPid = async (pid) => (asked.push(pid), CLAUDE);
+    const outcome = await updateForRestart({ env: hookEnv(), root, exeOfPid, spawnFn: spawn.spawnFn, npm: NPM });
+    assert.deepEqual(asked, [4242]);
+    assert.equal(outcome.ok, true);
+    assert.equal(spawn.claude().length, 3);
+  });
+
+  test("with no CLAUDE_PID the step fails loudly naming it, and nothing is forked", async () => {
+    const { CLAUDE_PID: _gone, ...noPid } = hookEnv();
+    const spawn = fakeSpawn();
+    const outcome = await updateForRestart({ env: noPid, root, spawnFn: spawn.spawnFn, npm: NPM });
     assert.equal(outcome.ok, false);
-    assert.match(outcome.detail, /CLAUDE_CODE_EXECPATH is unset/);
+    assert.match(outcome.detail, /updating the plugin failed: CLAUDE_PID is unset, so the claude that runs this session cannot be found/);
+    assert.equal(spawn.calls.length, 0);
+  });
+
+  test("a pid whose program cannot be read, or is not claude, fails loudly with the reason and starts nothing", async () => {
+    for (const [exeOfPid, expected] of [
+      [async () => { throw new Error("no such process"); }, /no such process/],
+      [async () => "/usr/bin/node", /process 4242 runs \/usr\/bin\/node, not a claude program/],
+    ]) {
+      const spawn = fakeSpawn();
+      const outcome = await updateForRestart({ env: hookEnv(), root, exeOfPid, spawnFn: spawn.spawnFn, npm: NPM });
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.detail, expected);
+      assert.equal(spawn.calls.length, 0);
+    }
+  });
+});
+
+describe("executableOfPid", () => {
+  test("on Linux it is the program behind /proc/<pid>/exe", async (t) => {
+    if (process.platform !== "linux") return t.skip("reads /proc");
+    assert.equal(await executableOfPid(process.pid), process.execPath);
+  });
+
+  test("on Windows it asks PowerShell for the process's path", async () => {
+    const calls = [];
+    const spawnFn = (command, args) => {
+      calls.push([command, args.at(-1)]);
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => (child.stdout.emit("data", "C:\\claude-code\\claude.exe\r\n"), child.emit("close", 0, null)));
+      return child;
+    };
+    assert.equal(await executableOfPid(77, { platform: "win32", spawnFn }), "C:\\claude-code\\claude.exe");
+    assert.deepEqual(calls, [["powershell.exe", "(Get-Process -Id 77).Path"]]);
+  });
+
+  test("a value that is not a process id is refused", async () => {
+    await assert.rejects(executableOfPid(NaN), /is not a process id/);
   });
 });
 
