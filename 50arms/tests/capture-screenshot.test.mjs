@@ -3,7 +3,7 @@ import "./designated-test-container.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { CAPTURE_DEFAULTS, parseCaptureArgs } from "../scripts/lib/capture-args.
 import { MAX_ERROR_CHARS, MAX_PAGE_ERRORS, PageErrors, describeException, redactUrls } from "../scripts/lib/page-errors.mjs";
 import { WAIT_FOR_NOTICE, attachStep } from "../scripts/lib/capture-notices.mjs";
 import { runLoginCmd } from "../scripts/lib/login-cmd.mjs";
-import { PROFILE_PREFIX, findBrowser, requireNode } from "../scripts/lib/cdp-browser.mjs";
+import { PROFILE_PREFIX, endBrowser, findBrowser, poll, requireNode, sleep } from "../scripts/lib/cdp-browser.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, "../scripts/capture-screenshot.mjs");
@@ -90,6 +90,30 @@ test("findBrowser: Windows reads Program Files, and WSL says why a Windows brows
 test("requireNode refuses a Node older than 22 with a clear message", () => {
   assert.throws(() => requireNode("20.11.0"), /needs Node 22 or newer \(this is 20\.11\.0\)/);
   assert.doesNotThrow(() => requireNode("22.0.0"));
+});
+
+// CP-239, EV-793: a browser that misses the polite exit window is force-killed, and a real Chromium keeps writing into its profile
+// until that kill lands, bringing back what a delete removed. The fake browser here does the same, with no real process.
+test("a browser slow to exit is ended before its profile is deleted, so nothing it writes is left behind", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "capture-test-"));
+  const profile = path.join(dir, `${PROFILE_PREFIX}slow`);
+  mkdirSync(profile);
+  let exited = false;
+  const writes = setInterval(() => {
+    if (exited) return;
+    mkdirSync(path.join(profile, "Default"), { recursive: true });
+    writeFileSync(path.join(profile, "Default", "Network Persistent State"), "{}");
+  }, 5);
+  const child = { kill: (signal) => void (signal === "SIGKILL" && setTimeout(() => (exited = true), 50)) };
+  try {
+    await endBrowser({ child, exited: () => exited, profile, exitWaitMs: 100 });
+    await poll("the fake browser to exit", 5000, () => exited);
+    await sleep(20);
+    assert.equal(existsSync(profile), false);
+  } finally {
+    clearInterval(writes);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // The browser-driving half needs a real Chromium-family browser; a machine without one cannot run it.
@@ -188,8 +212,7 @@ async function withServer(fn) {
 // Readiness waits after load are bounded by --ready-timeout, so a failure-path test does not wait out the default.
 const FAST = ["--ready-timeout", "1500"];
 
-// CP-239: fails now and then on a busy machine, when the tool leaves its browser profile on disk
-test.skip("a capture is full device resolution, exits by itself, and leaves no profile behind", { skip: !browser }, () =>
+test("a capture is full device resolution, exits by itself, and leaves no profile behind", { skip: !browser }, () =>
   withServer(async ({ base, dir, run, leftovers }) => {
     const out = path.join(dir, "ok.png");
     const ok = await run([`${base}/`, out, "--width", "600", "--height", "300", "--dpr", "2", "--wait-for", "#ready"]);
