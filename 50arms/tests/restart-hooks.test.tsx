@@ -694,12 +694,14 @@ describe("the fork's side of the hand-off", () => {
     await d.clock.advance(REPORT_POLL_MS)
     await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
     expect(progress(d)).toHaveLength(3)
-    const toasts = d.toasts.length
+    // (the app being unavailable raises toasts of its own; none of them is about the restart)
+    const about = () => d.toasts.filter((t: string) => /restart|previous session/i.test(t)).length
+    const before = about()
     d.world.appRecord.others.local_test = { isArchived: true }
     d.setAppReady(false)
     await slowLooks(d, 2)
     expect(progress(d)).toHaveLength(3)
-    expect(d.toasts).toHaveLength(toasts)
+    expect(about()).toBe(before)
     d.setAppReady(true)
     await slowLooks(d)
     expect(progress(d).slice(3)).toEqual([{ step: 'archive' }, { step: 'done' }])
