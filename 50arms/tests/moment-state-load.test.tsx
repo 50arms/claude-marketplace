@@ -6,10 +6,10 @@ import { describe, expect, test as plain } from 'claude-code/testing'
 import { NO_BEHAVIOR, startStateOfEarlierRelease } from '../hooks/bundle/state'
 import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, momentText, startSession, said } from './plan-kit'
 
-// the state as that release kept it: no owed moments, no start to be told (it had a value of its own) and no note that the conversation was emptied
+// the state as that release kept it: none of what this release knows of moments (the start to be told had a value of its own)
 const earlier = (owed: Record<string, string[]>) => {
-  const { pendingStart: _start, owedMoments: _moments, emptied: _emptied, ...kept } = NO_BEHAVIOR
-  return { ...kept, owed }
+  const { held, told, holds, queue, floorLoud, roleTold, partsTold } = NO_BEHAVIOR
+  return { held, told, holds, queue, floorLoud, roleTold, partsTold, owed }
 }
 
 describe('the start state an earlier release left, in its plain function', () => {
@@ -36,12 +36,21 @@ describe('the start state an earlier release left, in its plain function', () =>
     expect(startStateOfEarlierRelease(earlier({}), null, mint)).toEqual(NO_BEHAVIOR)
   })
 
-  plain('the start to be told moves in with an id of its own, also beside a state the earlier release never wrote, and never over one already waiting', () => {
+  plain('the start to be told moves in with an id of its own, also beside a state the earlier release never wrote', () => {
     n = 0
     expect(startStateOfEarlierRelease(earlier({}), PENDING, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-1' })
     expect(startStateOfEarlierRelease(NO_BEHAVIOR, PENDING, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-2' })
-    const waiting = { ...PENDING, momentId: 'kept' }
-    expect(startStateOfEarlierRelease({ ...NO_BEHAVIOR, pendingStart: waiting }, PENDING, mint).pendingStart).toBe(waiting)
+  })
+
+  // a revert to the earlier release and a release after it: that plugin kept this release's fields as it found them, and owed and recorded starts its own way beside them
+  plain('what the earlier release owed or recorded beside the fields of this one is converted too, and its start is newer than one left waiting from before it', () => {
+    n = 0
+    const left = { ...NO_BEHAVIOR, pendingStart: { ...PENDING, momentId: 'before the revert' }, owedMoments: [{ moment: 'resume' as const, momentId: 'owed before' }], owed: { main: ['session.start'] } }
+    const r = startStateOfEarlierRelease(left, PENDING, mint)
+    expect(r.owed).toEqual({})
+    expect(r.owedMoments).toEqual([{ moment: 'resume', momentId: 'owed before' }, { moment: 'start', momentId: 'id-1' }])
+    expect(r.pendingStart).toEqual({ ...PENDING, momentId: 'id-2' })
+    expect(startStateOfEarlierRelease({ ...NO_BEHAVIOR, owed: { main: ['session.start'] } }, null, mint)).toEqual({ ...NO_BEHAVIOR, owedMoments: [{ moment: 'start', momentId: 'id-3' }] })
   })
 
   plain('what a compaction or a clear emptied is forgotten for one still untold, and for no other start', () => {
@@ -137,6 +146,16 @@ for (const surface of SURFACES) {
       expect(told.filter(l => l.includes('compaction moment text'))).toHaveLength(1)
       expect(told.join('\n')).not.toContain('BUNDLE')
       expect(d.world.momentReads).toEqual([{ moment: 'compaction', moment_id: expect.any(String), plugin_version: expect.any(String), reply_to_file: true }])
+    })
+
+    test('a conversion whose write the host refuses is made by the next hook: what was owed is told, once', async ($, on) => {
+      const d = await loaded($, on)
+      d.seedState('behavior', earlier({ main: ['session.resume'] }))
+      d.beforeWriteWhere('behavior', (v: any) => v?.owedMoments?.length > 0, async () => d.refuseNextWrite('behavior'))
+      await startSession($, d, surface)
+      const told: string[] = []
+      for (let hook = 0; hook < 3; hook++) told.push(...(((await $.prompt.submit({ text: 'hello' }).catch(() => null)) as any)?.context ?? []))
+      expect(told.filter(l => l.includes('resume moment text'))).toHaveLength(1)
     })
 
     test('an owed event of another kind stays owed and is told as before, beside the moment read', async ($, on) => {

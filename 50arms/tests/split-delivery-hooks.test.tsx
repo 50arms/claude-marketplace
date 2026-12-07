@@ -437,8 +437,9 @@ for (const surface of SURFACES) {
         d.world.cardPolicies = [PART('PARTA from the role route.')]
         connectReply = envelope({ computed: roleEntry(textLines('ROLE', 20)) }, 23, undefined, 'the reply would pass 199000 characters')
         const connected = (await $.tool.call(CONNECT)) as any
-        const resumed = await firstPrompt($, 'resume')
-        const all = [...((connected.context ?? []) as string[]), ...resumed.context]
+        // a start that replaces no conversation (a resume does, and is told its role again)
+        const first = await firstPrompt($, 'startup')
+        const all = [...((connected.context ?? []) as string[]), ...first.context]
         expect(told(all, 'PARTA')).toEqual(['PARTA from the role route.'])
         expect(told(all, 'ROLE')).toEqual([])
       })

@@ -1,7 +1,6 @@
 import "./run-tests-with-npm-test.generated"
-// CP-236 (AC 100242, 100336): a compaction or a clear moment starts the main conversation again BEFORE anything of the moment is delivered: a once-per-session text of any other event is told again, the role is told again,
-// and the sub-agents' own told lists are left alone. A start and a resume do none of this. A moment read that fails undoes the reset, so what was told stays told while the
-// context is held, and the retry makes it once.
+// CP-236 (AC 100242, 100336, 100917): whatever replaces the main conversation (a compaction, a clear, a /resume typed in the running process) leaves one that was told nothing: once its moment is told, a once-per-session text of any
+// other event is told again and the role is told again, and the sub-agents' own told lists are left alone. A start does none of this. A moment read that fails resets nothing, so what was told stays told while the context is held.
 import { describe, expect } from 'claude-code/testing'
 
 import { test, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, startSession, roleEntry, said } from './plan-kit'
@@ -13,10 +12,11 @@ const bash = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: '
 const read = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Read', path: '/work/a.ts' } as any)) as any).context ?? []) as string[]
 const count = (lines: string[], text: string) => lines.filter(l => l.includes(text)).length
 
-// the ways the main conversation starts again: a compaction, a clear, a compaction by clear (the plugin's own /clear for a session that still held work) and the ready loop's own clear, which reads as a fresh session's start
+// the ways the main conversation is replaced: a compaction, a clear, a typed /resume, a compaction by clear (the plugin's own /clear for a session that still held work) and the ready loop's own clear, which reads as a fresh session's start
 const AGAIN = [
   ['a compaction', { source: 'compact' }, 'compaction'],
   ['a clear', { source: 'clear' }, 'clear'],
+  ['a typed /resume', { source: 'resume' }, 'resume'],
   ['a compaction by clear', { source: 'clear', ranBy: 'compaction' }, 'clear'],
   ["the ready loop's own clear", { source: 'clear', ranBy: 'ready loop' }, 'start'],
 ] as const
@@ -61,21 +61,19 @@ for (const surface of SURFACES) {
       })
     }
 
-    for (const [label, source] of [['a start', 'startup'], ['a resume', 'resume']] as const) {
-      test(`${label} does none of it: what was told stays told, the role is told once`, async ($, on) => {
-        const d = await started($, on)
-        const first = await firstPrompt($, 'startup')
-        expect(first.context).toContain(ROLE_TEXT)
-        expect(count(await bash($), 'Once.')).toBe(1)
-        const again = await firstPrompt($, source)
-        expect(again.context).not.toContain(ROLE_TEXT)
-        expect(count(await bash($), 'Once.')).toBe(0)
-      })
-    }
+    test('a start does none of it: what was told stays told, the role is told once', async ($, on) => {
+      const d = await started($, on)
+      const first = await firstPrompt($, 'startup')
+      expect(first.context).toContain(ROLE_TEXT)
+      expect(count(await bash($), 'Once.')).toBe(1)
+      const again = await firstPrompt($, 'startup')
+      expect(again.context).not.toContain(ROLE_TEXT)
+      expect(count(await bash($), 'Once.')).toBe(0)
+    })
 
     describe('a read that fails', () => {
-      test('undoes the reset: what was told before stays told while the context is held, a text told in the held window is told once there, and the retry makes the reset once', async ($, on) => {
-        const d = await started($, on)
+      test('resets nothing: what was told before stays told while the context is held, a text told in the held window is told once there, and the retry makes the reset once', async ($, on) => {
+        const d: any = await started($, on)
         d.world.bundle.events['tool.before'] = bundleEvent('tool.before', ['Late.'], { id: 311, frequency: 'once_per_session', matcher: { tool_name: 'Read' } })
         await firstPrompt($, 'startup')
         expect(count(await bash($), 'Once.')).toBe(1)
