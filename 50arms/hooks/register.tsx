@@ -6307,7 +6307,8 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   }
   // The role is fetched when `session.bind` is told, and the key the main conversation holds is claimed before the fetch, so two hooks landing together (or a hook and a retell) fetch and tell it once.
   // The card's policy parts are claimed on their own: a connect reply that carried the role and left the parts out has this call, at the next hook, tell the parts alone. A role or parts that are not delivered give their claim back.
-  const won = { role: false, parts: false, roleBefore: null as string | null, partsBefore: null as string | null }
+  // `key`: what the claim set the marks to, so a claim is given back only while it still stands.
+  const won = { key: null as string | null, role: false, parts: false, roleBefore: null as string | null, partsBefore: null as string | null }
   // the key is already told (or being told by another hook): this call delivers nothing, and still ends a hold that nothing keeps
   let roleLost = false
   if (event === BIND_EVENT && key === mainContext) {
@@ -6318,6 +6319,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
       won.role = cur.roleTold !== roleKey
       won.parts = partsHere && cur.partsTold !== roleKey
       if (!won.role && !won.parts) return cur
+      won.key = roleKey
       won.roleBefore = cur.roleTold
       won.partsBefore = cur.partsTold
       return { ...cur, ...(won.role ? { roleTold: roleKey } : {}), ...(won.parts ? { partsTold: roleKey } : {}) }
@@ -6326,7 +6328,8 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   }
   const giveBackRole = async (): Promise<void> => {
     if (!won.role && !won.parts) return
-    await update($, behavior, cur => ({ ...cur, ...(won.role ? { roleTold: won.roleBefore } : {}), ...(won.parts ? { partsTold: won.partsBefore } : {}) }))
+    // a connect to another plan or card may have claimed a mark while this call read: that newer claim stands, or its text would be told twice
+    await update($, behavior, cur => ({ ...cur, ...(won.role && cur.roleTold === won.key ? { roleTold: won.roleBefore } : {}), ...(won.parts && cur.partsTold === won.key ? { partsTold: won.partsBefore } : {}) }))
   }
   // what this call decided, so a call that delivers nothing (the lookup was given up, or a text could not be delivered) puts back what it counted told: the owed event is then told in full when the context is released
   let toldBefore: Told | null = null

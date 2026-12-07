@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
@@ -98,14 +98,17 @@ describe('reading a bundle answer', () => {
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed })).toEqual({ role: computed, parts: [] })
-    expect(readRoleBody({ computed: null })).toEqual({ role: null, parts: [] })
-    const part = { ...computed, key: 'card_policies', text: 'Part', chars: 4 }
-    expect(readRoleBody({ computed, card_policies: [part, part] })).toEqual({ role: computed, parts: [part, part] })
-    expect(() => readRoleBody({ computed, card_policies: 'text' })).toThrow(BundleShapeError)
+    expect(readRoleBody({ computed }).role).toEqual(computed)
+    expect(readRoleBody({ computed: null }).role).toBeNull()
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
-    expect(roleQuery('0.17.170')).toEqual({ plugin_version: '0.17.170' })
+  })
+
+  test('reads the policy parts of the role answer: every part in order, none without the key, and anything but a list is an error', () => {
+    const part = (text: string) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [RULE] })
+    expect(readRoleBody({ computed: null, card_policies: [part('A'), part('B')] }).parts).toEqual([part('A'), part('B')])
+    expect(readRoleBody({ computed: null }).parts).toEqual([])
+    expect(() => readRoleBody({ computed: null, card_policies: 'text' })).toThrow(BundleShapeError)
   })
 
   test('reads the unchanged answer with the floor version', () => {

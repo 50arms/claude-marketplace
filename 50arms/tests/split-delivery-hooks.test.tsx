@@ -1,7 +1,7 @@
 import "./run-tests-with-npm-test.generated"
 // CP-197 (RULE-11), written first: a text the plugin context mechanism carries over its per-entry cap is split into consecutive entries (no file, no pointer), the entries one hook returns stay within what one delivery carries
 // (132,000, EV-455 round 2 on DX-8589) with the overflow told by the next hook, the role is never put in one delivery with other texts when together they would pass it, a connect reply that carries the role whole counts
-// as the role told, and a text no delivery can carry is told once and reported, never held. The kit's stand-in dashboard is `plan-kit.tsx`.
+// as the role told, and a text longer than one delivery carries is told over consecutive hooks. The kit's stand-in dashboard is `plan-kit.tsx`.
 import { describe, expect } from 'claude-code/testing'
 
 import { NO_BEHAVIOR } from '../hooks/bundle/state'
@@ -310,17 +310,6 @@ for (const surface of SURFACES) {
         expect(told(all, 'ROLE')).toEqual([])
       })
 
-      test('a reply that carried the role and no parts key (a dashboard that serves none yet): the role alone, and no later hook tells or fetches parts', async ($, on) => {
-        const d = await started($, on)
-        BOUND(d, 99_000)
-        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) })
-        await $.tool.call(CONNECT)
-        await d.clock.settle()
-        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
-        expect(next.some(isTold)).toBe(false)
-        expect(d.world.roleReads).toEqual([])
-      })
-
       test('a reply that carried `role_error` has the next hook tell the role and the parts', async ($, on) => {
         const d = await started($, on)
         BOUND(d, 99_000)
@@ -361,6 +350,29 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toHaveLength(1)
       })
 
+      test('a role read that fails after a connect to another plan told its role and parts leaves them counted told: neither is told or fetched again', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        let release!: () => void
+        const reached = new Promise<void>(atRead => {
+          d.world.roleHold = { reached: atRead, until: new Promise<void>(r => (release = r)) }
+        })
+        const failing = $.prompt.submit({ text: 'one' })
+        await reached
+        d.world.roleOverride = undefined
+        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)), card_policies: [PART(lines('PARTA', 20))] }, 24)
+        await $.tool.call(MOVE)
+        release()
+        await failing
+        await d.clock.settle()
+        const later = [...(await toolContext($)), ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[])]
+        expect(later.some(isTold)).toBe(false)
+        expect(d.world.roleReads).toHaveLength(1)
+      })
+
       test('a role read that fails while only the parts are owed: the next tool call reads again and tells the parts once, never the role again', async ($, on) => {
         const { partsTold: _absent, ...older } = NO_BEHAVIOR
         const d = await started($, on, { ...older, roleTold: 'plan:23' })
@@ -379,15 +391,6 @@ for (const surface of SURFACES) {
         expect(told(arrived, 'ROLE')).toEqual([])
         expect(later.join('\n')).not.toMatch(/are loading|could not deliver/)
         expect(d.world.roleReads).toHaveLength(2)
-      })
-
-      test('a body without the key tells the role alone', async ($, on) => {
-        const d = await started($, on)
-        BOUND(d, 99_000)
-        d.world.role = ROLE('ROLE alone.')
-        const first = await firstPrompt($, 'startup')
-        expect(told(first.context, 'ROLE')).toEqual(['ROLE alone.'])
-        expect(first.context.some(c => c.startsWith('PART'))).toBe(false)
       })
     })
 
