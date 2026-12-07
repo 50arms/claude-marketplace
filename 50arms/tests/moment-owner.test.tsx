@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, startSession, SESSION_MOMENTS, roleEntry } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, firstPrompt, forceRefresh, momentText, startSession, SESSION_MOMENTS, roleEntry } from './plan-kit'
 
 const MIN = 60_000
 const ROLE_TEXT = 'Your role: work the plan.'
@@ -111,6 +111,15 @@ for (const surface of SURFACES) {
       })
     }
 
+    test("a hook landing while the load of a sign-in lands reads no role by itself: the start the conversation was owed waits before the session shows signed in", async ($, on) => {
+      const d = await started($, on, d => void Object.assign(d.world, { signedOut: 'signed-out', localRecord: false }))
+      const told = (await firstPrompt($, 'startup')).context
+      d.world.signedOut = null
+      d.beforeNextWrite('mantraOwed', async () => void told.push(...contextOf(await tool($))))
+      await forceRefresh($, d)
+      expect(seen(d, [...told, ...contextOf(await tool($)), ...contextOf(await prompt($))], 'start')).toEqual(ONCE)
+    })
+
     test('a start given up at the deadline before the session read answered is owed at once: the next hook reads its moment, never the role alone, and the late answer changes nothing', async ($, on) => {
       const load = gate()
       const session = gate()
@@ -151,9 +160,9 @@ for (const surface of SURFACES) {
       await start($, 'compact')
       // the write after the role claim is the retry's own: the role it read, counted told
       d.beforeWriteWhere('behavior', (v: any) => typeof v?.roleTold === 'string', async () => d.beforeWriteWhere('behavior', () => true, async () => d.refuseNextWrite('behavior')))
-      await prompt($)
+      const failed = contextOf(await prompt($))
       await d.clock.advance(MIN)
-      const told = [...contextOf(await tool($)), ...contextOf(await tool($)), ...contextOf(await tool($))]
+      const told = [...failed, ...contextOf(await tool($)),...contextOf(await tool($)), ...contextOf(await tool($))]
       expect(seen(d, told, 'compaction')).toEqual(ONCE)
       expect(seen(d, told, 'resume').text).toBe(1)
     })

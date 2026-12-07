@@ -263,6 +263,10 @@ export type Behavior = {
   owed: Record<string, string[]>
   // the main conversation's moments whose texts could not be read yet, in the order they came, each with its occurrence's id: read again (with that id) and told once a read answers
   owedMoments: MomentAt[]
+  // the session start waiting for the next prompt or main-loop tool result, which takes it (see PendingStart); null when none waits
+  pendingStart: PendingStart
+  // a compaction or a clear emptied the main conversation and no moment has been told since: the next moment's read starts its told list again (put back when that moment is not delivered)
+  emptied: boolean
   // the reports kept to send, and the failure the band shows
   queue: Queue
   // the floor send failed loudly in this session: it is not started again
@@ -370,8 +374,8 @@ declare module 'claude-code' {
       diskHome: DiskHome
       // the dashboard's app version and the last checkout comparison (see AppVersionState).
       appVersion: AppVersionState
-      // the session start waiting for the next prompt or main-loop tool result (see PendingStart).
-      pendingStart: PendingStart
+      // where a release before CP-236 kept the start to be told, with no `momentId`: moved into `behavior` as this module loads (startStateOfEarlierRelease), null from then on. CP-237 removes it.
+      pendingStart: Omit<NonNullable<PendingStart>, 'momentId'> | null
       // the mantra this conversation is still owed: its start found the session without a usable key (see giveOwedMantra).
       mantraOwed: boolean
       // the id of the session a /clear just ended (session.end), until the start of the session that replaced it takes it.

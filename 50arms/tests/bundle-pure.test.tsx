@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsContextAgain, startsNewContext } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsNewContext } from '../hooks/bundle/bundle'
 import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
@@ -266,13 +266,6 @@ describe('deciding an event from the bundle', () => {
     expect(decide(b, moment('subagent.compacted'), first.told).deliveries).toHaveLength(1)
     expect(startsNewContext('subagent.compacted')).toBe(true)
     expect(startsNewContext('prompt.submit')).toBe(false)
-  })
-
-  // CP-236: the main conversation's compaction and clear are moments its role read is made at; the plugin no longer tells their events
-  test('a compaction and a clear start the main conversation again; a start and a resume do not, and the old events start nothing', () => {
-    expect(['start', 'resume', 'compaction', 'clear'].map(m => startsContextAgain(m as any))).toEqual([false, false, true, true])
-    expect(startsNewContext('session.after_compaction')).toBe(false)
-    expect(startsNewContext('session.after_clear')).toBe(false)
   })
 
   test('computed sections follow the attachments, by the mechanism and frequency the bundle names, with no attachment id', () => {

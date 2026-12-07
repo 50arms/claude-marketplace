@@ -93,8 +93,9 @@ for (const surface of SURFACES) {
     test('the start is recorded with its session id, source and transcript path, and cleared by the first prompt', async ($, on) => {
       const { d } = await unboundStart($, on, 'resume')
       await $.prompt.submit({ text: 'hello' })
-      const writes = d.stateWrites.filter(w => w.key === 'pendingStart').map(w => w.value)
-      expect(writes).toEqual([{ sessionId: expect.any(String), source: 'resume', transcriptPath: '/work/main.jsonl', predecessorId: null, momentId: expect.any(String) }, null])
+      const waiting = d.stateWrites.filter(w => w.key === 'behavior').map(w => (w.value as any).pendingStart)
+      expect(waiting.find(start => start !== null)).toEqual({ sessionId: expect.any(String), source: 'resume', transcriptPath: '/work/main.jsonl', predecessorId: null, momentId: expect.any(String) })
+      expect(waiting.at(-1)).toBeNull()
     })
 
     test('a compaction in the middle of a turn is told on the next tool result, once, and the next prompt does not repeat it', async ($, on) => {

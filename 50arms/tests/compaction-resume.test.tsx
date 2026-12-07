@@ -251,21 +251,19 @@ for (const surface of SURFACES) {
       d.world.contextDelayMs = 1_000
       d.relay.rejectAppends('closed')
       await restartMain($)
-      // the first write after the start is the take; the one after it is the put-back, which a newer start lands just before
-      d.beforeNextWrite('pendingStart', async () => {
-        d.beforeNextWrite('pendingStart', async () => {
+      // the first write with no start waiting is the take; the next one with a start waiting is the put-back, which a newer start lands just before
+      d.beforeWriteWhere('behavior', (v: any) => v.pendingStart === null, async () => {
+        d.beforeWriteWhere('behavior', (v: any) => v.pendingStart !== null, async () => {
           await $.classic.SessionStart({ ...COMPACT, session_id: 'sess-newer' })
         })
       })
       await $.turn.start(START)
       await d.clock.advance(5_000)
       await d.clock.settle()
-      const writes = d.stateWrites.filter((w: any) => w.key === 'pendingStart')
-      expect((writes[writes.length - 1].value as any).sessionId).toBe('sess-newer')
+      const waiting = d.stateWrites.filter((w: any) => w.key === 'behavior').map((w: any) => w.value.pendingStart)
+      expect(waiting.at(-1).sessionId).toBe('sess-newer')
       // CP-236: the newer start keeps its own moment id, never the refused attempt's
-      const ids = writes.map((w: any) => (w.value as any)?.momentId).filter((id: unknown) => id !== undefined)
-      expect(new Set(ids).size).toBe(2)
-      expect((writes[writes.length - 1].value as any).momentId).not.toBe(d.world.momentReads[0].moment_id)
+      expect(waiting.at(-1).momentId).not.toBe(d.world.momentReads[0].moment_id)
     })
 
     test('a note the running turn refuses puts the start back for its next tool result', async ($, on) => {

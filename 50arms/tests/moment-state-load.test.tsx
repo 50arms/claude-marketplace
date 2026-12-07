@@ -6,49 +6,57 @@ import { describe, expect, test as plain } from 'claude-code/testing'
 import { NO_BEHAVIOR, startStateOfEarlierRelease } from '../hooks/bundle/state'
 import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, momentText, startSession, said } from './plan-kit'
 
+// the state as that release kept it: no owed moments, no start to be told (it had a value of its own) and no note that the conversation was emptied
+const earlier = (owed: Record<string, string[]>) => {
+  const { pendingStart: _start, owedMoments: _moments, emptied: _emptied, ...kept } = NO_BEHAVIOR
+  return { ...kept, owed }
+}
+
 describe('the start state an earlier release left, in its plain function', () => {
   let n = 0
   const mint = () => `id-${++n}`
-  const earlier = (owed: Record<string, string[]>) => ({ ...NO_BEHAVIOR, owed, owedMoments: undefined })
   const PENDING = { sessionId: 's', source: 'compact', transcriptPath: null, predecessorId: null }
 
   plain('each owed start naming one of the four session events becomes its owed moment, each with an id of its own; other owed events are kept', () => {
     n = 0
     const r = startStateOfEarlierRelease(earlier({ main: ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'], a1: ['subagent.start'] }), null, mint)
-    expect(r.behavior.owedMoments).toEqual([
+    expect(r.owedMoments).toEqual([
       { moment: 'start', momentId: 'id-1' },
       { moment: 'resume', momentId: 'id-2' },
       { moment: 'compaction', momentId: 'id-3' },
       { moment: 'clear', momentId: 'id-4' },
     ])
-    expect(r.behavior.owed).toEqual({ a1: ['subagent.start'] })
-    expect(r.pending).toBeNull()
+    expect(r.owed).toEqual({ a1: ['subagent.start'] })
+    expect(r.pendingStart).toBeNull()
   })
 
   plain('a main conversation that owes another event keeps it, and one that owes none gains an empty list of moments', () => {
     n = 0
-    expect(startStateOfEarlierRelease(earlier({ main: ['subagent.stop', 'session.start'] }), null, mint).behavior.owed).toEqual({ main: ['subagent.stop'] })
-    expect(startStateOfEarlierRelease(earlier({}), null, mint).behavior).toEqual({ ...NO_BEHAVIOR, owedMoments: [] })
+    expect(startStateOfEarlierRelease(earlier({ main: ['subagent.stop', 'session.start'] }), null, mint).owed).toEqual({ main: ['subagent.stop'] })
+    expect(startStateOfEarlierRelease(earlier({}), null, mint)).toEqual(NO_BEHAVIOR)
   })
 
-  plain('a pending start with no id is given one; one with an id, and owed moments already in this shape, are untouched', () => {
+  plain('the start to be told moves in with an id of its own, also beside a state the earlier release never wrote, and never over one already waiting', () => {
     n = 0
-    const r = startStateOfEarlierRelease(earlier({}), PENDING, mint)
-    expect(r.pending).toEqual({ ...PENDING, momentId: 'id-1' })
-    const held = { ...PENDING, momentId: 'kept' }
-    const shaped = { ...NO_BEHAVIOR, owedMoments: [{ moment: 'clear' as const, momentId: 'mine' }] }
-    const again = startStateOfEarlierRelease(shaped, held, mint)
-    expect(again.pending).toBe(held)
-    expect(again.behavior).toBe(shaped)
+    expect(startStateOfEarlierRelease(earlier({}), PENDING, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-1' })
+    expect(startStateOfEarlierRelease(NO_BEHAVIOR, PENDING, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-2' })
+    const waiting = { ...PENDING, momentId: 'kept' }
+    expect(startStateOfEarlierRelease({ ...NO_BEHAVIOR, pendingStart: waiting }, PENDING, mint).pendingStart).toBe(waiting)
+  })
+
+  plain('what a compaction or a clear emptied is forgotten for one still untold, and for no other start', () => {
+    const told = { roleTold: 'plan:23', partsTold: 'plan:23' }
+    const forgotten = { roleTold: null, partsTold: null, emptied: true }
+    expect(startStateOfEarlierRelease({ ...earlier({ main: ['session.after_clear'] }), ...told }, null, mint)).toMatchObject(forgotten)
+    expect(startStateOfEarlierRelease({ ...earlier({}), ...told }, PENDING, mint)).toMatchObject(forgotten)
+    expect(startStateOfEarlierRelease({ ...earlier({ main: ['session.resume'] }), ...told }, { ...PENDING, source: 'startup' }, mint)).toMatchObject({ ...told, emptied: false })
   })
 
   plain('running it on its own output changes nothing and mints no id', () => {
     n = 0
     const once = startStateOfEarlierRelease(earlier({ main: ['session.after_compaction'] }), PENDING, mint)
     const minted = n
-    const twice = startStateOfEarlierRelease(once.behavior, once.pending, mint)
-    expect(twice.behavior).toBe(once.behavior)
-    expect(twice.pending).toBe(once.pending)
+    expect(startStateOfEarlierRelease(once, null, mint)).toBe(once)
     expect(n).toBe(minted)
   })
 })
@@ -76,14 +84,13 @@ for (const surface of SURFACES) {
       for (const [, moment] of EARLIER) d.world.momentTexts[moment] = [momentText(`${moment} moment text`)]
       return d
     }
-    const earlierBehavior = (owed: Record<string, string[]>) => ({ ...NO_BEHAVIOR, owed, owedMoments: undefined })
     // the role and the policy parts of the kit's plan, told before the reload
     const ROLE_TOLD = { roleTold: 'plan:23', partsTold: 'plan:23' }
 
     for (const [event, moment] of EARLIER) {
       test(`an owed ${event} is read as the ${moment} moment with an id by the first prompt, which tells the moment's texts once and the bundle's none`, async ($, on) => {
         const d = await loaded($, on)
-        d.seedState('behavior', { ...earlierBehavior({ main: [event] }), ...ROLE_TOLD })
+        d.seedState('behavior', { ...earlier({ main: [event] }), ...ROLE_TOLD })
         await startSession($, d, surface)
         const told = ((await $.prompt.submit({ text: 'hello' })).context ?? []) as string[]
         await d.clock.settle()
@@ -97,7 +104,7 @@ for (const surface of SURFACES) {
 
       test(`the same owed ${event} met first by a tool result, or by a start, is read once the same way`, async ($, on) => {
         const d = await loaded($, on)
-        d.seedState('behavior', earlierBehavior({ main: [event] }))
+        d.seedState('behavior', earlier({ main: [event] }))
         await startSession($, d, surface)
         expect(said(await $.tool.call({ tool: 'Bash', command: 'ls' } as any))).toContain(`${moment} moment text`)
         expect(d.world.momentReads.map((m: any) => m.moment)).toEqual([moment])
@@ -105,7 +112,7 @@ for (const surface of SURFACES) {
 
       test(`an owed ${event} whose read fails stays owed with its id: it is never lost and the retry reads the same id`, async ($, on) => {
         const d = await loaded($, on)
-        d.seedState('behavior', earlierBehavior({ main: [event] }))
+        d.seedState('behavior', earlier({ main: [event] }))
         d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
         await startSession($, d, surface)
         const held = ((await $.prompt.submit({ text: 'hello' })).context ?? []) as string[]
@@ -123,7 +130,7 @@ for (const surface of SURFACES) {
     test('a pending compaction the earlier release held with no id is given one: its first read names the moment and the id, and tells the role again', async ($, on) => {
       const d = await loaded($, on)
       d.seedState('pendingStart', PENDING)
-      d.seedState('behavior', { ...earlierBehavior({}), ...ROLE_TOLD })
+      d.seedState('behavior', { ...earlier({}), ...ROLE_TOLD })
       await startSession($, d, surface)
       const told = ((await $.prompt.submit({ text: 'hello' })).context ?? []) as string[]
       expect(told.filter(l => l === ROLE_TEXT)).toHaveLength(1)
@@ -135,7 +142,7 @@ for (const surface of SURFACES) {
     test('an owed event of another kind stays owed and is told as before, beside the moment read', async ($, on) => {
       const d = await loaded($, on)
       d.world.bundle.events['subagent.stop'] = bundleEvent('subagent.stop', ['Sub stop.'], { id: 8100 })
-      d.seedState('behavior', earlierBehavior({ main: ['subagent.stop', 'session.start'] }))
+      d.seedState('behavior', earlier({ main: ['subagent.stop', 'session.start'] }))
       await startSession($, d, surface)
       const told = ((await $.prompt.submit({ text: 'hello' })).context ?? []) as string[]
       expect(told.join('\n')).toContain('start moment text')
@@ -147,7 +154,7 @@ for (const surface of SURFACES) {
 
     test('a hook arriving before the session start ran, a prompt or a tool result, never meets the old shape', async ($, on) => {
       const d = await loaded($, on)
-      d.seedState('behavior', earlierBehavior({ main: ['session.after_clear'] }))
+      d.seedState('behavior', earlier({ main: ['session.after_clear'] }))
       // the session start and the tool result land together: the tool result runs before the start's own load has settled the state
       const [, result] = await Promise.all([startSession($, d, surface), $.tool.call({ tool: 'Bash', command: 'ls' } as any)])
       const told = said(result) + said(await $.tool.call({ tool: 'Bash', command: 'ls' } as any))
