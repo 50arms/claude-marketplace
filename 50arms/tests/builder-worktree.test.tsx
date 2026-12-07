@@ -294,6 +294,8 @@ describe('the check in a session', () => {
     const first = await edit($)
     expect(first.deny).toBe(movedText(CARD, WORKTREE))
     expect(state.entered).toEqual([WORKTREE])
+    // the repo is found with two card-level reads, never the boards list a session's key may not view
+    expect(d.api.filter((a: any) => a.method === 'GET' && /^\/api\/(issues\/AB-7|boards)/.test(a.path)).map((a: any) => a.path)).toEqual(['/api/issues/AB-7', '/api/boards/9'])
     const reads = d.api.length
     const again = await edit($, 'Edit')
     expect(again.deny).toBeUndefined()
