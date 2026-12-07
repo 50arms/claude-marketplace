@@ -29,8 +29,9 @@ export function startMoment(start: { source: unknown; loopReset?: true; compacti
   }
 }
 
-// A SessionStart `source` after which the conversation holds nothing it was told: a compaction, and every clear, the ready loop's own too, whose start reads at the `start` moment.
-export const emptiesConversation = (source: unknown): boolean => source === 'compact' || source === 'clear'
+// A SessionStart `source` after which the conversation is another one, told nothing yet: a compaction, every clear (the ready loop's own too, whose start reads at the `start` moment) and a resume, which in a running process is a typed /resume. A
+// startup opens the process's first conversation, and a fork goes on with a copy that holds what was told.
+export const replacesConversation = (source: unknown): boolean => source === 'compact' || source === 'clear' || source === 'resume'
 
 // What `restart_notice` is asked with, by how the session started (the server's contract: a transcript path finds the nearest ancestor in the
 // transcript's copied prefix, a named predecessor asks only that record, neither scans the project). A resume (a desktop fork reports it too)

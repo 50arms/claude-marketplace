@@ -400,9 +400,11 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toEqual([])
       })
 
-      // CP-236: the session moves to another plan while the compaction is being read, and that read fails. The retry is the one role read: it tells what the connect's reply did not carry of the plan moved to, and nothing the reply did
+      // CP-236: the session moves to another plan while the compaction is being read. When that read fails its retry is the one role read; when it answers, the role it answered may be either plan's, so the one the session holds is read by itself. Either way
+      // the session is told what the connect's reply did not carry of the plan moved to, and nothing the reply did
+      for (const fails of [true, false])
       for (const carried of [false, true]) {
-      test(`a compaction whose moment read fails after a connect to another plan whose reply ${carried ? 'told the role and left the parts out' : 'carried no role'}: the retry tells the compaction text and the rest, once, whole`, async ($, on) => {
+      test(`a compaction whose moment read ${fails ? 'fails' : 'answers'} after a connect to another plan whose reply ${carried ? 'told the role and left the parts out' : 'carried no role'}: the compaction text and the rest are told once, whole`, async ($, on) => {
         const d = await started($, on)
         bindRole(d, 99_000)
         const role = textLines('ROLE', 1_200)
@@ -412,7 +414,7 @@ for (const surface of SURFACES) {
         d.world.momentTexts.compaction = [momentText('Compacted.')]
         await firstPrompt($, 'startup')
         await toolContext($)
-        d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        if (fails) d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
         const read = holdRead(d)
         const compacted = firstPrompt($, 'compact')
         await read.reached
@@ -426,7 +428,7 @@ for (const surface of SURFACES) {
         expect(told(all, 'Compacted.')).toHaveLength(1)
         expect(told(all, 'ROLE').join('') === (carried ? '' : role)).toBe(true)
         expect(told(all, 'PARTA').join('') === part).toBe(true)
-        expect(d.world.roleReads).toEqual([])
+        expect(d.world.roleReads).toHaveLength(fails ? 0 : 1)
       })
       }
 

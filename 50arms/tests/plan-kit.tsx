@@ -668,8 +668,6 @@ export function dashboard(
     restart: {} as { json?: unknown; raw?: unknown; deny?: string; delayMs?: number; hangs?: boolean },
     // DX-4508: this session's sub-agents as `$.agent.list()` answers them (the engine's own list), none by default
     agents: [] as { id: string; type: string; description: string; status: string; parentId?: string }[],
-    // CP-236: how long after it is asked the engine answers that list, on the harness clock: the `agent_list` slot's read, which the hook's deadline does not bound, so a test can land a slot read after the deadline
-    agentListDelayMs: 0,
     titleSeen: undefined as string | undefined,
     // DX-4235: the boards GET /api/plans/mine names for the session's plan, each board's ToDo card rows as GET /api/issues answers them
     // (the ready-cards check), and a per-route override of a report or ready-cards answer (`<METHOD> <path>`): an error status (with
@@ -1879,10 +1877,7 @@ export function dashboard(
     if (sendMode.current === 'throws') throw new Error('the host dropped the send')
     return (sendMode.current === 'refused' ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }) as any
   })
-  on('agent.list', async () => {
-    if (world.agentListDelayMs > 0) await clock.sleep(world.agentListDelayMs)
-    return { value: world.agents } as any
-  })
+  on('agent.list', () => ({ value: world.agents }) as any)
   // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
   const spawns: string[][] = []
   on('process.spawn', async function* (_$: any, e: any) {

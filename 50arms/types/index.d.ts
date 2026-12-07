@@ -150,7 +150,16 @@ export type MomentAt = { moment: SessionMoment; momentId: string }
 // `loopReset`: the ready-agent loop's own /clear, whose fresh conversation is told the start text as a new session is.
 // `compactionClear`: a /clear the plugin ran for a session that still held work (a compaction by clear, a natural-break clear): told the same, then the resume briefing. `reconnect`: what it held, to reconnect it to when the clear left it unconnected.
 // `momentId`: the id of this start's occurrence of its moment, minted where the start is made and kept while it is taken and put back.
-export type PendingStart = { sessionId: string; source: string; transcriptPath: string | null; predecessorId: string | null; momentId: string; loopReset?: true; compactionClear?: true; reconnect?: string[] } | null
+// `startsTurn`: it arrived while no turn ran, after a compaction or the plugin's own clear, so no hook comes to carry it: the plugin tells it in a prompt of its own, also when a reload of the module cut that off.
+export type PendingStart = { sessionId: string; source: string; transcriptPath: string | null; predecessorId: string | null; momentId: string; loopReset?: true; compactionClear?: true; reconnect?: string[]; startsTurn?: true } | null
+
+// What one call won of the role key the main conversation holds: the role and the card's policy parts, each on its own (a connect reply can tell the role and leave the parts out). `key`: what their marks (`roleTold`, `partsTold`) were set to.
+export type RoleClaim = { key: string; role: boolean; parts: boolean }
+
+// One hook's try at telling a moment, kept from the write that takes the occurrence until the hook's last write. `start`: the waiting start it was taken from, null for one taken from the owed moments: an undelivered one goes back there. `at`: the occurrence
+// (null for a fork's start, which reads at no moment). `marked`: what telling it changed in this value, so it can be taken back (the role's marks, the told list before and after, whether the list was still to be emptied), and the role's delivery
+// reports, queued once the hook delivers; null until it was told.
+export type MomentTry = { id: string; at: MomentAt | null; start: PendingStart; marked: { claim: RoleClaim | null; emptied: boolean; before: Told; after: Told; reports: Item[] } | null }
 
 // what the reports remember between events: what this session reported opening and still owes a close. `agents`: by activity id
 // (`agent-<id>`), each running sub-agent whose start was posted, with the time (epoch ms) of its last post (the start or a liveness
@@ -265,7 +274,11 @@ export type Behavior = {
   owedMoments: MomentAt[]
   // the session start waiting for the next prompt or main-loop tool result, which takes it (see PendingStart); null when none waits
   pendingStart: PendingStart
-  // a compaction or a clear emptied the main conversation and no moment has been told since: the next moment's read starts its told list again (put back when that moment is not delivered)
+  // the moments hooks are telling now, each with what its hook changed for it (see MomentTry)
+  telling: MomentTry[]
+  // how often the main conversation was replaced (a compaction, a clear, a resume): a hook that began in an earlier one counts no role told in this one
+  conversation: number
+  // the main conversation was replaced and no moment has been told since: telling the next one starts its told list again
   emptied: boolean
   // the reports kept to send, and the failure the band shows
   queue: Queue

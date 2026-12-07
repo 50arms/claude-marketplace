@@ -67,9 +67,9 @@ for (const surface of SURFACES) {
         const result = (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
         expect(d.world.roleReads).toEqual([])
         expect(d.world.momentReads).toHaveLength(1)
-        // the connect reply told the role: a start and a resume keep that conversation, a compaction and a clear start it again and are told the role once
+        // the connect reply told the role: a start keeps that conversation; a resume, a compaction and a clear replace it, and the new one is told the role once
         const all = [...(first.context ?? []), ...next, ...result]
-        expect(all.filter(l => l.startsWith('Your role'))).toEqual(source === 'compact' || source === 'clear' ? [ROLE_TEXT] : [])
+        expect(all.filter(l => l.startsWith('Your role'))).toEqual(source === 'startup' ? [] : [ROLE_TEXT])
       })
     }
 

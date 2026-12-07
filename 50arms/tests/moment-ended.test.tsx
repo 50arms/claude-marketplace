@@ -97,6 +97,15 @@ for (const surface of SURFACES) {
       })
     }
 
+    test('a prompt whose conversation is replaced after it counted the start told, and before it delivers, tells none of it: the new conversation is told its role once', async ($, on) => {
+      const d = await started($, on)
+      await start($, 'startup')
+      // a step of the prompt's own, after its start
+      d.beforeNextWrite('finishedAgentRecords', () => start($, 'compact'))
+      expect(seen(contextOf(await prompt($)), 'start')).toEqual({ text: 0, role: 0, part: 0 })
+      expect(seen(await next($), 'compaction')).toEqual(ONCE)
+    })
+
     for (const [fails, when] of [
       ['answers an error', 'at once'],
       ['answers an error', 'after the deadline'],
