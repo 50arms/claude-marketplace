@@ -14,6 +14,9 @@ import {
   RESTART_STEPS,
   STOP_DEADLINE_MS,
   advance,
+  archiveRefusalOf,
+  archiveRefusalText,
+  archiveRefusedToast,
   compareVersions,
   failRun,
   failedStepToReport,
@@ -31,6 +34,7 @@ import {
   newRun,
   notAutomatic,
   outdatedSignalOf,
+  parseArchiveRefusal,
   parseRecord,
   parseReport,
   permitsRestart,
@@ -194,6 +198,30 @@ describe('the progress reports', () => {
     expect(failureToast('archive', 'refused')).toContain('the fork took over')
     expect(failureToast('handover', 'nothing came')).toContain('This session keeps running')
   })
+
+  test('a failed archive names the session to archive when its title is known', () => {
+    expect(failureToast('archive', 'refused', 'Wren: PLAN-169')).toContain('Archive the session "Wren: PLAN-169" by hand')
+    expect(failureToast('archive', 'refused')).toContain('Archive this session by hand')
+  })
+
+  test("an archive the app declines is an ordinary answer: its reason is read from the app's words, and any other answer is no refusal", () => {
+    const answer = 'Session "Wren" was not archived: the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
+    expect(archiveRefusalOf(answer)).toBe('the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.')
+    expect(archiveRefusalOf('The session is not archived because a command runs')).toBe('because a command runs')
+    expect(archiveRefusalOf('Archived session local_x.')).toBeNull()
+    expect(archiveRefusalOf('')).toBeNull()
+  })
+
+  test('the reason the predecessor leaves for its fork is read back, and a half-written file is no reason', () => {
+    expect(parseArchiveRefusal(archiveRefusalText('pinned', 5))).toEqual({ reason: 'pinned' })
+    expect(parseArchiveRefusal('{"v":1,"rea')).toBeNull()
+    expect(parseArchiveRefusal(JSON.stringify({ v: 1, reason: '' }))).toBeNull()
+  })
+
+  test("the fork's toast for an archive the app refused says which session to close, then why", () => {
+    expect(archiveRefusedToast('Wren', 'pinned').startsWith('50 Arms restart: close the previous session "Wren" by hand')).toBe(true)
+    expect(archiveRefusedToast(null, 'pinned')).toContain('pinned')
+  })
 })
 
 describe('the hand-off', () => {
@@ -313,7 +341,7 @@ describe('the answers the steps read', () => {
 describe("the plugin's own calls to the desktop app's session tools", () => {
   const plugin = { plugin: '50arms' }
   test("the restart tools the plugin raises pass its permission check; the model's own and other tools do not", () => {
-    for (const tool of ['mcp__ccd_session__start_session', 'mcp__ccd_session_mgmt__detach_session', 'mcp__ccd_session_mgmt__archive_session']) {
+    for (const tool of ['mcp__ccd_session__start_session', 'mcp__ccd_session_mgmt__detach_session', 'mcp__ccd_session_mgmt__archive_session', 'mcp__ccd_sidebar__set_pinned']) {
       expect(isRestartAppTool(tool)).toBe(true)
       expect(isOwnServerCall(plugin, tool)).toBe(true)
       expect(isOwnServerCall({ plugin: 'engine' }, tool)).toBe(false)
