@@ -322,8 +322,8 @@ describe('the agent.spawn hook', () => {
     const r = await spawn($)
     expect(r.deny).toBe(`POLICY no slot.\n\nPOLICY save your state.\n\nPOLICY pause.\n\nAccount figures: level on pace, 2 sub-agent(s) running, budget 2 at once; usage resets at ${RESET}.\n\nPOLICY ticket 150 at 3 for 12.`)
     await d.clock.settle()
-    expect(deliveredReports(d, 'subagent.refused.pacing_budget')).toHaveLength(3)
-    expect(deliveredReports(d, 'subagent.refused.pacing_ticket_waiting')).toHaveLength(1)
+    expect(deliveredReports(d, 'subagent.refused.pacing_budget').map(x => x.attachment_ids)).toEqual([[2100, 2101, 2102]])
+    expect(deliveredReports(d, 'subagent.refused.pacing_ticket_waiting').map(x => x.attachment_ids)).toEqual([[2200]])
   })
 
   test('a session whose bundle cannot be read is still refused, by the floor lines', async ($, on) => {

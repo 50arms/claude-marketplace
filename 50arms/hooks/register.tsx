@@ -4161,8 +4161,9 @@ async function onPromptStamp($: any, e: any, next: any) {
   const pending = await takePendingStart($)
   const signedIn = await signedInWithAgent($)
   // a prompt of the main conversation: its time stamp (the plugin's own line, no bundle text), then what the bundle tells at a prompt, or the line that holds it. The stamp comes first: what a prompt carries begins with its time
-  const stamp = await timeLine($)
-  const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
+  // the two run together: a wait for the stamp would put off the start's moment read, and a hook landing meanwhile would read the role by itself before that read claims it
+  const telling = signedIn ? tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS }).then(textsOrNotice) : []
+  const [stamp, bundled] = await Promise.all([timeLine($), telling])
   // the moments the conversation still owes ride with the prompt, as the start events it was owed did
   const owed = await owedMomentEntries($, budget)
   const owedItems = [...owed.items, ...(owed.held === null || owed.held.text === null ? [] : asItems([owed.held.text]))]
