@@ -16,6 +16,9 @@ const texts = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: an
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-23' } as any
 const CONNECTED = JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23 } } })
 const NEVER_CONNECTED = /never connected/
+const JUST_SIGNED_IN = /just signed in and its 50 Arms tools are not listed yet.*try again in a few seconds/
+const PLAN_REFUSED = JSON.stringify({ ok: false, status: 409, body: { error: 'plan_mismatch' } })
+const AGENT_LIMIT = JSON.stringify({ state: 'agent_limit_reached', instruction: 'Every team agent is in use.' })
 const AGENT_NEEDED = JSON.stringify({ state: 'agent_needed', instruction: 'No team agent exists for this session.' })
 // the prompt's context without its time stamp (a signed-out prompt has none: the stamp is the bundle's)
 const prompt = async ($: any) => ((await $.prompt.submit({ text: 'next' })).context ?? []).filter((l: string) => !STAMP_LINE.test(l)) as string[]
@@ -148,7 +151,7 @@ for (const lag of [8_500, 12_000, 14_500]) {
       await d.clock.advance(6_000)
       const denied = (await pending).deny
       if (denied === undefined) expect(d.claimsAllowed).toHaveLength(1)
-      else expect(denied).toMatch(NEVER_CONNECTED)
+      else expect(denied).toMatch(JUST_SIGNED_IN)
       await d.clock.advance(30_000)
       expect(d.world.tools).toBe('full')
       expect(d.relay.calls.length).toBeGreaterThan(0)
@@ -160,6 +163,47 @@ for (const lag of [8_500, 12_000, 14_500]) {
     })
   })
 }
+
+// a connect that stored the key opens the window whatever else it answers: refused its plan, or finding no team agent
+for (const [name, answer] of [['refused its plan', PLAN_REFUSED], ['finding no team agent (agent_needed)', AGENT_NEEDED], ['finding every team agent in use', AGENT_LIMIT]] as const) {
+  describe(`the agent's own connect that signs in ${name}`, () => {
+    test('opens the window: a sub-agent started inside it is refused for the true reason, not let through uncounted', async ($, on) => {
+      const d = await signedOutSession($, on, {}, answer)
+      d.world.listDelayMs = 1_000_000_000
+      d.world.signedOut = null
+      d.world.keyStoredAt = d.clock.now()
+      await $.tool.call(CONNECT)
+      await d.clock.advance(1_000)
+      const pending = spawn($)
+      await d.clock.advance(PACING_READ_DEADLINE_MS + 1)
+      const denied = (await pending).deny
+      expect(denied).toMatch(JUST_SIGNED_IN)
+      expect(denied).not.toMatch(NEVER_CONNECTED)
+      expect(d.claimsAllowed).toEqual([])
+    })
+  })
+}
+
+describe('a session start inside the window of a completed sign-in', () => {
+  test('is owed, and told once the tool list shows the sign-in, with no restart notice', async ($, on) => {
+    const d = await signedOutSession($, on)
+    d.world.listDelayMs = 10_000
+    const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', ...BAND })
+    await band.press({ key: 'sign-in' })
+    await d.clock.settle()
+    d.world.signIn.approved = true
+    // until the key is stored (the approval answers the waiting call), then the first prompt, while the list is still the bootstrap one
+    for (let i = 0; i < 120 && d.world.signedOut !== null; i++) await d.clock.advance(500)
+    expect(d.world.signedOut).toBeNull()
+    await d.clock.settle()
+    const first = await firstPrompt($, 'startup')
+    expect(first.startLines).toBeUndefined()
+    await d.clock.advance(20_000)
+    expect(await prompt($)).toEqual([EVENT_TEXT('session_start')])
+    expect(await prompt($)).toEqual([])
+    expect(d.restartCalls).toEqual([])
+  })
+})
 
 describe('the window of a completed sign-in ends by itself', () => {
   test('a tool list that never changes: after the window the session reads signed out again and its sub-agents start outside pacing', async ($, on) => {

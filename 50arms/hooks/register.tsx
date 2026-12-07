@@ -288,6 +288,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     modelPlan: read($, modelPlan),
     connectHeld: read($, connectHeld),
     signInRequest: read($, signInRequest),
+    signInDueUntil: read($, signInDueUntil),
     machineRegistration: read($, machineRegistration),
     permissionRequests: read($, permissionRequests),
     transcript: read($, transcript),
@@ -358,6 +359,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, modelPlan, () => carried.modelPlan),
     update($, connectHeld, () => carried.connectHeld),
     update($, signInRequest, () => carried.signInRequest),
+    update($, signInDueUntil, () => carried.signInDueUntil),
     update($, machineRegistration, () => carried.machineRegistration),
     update($, permissionRequests, () => carried.permissionRequests),
     update($, transcript, () => carried.transcript),
@@ -3548,8 +3550,8 @@ function answerOf(ran: any) {
 // (`disconnect: true`) refreshes the view so the card clears, but reports nothing, the session holding neither a plan nor a card.
 async function afterCardConnect($: any, e: any, next: any) {
   const ran = await next(e)
+  if (keyStoredAnswer(ran)) await signInCompleted($)
   if (!answerOf(ran).ok) return ran
-  await signInCompleted($)
   if (e.disconnect !== true) await reportActivityOnConnect($)
   detach($, 'Plan refresh', refreshAfterSignIn($))
   return ran
@@ -3572,8 +3574,7 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
     throw err
   }
   const answer = answerOf(ran)
-  // an answer that connected or only signed in says the key is stored
-  const signedIn = answer.ok || signedInAnswer(ran)
+  const signedIn = keyStoredAnswer(ran)
   if (signedIn) await signInCompleted($)
   // the plan the answer says the session is on now, read once: whether the move happened, the relay, the loop's job, and what the blocked view names when the plugin's own reads are refused
   const modelConnected = connectedPlanOf(answer)
@@ -3588,6 +3589,17 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
   else if (leaving && answer.ok) await update($, modelPlan, () => null)
   detach($, 'Plan refresh', (signedIn ? refreshAfterSignIn($) : refresh($, true)).then(() => reportUsageNow($)))
   return ran
+}
+
+// Whether a connect's answer says the key is stored, by what it says about the sign-in and not by a list of refusals: it connected or only signed in, the dashboard refused its plan or card (an answer from the
+// dashboard, so the key was accepted), or no team agent could be taken (the key exists). Not an approval request, a denial, a stop for a revoked or missing key, or a call that failed before the dashboard.
+const keyStoredAnswer = (ran: any): boolean => {
+  const text = typeof ran.text === 'string' ? ran.text : ''
+  const isError = ran.isError === true || ran.deny !== undefined
+  const step = signInStep({ content: [{ type: 'text', text }], isError })
+  if (step.kind === 'done') return true
+  if (step.kind === 'stop') return step.signedIn === true
+  return step.kind === 'refused' && textOutcome(text, isError).status !== 0
 }
 
 // whether a tool answer shows the session signed in, as the sign-in watch reads it (signInStep)
@@ -4496,7 +4508,8 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
   const reads = async (): Promise<StartReads | null> => {
     const plan = await sessionPlan($)
     // a key that works asks for the start texts now; one that does not leaves the conversation owing them (giveOwedMantra)
-    if (plan.kind !== 'failed' && plan.kind !== 'unreachable') await update($, mantraOwed, () => plan.kind === 'signed-out' || plan.kind === 'silent')
+    // an unreachable read (the server lists its tools, but the sign-in just completed has not made them show yet) uses this start up with nothing told: it is owed, once, and the load after the sign-in delivers it
+    if (plan.kind !== 'failed') await update($, mantraOwed, () => plan.kind === 'signed-out' || plan.kind === 'silent' || plan.kind === 'unreachable')
     // the bundle read waits only for what is left of the deadline: a lookup that ended after it would decide the start (count its once-only texts told) with no hook left to show them
     const left = deadlineAt - (await $.clock.now())
     // the plan read has said the session is signed in: a start given up from here, in time or late, is owed on that answer, whatever the view or the connection record say (`fault` owes only on those); the flag says whether the fallback already did
@@ -4512,6 +4525,8 @@ async function sessionContext($: any, start: NonNullable<PendingStart>, budget: 
     if (plan.kind === 'failed') return fault({ reason: 'fetch_failed', detail: `the session could not be read (${plan.reason.slice(0, CALL_ERROR_MAX)})`, values: {} })
     // a signed-out resume is the one a restart leaves without a key: the notice is for it. A signed-out startup carries the one invitation to sign in and nothing else: no notice, no lookup, no failure line
     if (plan.kind === 'signed-out') return start.source === 'startup' ? { lines: [[SIGN_IN_INVITATION]], askRestart: false } : { lines: [], askRestart }
+    // owed (above), and its sign-in's start asks no restart notice
+    if (plan.kind === 'unreachable') return { lines: [], askRestart: false }
     return { lines: [], askRestart }
   }
   // `null`: the deadline passed, whether its timer fired first or a read ended after it
@@ -5023,6 +5038,7 @@ function pacingEnv($: any) {
     call: async (method: string, path: string, body?: object, query?: object) => api($, method, path, { ...(body === undefined ? {} : { body }), ...(query === undefined ? {} : { query }) }, await liveServer($)),
     reading: () => currentUsageBody($),
     signedIn: async () => dashboardAnswered || isSignedIn(await read($, view)),
+    signInDue: async () => (await serverStanding($, SERVER)) === 'sign-in-due',
     sleep: (ms: number) => $.clock.sleep(ms),
     toast: (text: string) => $.ui.toast(text),
     // the hourglass is the title's: a change of the slot-refused state redraws it (desktop; a terminal's title follows at each prompt)

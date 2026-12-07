@@ -325,6 +325,8 @@ declare module 'claude-code' {
       title: string | null
       // the sign-in request waiting for the person (its approval link and confirm code), drawn by the band; null when none.
       signInRequest: { url: string; code: string } | null
+      // when the window of a completed sign-in ends (epoch ms): until then a session whose tool list lacks the dashboard tools is not read as signed out; null when no window is open.
+      signInDueUntil: number | null
       // the machine's registration while the person has not accepted it (the band draws its link and claim code); `noted`: the model was told to send the person to it
       machineRegistration: { url: string; code: string; noted: boolean } | null
       // the plan the model's own successful session_connect named, for the blocked view

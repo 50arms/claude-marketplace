@@ -37,6 +37,8 @@ export type PacingEnv = {
   reading: () => Promise<UsageBody | null>
   // whether this session is KNOWN to be signed in: a loaded plan view, or any dashboard call that succeeded in this session. Never rejects.
   signedIn: () => Promise<boolean>
+  // whether the session has just completed a sign-in and its 50 Arms tools are not listed yet (the refusal then says so); a host that cannot tell leaves it out. Never rejects.
+  signInDue?: () => Promise<boolean>
   // the wait between looks for a server that has not connected yet; rejects when the plugin is unloaded
   sleep: (ms: number) => Promise<void>
   // the model and effort an agent type of this plugin names in its own agent file (null: the file names none), undefined when the type is not one this plugin
@@ -310,6 +312,7 @@ export async function reachDashboard(env: PacingEnv, startedAt: number, late: st
     if (PACING_READ_DEADLINE_MS - ((await env.now()) - startedAt) <= CONNECT_POLL_MS) {
       // no connection means no claim, and no claim means no spawn, whether or not the
       // session was ever signed in. A spawn allowed here would be an agent the strict cap never counted.
+      if (env.signInDue !== undefined && (await env.signInDue())) return { kind: 'failed', failure: 'the session has just signed in and its 50 Arms tools are not listed yet: try again in a few seconds' }
       return { kind: 'failed', failure: 'the dashboard MCP server never connected in this session' }
     }
     try {
