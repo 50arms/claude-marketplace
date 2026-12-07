@@ -145,7 +145,7 @@ export function openBackgroundRuns(lines: Line[], belongs: (line: Line) => boole
           run = { launched: false, stopped: false }
           runs.set(block.tool_use_id, run)
         }
-        // CP-244: an explicit background call the app refused or failed to start (an error result with no launch message) started nothing: no notice can come and TaskStop has no id
+        // an explicit background call the app refused or failed to start (an error result with no launch message) started nothing: no notice can come and TaskStop has no id
         if (run && !run.launched && !launch && block.is_error === true) {
           runs.delete(block.tool_use_id)
           continue
