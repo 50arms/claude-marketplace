@@ -842,7 +842,7 @@ async function takeRestartStep($: any, step: RestartStep): Promise<boolean> {
     taken = next !== null
     return next ?? cur
   })
-  // this session's own run has started: the watch on its old predecessor (it can run for hours) must not report onto the row of the new run
+  // CP-240: this session's own run has started: the watch on its old predecessor (it can run for hours) must not report onto the row of the new run
   if (taken && step === 'update') await endForkWatch($)
   if (taken && PREDECESSOR_REPORTS.includes(step)) await reportRestartProgress($, step)
   return taken
@@ -854,7 +854,7 @@ let restartReports: Promise<void> = Promise.resolve()
 
 // One step, or its failure, reported to the dashboard's restart progress route (the "Upgrade required" toast shows it). A step the session's row already
 // holds is taken as reported; any other refusal is told in a toast and the restart carries on: the report shows the operator where it stands, it decides nothing.
-// True when the dashboard settled the step (recorded, already reported, or refused with a 4xx, which will not change); false when it gave no answer (status 0) or failed
+// CP-240: true when the dashboard settled the step (recorded, already reported, or refused with a 4xx, which will not change); false when it gave no answer (status 0) or failed
 // (5xx), and the fork's watch then sends the same report again at its next look. A retried report is toasted once, not at every look.
 let retryToasted: RestartStep | null = null
 function reportRestartProgress($: any, step: RestartStep, failed: string | null = null): Promise<boolean> {
@@ -1121,6 +1121,9 @@ async function endUndecided($: any, reason: string): Promise<void> {
   if (run !== null) $.ui.toast(undecidedToast(run, reason).slice(0, FAILURE_TOAST_MAX))
 }
 
+// How much of the app's own answer a failure message quotes.
+const APP_ANSWER_QUOTED_MAX = 200
+
 // The fork took over: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a failed step:
 // the fork keeps running and carries the work on, this session stays with nothing held, and nothing retries. The app refuses a call it will not carry out as an
 // error or as an ordinary answer, so neither is taken as done: the fork's own record shows whether it was moved to top level (a fork still nested here would be
@@ -1133,7 +1136,7 @@ async function handOff($: any, forkId: string): Promise<void> {
   await update($, restartRun, cur => (cur === null ? cur : { ...cur, takenOver: true }))
   try {
     const said = mcpText(await desktopCall($, 'detach_session', { session_id: forkId }))
-    if ((await appSession($, forkId))?.detached !== true) throw new Error(`the app answered "${said.slice(0, 200)}", the fork still nests here`)
+    if ((await appSession($, forkId))?.detached !== true) throw new Error(`the app answered "${said.slice(0, APP_ANSWER_QUOTED_MAX)}", the fork still nests here`)
   } catch (err) {
     return failRestart($, `detach failed: ${errMessage(err)}`)
   }
@@ -1158,7 +1161,7 @@ async function handOff($: any, forkId: string): Promise<void> {
   await failRestart($, refused)
 }
 
-// The app keeps a pinned session for the person, so a pin moves with the work: when this session is pinned, the fork is pinned first, then this session is
+// CP-240 (DEC-5306): the app keeps a pinned session for the person, so a pin moves with the work: when this session is pinned, the fork is pinned first, then this session is
 // unpinned (so a pin is never on neither), and a session that was not pinned moves nothing. The app refuses a pin it will not set as an error or as an ordinary
 // answer, so each move is checked against the session's own record; a move that did not happen ends the hand-off there (the caller's failed archive step).
 async function movePinToFork($: any, forkId: string): Promise<void> {
@@ -1169,10 +1172,10 @@ async function movePinToFork($: any, forkId: string): Promise<void> {
 
 async function setPinned($: any, sessionId: string, pinned: boolean, who: string): Promise<void> {
   const said = mcpText(await desktopCall($, 'set_pinned', { session_id: sessionId, pinned }, APP_SIDEBAR_SERVER))
-  if (((await appSession($, sessionId))?.pinned === true) !== pinned) throw new Error(`${pinned ? 'pinning' : 'unpinning'} ${who} failed: the app answered "${said.slice(0, 200)}" but ${who} is ${pinned ? 'not pinned' : 'still pinned'}`)
+  if (((await appSession($, sessionId))?.pinned === true) !== pinned) throw new Error(`${pinned ? 'pinning' : 'unpinning'} ${who} failed: the app answered "${said.slice(0, APP_ANSWER_QUOTED_MAX)}" but ${who} is ${pinned ? 'not pinned' : 'still pinned'}`)
 }
 
-// Why this session could not be archived, left for its fork beside the restart record (the fork reports it to the dashboard and tells the person).
+// CP-240: why this session could not be archived, left for its fork beside the restart record (the fork reports it to the dashboard and tells the person).
 async function leaveArchiveRefusal($: any, reason: string): Promise<void> {
   const home = await homeDir($)
   const run = await read($, restartRun)
@@ -1260,7 +1263,7 @@ async function lookAtPredecessor($: any): Promise<void> {
     const watch = await read($, forkWatch)
     if (watch === null) return endForkWatch($)
     if (watch.last === null) return judgeOwnRow($, watch)
-    // a detach or archive step already reported failed: the watch goes on at SLOW_WATCH_MS, and its look is only the predecessor read, never a second report of the failure
+    // CP-240: a detach or archive step already reported failed: the watch goes on at SLOW_WATCH_MS, and its look is only the predecessor read, never a second report of the failure
     const slow = watch.failed !== undefined
     const now = await $.clock.now()
     if (slow && now < watch.until) return
@@ -2964,7 +2967,7 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     await relayFailed($, run, 'retrying', BLOCKED_LINE, refusedLine(got.detail, got.fix))
     return { next: 'retry', cursor }
   }
-  // a listener the dashboard ended because this session's restart fork took over its agent is no fault to repair: the session is told nothing (it would be
+  // CP-240: a listener the dashboard ended because this session's restart fork took over its agent is no fault to repair: the session is told nothing (it would be
   // told to connect again, for work its fork now holds), exactly as for a key that ended. Only the session's own key says so (takeOverOf), never the
   // timing; any other stopped listener is told as before. A read that proves nothing (an unreachable dashboard) is read again after the backoff, for as long as
   // the restart gives its own undecided wait, before the stop is told.

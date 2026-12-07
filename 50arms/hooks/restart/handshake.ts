@@ -65,7 +65,7 @@ export const STOP_DEADLINE_MS = 600_000
 export const RECORD_WAIT_MS = 10_000
 // How long the fork, once it took over, watches for its predecessor to detach it and archive itself before it reports the step that stalled.
 export const FORK_FOLLOW_MS = 60_000
-// How often the fork looks at its predecessor once a detach or archive step was reported failed: the watch goes on, slowly, because the person may archive the old session by
+// CP-240: how often the fork looks at its predecessor once a detach or archive step was reported failed: the watch goes on, slowly, because the person may archive the old session by
 // hand at any time. Five minutes: a session archived by hand is noticed within minutes, and a look is two reads of the desktop app, so hours of watching cost next to nothing.
 export const SLOW_WATCH_MS = 300_000
 // The update step may run this long: it runs two package installs.
