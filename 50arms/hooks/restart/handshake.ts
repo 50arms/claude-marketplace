@@ -216,8 +216,8 @@ export function quietStep(a: Activity, asks: number): QuietStep {
   return asks < MAX_RESTART_ASKS ? 'ask_again' : 'asked_out'
 }
 
-// Why a run failed at `quiet` once the asks were spent: the model ended its turns with nothing running and never said it was ready.
-export const askedOutText = (asks: number): string => `the agent was asked ${asks} times to say it is ready and ended its turn with nothing running each time without saying so`
+// Why a run failed at `quiet` once the asks were spent: the model ended its turns with nothing running and never said it was ready (short: a toast is cut at 200 characters).
+export const askedOutText = (asks: number): string => `the agent never said it is ready, though asked ${asks} times and idle each time`
 
 // The body of one progress report: the step, and the reason it failed when it did (cut to the longest the route takes).
 export function progressBody(step: RestartStep, failed: string | null): { step: RestartStep; failed?: string } {

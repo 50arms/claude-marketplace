@@ -135,7 +135,7 @@ describe('the quiet point', () => {
 })
 
 describe("the engine's own list of agents decides which sub-agents still run", () => {
-  test('a sub-agent starting, in a turn, or waiting on work of its own runs; one that ended or rests does not, and a teammate is not the session's work', () => {
+  test("a sub-agent starting, in a turn, or waiting on work of its own runs; one that ended or rests does not, and a teammate is not the session's work", () => {
     const agent = (id: string, status: string, type = 'general-purpose') => ({ id, type, status })
     expect(
       runningSubAgentsOf([agent('pending-1', 'pending'), agent('turn-1', 'running'), agent('waiting-1', 'waiting'), agent('done-1', 'completed'), agent('failed-1', 'failed'), agent('killed-1', 'killed'), agent('idle-1', 'idle'), agent('mate-1', 'running', 'teammate')]),

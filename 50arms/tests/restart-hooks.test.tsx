@@ -180,6 +180,7 @@ describe('the restart onto a new version', () => {
 
   test("a background command the engine's Stop snapshot lists as running holds the fork; one it lists as finished does not, so a finished command never holds it", async ($, on) => {
     on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+    on('classic.Stop', () => ({}) as any)
     const d = await behindLater($, on)
     await callDashboard($, d)
     await $.tool.call({ tool: 'Bash', command: 'make test', run_in_background: true } as any)
@@ -247,7 +248,7 @@ describe('the restart onto a new version', () => {
     const d = await behindLater($, on)
     await callDashboard($, d)
     const said = await sayReady($, d, { agentId: 'a1b2c3' })
-    expect(said.deny).toBeDefined()
+    expect(`${said.deny ?? said.text}`).toContain('Only the main session says it is ready')
     await endTurn($, d)
     expect(d.world.appStart.calls).toHaveLength(0)
   })
