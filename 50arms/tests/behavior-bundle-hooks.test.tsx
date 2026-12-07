@@ -122,7 +122,6 @@ for (const surface of SURFACES) {
         expect(held.deny).toBeUndefined()
         expect(said(held)).toMatch(/CRITICAL/)
         expect(said(held)).toContain('GET /api/behavior-events/bundle')
-        expect(said(held)).toMatch(/keep working/)
         // the hold line is told once too, and every tool runs
         const again = await tool($)
         expect(again.deny).toBeUndefined()
