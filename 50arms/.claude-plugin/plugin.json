@@ -1,7 +1,7 @@
 {
   "name": "50arms",
   "description": "50 Arms' way of working: worker tiers, the ready-all skill and plan event hooks.",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "author": {
     "name": "Dan Newman",
     "email": "dan@sagesweeper.com"
