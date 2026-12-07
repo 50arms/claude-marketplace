@@ -12,6 +12,9 @@ import {
   FORK_READ_WAIT_MS,
   PROGRESS_FAILED_MAX,
   RESTART_READY_TOOL,
+  REMIND_IDLE_MS,
+  REMIND_MAX_MS,
+  reminderDue,
   RESTART_STEPS,
   MAX_RESTART_ASKS,
   advance,
@@ -442,5 +445,17 @@ describe("what the session's own dashboard answer proves about its key", () => {
     const said = undecidedToast(handingOver(), 'the fork took nothing over within 180 s')
     expect(said).toContain('both this session and its fork are kept')
     expect(said).toContain('does not hold Wren')
+  })
+})
+
+describe('the reminder of an idle session that the restart still waits on', () => {
+  test('is due only once the session has been idle for the wait, which doubles with each reminder up to a ceiling; never while a turn or sub-agent runs', () => {
+    expect(reminderDue(null, 0)).toBe(false)
+    expect(reminderDue(REMIND_IDLE_MS - 1, 0)).toBe(false)
+    expect(reminderDue(REMIND_IDLE_MS, 0)).toBe(true)
+    expect(reminderDue(REMIND_IDLE_MS, 1)).toBe(false)
+    expect(reminderDue(REMIND_IDLE_MS * 2, 1)).toBe(true)
+    expect(reminderDue(REMIND_MAX_MS - 1, 50)).toBe(false)
+    expect(reminderDue(REMIND_MAX_MS, 50)).toBe(true)
   })
 })

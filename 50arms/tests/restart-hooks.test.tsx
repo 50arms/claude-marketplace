@@ -12,7 +12,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { ASK_ENTRY_IDLE_MS, FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath, waitingPath } from '../hooks/restart/handshake'
+import { ASK_ENTRY_IDLE_MS, ASK_HELD_RETRY_MS, REMIND_IDLE_MS, RESTART_CALL_MS, FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath, waitingPath } from '../hooks/restart/handshake'
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
@@ -725,6 +725,120 @@ describe('the restart onto a new version', () => {
     d.world.files[REPORT] = forkReport({ fork_session_id: 'local_old-fork' })
     await d.clock.advance(REPORT_POLL_MS * 3)
     expect(d.world.appRecord.moves).toEqual([])
+  })
+
+  const failedToast = (d: any) => d.toasts.some((t: string) => t.includes('restart onto the new version failed'))
+  const HELD = 'the session was stopped and nobody has sent input since'
+
+  test("an ask the person's Stop holds is no failure and spends no ask: it is tried again until the person's next message lets it in, and the agent saying ready then forks", async ($, on) => {
+    const d = await behindLater($, on)
+    d.relay.dropPrompts(HELD)
+    await callDashboard($, d)
+    await d.clock.advance((ASK_HELD_RETRY_MS + QUIET_CHECK_MS) * 20)
+    expect(failedToast(d)).toBe(false)
+    expect(asks(d)).toHaveLength(0)
+    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
+    d.relay.acceptPrompts()
+    await d.clock.advance(ASK_HELD_RETRY_MS + QUIET_CHECK_MS)
+    expect(asks(d)).toHaveLength(1)
+    await sayReady($, d)
+    await endTurn($, d)
+    expect(d.world.appStart.calls).toHaveLength(1)
+    expect(failedToast(d)).toBe(false)
+  })
+
+  test("a turn the person stopped is no answer to the ask: it asks nothing again, the next turn that ends is the answer awaited", async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    await $.turn.complete({ ...TURN, isAborted: true } as any)
+    await d.clock.settle()
+    await d.clock.advance(QUIET_CHECK_MS * 3)
+    expect(asks(d)).toHaveLength(1)
+    await endTurn($, d)
+    expect(asks(d)).toHaveLength(2)
+  })
+
+  test('a progress report the dashboard never answers holds nothing for ever: the fork still starts', async ($, on) => {
+    const d = await behindLater($, on)
+    d.hangApi((_method: string, path: string) => path === RESTART_PROGRESS_PATH)
+    await callDashboard($, d)
+    // the update and quiet reports each wait their bound before the restart goes on to list its ready tool and ask
+    const pass = async (ms: number) => {
+      for (let waited = 0; waited < ms; waited += QUIET_CHECK_MS) await d.clock.advance(QUIET_CHECK_MS)
+    }
+    await pass(RESTART_CALL_MS * 2 + QUIET_CHECK_MS)
+    expect(asks(d)).toHaveLength(1)
+    await sayReady($, d)
+    await endTurn($, d)
+    await pass(RESTART_CALL_MS * 4)
+    expect(d.hungCalls.length).toBeGreaterThan(0)
+    expect(d.world.appStart.calls).toHaveLength(1)
+    expect(failedToast(d)).toBe(false)
+  })
+
+  test('an ask whose submit never settles still ends in a restart once the agent says ready, with the turn-end calls the engine dropped never answered', async ($, on) => {
+    const d = await behindLater($, on)
+    const hold = d.relay.holdPrompts()
+    d.hangApi((method: string, path: string) => method === 'PUT' && path.includes('turn-activity'))
+    await callDashboard($, d)
+    await sayReady($, d)
+    await endTurn($, d)
+    await d.clock.advance(RESTART_CALL_MS * 6)
+    expect(d.world.appStart.calls).toHaveLength(1)
+    hold.release()
+  })
+
+  test('work that is listed and an idle session: the agent is reminded of what the restart waits on, again and less often, and nothing fails however long it lasts', async ($, on) => {
+    on('classic.Stop', () => ({}) as any)
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    await sayReady($, d)
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'dev1', type: 'shell', status: 'running', description: 'npm run dev' }] } as any)
+    const reminders = () => d.relay.submitted.filter((t: string) => t.includes('is still waiting:'))
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(reminders()).toHaveLength(0)
+    await d.clock.advance(REMIND_IDLE_MS)
+    expect(reminders()).toHaveLength(1)
+    expect(reminders()[0]).toContain('npm run dev')
+    await d.clock.advance(30 * 60 * 1000)
+    expect(reminders().length).toBeGreaterThan(1)
+    expect(reminders().length).toBeLessThan(8)
+    expect(asks(d)).toHaveLength(1)
+    expect(failedToast(d)).toBe(false)
+    expect(d.world.appStart.calls).toHaveLength(0)
+  })
+
+  test('a waiting file that cannot be written is shown and decides nothing: the fork still starts', async ($, on) => {
+    on('classic.Stop', () => ({}) as any)
+    const d = await behindLater($, on)
+    d.world.writeFailsFor = WAITING
+    await callDashboard($, d)
+    await sayReady($, d)
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'wf1', type: 'workflow', status: 'running', description: 'review' }] } as any)
+    await d.clock.advance(QUIET_CHECK_MS * 3)
+    expect(d.toasts.some((t: string) => t.includes('could not be written'))).toBe(true)
+    expect(failedToast(d)).toBe(false)
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('an earlier ask refused late, after the run moved on, fails nothing', async ($, on) => {
+    const d = await behindLater($, on)
+    const hold = d.relay.holdPrompts()
+    await callDashboard($, d)
+    await sayReady($, d)
+    await endTurn($, d)
+    expect(d.world.appStart.calls).toHaveLength(1)
+    d.relay.rejectPrompts('the engine gave up on the queued prompt')
+    hold.release()
+    await d.clock.settle()
+    expect(failedToast(d)).toBe(false)
+    expect(progress(d).some((b: any) => b.failed)).toBe(false)
   })
 
   test('the app refusing to start the fork ends the restart with its words, and archives nothing', async ($, on) => {
