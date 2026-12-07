@@ -3816,6 +3816,19 @@ async function takePendingStart($: any): Promise<PendingStart> {
   return taken
 }
 
+// The starts taken and not told yet. CP-182: the hook that took a start tells the role with it (its moment's read answers the role), but makes other reads before that read claims the role, so until it ends no other hook
+// tells the role by its own read (`noticeStartEntries`). A module variable: a reload ends the hooks it counts.
+let startsBeingTold = 0
+async function tellingStart<T>(taken: PendingStart, tell: () => Promise<T>): Promise<T> {
+  if (taken === null) return tell()
+  startsBeingTold++
+  try {
+    return await tell()
+  } finally {
+    startsBeingTold--
+  }
+}
+
 async function takeFinishedAgents($: any): Promise<FinishedAgent[]> {
   let taken: FinishedAgent[] = []
   await update($, finishedAgents, cur => {
@@ -3902,7 +3915,9 @@ async function noticeStartEntries($: any, pending: PendingStart, trigger: 'promp
   const head = [...disk, ...behind]
   const start = pending === null ? toldTexts([]) : await renderStart($, pending, budget)
   // the role is an entry of its own, never joined with an event text: the one the start's moment read answered, else told by its own rule (a connect reply that carried it whole has counted it told: `noteConnect`)
-  const role = agent === MAIN_AGENT ? [...start.role.map(text => ({ text, role: true })), ...(await roleEntries($, budget))] : []
+  // a hook that took no start leaves the role to the one telling a start now
+  const tellsRole = pending !== null || startsBeingTold === 0
+  const role = agent === MAIN_AGENT ? [...start.role.map(text => ({ text, role: true })), ...(tellsRole ? await roleEntries($, budget) : [])] : []
   return [...head, ...start.groups.flat()].map(text => ({ text, role: false })).concat(role)
 }
 
@@ -4159,11 +4174,16 @@ async function onPromptStamp($: any, e: any, next: any) {
   const budget = await hookBudget($)
   // the start is taken and the clock stamped in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the start also takes the first stamp
   const pending = await takePendingStart($)
+  // the stamp is the plugin's own line, no bundle text. It comes first, and it is never fitted: kept for a later hook it would tell the wrong time
+  const stamp = await timeLine($)
+  const told = await tellingStart(pending, () => promptItems($, e, pending, budget))
+  return next({ ...e, context: [...(e.context ?? []), stamp, ...told.map(i => i.text)] })
+}
+
+// What a prompt of the main conversation tells after its time stamp: what the bundle tells at a prompt, or the line that holds it, then the rest
+async function promptItems($: any, e: any, pending: PendingStart, budget: Budget): Promise<Item[]> {
   const signedIn = await signedInWithAgent($)
-  // a prompt of the main conversation: its time stamp (the plugin's own line, no bundle text), then what the bundle tells at a prompt, or the line that holds it. The stamp comes first: what a prompt carries begins with its time
-  // the two run together: a wait for the stamp would put off the start's moment read, and a hook landing meanwhile would read the role by itself before that read claims it
-  const telling = signedIn ? tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS }).then(textsOrNotice) : []
-  const [stamp, bundled] = await Promise.all([timeLine($), telling])
+  const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
   // the moments the conversation still owes ride with the prompt, as the start events it was owed did
   const owed = await owedMomentEntries($, budget)
   const owedItems = [...owed.items, ...(owed.held === null || owed.held.text === null ? [] : asItems([owed.held.text]))]
@@ -4172,9 +4192,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
   const stopped = await subagentStopEntries($, budget, finished)
   // what the prompt tells is fitted to what one delivery carries; the rest waits for the next hook
-  const told = await fitContext($, MAIN_AGENT, [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped)])
-  // the stamp is never fitted: kept for a later hook it would tell the wrong time
-  return next({ ...e, context: [...(e.context ?? []), stamp, ...told.map(i => i.text)] })
+  return fitContext($, MAIN_AGENT, [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped)])
 }
 
 // An interim sub-agent notice (the sub-agent ended a turn with a command of its own still running) is kept from the model: it notifies again with its
@@ -4274,7 +4292,8 @@ async function onToolStamp($: any, e: any, next: any) {
   // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told
   const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
   const roleTold = connected.told
-  const start = await noticeStartEntries($, e.agentId === undefined ? await takePendingStart($) : null, 'tool', e.agentId ?? MAIN_AGENT, budget)
+  const pending = e.agentId === undefined ? await takePendingStart($) : null
+  const start = await tellingStart(pending, () => noticeStartEntries($, pending, 'tool', e.agentId ?? MAIN_AGENT, budget))
   // what the call tells is fitted to what one delivery carries; the rest waits for the context's next hook. The loading and hold lines lead the result, as they always did
   const told = await fitContext($, agentKeyOf(e.agentId), [...notice, ...connected.notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped)], roleTold)
   return { ...r, context: [...told.filter(i => i.lead === true).map(i => i.text), ...(r.context ?? []), ...told.filter(i => i.lead !== true).map(i => i.text)] }
@@ -4690,7 +4709,7 @@ async function resumeAfterCompaction($: any): Promise<void> {
   const reconnectFailures = connected ? [] : await reconnectHeld($, owed)
   // the briefing is the moment's texts (the loading line when they could not be read: the moment is owed and told when a read answers); a start that said nothing starts no turn
   // the groups are joined with a line break and the pieces of one text with nothing, so a cut at the limit is never given a break
-  const told = await renderStart($, start, await hookBudget($))
+  const told = await tellingStart(start, async () => renderStart($, start, await hookBudget($)))
   // the role the moment's read answered is told as it was after a compaction before the read carried it: by the conversation's next hook (this prompt's own, or the next tool result), as an entry of its own
   await fitContext($, MAIN_KEY, told.role.map(text => ({ text, role: true })), true)
   const briefing = told.groups.map(g => g.join('')).join('\n') || null
