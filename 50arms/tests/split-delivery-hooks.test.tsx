@@ -229,6 +229,47 @@ for (const surface of SURFACES) {
       const told = (c: string[], label: string) => c.filter(x => x.startsWith(label))
       const sum = (c: string[]) => c.reduce((n, x) => n + [...x].length, 0)
       const isTold = (c: string) => /^(ROLE|PART)/.test(c)
+      // holds the next role read open: `reached` once the plugin made it, and its answer (made as the call arrived) comes back at `release`
+      const holdRead = (d: any) => {
+        let release!: () => void
+        const reached = new Promise<void>(atRead => {
+          d.world.roleHold = { reached: atRead, until: new Promise<void>(r => (release = r)) }
+        })
+        return { reached, release }
+      }
+      // a connect to PLAN-23 or PLAN-24 whose reply carries no role
+      const connectTo = ($: any, planId: 23 | 24) => {
+        connectReply = envelope(undefined, planId)
+        return $.tool.call(planId === 24 ? MOVE : CONNECT)
+      }
+      // the same connect with its role read held open
+      const openRead = async ($: any, d: any, planId: 23 | 24) => {
+        const read = holdRead(d)
+        const call = connectTo($, planId)
+        await read.reached
+        return async () => {
+          read.release()
+          await call
+        }
+      }
+      // a session told the role and parts of PLAN-23, whose every later role read fails
+      const toldThenFailing = async ($: any, on: any) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        expect(told((await firstPrompt($, 'startup')).context, 'ROLE')).toHaveLength(1)
+        d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        return d
+      }
+      // the dashboard answers again: the plan the session is on has its role and parts told, once
+      const expectToldOnce = async ($: any, d: any) => {
+        await d.clock.settle()
+        d.world.roleOverride = undefined
+        const later = [...(await toolContext($)), ...(((await $.prompt.submit({ text: 'later' })).context ?? []) as string[]), ...(await toolContext($))]
+        expect(told(later, 'ROLE')).toEqual(['ROLE from the role route.'])
+        expect(told(later, 'PARTA')).toEqual(['PARTA from the role route.'])
+      }
 
       test('a role body with parts tells the role and every part whole, each as its own text, once', async ($, on) => {
         const d = await started($, on)
@@ -356,16 +397,13 @@ for (const surface of SURFACES) {
         d.world.role = ROLE('ROLE from the role route.')
         d.world.cardPolicies = [PART('PARTA from the role route.')]
         d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
-        let release!: () => void
-        const reached = new Promise<void>(atRead => {
-          d.world.roleHold = { reached: atRead, until: new Promise<void>(r => (release = r)) }
-        })
+        const held = holdRead(d)
         const failing = $.prompt.submit({ text: 'one' })
-        await reached
+        await held.reached
         d.world.roleOverride = undefined
         connectReply = envelope({ computed: ROLE(lines('ROLE', 20)), card_policies: [PART(lines('PARTA', 20))] }, 24)
         await $.tool.call(MOVE)
-        release()
+        held.release()
         await failing
         await d.clock.settle()
         const later = [...(await toolContext($)), ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[])]
@@ -379,17 +417,10 @@ for (const surface of SURFACES) {
         d.world.role = ROLE('ROLE from the role route.')
         d.world.cardPolicies = [PART('PARTA from the role route.')]
         d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
-        const hold = () => {
-          let release!: () => void
-          const reached = new Promise<void>(atRead => {
-            d.world.roleHold = { reached: atRead, until: new Promise<void>(r => (release = r)) }
-          })
-          return { reached, release }
-        }
-        const a = hold()
+        const a = holdRead(d)
         const first = $.prompt.submit({ text: 'one' })
         await a.reached
-        const b = hold()
+        const b = holdRead(d)
         connectReply = envelope(undefined, 24)
         const move = $.tool.call(MOVE)
         await b.reached
@@ -404,6 +435,40 @@ for (const surface of SURFACES) {
         const later = [...back, ...(await toolContext($)), ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[]), ...(await toolContext($))]
         expect(told(later, 'ROLE')).toEqual(['ROLE from the role route.'])
         expect(told(later, 'PARTA')).toEqual(['PARTA from the role route.'])
+      })
+
+      test('two role reads that fail newest first, after a move to another plan and back, leave that plan untold: a connect to it tells its role and parts once the dashboard answers', async ($, on) => {
+        const d = await toldThenFailing($, on)
+        const failMove = await openRead($, d, 24)
+        const failBack = await openRead($, d, 23)
+        await failBack()
+        await failMove()
+        await connectTo($, 24)
+        await expectToldOnce($, d)
+      })
+
+      test('three role reads that fail, the middle one first, while the session moves to another plan, back and there again leave the plan it ends on untold: its role and parts are told once the dashboard answers', async ($, on) => {
+        const d = await toldThenFailing($, on)
+        const failMove = await openRead($, d, 24)
+        const failBack = await openRead($, d, 23)
+        const failAgain = await openRead($, d, 24)
+        await failBack()
+        await failMove()
+        await failAgain()
+        await expectToldOnce($, d)
+      })
+
+      test('a role read that began before a compaction and fails after it puts back nothing the old conversation was told: a connect to that plan tells its role and parts again', async ($, on) => {
+        const d = await toldThenFailing($, on)
+        const failMove = await openRead($, d, 24)
+        const after = holdRead(d)
+        const compacted = firstPrompt($, 'compact')
+        await after.reached
+        await failMove()
+        after.release()
+        await compacted
+        await connectTo($, 23)
+        await expectToldOnce($, d)
       })
 
       test('a role read that fails while only the parts are owed: the next tool call reads again and tells the parts once, never the role again', async ($, on) => {
