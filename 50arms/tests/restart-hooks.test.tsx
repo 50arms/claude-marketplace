@@ -703,8 +703,9 @@ describe("the fork's side of the hand-off", () => {
     const d = await connectedFork($, on)
     d.world.appRecord.others.local_test = { isArchived: false, title: 'Wren: PLAN-169' }
     d.world.appRecord.detached = true
-    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user.', fork_session_id: 'local_fork-1' })
     await d.clock.advance(REPORT_POLL_MS)
+    expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }])
+    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user.', fork_session_id: 'local_fork-1' })
     d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`] = { status: 503, body: { error: 'unavailable' } }
     await d.clock.advance(REPORT_POLL_MS * 3)
     delete d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`]
