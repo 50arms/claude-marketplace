@@ -628,7 +628,11 @@ export function dashboard(
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
     connectors: { reconnects: [] as string[] },
     // DX-4233: the plugin server's tools the session lists (see toolListAnswer)
-    tools: 'full' as 'full' | 'old' | 'none',
+    // 'signed-out': the server a session with no key has connected, which lists only `session_connect` and `restart_notice`, so the engine rejects every other tool as "no connected MCP tool";
+    // once the key is stored the list follows `listDelayMs` later on the fake clock (the app updates its tool list a little after the sign-in); `keyStoredAt` is when the key was stored (a sign-in's approval sets it, else the first read of the list that finds the key stored)
+    tools: 'full' as 'full' | 'old' | 'none' | 'signed-out',
+    listDelayMs: 0,
+    keyStoredAt: null as number | null,
     // DX-4234: the engine's file-exists check rejects with this text (a disk fault), when set
     fsError: undefined as string | undefined,
     // DX-4234: other sessions that hold a connection record on disk (a session a /clear ended that was on a plan)
@@ -1208,6 +1212,8 @@ export function dashboard(
       if (!sessionServers().includes(e.server)) return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "${e.server}"` }
       e = { ...e, server: SERVER }
     }
+    // a server that lists only its bootstrap tools: the engine rejects any other tool with the same words as a missing server
+    if (e.server === SERVER && world.tools === 'signed-out' && e.tool !== 'session_connect' && e.tool !== 'restart_notice') return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "plugin:50arms:platform"` }
     // DX-4997 / DX-5033: the dashboard's rule for the agent pause, applied to every 50arms_api call the plugin makes
     if (e.server === SERVER && e.tool === '50arms_api') {
       if (options.mcp === 'strictKeys' && 'background' in e.args) {
@@ -1519,6 +1525,7 @@ export function dashboard(
         // approved: the key is stored, and the call goes on to connect the plan it was given (or answers signed_in)
         const approvedAnswer = () => {
           world.signedOut = null
+          world.keyStoredAt = clock.now()
           if (e.args.target === undefined) return { value: text({ state: 'signed_in', instruction: 'This session is signed in. Call `session_connect` with `target` to connect it to a plan or a card.' }) }
           world.titleSeen = e.args.title
           if (planNumberOf(e.args.target) === undefined) return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target } } }) }
@@ -1797,6 +1804,11 @@ export function dashboard(
   const toolListAnswer = () => {
     const tool = (server: string, name: string) => ({ name: serverToolName(server, name), description: '', mcp: true })
     if (notConnected() || world.tools === 'none') return { value: [] } as any
+    if (world.tools === 'signed-out' && world.signedOut === null) {
+      world.keyStoredAt ??= clock.now()
+      if (clock.now() - world.keyStoredAt >= world.listDelayMs) world.tools = 'full'
+    }
+    if (world.tools === 'signed-out') return { value: sessionServers().flatMap(server => [tool(server, 'session_connect'), tool(server, 'restart_notice')]) } as any
     return { value: sessionServers().flatMap(server => (world.tools === 'old' ? [tool(server, '50arms_api')] : [tool(server, '50arms_api'), tool(server, 'plan_events_wait')])) } as any
   }
   on('tool.list', () => (toolLists.n++, world.bound ? toolListAnswer() : unboundCall('$.tool.list')))
