@@ -190,8 +190,7 @@ describe("executableOfPid", () => {
       const child = new EventEmitter();
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
-      setImmediate(() => (child.stdout.emit("data", "C:\claude-code\claude.exe
-"), child.emit("close", 0, null)));
+      setImmediate(() => (child.stdout.emit("data", "C:\claude-code\claude.exe\r\n"), child.emit("close", 0, null)));
       return child;
     };
     assert.equal(await executableOfPid(77, { platform: "win32", spawnFn }), "C:\claude-code\claude.exe");
