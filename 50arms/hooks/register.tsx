@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
 import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
-import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
+import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, emptiesConversation, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
 import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
@@ -330,7 +330,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     restartRun: read($, restartRun),
     forkWatch: read($, forkWatch),
     behavior: read($, behavior),
-    // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `startMainAgain`)
+    // what the ending conversation's hooks counted told and reported delivered but could not fit yet is told in the new one (its role is dropped there and told afresh: `forgetRole`)
     overflow: read($, overflow),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
@@ -3798,6 +3798,9 @@ const settleStartState = ($: any): Promise<void> => (startStateSettled ??= rewri
 async function rewriteEarlierStartState($: any): Promise<void> {
   const stored = { behavior: (await read($, behavior)) as EarlierBehavior, pending: (await read($, pendingStart)) as EarlierPendingStart }
   const now = startStateOfEarlierRelease(stored.behavior, stored.pending, mintMomentId)
+  // the earlier release forgot the role as it told a compaction or a clear, this one as it happens: for one the earlier release left untold it is forgotten here
+  const owed = now.behavior === stored.behavior ? [] : now.behavior.owedMoments
+  if (owed.some(m => startsContextAgain(m.moment)) || (now.pending !== stored.pending && emptiesConversation(now.pending?.source))) await forgetRole($)
   // each value is written only when it is in the earlier shape, and from what is stored at the write, so a write another hook made meanwhile is kept
   if (now.behavior !== stored.behavior) await update($, behavior, cur => startStateOfEarlierRelease(cur as EarlierBehavior, null, mintMomentId).behavior)
   if (now.pending !== stored.pending) await update($, pendingStart, cur => startStateOfEarlierRelease(NO_BEHAVIOR, cur as EarlierPendingStart, mintMomentId).pending)
@@ -4644,6 +4647,8 @@ async function onClassicSessionStart($: any, e: any, next: any) {
     ...(loopResetting && e.source === 'clear' ? { loopReset: true as const } : {}),
     ...(clearedHolds !== null ? { compactionClear: true as const, reconnect: clearedHolds.holds } : {}),
   }
+  // before the start can be taken, so every hook that tells the new conversation finds its role not told; the ready loop's own clear too, whose start reads as a fresh session's
+  if (emptiesConversation(e.source)) await forgetRole($)
   await update($, pendingStart, () => start)
   // a compaction that ends while no turn runs (the plugin's own after a ready, or a typed /compact) leaves nothing to carry the briefing: the plugin starts the turn, but only for
   // the main agent's OWN compaction (`restart.own`). A restart with no entry at all (an unattributed sub-agent compaction, a host without session.compact) is briefed passively and starts no turn.
@@ -6470,11 +6475,17 @@ async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?
   // the two changes before the read are inside one try: a state write that throws settles the try, puts back what landed and owes the occurrence (the error is then thrown where the hook fails loudly), never dropping the moment
   let claim: RoleClaim | null = null
   try {
-    // a compaction or a clear starts the main conversation again before anything of the moment is delivered; put back when it is not delivered, unless a hook told something since (`rewindTold`), so a once-per-session text is told once
+    // a compaction or a clear starts the main conversation again before anything of the moment is delivered: it holds none of what it was told, so a once-per-session text of any event is told again. Put back when the moment is not delivered, unless a
+    // hook told something since (`rewindTold`), so such a text is told once. Its role was forgotten as the compaction or the clear happened (`forgetRole`)
     const startedAgain =
       !startsContextAgain(at.moment) ||
       (await attemptChange(attempt, async record => {
-        await startMainAgain($, before => record(() => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } }))))
+        let before: Told = {}
+        await update($, behavior, cur => {
+          before = cur.told[key] ?? {}
+          return { ...cur, told: { ...cur.told, [key]: {} } }
+        })
+        record(() => update($, behavior, cur => ({ ...cur, told: { ...cur.told, [key]: rewindTold(cur.told[key] ?? {}, before, {}) } })))
       }))
     if (!startedAgain) return abandon(attempt)
     // the role and the policy parts this read answers are what `session.bind` tells now: their key is claimed before the read, so a plain role read of a hook landing meanwhile finds it claimed and makes none; a moment not delivered gives the claim back
@@ -6597,16 +6608,11 @@ async function renderRole($: any, bundle: Bundle, own: readonly OwnText[], slots
   return { entries: rendered.entries, made: decision.deliveries.map(d => ({ d, at })) }
 }
 
-// A compaction or a clear starts the main conversation again: it holds none of what it was told (a once-per-session text of any event is told again), its role and its card's policy parts are told again, and a role or part kept waiting for its next hook is dropped (the role is
-// told afresh, whole, to the new conversation; what else waited was counted told and reported, so it is still told).
-// `reset` is called with what the conversation was told before as soon as the reset lands, so the caller records how to put it back before `dropKeptRole` can fail.
-async function startMainAgain($: any, reset: (before: Told) => void): Promise<void> {
-  let before: Told = {}
-  await update($, behavior, cur => {
-    before = cur.told[MAIN_KEY] ?? {}
-    return { ...cur, told: { ...cur.told, [MAIN_KEY]: {} }, roleTold: null, partsTold: null }
-  })
-  reset(before)
+// A compaction or a clear leaves a main conversation that holds no role: its role and its card's policy parts count as not told, and a role or part kept waiting for its next hook is dropped (both are told afresh, whole, to the new conversation;
+// what else waited was counted told and reported, so it is still told). Made once, as the compaction or the clear happens, never by the read of its moment: that read can fail and be made again long after, and what a connect to another plan or card
+// told meanwhile was told to the new conversation, so it would be told twice, or dropped while it waits.
+async function forgetRole($: any): Promise<void> {
+  await update($, behavior, cur => ({ ...cur, roleTold: null, partsTold: null }))
   await dropKeptRole($, MAIN_KEY)
 }
 
