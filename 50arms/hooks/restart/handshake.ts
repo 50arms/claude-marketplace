@@ -69,9 +69,9 @@ export const QUIET_CHECK_MS = 5_000
 // The last such turn end fails the run, so an agent that never answers does not hold every later release. Time is no bound: work that runs for hours is waited for.
 export const MAX_RESTART_ASKS = 3
 // How long a session idle with nothing running may go with its ask still not counted as entered before the ask is told again (an idle session takes a prompt at
-// once, so the ask is not on its way; the engine's submit answer, which says when it entered, may never come: CP-241, session af476ae3 stayed at `quiet`). Each such
+// once, so the ask is not on its way; the engine's submit answer, which says when it entered, may never come: a live session once stayed at `quiet` for hours). Each such
 // window uses one of the MAX_RESTART_ASKS, so the wait is bounded by them. A turn or running work resets the window: the ask may be waiting behind it, for as long as it takes.
-export const ASK_ENTRY_IDLE_MS = 120_000
+export const ASK_ENTRY_IDLE_MS = 60_000
 // What a restart's ask and ready count start from: the run's own record holds neither (a run a release of the plugin before this one started has none, and is simply
 // asked with the present text).
 export const NO_WAIT: RestartWait = { asks: 0, ready: false, waitingOn: null }

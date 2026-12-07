@@ -1006,7 +1006,7 @@ async function onRestartReady($: any, e: any) {
   if (e.agentId !== undefined) return { deny: READY_SUB_AGENT_REFUSED }
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop')) return { result: readyAnswer('none', []) }
-  // the agent answering the ask proves the ask entered the session, whether or not the engine's submit answer ever came (CP-241: session af476ae3 stayed at `quiet`)
+  // the agent answering the ask proves the ask entered the session, whether or not the engine's submit answer ever came (a session once stayed at `quiet` with no ask counted as entered)
   if (run.askedAt === null) {
     const heardAt = await $.clock.now()
     await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' || cur.askedAt !== null ? cur : { ...cur, askedAt: heardAt }))
@@ -1038,8 +1038,8 @@ function armRestartQuiet($: any): void {
   restartTicker = $.clock.every(QUIET_CHECK_MS, () => detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($))))
 }
 
-// A main turn ended: the model has ended a turn since it was last asked, and this may be the quiet point (or the point to ask again). The turn end looks at once;
-// only the quiet timer's looks (`afterTurnEnd` false) can find that work still ran, since the Stop that clears a finished command follows the turn end.
+// A main turn ended: the model has ended a turn since it was last asked, and this may be the point to ask again. The turn end looks at once, but only the quiet timer's looks
+// (`afterTurnEnd` false) start the fork or find that work still ran, since the Stop that lists or clears work follows the turn end.
 async function restartTurnEnded($: any): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || run.askedAt === null || (run.step !== 'quiet' && run.step !== 'stop')) return
@@ -1065,7 +1065,9 @@ async function checkRestartQuiet($: any, afterTurnEnd = false): Promise<void> {
     if (!afterTurnEnd && run.askEnded) await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' || !cur.askEnded ? cur : { ...cur, askEnded: false }))
     return
   }
-  if (forkStarting) return
+  // the quiet point: the fork starts at the timer's next look, never at the turn end itself, since the Stop snapshot that lists the work this turn left running (a monitor, a
+  // workflow) may come after the turn end
+  if (afterTurnEnd || forkStarting) return
   forkStarting = true
   try {
     await startFork($)
@@ -1080,7 +1082,7 @@ let askIdleSince: number | null = null
 
 // The ask is not yet counted as entered (`askedAt` null: the engine's submit answer, which says when it entered, has not come). Behind a running turn or running work that is
 // expected and waited for. An idle session takes a prompt at once, so the ask is not on its way: it is told again, and a run out of asks fails at `quiet`, never waits in silence
-// (CP-241: session af476ae3 stayed at `quiet` for hours with no ask counted as entered). The agent saying ready also counts the ask as entered (onRestartReady).
+// (a live session once stayed at `quiet` for hours with no ask counted as entered). The agent saying ready also counts the ask as entered (onRestartReady).
 async function waitForAskEntry($: any, run: RestartRun, wait: RestartWait): Promise<void> {
   const activity = await activityOf($, run, wait)
   const now = await $.clock.now()

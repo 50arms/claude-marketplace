@@ -66,9 +66,11 @@ describe('the restart onto a new version', () => {
     await $.tool.call({ tool: API, method: 'GET', path: '/api/plans/23' } as any)
     await d.clock.settle()
   }
+  // a main turn ends; the fork never starts at the turn end itself, only at the quiet timer's next look (the Stop snapshot listing what the turn left running may follow the turn end)
   const endTurn = async ($: any, d: any) => {
     await $.turn.complete(TURN)
     await d.clock.settle()
+    await d.clock.advance(QUIET_CHECK_MS)
   }
   const updateRuns = (d: any) => d.runCalls.filter((argv: string[]) => argv[0] === 'node' && String(argv[1]).endsWith('/scripts/update-for-restart.mjs'))
   const asks = (d: any) => d.relay.submitted.filter((t: string) => t === restartAskText())
@@ -252,7 +254,9 @@ describe('the restart onto a new version', () => {
     const said = await sayReady($, d)
     expect(said.result).toContain('a task (a1b2c3)')
     d.world.agents = []
-    await endTurn($, d)
+    // the turn ends and the Stop snapshot listing what it left running follows: the fork never starts between the two
+    await $.turn.complete(TURN)
+    await d.clock.settle()
     await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'wf1', type: 'workflow', status: 'running', description: 'review' }] } as any)
     await d.clock.advance(QUIET_CHECK_MS * 3)
     expect(d.world.appStart.calls).toHaveLength(0)
@@ -322,7 +326,7 @@ describe('the restart onto a new version', () => {
     await callDashboard($, d)
     expect(hold.held()).toBe(1)
     await $.turn.start({ prompt: 'a message', turnId: 't2' } as any)
-    await d.clock.advance(6 * 60 * 60 * 1000)
+    await d.clock.advance(ASK_ENTRY_IDLE_MS + QUIET_CHECK_MS)
     expect(hold.held()).toBe(1)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
     await endTurn($, d)
