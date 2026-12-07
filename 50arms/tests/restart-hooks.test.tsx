@@ -786,7 +786,12 @@ describe('the restart onto a new version', () => {
     expect(hold.held()).toBe(2)
     expect(failedToast(d)).toBe(false)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
+    // the reminder names what still runs, never that the ask has not entered
     hold.release()
+    await d.clock.settle()
+    const reminder = d.relay.submitted.find((t: string) => t.includes('is still waiting:')) as string
+    expect(reminder).toContain('npm run dev')
+    expect(reminder).not.toContain('has not yet entered')
   })
 
   test("a turn the person stopped is no answer to the ask: it asks nothing again, the next turn that ends is the answer awaited", async ($, on) => {
@@ -844,6 +849,7 @@ describe('the restart onto a new version', () => {
     await d.clock.advance(REMIND_IDLE_MS)
     expect(reminders()).toHaveLength(1)
     expect(reminders()[0]).toContain('npm run dev')
+    expect(reminders()[0]).not.toContain('has not yet entered')
     await d.clock.advance(30 * 60 * 1000)
     expect(reminders().length).toBeGreaterThan(1)
     expect(reminders().length).toBeLessThan(8)

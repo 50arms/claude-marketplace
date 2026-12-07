@@ -1095,7 +1095,7 @@ async function checkRestartQuiet($: any, afterTurnEnd = false): Promise<void> {
   if (where === 'asked_out') return failRestart($, askedOutText(wait.asks))
   if (where === 'finishing') {
     if (!afterTurnEnd && run.askEnded) await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' || !cur.askEnded ? cur : { ...cur, askEnded: false }))
-    if (!afterTurnEnd) await remindIfIdle($, activity, wait)
+    if (!afterTurnEnd) await remindIfIdle($, activity, waitingOn(activity, wait.asks))
     return
   }
   // the quiet point: the fork starts at the timer's next look, never at the turn end itself, since the Stop snapshot that lists the work this turn left running (a monitor, a
@@ -1132,7 +1132,8 @@ async function waitForAskEntry($: any, run: RestartRun, wait: RestartWait): Prom
     return
   }
   // an ask never counted as entered, with work still listed and the agent idle, is reminded like any wait on listed work (never counted toward failing the run)
-  if (activity.shells.length > 0) await remindIfIdle($, activity, wait)
+  if (activity.shells.length > 0) await remindIfIdle($, activity, waitingOn(activity, wait.asks))
+  else restartIdleSince = null
   // from here no await until the window is updated: two looks at once never both ask
   const idle = !activity.turnRunning && activity.subAgents.length === 0 && activity.shells.length === 0
   askIdleSince = idle ? (askIdleSince ?? now) : null
@@ -1152,14 +1153,14 @@ async function waitForAskEntry($: any, run: RestartRun, wait: RestartWait): Prom
 let restartIdleSince: number | null = null
 let restartReminders = 0
 
-async function remindIfIdle($: any, activity: { turnRunning: boolean; subAgents: string[] }, wait: RestartWait & { asks: number }): Promise<void> {
+async function remindIfIdle($: any, activity: { turnRunning: boolean; subAgents: string[] }, waiting: string): Promise<void> {
   const now = await $.clock.now()
   // from here no await until the window is updated: two looks at once never both remind
   restartIdleSince = !activity.turnRunning && activity.subAgents.length === 0 ? (restartIdleSince ?? now) : null
   if (!reminderDue(restartIdleSince === null ? null : now - restartIdleSince, restartReminders)) return
   restartIdleSince = null
   restartReminders++
-  detach($, '50 Arms restart', submitEvent($, restartReminderText(wait.waitingOn ?? 'its work to finish')))
+  detach($, '50 Arms restart', submitEvent($, restartReminderText(waiting)))
 }
 
 // What the session is doing now, for the quiet point: its turn, the sub-agents the engine's own list shows running, and the background work the plugin saw start or the last
