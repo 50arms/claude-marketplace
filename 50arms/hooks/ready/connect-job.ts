@@ -67,27 +67,30 @@ export function worktreePathOf(argv: readonly string[], run: { exitCode: number;
 
 export const commandFailed = (argv: readonly string[], message: string) => `the worktree command \`${argv.join(' ')}\` could not run: ${message}`
 
+// A queued job is named by the card it is for, never by its queue item number, which no screen shows
+const jobOf = (card: string) => `the queued job for ${card}`
+
 // The line the connect's answer gains when the worktree is ready
-export function worktreeReadyLine(itemId: number, path: string, worktree: Worktree): string {
-  return `The plugin prepared queued job ${itemId}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}. Work there by its absolute path and \`git -C\`, and never cd into it.`
+export function worktreeReadyLine(card: string, path: string, worktree: Worktree): string {
+  return `The plugin prepared ${jobOf(card)}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}. Work there by its absolute path and \`git -C\`, and never cd into it.`
 }
 
 // The line it gains when the worktree could not be made. A connect's job went back to the queue with the error (the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan keeps the job with the session, which gives it back itself.
-export function worktreeFailedLine(itemId: number | null, error: string, how: 'connect' | { accept: string } = 'connect'): string {
-  const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
+export function worktreeFailedLine(card: string, error: string, how: 'connect' | { accept: string } = 'connect'): string {
+  const job = jobOf(card)
   if (how !== 'connect') return `The plugin could not prepare ${job}'s worktree: ${error}. Do not brief a sub-agent to fix it here. This session still holds the job beside its plan. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry (a repeat accept answers the same job and writes nothing). Otherwise, or when this folder is not the job's repo, give the job back with \`POST /api/dispatch-queue/fix-jobs/${how.accept}/give-back\` through 50arms_api so another session can take it, and tell the person what failed.`
   return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin gave the job back to the queue with that error, so this session no longer holds it. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), tell the person so it can be repaired; do not work the job.`
 }
 
 // The line a connect gains when the give-back of its job was itself refused or failed: the session may still hold the job, and the plugin does not try again.
-export function giveBackFailedLine(itemId: number | null, error: string, refusal: string): string {
-  const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
+export function giveBackFailedLine(card: string, error: string, refusal: string): string {
+  const job = jobOf(card)
   return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin tried to give the job back to the queue with that error and the dashboard refused: ${refusal}. It did not try again. Tell the person what failed.`
 }
 
 // The line an accept gains when the plugin proved the folder is another repo's checkout and gave the job back itself (`gaveBack`: null when 50 Arms took it, else the refusal as it answered)
-export function gaveBackLine(itemId: number | null, error: string, gaveBack: string | null): string {
-  const job = itemId === null ? 'the queued job' : `queued job ${itemId}`
+export function gaveBackLine(card: string, error: string, gaveBack: string | null): string {
+  const job = jobOf(card)
   if (gaveBack === null) return `The plugin did not prepare ${job}'s worktree: ${error}. It gave the job back to 50 Arms so another session can take it, and this session holds it no longer. Do not brief a sub-agent to fix it here; tell the person what failed.`
   return `The plugin did not prepare ${job}'s worktree: ${error}. It tried to give the job back and 50 Arms refused: ${gaveBack}. The plugin does not retry it. Do not brief a sub-agent to fix it here; tell the person what failed.`
 }

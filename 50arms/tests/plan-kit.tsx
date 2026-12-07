@@ -621,8 +621,12 @@ export function dashboard(
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
     role: null as unknown,
+    // DX-8624: the card's policy parts the role read answers as `card_policies` (undefined: a dashboard that does not serve the key yet)
+    cardPolicies: undefined as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
+    // a one-shot hold of the next role read: its answer is made as the call arrives (`reached` is then called) and is on its way until `until` resolves
+    roleHold: null as null | { reached: () => void; until: Promise<void> },
     // DX-8226: the stand-in MCP answers a `reply_to_file` call inline instead of with the file form (a broken MCP), or names a sha256 that is not the file's
     inlineReplies: false,
     // the paths the stand-in MCP answered with the file form, in order; and whether the machine refuses the plugin's write of an over-cap text's carrier file
@@ -1067,7 +1071,7 @@ export function dashboard(
     const query = a.query ?? {}
     world.roleReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
     if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
-    return reply({ computed: world.role })
+    return reply({ computed: world.role, ...(world.cardPolicies === undefined ? {} : { card_policies: world.cardPolicies }) })
   }
   const isRequestedEndpointsRead =(a: any) => a.method === 'GET' && a.path === '/api/behavior-events/requested-endpoints'
   const isOpenRefsRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/open-refs'
@@ -1289,7 +1293,14 @@ export function dashboard(
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
-      return { value: replied(e.args, roleAnswer(e.args)) }
+      const answered = roleAnswer(e.args)
+      const hold = world.roleHold
+      if (hold !== null) {
+        world.roleHold = null
+        hold.reached()
+        await hold.until
+      }
+      return { value: replied(e.args, answered) }
     }
     // CP-146: the plugin's reports of what it delivered and held (POST behavior-events) and its floor lines (PUT plugin-floor), kept in their own lists; a `reportReplies` entry for the route answers an error or a delay
     if (e.server === SERVER && e.tool === '50arms_api' && ((e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/behavior-events') || (e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/plugin-floor'))) {

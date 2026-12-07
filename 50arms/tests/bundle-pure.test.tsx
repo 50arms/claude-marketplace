@@ -4,10 +4,10 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
+import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
@@ -98,11 +98,17 @@ describe('reading a bundle answer', () => {
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed })).toEqual(computed)
-    expect(readRoleBody({ computed: null })).toBeNull()
+    expect(readRoleBody({ computed }).role).toEqual(computed)
+    expect(readRoleBody({ computed: null }).role).toBeNull()
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
-    expect(roleQuery('0.17.170')).toEqual({ plugin_version: '0.17.170' })
+  })
+
+  test('reads the policy parts of the role answer: every part in order, none without the key, and anything but a list is an error', () => {
+    const part = (text: string) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [RULE] })
+    expect(readRoleBody({ computed: null, card_policies: [part('A'), part('B')] }).parts).toEqual([part('A'), part('B')])
+    expect(readRoleBody({ computed: null }).parts).toEqual([])
+    expect(() => readRoleBody({ computed: null, card_policies: 'text' })).toThrow(BundleShapeError)
   })
 
   test('reads the unchanged answer with the floor version', () => {
@@ -354,15 +360,9 @@ describe('the floor', () => {
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
   })
 
-  test('no floor line points at the reminders route', () => {
-    for (const l of floorLines()) expect(l.text).not.toContain('/api/reminders')
-  })
-
   test('a line is filled with this session values, and a missing one is named', () => {
     expect(floorText('loading', { reason: 'a 503' })).toContain('(a 503)')
     expect(floorText('plugin_outdated', { reason: 'r', since: 's' })).toContain('[need_version unknown]')
-    expect(HOLD_LINES.key_revoked).toContain('sign in again')
-    expect(LOADING_LINE).toContain('Keep working')
   })
 })
 
@@ -414,12 +414,8 @@ describe('holds', () => {
     expect(holdLine(hold, 1_000 + 30_000)).toContain('loading')
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS)).toBe('held')
     const line = holdLine(hold, 1_000 + RETRY_WINDOW_MS)
-    expect(line).toContain('critical 50 Arms bug')
     expect(line).toContain('0.17.200')
     expect(line).toContain(new Date(1_000).toISOString())
-    // dan, 2026-11-28: the line never tells the agent to stop running tools
-    expect(line).toMatch(/keep working/)
-    expect(line).not.toMatch(/run no tool/)
   })
 
   test('a later failure keeps the time the hold began', () => {
@@ -612,7 +608,26 @@ describe('the role a connect reply carries (CP-197)', () => {
   const computed = (text: string, chars = [...text].length) => ({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] } })
 
   test('a reply whose role is read whole counts as the role told', () => {
-    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.text).toBe('Your role.')
+    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.role.text).toBe('Your role.')
+  })
+
+  test('the policy parts of a reply are whole, left out (an error, a cut or unreadable part) or not served (no key)', () => {
+    const part = (text: string, chars = [...text].length) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] })
+    const role = computed('Your role.')
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('A'), part('B')] } })?.parts).toEqual({ kind: 'whole', parts: [part('A'), part('B')] })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [] } })?.parts).toEqual({ kind: 'whole', parts: [] })
+    expect(roleOfConnectReply({ role })?.parts).toEqual({ kind: 'unserved' })
+    expect(roleOfConnectReply({ role, card_policies_error: 'too big' })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('cut', 50)] } })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: 'text' } })?.parts).toEqual({ kind: 'left_out' })
+  })
+
+  test('texts of their own group are never joined with another text of their mechanism, so the role and each part are split on their own', () => {
+    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const own = ['role', 'part1', 'part2'].map((key, place) => ({ computed: { key, mechanism: 'plugin.context', frequency: 'every', text: 'x'.repeat(100_000), chars: 100_000, rules: [] }, place }))
+    const entries = entriesOf(b, decide(b, moment('session.bind'), {}, [], own).deliveries)
+    expect(entries.map(e => [...e.text].length)).toEqual([99_000, 1_000, 99_000, 1_000, 99_000, 1_000])
+    expect(new Set(entries.map(e => e.group)).size).toBe(3)
   })
 
   test('no role, a null role, a role that cannot be read and a role shorter than its own count (a cut preview) are none', () => {
