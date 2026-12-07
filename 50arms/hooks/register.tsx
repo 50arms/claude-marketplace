@@ -3617,6 +3617,8 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   const plan = jobPlanOf(body)
   if (plan === null) return ran
   const line = (text: string) => ({ ...ran, context: [...(ran.context ?? []), text] })
+  // the card the job is for: its words name it, the queue item number only keys the told-failures list
+  const card = 'accepted' in via ? via.accepted.card : via.connect
   let itemId: number | null
   let error: string | null
   let gaveBack: string | null | undefined
@@ -3639,7 +3641,7 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
         const path = worktreePathOf(plan.argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
         if (!('error' in path)) {
           await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
-          return line(worktreeReadyLine(plan.itemId, path.path, plan.worktree))
+          return line(worktreeReadyLine(card, path.path, plan.worktree))
         }
         error = path.error
       } catch (err: any) {
@@ -3654,11 +3656,11 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
     return first ? withFailureTold(cur, itemId, told) : cur
   })
   if (!first) return ran
-  if (gaveBack !== undefined) return line(gaveBackLine(itemId, told, gaveBack))
-  if ('accepted' in via) return line(worktreeFailedLine(itemId, error, { accept: via.accepted.card }))
+  if (gaveBack !== undefined) return line(gaveBackLine(card, told, gaveBack))
+  if ('accepted' in via) return line(worktreeFailedLine(card, error, { accept: via.accepted.card }))
   // A connect's job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
   const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: error } })
-  return line(gave.ok ? worktreeFailedLine(itemId, error) : giveBackFailedLine(itemId, error, errText(gave)))
+  return line(gave.ok ? worktreeFailedLine(card, error) : giveBackFailedLine(card, error, errText(gave)))
 }
 
 // Whether the session's folder is the checkout of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
