@@ -11,7 +11,8 @@
 //      nothing left to stop, only because the progress route takes its steps in order). The ask tells the agent to end, before it says ready, whatever would
 //      never finish on its own (a dev server, a watcher), and the tool's answer names what the plugin still sees running; work that does finish is waited for
 //      however long it takes. A session whose turn ended with nothing running and no ready said is asked again, up to MAX_RESTART_ASKS times, then the run fails
-//      at `quiet`: it never waits on an agent that does not answer. What a waiting run waits on is kept beside the restart record (`waitingPath`), so a run
+//      at `quiet`: it never waits on an agent that does not answer. The agent saying ready also counts as the ask having entered; a session idle with nothing
+//      running whose ask is still not counted as entered is asked again after ASK_ENTRY_IDLE_MS, out of asks the run fails: no wait is silent for ever. What a waiting run waits on is kept beside the restart record (`waitingPath`), so a run
 //      that waits for ever explains itself;
 //   3. fork: a succession grant is written, then the plugin starts the fork itself with the desktop app's start-session tool (`context: "fork"`): a hook
 //      may start a session, a fork included, with no model turn;
@@ -66,6 +67,10 @@ export const QUIET_CHECK_MS = 5_000
 // How many times the model is asked to say it is ready: the first ask, then one more each time it ends a turn with nothing running and still has not said so.
 // The last such turn end fails the run, so an agent that never answers does not hold every later release. Time is no bound: work that runs for hours is waited for.
 export const MAX_RESTART_ASKS = 3
+// How long a session idle with nothing running may go with its ask still not counted as entered before the ask is told again (an idle session takes a prompt at
+// once, so the ask is not on its way; the engine's submit answer, which says when it entered, may never come: CP-241, session af476ae3 stayed at `quiet`). Each such
+// window uses one of the MAX_RESTART_ASKS, so the wait is bounded by them. A turn or running work resets the window: the ask may be waiting behind it, for as long as it takes.
+export const ASK_ENTRY_IDLE_MS = 120_000
 // What a restart's ask and ready count start from: the run's own record holds neither (a run a release of the plugin before this one started has none, and is simply
 // asked with the present text).
 export const NO_WAIT: RestartWait = { asks: 0, ready: false, waitingOn: null }
@@ -239,6 +244,17 @@ export function quietStep(a: Activity, asks: number): QuietStep {
   if (!a.askEnded) return 'finishing'
   return asks < MAX_RESTART_ASKS ? 'ask_again' : 'asked_out'
 }
+
+// A run whose ask is not yet counted as entered (`askedAt` null): `idleMs` is how long the session has been idle with nothing running, null while a turn or work
+// runs. The ask may be queued behind that, so nothing is judged then; an idle session that still has not entered it is told again, and out of asks the run fails.
+export type AskEntryStep = 'waiting' | 'ask_again' | 'asked_out'
+export function askEntryStep(idleMs: number | null, asks: number): AskEntryStep {
+  if (idleMs === null || idleMs < ASK_ENTRY_IDLE_MS) return 'waiting'
+  return asks < MAX_RESTART_ASKS ? 'ask_again' : 'asked_out'
+}
+
+// Why a run failed at `quiet` when none of its asks was ever counted as entered, though the session was idle each time.
+export const unheardOutText = (asks: number): string => `the ask never entered the session, though it was idle for ${ASK_ENTRY_IDLE_MS / 1000} s each of the ${asks} times it was sent`
 
 // What a waiting run waits on, in words, for the record beside the restart record and the ready tool's answer: each thing that runs by name, else why the quiet point is
 // not reached.
