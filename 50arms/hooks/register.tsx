@@ -2916,6 +2916,13 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     await relayFailed($, run, 'retrying', BLOCKED_LINE, refusedLine(got.detail, got.fix))
     return { next: 'retry', cursor }
   }
+  // a listener the dashboard ended because this session's restart fork took over its agent is no fault to repair: the session is told nothing (it would be
+  // told to connect again, for work its fork now holds), exactly as for a key that ended. Only the session's own key says so (endedByTakeOver), never the
+  // timing; any other stopped listener is told as before.
+  if (got.kind === 'stopped' && (await endedByTakeOver($))) {
+    if (await setRelay($, run, 'off', null)) relayHalted = { planId: run.planId }
+    return { next: 'end', cursor }
+  }
   if (got.kind === 'stopped' || got.kind === 'old-server') {
     const detail = got.kind === 'stopped' ? got.detail : OLD_SERVER_DETAIL
     const fix = got.kind === 'stopped' ? got.fix : OLD_SERVER_FIX
@@ -2924,6 +2931,13 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
   }
   await relayFailed($, run, 'retrying', got.message, delayedLine(got.message))
   return { next: 'retry', cursor }
+}
+
+// Whether a stopped listener is the take-over of a restart's fork: this session's restart reached the fork (it may have handed over, or ended not knowing) and its
+// own key has ended, which is the dashboard's own proof that the fork holds its agent. A key that still answers, or a read that proves nothing, is no take-over.
+async function endedByTakeOver($: any): Promise<boolean> {
+  if (!holdsSignIn(await read($, restartRun))) return false
+  return keyEndedOf(await api($, 'GET', SESSION_SELF_PATH)) === 'ended'
 }
 
 async function relayLoop($: any, run: RelayRun): Promise<void> {
