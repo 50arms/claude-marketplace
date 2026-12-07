@@ -1125,9 +1125,14 @@ async function waitForAskEntry($: any, run: RestartRun, wait: RestartWait): Prom
     await noteWaiting($, run, wait, "the ask is held: the session was stopped, and Claude Code holds the restart's ask until its person sends a message")
     if (now - askHeldTriedAt < ASK_HELD_RETRY_MS) return
     askHeldTriedAt = now
+    // at most one copy of the ask is ever out: the try clears the hold, and only a try the engine drops as held sets it again. A try the person's next message lets in queues
+    // behind the turn that message starts, where it is waited for as any ask not yet entered is, never sent again.
+    askHeld = false
     detach($, '50 Arms restart', guardRestart($, redeliverAsk($)))
     return
   }
+  // an ask never counted as entered, with work still listed and the agent idle, is reminded like any wait on listed work (never counted toward failing the run)
+  if (activity.shells.length > 0) await remindIfIdle($, activity, wait)
   // from here no await until the window is updated: two looks at once never both ask
   const idle = !activity.turnRunning && activity.subAgents.length === 0 && activity.shells.length === 0
   askIdleSince = idle ? (askIdleSince ?? now) : null
