@@ -306,10 +306,9 @@ export type RestartStep = 'update' | 'quiet' | 'stop' | 'fork' | 'handover' | 'd
 export type RestartTarget = { plan_id: number } | { card_id: string } | { ready: true }
 
 // One restart: the release that started it (`release` names it once, by the floors the session must reach), the step reached, how it ended (`reason` when
-// it failed or was not automatic), how many times the model was asked to say it is ready (`asks`), when the latest ask entered the session (`askedAt`, null while
-// it is being delivered) and whether a main turn ended after it (`askEnded`: only then does a session with nothing running that has not said it is ready get asked
-// again), whether the model said it is ready (`ready`: kept for the rest of the run, so a turn that starts later only delays the switch), the session's own
-// desktop session id (the restart record is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
+// it failed or was not automatic), when the latest ask entered the session (`askedAt`, null while it is being delivered) and whether a main turn ended after it
+// that left nothing running (`askEnded`: only then does a session that has not said it is ready get asked again; the ask count and the ready said are the run's
+// `RestartWait`, an atom of its own with real starting values), the session's own desktop session id (the restart record is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
 // over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again). `undecidedUntil`: once a hand-off read proved
 // nothing about this session's key, the epoch ms until which it is read again. `unsettled`: a run that ended without knowing for sure whether the fork took
 // over: with nothing proven (`undecided`, holding the failure to report), or having archived its fork (`fork_archived`: a fork that connected in the moment
@@ -320,10 +319,8 @@ export type RestartRun = {
   step: RestartStep | null
   outcome: 'running' | 'done' | 'failed' | 'not_automatic'
   reason: string | null
-  asks: number
   askedAt: number | null
   askEnded: boolean
-  ready: boolean
   appSessionId: string | null
   grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
   fork: { sessionId: string; deadline: number } | null
@@ -331,6 +328,14 @@ export type RestartRun = {
   undecidedUntil: number | null
   unsettled: { kind: 'undecided'; reason: string } | { kind: 'fork_archived' } | null
 }
+
+// What a restart that waits for its quiet point has asked and heard: how many times the model was asked to say it is ready (`asks`), whether it said so (`ready`,
+// kept for the rest of the run, so a turn that starts later only delays the switch) and what the run waits on now (`waitingOn`, in words; null before its first
+// look). Its own atom, so a run an earlier release of the plugin started, which holds none of it, is simply asked with the present text.
+export type RestartWait = { asks: number; ready: boolean; waitingOn: string | null }
+
+// One piece of background work the engine's Stop snapshot lists as in flight, other than a sub-agent: a command, a monitor or a workflow.
+export type InFlightTask = { id: string; type: string; description: string }
 
 // A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id and its own, what it must hold (the restart
 // record's agent and target), the last step its row holds (null until it judged its own row and reported handover), until when a row read that does not
@@ -462,6 +467,10 @@ declare module 'claude-code' {
       connectHeld: { key: string; token: string } | null
       // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.
       restartRun: RestartRun | null
+      // what that restart has asked and heard and what it waits on (see RestartWait); reset when a run starts.
+      restartWait: RestartWait
+      // the background work the last Stop or SubagentStop snapshot listed as in flight, other than sub-agents (see InFlightTask); replaced by each snapshot.
+      inFlight: InFlightTask[]
       // this session, a restart's fork that took over, following its predecessor's detach and archive; null when it follows none. Kept across a module reload, so a reload mid-watch picks it up again.
       forkWatch: ForkWatch | null
     }

@@ -12,7 +12,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
+import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath, waitingPath } from '../hooks/restart/handshake'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -25,6 +25,7 @@ const GRANT_ANSWER = { status: 201, body: { grant: { id: 'grant-1', expires_at: 
 const RECORD = restartRecordPath(HOME_DIR, 'local_test') as string
 const REPORT = forkReportPath(HOME_DIR, 'local_test') as string
 const ARCHIVE_REFUSED = archiveRefusedPath(HOME_DIR, 'local_test') as string
+const WAITING = waitingPath(HOME_DIR, 'local_test') as string
 // what the desktop app answers, as an ordinary answer and not an error, when it keeps a pinned session for the person
 const PINNED_ANSWER = 'Session "Tendai: PLAN-23 Agent mode" was not archived: the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
 const AGENT_HELD = JSON.stringify({ state: 'agent_held', instruction: 'You hold your team agent.' })
@@ -238,6 +239,66 @@ describe('the restart onto a new version', () => {
     d.world.agents = []
     await d.clock.advance(QUIET_CHECK_MS)
     expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('the ready tool answers with what still runs, a workflow the Stop snapshot lists holds the fork, and the run records what it waits on', async ($, on) => {
+    on('classic.Stop', () => ({}) as any)
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    d.world.agents = [running('a1b2c3')]
+    const said = await sayReady($, d)
+    expect(said.result).toContain('a task (a1b2c3)')
+    d.world.agents = []
+    await endTurn($, d)
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'wf1', type: 'workflow', status: 'running', description: 'review' }] } as any)
+    await d.clock.advance(QUIET_CHECK_MS * 3)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    expect(JSON.parse(d.world.files[WAITING])).toMatchObject({ v: 1, ready: true, waitingOn: 'background work workflow review (wf1)' })
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('a turn that ended with a sub-agent still running does not answer the ask: nothing asks again when the sub-agent finishes, only a turn end that leaves the session idle does', async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    d.world.agents = [running('a1b2c3')]
+    await endTurn($, d)
+    await d.clock.advance(QUIET_CHECK_MS)
+    d.world.agents = [running('a1b2c3', 'completed')]
+    await d.clock.advance(QUIET_CHECK_MS * 3)
+    expect(asks(d)).toHaveLength(1)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    await endTurn($, d)
+    expect(asks(d)).toHaveLength(2)
+  })
+
+  // a run the module finds after a reload of the plugin, as an earlier release of the plugin kept it (no ask count, no ready said)
+  const waitingRun = (over: Record<string, unknown> = {}) => ({ release: BEHIND_RELEASE, step: 'quiet', outcome: 'running', reason: null, askedAt: 1, askEnded: false, appSessionId: 'local_test', grant: null, fork: null, takenOver: false, undecidedUntil: null, unsettled: null, ...over })
+  const reloadedAt = ($: any, on: any, run: Record<string, unknown>) => started($, on, OK, 'desktop', d => (d.world.clientVersions = BEHIND_ROW, d.seedState('restartRun', run)))
+
+  test('a reload while the restart waits lists the ready tool again and sends nothing more while the ask is delivered; the agent saying ready then forks as before', async ($, on) => {
+    const d = await reloadedAt($, on, waitingRun())
+    expect(d.listedTools).toEqual([RESTART_READY_NAME])
+    expect(asks(d)).toHaveLength(0)
+    expect(updateRuns(d)).toHaveLength(0)
+    await sayReady($, d)
+    await endTurn($, d)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('a run an earlier release of the plugin started is asked afresh at its next idle look: never failed for asks it never had', async ($, on) => {
+    const d = await reloadedAt($, on, waitingRun({ askEnded: true }))
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(asks(d)).toHaveLength(1)
+    expect(d.toasts.some((t: string) => t.includes('restart onto the new version failed'))).toBe(false)
+    expect(d.world.appStart.calls).toHaveLength(0)
+  })
+
+  test('a reload while the ask is still being delivered delivers it again, once', async ($, on) => {
+    const d = await reloadedAt($, on, waitingRun({ askedAt: null }))
+    await d.clock.settle()
+    expect(asks(d)).toHaveLength(1)
   })
 
   test('a turn that starts after the agent said it is ready only delays the fork: it starts once that turn ends and nothing runs', async ($, on) => {
