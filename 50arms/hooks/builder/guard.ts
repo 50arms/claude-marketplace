@@ -15,7 +15,8 @@ import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, ref
 //  7. the move failed in a worktree that is not on another card's branch: goes on, told, settled;
 //  8. the move failed because the folder is proven to be another repo's, and the app refuses a worktree of another repo: goes on, told, settled;
 //  9. the move failed in a main checkout or on another card's branch, and since the refusal the app has refused the session's OWN EnterWorktree into the card's worktree, asked from the session's own folder
-//     (`noteRefusedEntry`): goes on, told, settled;
+//     (`noteRefusedEntry`): goes on, told, settled. A refusal that names another running session's worktree is no proof. Trade-off kept on purpose, so a repo with worktree names of its own is never locked: before the repo's
+//     command has named a path, a refusal entering any linked worktree on no other card's branch counts;
 // 10. every other failed move there, however often the step is repeated, 50 Arms being unreadable and a folder of unknown origin included: refused, with the cause and the way out.
 // Whatever the check throws, or running past its time, is a failed move like any other (`faultVerdict`).
 export type CheckEnv = {
