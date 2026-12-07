@@ -1143,7 +1143,7 @@ async function handOff($: any, forkId: string): Promise<void> {
     refused = errMessage(err)
   }
   await leaveArchiveRefusal($, refused)
-  await failRestart($, `archiving this session failed: ${refused}`)
+  await failRestart($, refused)
 }
 
 // The app keeps a pinned session for the person, so a pin moves with the work: when this session is pinned, the fork is pinned first, then this session is

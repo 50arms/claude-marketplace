@@ -477,7 +477,8 @@ export const archiveRefusedToast = (title: string | null, reason: string): strin
 // The person is told a failed restart in one toast: which step, and why. Before the take-over the session keeps working as it was; after it (detach or
 // archive failing) the fork already carries the work on, and this session holds nothing.
 export function failureToast(step: RestartStep | null, reason: string, title: string | null = null): string {
-  if (step === 'detach' || step === 'archive') return `50 Arms restart: the fork took over this session's work, but "${step}" failed: ${reason}. Archive ${title === null ? 'this session' : `the session "${title}"`} by hand.`
+  // what to do comes first, since a toast is cut at FAILURE_TOAST_MAX and the reason is the longest part
+  if (step === 'detach' || step === 'archive') return `50 Arms restart: Archive ${title === null ? 'this session' : `the session "${title}"`} by hand (the fork took over its work); "${step}" failed: ${reason}`
   return `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`
 }
 
