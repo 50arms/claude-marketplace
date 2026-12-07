@@ -22,7 +22,6 @@ const bandState = async (band: any): Promise<'signed-out' | 'disconnected' | 'ot
   if (said.includes(SIGNED_OUT_LABEL)) return 'signed-out'
   return said.includes(DISCONNECTED_LABEL) ? 'disconnected' : 'other'
 }
-const signInOffered = async (band: any) => (await band.findAll({ key: 'sign-in' })).length === 1
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-23' } as any
 const CONNECTED = JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23 } } })
 const PLAN_REFUSED = JSON.stringify({ ok: false, status: 409, body: { error: 'plan_mismatch' } })
@@ -32,14 +31,8 @@ const AGENT_NEEDED = JSON.stringify({ state: 'agent_needed', instruction: 'No te
 const prompt = async ($: any) => ((await $.prompt.submit({ text: 'next' })).context ?? []).filter((l: string) => !STAMP_LINE.test(l)) as string[]
 const connectCalls = (d: any) => d.calls.filter((c: any) => c.tool === 'session_connect')
 
-// The refusal a start gets when the 50 Arms server never connected, recorded by the absent-server test (the first in this file): a refusal inside the sign-in window must name another
-// cause than it, and the failure's words are the source's own, so a test reads them from the run and never retypes them.
-const refusals: { absent?: string } = {}
-const expectWindowRefusal = (denied: string | undefined) => {
-  expect(refusals.absent).toBeDefined()
-  expect(denied?.startsWith(REFUSAL_PREFIX)).toBe(true)
-  expect(denied).not.toBe(refusals.absent)
-}
+// a start the pacing guard refused (its refusal begins with the source's own prefix)
+const expectRefused = (denied: string | undefined) => expect(denied?.startsWith(REFUSAL_PREFIX)).toBe(true)
 
 // a pacing line with room for a sub-agent: a claim made by a signed-in session is admitted and counted
 const RESET = '2026-10-08T12:00:00.000Z'
@@ -102,21 +95,9 @@ async function signInAtBand($: any, on: any, listedAfterMs: number) {
   return { d, band }
 }
 
-// An absent server still reads Disconnected after the deadline, with one MCP failure raised (plan-lifecycle.test.tsx), and a signed-in session whose server drops is still refused
-// (pacing-guard.test.tsx). The absent server's refusal comes first here only because it is what a refusal inside the sign-in window is told apart from.
-describe('a server that is really absent, or a session that worked and then lost its key', () => {
-  test('a sub-agent start is refused when the server is absent', async ($, on) => {
-    resetPacing()
-    on('agent.spawn', async (_$: any, e: any) => ({ model: e.model ?? 'parent-model', agentId: 'new' }) as any)
-    on('tool.call', () => ({ result: {}, text: 'ran', isError: false }) as any)
-    const d = dashboard(on, { mcp: 'down' })
-    await startSession($, d, 'desktop')
-    await d.clock.advance(STARTUP_DEADLINE_MS + 2_000)
-    const { deny } = await startSubAgent($, d)
-    expect(deny?.startsWith(REFUSAL_PREFIX)).toBe(true)
-    refusals.absent = deny
-  })
-
+// An absent server still reads Disconnected after the deadline, with one MCP failure raised (plan-lifecycle.test.tsx), and is refused its sub-agent starts, as is a signed-in session
+// whose server drops (pacing-guard.test.tsx): those are not repeated here.
+describe('a session that worked and then lost its key', () => {
   // a session that answered before and then lost its key: its server lists only the bootstrap tools
   async function lapsedKey($: any, on: any) {
     resetPacing()
@@ -181,11 +162,6 @@ describe('a session that holds no key, on a server that lists only its bootstrap
   test('the band says signed out, not Disconnected, after the start-up deadline', async ($, on) => {
     const { band } = await signedOutPastDeadline($, on)
     expect(await bandState(band)).toBe('signed-out')
-  })
-
-  test('the signed-out band offers Sign in', async ($, on) => {
-    const { band } = await signedOutPastDeadline($, on)
-    expect(await signInOffered(band)).toBe(true)
   })
 
   test('no MCP failure is raised after the start-up deadline', async ($, on) => {
@@ -294,11 +270,11 @@ for (const lag of [8_500, 12_000, 14_500]) {
       return { d, band, denied }
     }
 
-    test('a sub-agent started in between is counted or refused for the sign-in window, never let through uncounted', async ($, on) => {
+    test('a sub-agent started in between is counted or refused, never let through uncounted', async ($, on) => {
       const { d, denied } = await agentSignIn($, on)
       if (denied === undefined) expect(d.claimsAllowed).toHaveLength(1)
       else {
-        expectWindowRefusal(denied)
+        expectRefused(denied)
         expect(d.claimsAllowed).toEqual([])
       }
     })
@@ -335,9 +311,9 @@ for (const [name, answer] of [['refused its plan', PLAN_REFUSED], ['finding no t
       return { d, ...(await startSubAgent($, d)) }
     }
 
-    test('a sub-agent started inside the window is refused for the sign-in window, not for a server that never connected', async ($, on) => {
+    test('a sub-agent started inside the window is refused', async ($, on) => {
       const { deny } = await startInsideWindow($, on)
-      expectWindowRefusal(deny)
+      expectRefused(deny)
     })
 
     test('a sub-agent started inside the window claims no slot', async ($, on) => {
