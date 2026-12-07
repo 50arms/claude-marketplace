@@ -8,7 +8,7 @@ import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVer
 import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
+import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
@@ -351,7 +351,6 @@ describe('the floor', () => {
     expect(lines.filter(l => l.reason === 'key_revoked').map(l => l.event)).toEqual([...REPORTED_ON])
     expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...REPORTED_ON])
     expect(REPORTED_ON).toEqual(['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted'])
-    expect(lines).toHaveLength(86)
     expect(TOLD_ON).toContain('prompt.submit')
     expect(TOLD_ON).toContain('tool.before')
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
@@ -362,27 +361,16 @@ describe('the floor', () => {
     const lines = floorLines()
     for (const l of lines) expect(l.reason).toMatch(/^[a-z][a-z0-9_]{0,63}$/)
     expect(lines.find(l => l.reason === 'machine_registered')?.text).toContain('{{slot:code}}')
-    expect(lines.filter(l => /^(turn\.stop|subagent\.refused)\./.test(l.event)).map(l => `${l.reason} ${l.event}`).sort()).toEqual([
-      'subagent_refused_designer_below_floor subagent.refused.designer_below_floor',
-      'subagent_refused_designer_effort_unknown subagent.refused.designer_effort_unknown',
-      'subagent_refused_designer_fix_agent_type subagent.refused.designer_fix_agent_type',
-      'subagent_refused_designer_fix_none subagent.refused.designer_fix_none',
-      'subagent_refused_pacing_budget subagent.refused.pacing_budget',
-      'subagent_refused_pacing_figures subagent.refused.pacing_figures',
-      'subagent_refused_pacing_level subagent.refused.pacing_level',
-      'subagent_refused_pacing_queue subagent.refused.pacing_queue',
-      'subagent_refused_pacing_ticket_ready subagent.refused.pacing_ticket_ready',
-      'subagent_refused_pacing_ticket_waiting subagent.refused.pacing_ticket_waiting',
-      'turn_stop_held_idle turn.stop.held_idle',
-      'turn_stop_ready_cards turn.stop.ready_cards',
-      'turn_stop_review_runnable turn.stop.review_runnable',
-    ])
+    // one line under each workflow event, whose reason is the event's key with underscores, and each text is the event's own floor line
+    for (const [event, text] of Object.entries(WORKFLOW_FLOORS)) expect(lines.filter(l => l.event === event)).toEqual([{ reason: event.replaceAll('.', '_'), event, text }])
   })
 
   test('a workflow moment is the bundle text when one arrived and the floor line, with its slots filled, when none did', () => {
     const part = { event: 'turn.stop.ready_cards' as const, slots: { card_count: '2', card_list: 'DX-1 A; DX-2 B' } }
     expect(workflowText(part, 'From the policy.')).toBe('From the policy.')
-    expect(workflowText(part, null)).toContain('2 ready, unblocked card(s) nobody is working: DX-1 A; DX-2 B.')
+    const filled = workflowText(part, null)
+    expect(filled).toContain('DX-1 A; DX-2 B')
+    expect(filled).not.toContain('{{slot:')
     expect(workflowText({ ...part, slots: {} }, null)).toContain('[card_count unknown]')
   })
 

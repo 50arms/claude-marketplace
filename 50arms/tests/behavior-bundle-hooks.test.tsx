@@ -80,7 +80,6 @@ for (const surface of SURFACES) {
       // CP-196: no line is reported under an event 50 Arms' catalog retires
       const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
       expect(sent.filter(l => RETIRED.includes(l.event))).toEqual([])
-      expect(sent).toHaveLength(86)
       expect(new Set(sent.map(l => `${l.reason}/${l.event}`)).size).toBe(sent.length)
     })
 

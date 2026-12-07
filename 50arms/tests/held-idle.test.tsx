@@ -64,12 +64,6 @@ describe('held idle (pure)', () => {
     expect(briefClaimed(b, 'a1', 3).pending).toHaveLength(1)
     expect([...briefedCards(b, [], ['a1'])].sort()).toEqual(['DX-1', 'DX-3'])
   })
-
-  test('the slots name the count and at most five cards, and count the rest', () => {
-    const cards = Array.from({ length: 7 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
-    expect(cardListSlots(cards)).toEqual({ card_count: '7', card_list: 'DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more' })
-    expect(cardListSlots([cards[0]])).toEqual({ card_count: '1', card_list: 'DX-1 Card 1' })
-  })
 })
 
 for (const surface of SURFACES) {

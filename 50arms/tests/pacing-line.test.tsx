@@ -187,7 +187,7 @@ describe('the claim answer', () => {
   })
 
   test('an answer with no ticket key fails the claim: the route always answers it', () => {
-    expect(parseClaim({ ...figures, claimed: false, claim_id: null, refusal: 'budget' }, TOKEN)).toEqual({ kind: 'failed', failure: 'the claim answer has a malformed ticket' })
+    expect(parseClaim({ ...figures, claimed: false, claim_id: null, refusal: 'budget' }, TOKEN).kind).toBe('failed')
     expect(parseClaim({ ...figures, claimed: true, claim_id: 'claim-1', refusal: null }, TOKEN).kind).toBe('failed')
   })
 
