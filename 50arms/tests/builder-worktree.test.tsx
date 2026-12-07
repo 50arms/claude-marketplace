@@ -255,11 +255,13 @@ describe('the check in a session', () => {
       return { result: {}, text: 'Exited worktree', isError: false } as any
     })
     on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, () => ({ result: {}, text: 'written', isError: false }) as any)
+    // the tool's own answer to the model's leave of the card
+    on('tool.call', { tool: 'mcp__plugin_50arms_platform__session_connect' }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { disconnected: true } }), isError: false }) as any)
     return { d, state }
   }
   const makeRuns = (d: any) => d.runCalls.filter((argv: string[]) => argv[0] === 'make')
 
-  test("three sub-agents started together from the shared checkout share ONE move, and every claim of a pacing slot is made after it: the check's registration is outside the pacing guard", async ($, on) => {
+  test("three sub-agents started together from the shared checkout share ONE move, and every claim of a pacing slot is made after it: the check runs before the pacing guard", async ($, on) => {
     const { d, state } = build(on)
     await startSession($, d, 'desktop')
     const started = await Promise.all([spawn($), spawn($), spawn($)])

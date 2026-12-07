@@ -1184,14 +1184,11 @@ describe('a second session in the same process', () => {
 })
 
 describe('what register wires', () => {
-  test('agent.spawn carries the pacing guard, registered after the worktree check, and no tool.call handler can carry it', () => {
-    const wired: { event: string; matcher: unknown; handler: unknown }[] = []
-    // the worktree check's registrations have a catch, so `on` answers a registration that takes one
-    register(((event: string, ...rest: unknown[]) => (wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined, handler: rest.at(-1) }), { catch: () => undefined })) as any, {} as any)
-    // two agent.spawn hooks, the check first (registrations nest in order, first outermost): the move is over before a slot is claimed
-    const spawns = wired.filter(w => w.event === 'agent.spawn')
-    expect(spawns).toHaveLength(2)
-    expect(spawns[0].handler).not.toBe(spawns[1].handler)
+  test('agent.spawn carries the pacing guard, and no tool.call handler can carry it', () => {
+    const wired: { event: string; matcher: unknown }[] = []
+    // the one agent.spawn hook has a catch (the worktree check's own fault is judged by git alone), so `on` answers a registration that takes one
+    register(((event: string, ...rest: unknown[]) => (wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined }), { catch: () => undefined })) as any, {} as any)
+    expect(wired.filter(w => w.event === 'agent.spawn')).toHaveLength(1)
     // every tool.call hook is matched to one dashboard tool, but the time stamp (DX-4234), which only adds context to a finished call and
     // answers its result as it came (context-stamp.test.tsx): the guard is no tool.call handler, so none can sit on a commit, push or card write
     const toolCalls = wired.filter(w => w.event === 'tool.call')

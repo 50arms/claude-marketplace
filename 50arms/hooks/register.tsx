@@ -6966,6 +6966,33 @@ async function boundedBy<T>($: any, deadlineAt: number, read: Promise<Source<T>>
   return withinDeadline<Source<T>>($, Math.max(deadlineAt - (await $.clock.now()), 0), read, () => ({ ok: false, reason: 'timeout: no answer by the hook deadline' }))
 }
 
+// the starts the worktree check already passed on, by the Agent call's id: a fault later in the hook (usage pacing, the records) is not the check's, and its catch never refuses such a start
+const passedStarts = new Set<string>()
+
+// a sub-agent start judged by usage pacing (never a tool call: saving work stays possible), then kept in the plugin's records
+async function pacedStart($: any, e: any, next: any) {
+  const env = pacingEnv($, next.signal)
+  const started = await spawnGuard(env)(e, next)
+  if (started.deny === undefined) {
+    const now = await $.clock.now()
+    await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
+    // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs is kept under it
+    if (typeof started.agentId === 'string' && started.agentId !== '') {
+      const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
+      const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent }
+      let evicted: string[] = []
+      await update($, spawnedAgents, cur => {
+        const after = spawnedAfter(cur, started.agentId, spawned)
+        evicted = after.evicted
+        return after.agents
+      })
+      // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
+      for (const gone of evicted) await endAgentContext($, gone, false)
+    }
+  }
+  return started
+}
+
 // the plugin's `dashboard_url` option, as the engine passed it to register (the last resort of blockedOrigin)
 let dashboardOption: string | undefined
 
@@ -6995,17 +7022,8 @@ export const register: Register = (on, options) => {
   // only a sub-agent's requests (an agentId): the main loop's every streamed chunk would otherwise cross into the plugin for nothing
   on('turn.step', { agentId: /.+/ }, noteAgentStep)
   on('session.measure', onMeasure)
-  // The card session's worktree check on a sub-agent start. It is registered BEFORE the pacing guard below, and registrations nest in order, first outermost: the move, and the repo's command that can run for minutes,
-  // are over before a pacing slot is claimed (a claim lapses in 50 Arms after a minute), and a start the check refuses never holds a slot. A fault of the check itself is judged by git alone (`failedCheck`).
-  on('agent.spawn', async ($, e, next) => {
-    if (!isCheckedStart(e)) return next(e)
-    const verdict = await worktreeCheck(checkEnv($), 'start')
-    return verdict.go ? next(e) : { deny: verdict.deny }
-  }).catch(async ($, e, next) => {
-    if (next.called || !isCheckedStart(e)) return next(e)
-    return (await failedCheck(checkEnv($), errMessage(next.error))) ?? next(e)
-  })
-  // ... and on an Edit, Write or NotebookEdit of the main conversation: the move is made and that one call is refused, naming where the session now stands
+  // The card session's worktree check on an Edit, Write or NotebookEdit of the main conversation: the move is made and that one call is refused, naming where the session now stands (its check on a sub-agent start is the first step of the
+  // one agent.spawn hook below: the engine refuses a second agent.spawn registration without a matcher)
   on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, async ($, e, next) => {
     if (e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
     const verdict = await worktreeCheck(checkEnv($), 'edit')
@@ -7014,28 +7032,23 @@ export const register: Register = (on, options) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
     return (await failedCheck(checkEnv($), errMessage(next.error))) ?? next(e)
   })
-  // usage pacing denies or downgrades the spawn (never a tool call: saving work stays possible)
+  // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a
+  // minute), and a start the check refuses never holds a slot. The engine refuses a second agent.spawn registration without a matcher, so the order is the order of the steps of this one hook, not of two registrations. A fault of the
+  // check itself is judged by git alone (`failedCheck`) and never touches a start the check already passed on, whatever usage pacing then does.
   on('agent.spawn', async ($, e, next) => {
-    const env = pacingEnv($, next.signal)
-    const started = await spawnGuard(env)(e, next)
-    if (started.deny === undefined) {
-      const now = await $.clock.now()
-      await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
-      // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs is kept under it
-      if (typeof started.agentId === 'string' && started.agentId !== '') {
-        const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
-        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent }
-        let evicted: string[] = []
-        await update($, spawnedAgents, cur => {
-          const after = spawnedAfter(cur, started.agentId, spawned)
-          evicted = after.evicted
-          return after.agents
-        })
-        // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
-        for (const gone of evicted) await endAgentContext($, gone, false)
-      }
+    if (isCheckedStart(e)) {
+      const verdict = await worktreeCheck(checkEnv($), 'start')
+      if (!verdict.go) return { deny: verdict.deny }
+      passedStarts.add(e.tool_use_id)
     }
-    return started
+    try {
+      return await pacedStart($, e, next)
+    } finally {
+      passedStarts.delete(e.tool_use_id)
+    }
+  }).catch(async ($, e, next) => {
+    if (next.called || !isCheckedStart(e) || passedStarts.has(e.tool_use_id)) return next(e)
+    return (await failedCheck(checkEnv($), errMessage(next.error))) ?? next(e)
   })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
