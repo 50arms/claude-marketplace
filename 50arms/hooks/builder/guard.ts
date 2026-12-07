@@ -83,7 +83,8 @@ export async function noteOwnMove(env: Pick<CheckEnv, 'record' | 'remember'>): P
 
 // What the app answers to a call the session can make good by itself: input the tool never ran on (it was not loaded, or its arguments are wrong), and a session that entered one worktree and may go straight only to one under
 // `.claude/worktrees`, until it has left the first (`refusedText` says so).
-const NO_PROOF = /InputValidationError|limited to worktrees managed by Claude Code/
+// A worktree that belongs to another running Claude Code session says nothing of this session's own way out.
+const NO_PROOF = /InputValidationError|limited to worktrees managed by Claude Code|(?:belongs|held|owned)\b[^.\n]*\banother (?:running )?Claude Code session/i
 
 // The app refused the session's own EnterWorktree into the folder `at`, with `text`, while its shell stood in `shell`. After a refusal of the check that proves the way out shut, when both hold:
 // - `at` is the card's worktree. A mistyped path, a worktree not made yet or another card's proves nothing. Before the repo's command has ever named the path, a worktree on no other card's branch may be it: entered, row 7 would take it.

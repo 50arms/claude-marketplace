@@ -76,7 +76,7 @@ const isFolder = (standing: Standing, folder: string | null): boolean => folder 
 // THE question of the check: is this folder the card's worktree? A worktree on the card's branch or named after the card, and, whatever it is called and whatever branch is checked out there, a fix job's own and the path the repo's
 // command gave.
 export const isCardsWorktree = (standing: Standing, { card, job, tree }: CardWorktree): boolean =>
-  isFolder(standing, job) || isFolder(standing, tree) || (standing.kind === 'linked' && (standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase()))
+  standing.kind === 'linked' && (isFolder(standing, job) || isFolder(standing, tree) || standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase())
 
 // Where the session may work on its card: there, or in the folder the check settled on.
 export const isRightPlace = (standing: Standing, record: CardWorktree): boolean => isCardsWorktree(standing, record) || isFolder(standing, record.stays)

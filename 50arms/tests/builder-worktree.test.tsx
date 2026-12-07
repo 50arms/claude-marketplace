@@ -39,6 +39,7 @@ describe('where git says the session stands', () => {
     expect(isCardsWorktree(linked(null, 'ab-7'), HELD)).toBe(true)
     expect(isCardsWorktree(linked(null, 'elsewhere'), HELD)).toBe(false)
     expect(isCardsWorktree(MAIN, { ...HELD, tree: WORKTREE })).toBe(false)
+    expect(isCardsWorktree(MAIN, { ...HELD, tree: MAIN.top, job: MAIN.top })).toBe(false)
     expect(isCardsWorktree(linked('card/XY-9', 'landing-fix'), { ...HELD, job: JOB_WORKTREE })).toBe(true)
     expect(isCardsWorktree(linked('card/XY-9', 'elsewhere'), { ...HELD, tree: '/work/repo/.claude/worktrees/elsewhere' })).toBe(true)
     const settled = { ...HELD, stays: '/work/repo' }
@@ -193,7 +194,7 @@ describe('the decision table', () => {
     const { env } = world(MOVE_REFUSED)
     const at = linked('card/AB-7', 'AB-7')
     expect(await goes(env)).toBe(false)
-    for (const over of [{ shell: at }, { shell: unknownStanding('not a git repository') }, { text: 'InputValidationError: path' }]) await appRefuses(env, at, over)
+    for (const over of [{ shell: at }, { shell: unknownStanding('not a git repository') }, { text: 'InputValidationError: path' }, { text: 'Cannot enter: this worktree belongs to another running Claude Code session' }]) await appRefuses(env, at, over)
     expect(await goes(env)).toBe(false)
   })
 
