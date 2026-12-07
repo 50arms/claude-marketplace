@@ -400,6 +400,34 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toEqual([])
       })
 
+      // CP-236: the parts of the plan moved to still wait for the next hook when the compaction is read again, so the retry may neither count the role and parts untold (told twice) nor drop what waits (never told)
+      test('a compaction whose moment read fails after a move to another plan told its role and parts: the retry tells the compaction text, and the role and the parts of that plan arrive once, whole', async ($, on) => {
+        const d = await started($, on)
+        bindRole(d, 99_000)
+        const role = textLines('ROLE', 1_200)
+        const part = textLines('PARTA', 300)
+        d.world.role = roleEntry(role)
+        d.world.cardPolicies = [PART(part)]
+        d.world.momentTexts.compaction = [momentText('Compacted.')]
+        await firstPrompt($, 'startup')
+        await toolContext($)
+        d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        const read = holdRead(d)
+        const compacted = firstPrompt($, 'compact')
+        await read.reached
+        d.world.roleOverride = undefined
+        const moved = (((await connectTo($, 24)) as any).context ?? []) as string[]
+        expect(told(moved, 'ROLE').join('')).toBe(role)
+        expect(told(moved, 'PARTA')).toEqual([])
+        read.release()
+        expect((await compacted).context.some(isTold)).toBe(false)
+        await d.clock.settle()
+        const later = [...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($))]
+        expect(told(later, 'Compacted.')).toHaveLength(1)
+        expect(told(later, 'ROLE')).toEqual([])
+        expect(told(later, 'PARTA').join('')).toBe(part)
+      })
+
       test('a start after a connect reply that told the role and left the parts out tells the parts alone, from its moment read', async ($, on) => {
         const d = await started($, on)
         bindRole(d, 99_000)

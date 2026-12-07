@@ -77,14 +77,18 @@ for (const surface of SURFACES) {
       return d
     }
     const earlierBehavior = (owed: Record<string, string[]>) => ({ ...NO_BEHAVIOR, owed, owedMoments: undefined })
+    // the role and the policy parts of the kit's plan, told before the reload
+    const ROLE_TOLD = { roleTold: 'plan:23', partsTold: 'plan:23' }
 
     for (const [event, moment] of EARLIER) {
       test(`an owed ${event} is read as the ${moment} moment with an id by the first prompt, which tells the moment's texts once and the bundle's none`, async ($, on) => {
         const d = await loaded($, on)
-        d.seedState('behavior', earlierBehavior({ main: [event] }))
+        d.seedState('behavior', { ...earlierBehavior({ main: [event] }), ...ROLE_TOLD })
         await startSession($, d, surface)
         const told = ((await $.prompt.submit({ text: 'hello' })).context ?? []) as string[]
         await d.clock.settle()
+        // the role was told before the event: the conversation a compaction or a clear left holds it no more
+        expect(told.filter(l => l === ROLE_TEXT)).toHaveLength(moment === 'compaction' || moment === 'clear' ? 1 : 0)
         expect(d.world.momentReads).toEqual([{ moment, moment_id: expect.any(String), plugin_version: expect.any(String), reply_to_file: true }])
         expect(told.filter(l => l.includes(`${moment} moment text`))).toHaveLength(1)
         expect(told.join('\n')).not.toContain('BUNDLE')
@@ -116,11 +120,13 @@ for (const surface of SURFACES) {
       })
     }
 
-    test('a pending start the earlier release held with no id is given one: its first read names the moment and the id', async ($, on) => {
+    test('a pending compaction the earlier release held with no id is given one: its first read names the moment and the id, and tells the role again', async ($, on) => {
       const d = await loaded($, on)
       d.seedState('pendingStart', PENDING)
+      d.seedState('behavior', { ...earlierBehavior({}), ...ROLE_TOLD })
       await startSession($, d, surface)
       const told = ((await $.prompt.submit({ text: 'hello' })).context ?? []) as string[]
+      expect(told.filter(l => l === ROLE_TEXT)).toHaveLength(1)
       expect(told.filter(l => l.includes('compaction moment text'))).toHaveLength(1)
       expect(told.join('\n')).not.toContain('BUNDLE')
       expect(d.world.momentReads).toEqual([{ moment: 'compaction', moment_id: expect.any(String), plugin_version: expect.any(String), reply_to_file: true }])
