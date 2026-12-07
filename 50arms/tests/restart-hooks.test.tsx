@@ -676,12 +676,15 @@ describe("the fork's side of the hand-off", () => {
     d.world.appRecord.sessionId = 'local_fork-1'
     d.world.appRecord.parentSessionId = 'local_test'
     d.world.appRecord.detached = true
-    d.world.appRecord.others.local_test = { isArchived: true }
+    d.world.appRecord.others.local_test = { isArchived: false }
     d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', release: BEHIND_RELEASE, grant_id: 'grant-1', agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: 2 })
     // what the module finds after the reload: the watch as the failed archive left it
     d.seedState('forkWatch', { parent: 'local_test', self: 'local_fork-1', hold: { agent_id: 7, agent_name: 'Wren', target: { plan_id: 23 } }, last: 'detach', readUntil: 0, reportedUnread: true, until: 0, failed: 'archive' })
     await startSession($, d, 'desktop')
     await d.clock.advance(REPORT_POLL_MS * 2)
+    expect(progress(d)).toEqual([])
+    d.world.appRecord.others.local_test = { isArchived: true }
+    await slowLooks(d)
     expect(progress(d)).toEqual([{ step: 'archive' }, { step: 'done' }])
   })
 
