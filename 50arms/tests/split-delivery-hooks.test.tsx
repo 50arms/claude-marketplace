@@ -391,7 +391,7 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toHaveLength(1)
       })
 
-      test('a role read that fails after a connect to another plan told its role and parts leaves them counted told: neither is told or fetched again', async ($, on) => {
+      test('a role read that fails after a connect to another plan told its role and parts leaves them counted told: neither is told or fetched again, and the next tool call ends the hold', async ($, on) => {
         const d = await started($, on)
         BOUND(d, 99_000)
         d.world.role = ROLE('ROLE from the role route.')
@@ -406,7 +406,11 @@ for (const surface of SURFACES) {
         held.release()
         await failing
         await d.clock.settle()
-        const later = [...(await toolContext($)), ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[])]
+        const holds = () => Object.keys((d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any)?.holds ?? {})
+        expect(holds()).toEqual(['main'])
+        const next = await toolContext($)
+        expect(holds()).toEqual([])
+        const later = [...next, ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[])]
         expect(later.some(isTold)).toBe(false)
         expect(d.world.roleReads).toHaveLength(1)
       })
