@@ -3787,7 +3787,7 @@ async function timeLine($: any): Promise<string> {
 const mintMomentId = (): string => `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`
 
 // The start state an earlier release left in $.state (a start owed by its session event's name, a pending start with no occurrence id) is rewritten to this release's shape ONCE per module instance, before anything reads it:
-// onSessionStart (which the engine fires when a reload brings this module in) starts it first, and every reader of the start state (taking or putting back a pending start, telling or owing a moment, tellEvent, the tool call's notice)
+// onSessionStart (which the engine fires when a reload brings this module in) starts it first, and everything that meets the start state first (a start arriving or made, the one take, tellEvent, the role's own rule, the tool call's notice)
 // awaits it, so a hook that runs before onSessionStart still never meets the earlier shape. The delivery path reads only this release's shape.
 let startStateSettled: Promise<void> | null = null
 const settleStartState = ($: any): Promise<void> => (startStateSettled ??= rewriteEarlierStartState($))
