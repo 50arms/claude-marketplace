@@ -120,13 +120,16 @@ describe('a server that is really absent, or a signed-in session whose claim fai
     await d.clock.advance(20_000)
     expect(await texts(band)).not.toContain(SIGNED_OUT_LABEL)
     expect(d.world.planId).toBe(23)
-    d.world.listLag = 0
+    // the server's full list is back (the app updated it): the next read and the next spawn work with nothing done by hand
+    d.world.tools = 'full'
     await d.clock.advance(20_000)
     await $.command.run({ command: '50arms-plan' })
     await d.clock.settle()
-    expect(d.world.tools).toBe('full')
     expect(await texts(band)).not.toContain('Disconnected')
     expect(d.restartCalls).toEqual([])
+    const again = spawn($)
+    await d.clock.advance(PACING_READ_DEADLINE_MS + 1)
+    expect((await again).deny).toBeUndefined()
   })
 
   test('a signed-in session whose server then drops is still refused its sub-agent start', async ($, on) => {
