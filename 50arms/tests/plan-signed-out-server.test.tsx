@@ -11,7 +11,7 @@ import { REFUSAL_PREFIX } from '../hooks/plan/pacing-guard'
 import { STARTUP_DEADLINE_MS, STARTUP_FAILURE_LINE } from '../hooks/plan/startup'
 import { PACING_READ_DEADLINE_MS, resetPacing } from '../hooks/plan/pacing-line'
 import { bandLabel } from '../hooks/plan/words'
-import { test, dashboard, EVENT_TEXT, firstPrompt, forceRefresh, momentText, relayPhase, SESSION_MOMENTS, startSession, STAMP_LINE } from './plan-kit'
+import { test, dashboard, EVENT_TEXT, firstPrompt, forceRefresh, momentText, OWN_SESSION, relayPhase, SESSION_MOMENTS, startSession, STAMP_LINE } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
 const texts = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).join(' | ')
@@ -386,6 +386,30 @@ describe('a session start inside the window of a completed sign-in', () => {
       expect((await firstPrompt($, source)).startLines).toBeUndefined()
       await d.clock.advance(20_000)
       expect([...(await prompt($)), ...(await prompt($))]).toEqual([`${moment} moment text`])
+    })
+  }
+
+  // a hook that began before the sign-in was completed: its session read is held while the key is stored, then answered while only the bootstrap tools are listed
+  for (const source of ['startup', 'resume']) {
+    test(`a ${source} whose hook began before the sign-in was completed is owed as unreachable: no invitation to sign in, no restart ask`, async ($, on) => {
+      const d = await signedOutSession($, on)
+      d.world.listDelayMs = 10_000
+      const band = await mountBand($)
+      await band.press({ key: 'sign-in' })
+      await d.clock.settle()
+      await $.classic.SessionStart({ source, cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
+      let release!: () => void
+      d.world.apiHolds.push({ method: 'GET', path: '/api/plan-sessions/me', hold: new Promise<void>(r => (release = r)) })
+      const pending = $.prompt.submit({ text: 'hello' })
+      for (let i = 0; i < 20 && d.world.apiHolds.length > 0; i++) await d.clock.advance(50)
+      expect(d.world.apiHolds).toEqual([])
+      d.world.signIn.approved = true
+      for (let i = 0; i < 120 && d.world.signedOut !== null; i++) await d.clock.advance(500)
+      expect(d.world.signedOut).toBeNull()
+      release()
+      const context: string[] = ((await pending).context ?? []).filter((l: string) => !STAMP_LINE.test(l))
+      expect(context).toEqual([])
+      expect(d.restartCalls).toEqual([])
     })
   }
 

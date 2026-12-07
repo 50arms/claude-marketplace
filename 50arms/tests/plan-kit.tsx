@@ -1214,7 +1214,12 @@ export function dashboard(
       e = { ...e, server: SERVER }
     }
     // a server that lists only its bootstrap tools: the engine rejects any other tool with the same words as a missing server
-    if (e.server === SERVER && world.tools === 'signed-out' && e.tool !== 'session_connect' && e.tool !== 'restart_notice') return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "plugin:50arms:platform"` }
+    if (e.server === SERVER && world.tools === 'signed-out' && e.tool !== 'session_connect' && e.tool !== 'restart_notice') {
+      // a held call (`apiHolds`) is refused only once its hold is released, so a test can change the world while the call is out
+      const held = e.tool === '50arms_api' ? world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path) : -1
+      if (held !== -1) await world.apiHolds.splice(held, 1)[0].hold
+      return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "plugin:50arms:platform"` }
+    }
     // DX-4997 / DX-5033: the dashboard's rule for the agent pause, applied to every 50arms_api call the plugin makes
     if (e.server === SERVER && e.tool === '50arms_api') {
       if (options.mcp === 'strictKeys' && 'background' in e.args) {
