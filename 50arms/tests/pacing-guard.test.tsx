@@ -15,7 +15,7 @@ import { claimSlot, PACING_READ_DEADLINE_MS, PACING_REFRESH_MS, releaseClaim, re
 import type { PacingEnv } from '../hooks/plan/pacing-line'
 import type { PacingVerdict } from '../types'
 import { BLOCKED_LINE, DISPATCHED_SERVER, SERVER } from '../hooks/plan/config'
-import { test, bundleEvent, dashboard, deliveredReports, startSession } from './plan-kit'
+import { test, testWithStop, STOPPED, STOPPED_AFTER_MS, bundleEvent, dashboard, deliveredReports, startSession } from './plan-kit'
 import { CONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK } from '../hooks/plan/words'
 
 const RESET = '2026-10-08T12:00:00.000Z'
@@ -324,6 +324,22 @@ describe('the agent.spawn hook', () => {
     await d.clock.settle()
     expect(deliveredReports(d, 'subagent.refused.pacing_budget').map(x => x.attachment_ids)).toEqual([[2100, 2101, 2102]])
     expect(deliveredReports(d, 'subagent.refused.pacing_ticket_waiting').map(x => x.attachment_ids)).toEqual([[2200]])
+  })
+
+  testWithStop('a start the person stopped before 50 Arms refused it counts none of the refusal as told: the next refusal still tells a text told once per session', async ($, on) => {
+    const options: NonNullable<Parameters<typeof dashboard>[1]> = { pacingLine: { body: wire({ budget: 2, sub_agents: 2 }) } }
+    const d = await session($, on, options)
+    d.world.bundle.events['subagent.refused.pacing_budget'] = bundleEvent('subagent.refused.pacing_budget', ['POLICY save your state.'], { id: 2100, frequency: 'once_per_session' })
+    options.pacingHoldMs = 2 * STOPPED_AFTER_MS
+    const given = spawn($, { prompt: STOPPED })
+    await d.clock.advance(STOPPED_AFTER_MS)
+    expect((await given).deny).toBe('stopped')
+    // the claim answers the hook nobody reads any more
+    await d.clock.advance(STOPPED_AFTER_MS)
+    await d.clock.settle()
+    options.pacingHoldMs = undefined
+    expect((await spawn($)).deny).toContain('POLICY save your state.')
+    expect((await spawn($)).deny).not.toContain('POLICY save your state.')
   })
 
   test('a session whose bundle cannot be read is still refused, by the floor lines', async ($, on) => {

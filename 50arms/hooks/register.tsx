@@ -5493,11 +5493,11 @@ async function onReportStop($: any, e: any, next: any) {
   const reasons: string[] = []
   for (const part of parts) {
     const worded = await workflowWords($, part, null, 'plugin.stop_block', budget)
-    // a context that turned out held at this stop is told so beside its tool results, never by a pick-up-cards block
-    if (worded.outcome.kind === 'held') return r
+    // a context that turned out held at this stop is told so beside its tool results, never by a pick-up-cards block. What was worded before it was counted told, so the block still carries that
+    if (worded.outcome.kind === 'held') break
     reasons.push(worded.words)
   }
-  return { ...r, block: reasons.join('\n\n') }
+  return reasons.length === 0 ? r : { ...r, block: reasons.join('\n\n') }
 }
 
 // ---- an operator session is compacted only after its agent says ready ----------------------------------------------

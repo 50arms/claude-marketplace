@@ -36,7 +36,7 @@ export const makeTest =
 export const test = makeTest(baseTest as any)
 
 /**
- * CP-236: the person's Stop. A Bash call whose command, or a prompt whose text, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
+ * CP-236: the person's Stop. A Bash call whose command, a prompt whose text, or a sub-agent start whose brief, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
  * interrupt as what aborts `next.signal`: the hooks beneath run on and nobody reads their answer. `testWithStop` is `test` with that hook loaded.
  */
 export const STOPPED = 'given up by the person'
@@ -48,6 +48,7 @@ const personStops = {
   register(on: any) {
     on('tool.call', { tool: 'Bash' }, async ($: any, e: any, next: any) => (e.command === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
     on('prompt.submit', async ($: any, e: any, next: any) => (e.text === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ drop: 'stopped' }))]) : next(e)))
+    on('agent.spawn', async ($: any, e: any, next: any) => (e.prompt === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
   },
 }
 export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
