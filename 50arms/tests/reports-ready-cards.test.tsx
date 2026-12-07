@@ -153,6 +153,16 @@ for (const surface of SURFACES) {
       expect((await $.classic.Stop(STOP)).block).toBe('POLICY ready 1: DX-1 First\n\nPOLICY dispatch.\n\nPOLICY review 1: DX-2 Waits (plan-dependency)')
     })
 
+    // a reason once worded is counted told and reported, so the block carries it whatever becomes of the next one
+    test('a stop whose later reason cannot be delivered is still blocked by the reason worded before it', async ($, on) => {
+      const d = await started($, on)
+      d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['POLICY ready.'], { id: 2400, mechanism: 'plugin.stop_block', cap: 10_000 })
+      d.world.bundle.events['turn.stop.review_runnable'] = bundleEvent('turn.stop.review_runnable', ['x'.repeat(12_000)], { id: 2500, mechanism: 'plugin.stop_block', cap: 10_000 })
+      d.world.carrierWriteFails = true
+      d.world.readyRows[BOARD] = [card({ id: 'DX-1' }), card({ id: 'DX-2', review_runnable: true, next_pre_gate: 'plan-dependency', waiting_on: true })]
+      expect((await $.classic.Stop(STOP)).block).toBe('POLICY ready.')
+    })
+
     test('ready cards block the stop once, naming at most five and counting the rest', async ($, on) => {
       const d = await started($, on)
       d.world.readyRows[BOARD] = Array.from({ length: 6 }, (_, i) => card({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
