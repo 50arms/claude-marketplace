@@ -95,6 +95,9 @@ export const RESTART_READY_TOOL = `mcp__50arms__${RESTART_READY_NAME}`
 export const RECORD_WAIT_MS = 10_000
 // How long the fork, once it took over, watches for its predecessor to detach it and archive itself before it reports the step that stalled.
 export const FORK_FOLLOW_MS = 60_000
+// How often the fork looks at its predecessor once a detach or archive step was reported failed: the watch goes on, slowly, because the person may archive the old session by
+// hand at any time. Five minutes: a session archived by hand is noticed within minutes, and a look is two reads of the desktop app, so hours of watching cost next to nothing.
+export const SLOW_WATCH_MS = 300_000
 // The update step may run this long: it runs two package installs.
 export const UPDATE_TIMEOUT_MS = 600_000
 // The permission modes in which no step of the restart asks a person.
@@ -352,6 +355,10 @@ export function forkStall(last: RestartStep): { step: RestartStep; failed: strin
   if (last === 'detach') return { step: 'archive', failed: `the previous session was not archived within ${seconds} s` }
   return null
 }
+
+// Whether the desktop app's refusal of `get_session` for `sessionId` proves that very session no longer exists (the app answers "Session <id> not found."): a deleted session is not
+// open either, so the fork treats it as archived. Any other refusal (a closing connection, "Session state unavailable", another session's id) proves nothing.
+export const sessionGoneAnswer = (text: string, sessionId: string): boolean => text.includes(`Session ${sessionId} not found`)
 
 // The update step's outcome, from its exit code and the one JSON line it prints (`{step: "update", ok, detail, installed}`): installed, or the reason it failed.
 export type UpdateOutcome = { ok: true; detail: string } | { ok: false; reason: string }

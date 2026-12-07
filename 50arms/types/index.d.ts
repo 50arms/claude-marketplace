@@ -306,7 +306,10 @@ export type InFlightTask = { id: string; type: string; description: string }
 // A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id and its own, what it must hold (the restart
 // record's agent and target), the last step its row holds (null until it judged its own row and reported handover), until when a row read that does not
 // answer is retried before the report beside the record says the read failed (`readUntil`) and whether it said so (`reportedUnread`), and the epoch ms by
-// which the current wait ends: its own row answering while `last` is null, then the predecessor's detach and archive.
+// which the current wait ends: its own row answering while `last` is null, then the predecessor's detach and archive. `failed` is set once a detach or archive step was
+// reported failed and the dashboard answered that report: the watch then goes on slowly (`until` is the time of its next look) and reports the step again, then the ones after
+// it, when the person archives the predecessor by hand (a failed `detach` that goes through clears `failed`, and the archive gets its normal wait). `told` is set once the
+// refused-archive toast was shown, so a failure report sent again does not toast again. A report the dashboard did not answer leaves `last` and `failed` as they were.
 export type ForkWatch = {
   parent: string
   self: string
@@ -315,6 +318,8 @@ export type ForkWatch = {
   readUntil: number
   reportedUnread: boolean
   until: number
+  failed?: RestartStep
+  told?: boolean
 }
 
 declare module 'claude-code' {
