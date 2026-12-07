@@ -156,8 +156,8 @@ export type PendingStart = { sessionId: string; source: string; transcriptPath: 
 // What one call won of the role key the main conversation holds: the role and the card's policy parts, each on its own (a connect reply can tell the role and leave the parts out). `key`: what their marks (`roleTold`, `partsTold`) were set to.
 export type RoleClaim = { key: string; role: boolean; parts: boolean }
 
-// One hook's try at telling a moment, kept from the write that takes the occurrence until the hook's last write. `start`: the waiting start it was taken from, null for one taken from the owed moments: an undelivered one goes back there. `at`: the occurrence
-// (null for a fork's start, which reads at no moment). `marked`: what telling it changed in this value, so it can be taken back (the role's marks, the told list before and after, whether the list was still to be emptied), and the role's delivery
+// One hook's try at telling a moment, or the role outside one, kept from the write that takes it until the hook's last write. `start`: the waiting start it was taken from, null for one taken from the owed moments: an undelivered one goes back there. `at`: the
+// occurrence (null for the role outside a moment). `marked`: what telling it changed in this value, so it can be taken back (the role's marks, the told list before and after, whether the list was still to be emptied), and the role's delivery
 // reports, queued once the hook delivers; null until it was told. `holds`: the role key of the newest connect since it was taken, null when there was none: the hook's own reads of the state do not see what another hook wrote meanwhile.
 export type MomentTry = { id: string; at: MomentAt | null; start: PendingStart; holds: string | null; marked: { claim: RoleClaim | null; emptied: boolean; before: Told; after: Told; reports: Item[] } | null }
 
@@ -261,6 +261,10 @@ export type Queue = {
   told: string[]
 }
 
+// An entry a hook adds to the model's context. `role` marks an entry of the session's role or of the card's policy parts: those are the texts big enough to need a delivery of their own. `lead` marks what was counted told before the call it is told beside
+// ran (a loading or hold line, an owed text that arrived), which leads a tool result. `tryId` names the try that told it (MomentTry).
+export type ContextItem = { text: string; role: boolean; lead?: boolean; tryId?: string }
+
 export type Behavior = {
   // the bundle held, with when an answer last confirmed it; null before the first fetch
   held: Held | null
@@ -276,7 +280,9 @@ export type Behavior = {
   pendingStart: PendingStart
   // the moments hooks are telling now, each with what its hook changed for it (see MomentTry)
   telling: MomentTry[]
-  // how often the main conversation was replaced (a compaction, a clear, a resume): a hook that began in an earlier one counts no role told in this one
+  // by agent context: the entries a hook could not fit within what one delivery carries, or left for the next hook: told, in order and whole, by that context's next hook (see hooks/bundle/fit.ts)
+  kept: Record<string, ContextItem[]>
+  // how often the main conversation was replaced (a compaction, a clear, a resume): a hook that began in an earlier one takes, marks and delivers nothing in this one (hooks/bundle/state.ts `isHeard`)
   conversation: number
   // the main conversation was replaced and no moment has been told since: telling the next one starts its told list again
   emptied: boolean
@@ -445,8 +451,8 @@ declare module 'claude-code' {
       spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
-      // the entries a hook could not fit within what one delivery carries, by agent context: told, in order and whole, by that context's next hook (see hooks/bundle/fit.ts).
-      overflow: Record<string, { text: string; role: boolean; lead?: boolean }[]>
+      // where an earlier release kept the entries for a context's next hook; moved into `behavior.kept` as the module loads, and empty from then on.
+      overflow: Record<string, ContextItem[]>
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
       connectHeld: { key: string; token: string } | null
       // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.

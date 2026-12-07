@@ -1,41 +1,71 @@
-// What the plugin keeps between hooks about the policy bundle: the bundle it holds, what each agent context was already told, the holds, the start still to be told, the moments being told, the start events and moments still owed, and the report queue.
-// Its type, its empty value and the rules of what waits, what is being told and what is owed; the other rules that change it are in bundle.ts, hold.ts and reports.ts.
+// What the plugin keeps between hooks about the policy bundle: the bundle it holds, what each agent context was already told, the holds, the start still to be told, the moments being told, the start events and moments still owed, the entries kept for a
+// context's next hook, and the report queue. Its type, its empty value and the rules of what waits, what is being told, what is owed and what is kept; the other rules that change it are in bundle.ts, hold.ts and reports.ts.
 
 import { replacesConversation, startMoment } from '../context/events'
 import { MOMENT_EVENTS, mainContext, rewindTold } from './bundle'
+import { fitDelivery, type Item } from './fit'
 import { NO_HOLDS } from './hold'
-import { EMPTY_QUEUE, enqueueDelivery } from './reports'
-import type { Behavior, MomentAt, MomentTry, PendingStart, RoleClaim, SessionMoment } from '../../types'
+import { EMPTY_QUEUE, enqueueDelivery, type Item as Report } from './reports'
+import type { Behavior, MomentAt, MomentTry, PendingStart, RoleClaim, SessionMoment, Told } from '../../types'
 
 export type { Behavior, MomentTry, RoleClaim }
 
 
-export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, pendingStart: null, owedMoments: [], telling: [], conversation: 0, emptied: false, queue: EMPTY_QUEUE, floorLoud: false, roleTold: null, partsTold: null }
+export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, pendingStart: null, owedMoments: [], telling: [], kept: {}, conversation: 0, emptied: false, queue: EMPTY_QUEUE, floorLoud: false, roleTold: null, partsTold: null }
 
-// The main conversation's moments. One occurrence is in one place at a time: waiting (`pendingStart`), being told by the one hook that took it (`telling`), owed (`owedMoments`), or told. All of it and the marks of the role told are in this one value, so
-// each step below is one write, and it happens only while the try is still in `telling`: a try that was ended by anything else finds itself gone and changes nothing.
+// Who tells a context something: one hook (or the plugin's own resume prompt), by the conversation it began in and whether the engine gave its dispatch up (`next.signal`: the person's Stop, a hook above that answered first, its time running out).
+export type Teller = { conversation: number; isStopped: () => boolean }
 
-// A start that arrived. Every try still under way belongs to what was before it, so it ends here, with whatever it marked. One that replaces the conversation finds one that was told nothing: no role, no policy parts and no once-only text (`emptied`).
+// THE rule of telling the main conversation: a hook takes, marks and delivers only while somebody will read its answer, which is while the conversation it began in is the current one and its dispatch was not given up. Each step below that does one of the
+// three asks it of the value it writes, so nothing falls between the question and the write. What a hook took before that ended is put back by its own last write or by the next hook, whichever comes first (register.tsx `hookEnded`).
+export const isHeard = (cur: Behavior, by: Teller): boolean => cur.conversation === by.conversation && !by.isStopped()
+
+// The main conversation's moments. One occurrence is in one place at a time: waiting (`pendingStart`), being told by the one hook that took it (`telling`), owed (`owedMoments`), or told. All of it, the marks of the role told and the entries kept for the next
+// hook are in this one value, so each step below is one write, and it happens only while the try is still in `telling`: a try that was ended by anything else finds itself gone and changes nothing.
+
+// A start that arrived. Every try still under way belongs to what was before it, so it ends here, with whatever it marked. One that replaces the conversation finds one that was told nothing. One that reads at no moment (a fork's) tells nothing, so it changes nothing.
 export const startArrived = (cur: Behavior, start: NonNullable<PendingStart>): Behavior => {
+  if (startMoment(start) === null) return cur
   const ended = triesPutBack(cur, () => true)
-  return { ...ended, pendingStart: start, ...(replacesConversation(start.source) ? { ...NOTHING_TOLD, conversation: ended.conversation + 1 } : {}) }
+  return { ...(replacesConversation(start.source) ? { ...nothingTold(ended), conversation: ended.conversation + 1 } : ended), pendingStart: start }
 }
-const NOTHING_TOLD = { roleTold: null, partsTold: null, emptied: true }
+// No role, no policy parts and no once-only text (`emptied`) was told. A role kept for the next hook goes: it is told afresh, whole. What else is kept was counted told and reported, so it is still told
+const nothingTold = (cur: Behavior): Behavior => ({ ...cur, roleTold: null, partsTold: null, emptied: true, kept: keptAs(cur.kept, mainContext, (cur.kept[mainContext] ?? []).filter(i => !i.role)) })
 
 // A start made or given back for the next hook: never over one that arrived meanwhile.
 export const startWaits = (cur: Behavior, start: NonNullable<PendingStart>): Behavior => (cur.pendingStart !== null ? cur : { ...cur, pendingStart: start })
 
-// The two takes: the waiting start, or the first of the owed moments, becomes the try `id`. With nothing to take, the value comes back as given.
-export function takeStart(cur: Behavior, id: string): Behavior {
+// The three takes: the waiting start, the first of the owed moments, or the role alone becomes the try `id`. With nothing to take, or for a hook nobody hears, the value comes back as given.
+export function takeStart(cur: Behavior, by: Teller, id: string): Behavior {
   const start = cur.pendingStart
-  if (start === null) return cur
-  const moment = startMoment(start)
-  return { ...cur, pendingStart: null, telling: [...cur.telling, { id, at: moment === null ? null : { moment, momentId: start.momentId }, start, holds: null, marked: null }] }
+  const moment = start === null ? null : startMoment(start)
+  if (start === null || moment === null || !isHeard(cur, by)) return cur
+  return { ...cur, pendingStart: null, telling: [...cur.telling, { id, at: { moment, momentId: start.momentId }, start, holds: null, marked: null }] }
 }
-export function takeOwedMoment(cur: Behavior, id: string): Behavior {
+export function takeOwedMoment(cur: Behavior, by: Teller, id: string): Behavior {
   const [at, ...rest] = cur.owedMoments
-  return at === undefined ? cur : { ...cur, owedMoments: rest, telling: [...cur.telling, { id, at, start: null, holds: null, marked: null }] }
+  return at === undefined || !isHeard(cur, by) ? cur : { ...cur, owedMoments: rest, telling: [...cur.telling, { id, at, start: null, holds: null, marked: null }] }
 }
+// The role told outside a moment, under the session's key: what was not told under it is marked with the take, before its read, so two hooks landing together read it once. `parts`: whether this hook can tell the policy parts. `besideMoment`: a connect reply
+// carried the role already, so it is taken whatever else is open; a read of the role alone is not made while a moment's read will answer it.
+export function takeRole(cur: Behavior, by: Teller, id: string, key: string, { parts, besideMoment }: { parts: boolean; besideMoment: boolean }): Behavior {
+  const claim = isHeard(cur, by) && (besideMoment || !momentOpen(cur)) ? unclaimedRole(cur, key, parts) : null
+  return claim === null ? cur : { ...claimed(cur, claim), telling: [...cur.telling, { id, at: null, start: null, holds: null, marked: { claim, emptied: false, before: {}, after: {}, reports: [] } }] }
+}
+
+// The moment of the try `id` was read while the session held `key`: all it tells is marked at once, and noted on the try. A replaced conversation's told list starts again, and the role and the policy parts not told under the key are claimed, unless the session
+// moved to another plan or card while this was read: the answer may be the role of either, so it is left to be read for what the session holds now. `tell` decides from the claim and the list what is told; it is not called when the try is over or not heard.
+export function momentTold(cur: Behavior, by: Teller, id: string, key: string, tell: (claim: RoleClaim | null, list: Told) => { told: Told; reports: Report[] }): Behavior {
+  const mine = cur.telling.find(t => t.id === id)
+  if (mine === undefined || !isHeard(cur, by)) return cur
+  const before = cur.told[mainContext] ?? {}
+  const claim = (mine.holds ?? key) === key ? unclaimedRole(cur, key, true) : null
+  const { told, reports } = tell(claim, cur.emptied ? {} : before)
+  const marked = { claim, emptied: cur.emptied, before, after: told, reports }
+  return { ...claimed(cur, claim), emptied: false, told: { ...cur.told, [mainContext]: told }, telling: cur.telling.map(t => (t.id === id ? { ...t, marked } : t)) }
+}
+// ... and what the read of the role alone told, beside the claim its take marked
+export const roleRead = (cur: Behavior, id: string, told: { before: Told; after: Told; reports: Report[] }): Behavior => ({ ...cur, telling: cur.telling.map(t => (t.id === id && t.marked !== null ? { ...t, marked: { ...t.marked, ...told } } : t)) })
 
 // A connect changed what the session holds: the tries under way learn it, so none claims a role its read may have answered for what the session held before.
 export const heldNow = (cur: Behavior, key: string): Behavior => (cur.telling.length === 0 ? cur : { ...cur, telling: cur.telling.map(t => ({ ...t, holds: key })) })
@@ -51,12 +81,21 @@ const undelivered = (cur: Behavior, { id, marked }: MomentTry): Behavior => {
   return { ...unclaimed(left, marked.claim), told, emptied: left.emptied || marked.emptied }
 }
 
-// The try `id` could not tell its moment: the occurrence is owed. A try that is gone, or a fork's, owes nothing.
-export function tryOwed(cur: Behavior, id: string): Behavior {
+// The try `id` could not be told: a moment's occurrence is owed, and the role alone is told by a later hook, since nothing marks it now. A try that is gone changes nothing, and one nobody hears goes back where it was taken.
+export function tryOwed(cur: Behavior, by: Teller, id: string): Behavior {
   const t = cur.telling.find(x => x.id === id)
-  if (t === undefined || t.at === null) return cur
+  if (t === undefined) return cur
+  if (!isHeard(cur, by)) return triesPutBack(cur, x => x.id === id)
   const left = undelivered(cur, t)
-  return { ...left, owedMoments: oweMoment(left.owedMoments, t.at, t.start === null) }
+  return t.at === null ? left : { ...left, owedMoments: oweMoment(left.owedMoments, t.at, t.start === null) }
+}
+
+// The try's start found the session signed out: it is over, and its occurrence, which the deadline may have owed before this answer came, is owed no more. The value comes back as given when another hook has the occurrence now, or nobody hears this one.
+export function tryForSignIn(cur: Behavior, by: Teller, { id, at }: MomentTry): Behavior {
+  const telling = cur.telling.filter(t => t.id !== id)
+  const owedMoments = cur.owedMoments.filter(o => o.momentId !== at?.momentId)
+  const isMine = telling.length < cur.telling.length || owedMoments.length < cur.owedMoments.length
+  return isMine && isHeard(cur, by) ? { ...cur, telling, owedMoments } : cur
 }
 
 // Each try that `ended` before its hook delivered goes back to where it was taken, the newest first, so the owed moments keep their order.
@@ -67,24 +106,52 @@ export const triesPutBack = (cur: Behavior, ended: (t: MomentTry) => boolean): B
     return t.at === null ? left : { ...left, owedMoments: oweMoment(left.owedMoments, t.at, true) }
   }, cur)
 
-// The hook of these tries delivers now: each still in `telling` is told for good, and the role's delivery is queued to be reported.
-export const triesDelivered = (cur: Behavior, ids: ReadonlySet<string>, now: number): Behavior => ({
-  ...cur,
-  telling: cur.telling.filter(t => !ids.has(t.id)),
-  queue: cur.telling.filter(t => ids.has(t.id)).flatMap(t => t.marked?.reports ?? []).reduce((queue, item) => enqueueDelivery(queue, item, mainContext, now), cur.queue),
-})
+// The entries kept for a context's next hook, by context: none is no key.
+const keptAs = (kept: Behavior['kept'], key: string, items: Item[]): Behavior['kept'] => {
+  const { [key]: _was, ...rest } = kept
+  return items.length === 0 ? rest : { ...rest, [key]: items }
+}
+export const keepItems = (cur: Behavior, key: string, items: readonly Item[]): Behavior => (items.length === 0 ? cur : { ...cur, kept: { ...cur.kept, [key]: [...(cur.kept[key] ?? []), ...items] } })
 
-// Whether a moment is still to be told, or being told: its read answers the role, so no other read of the role is made. A fork's start reads at no moment.
-export const momentOpen = (cur: Behavior): boolean => cur.owedMoments.length > 0 || cur.telling.some(t => t.at !== null) || (cur.pendingStart !== null && startMoment(cur.pendingStart) !== null)
+// What a hook told: the entries its answer carries, the tries told for good with them, and which of the entries an earlier hook had kept.
+export type Delivered = { items: Item[]; tries: MomentTry[]; wereKept: Item[] }
+
+// THE last write of a hook, for the context `key`, which has `fresh` to tell. Its tries (`ids`) that told something are told for good, and the role's delivery is queued to be reported; any other goes back where it was taken, and its entries are left out. The
+// entries that were kept are fitted in with its own (fit.ts), and what does not fit is kept. `defers`: nothing is told now, all of it waits for the next hook.
+// A hook the engine gave up tells nothing: what it counted told before its call ran (the entries that lead a result) waits for the next hook. One whose conversation was replaced takes nothing that was kept, since that is the new conversation's.
+export function hookTold(cur: Behavior, by: Teller, ids: ReadonlySet<string>, { key, fresh, defers }: { key: string; fresh: readonly Item[]; defers: boolean }, now: number): Delivered & { next: Behavior } {
+  const isRead = key === mainContext ? isHeard(cur, by) : !by.isStopped()
+  const tries = isRead ? cur.telling.filter(t => ids.has(t.id) && t.marked !== null) : []
+  const queue = tries.flatMap(t => t.marked?.reports ?? []).reduce((acc, item) => enqueueDelivery(acc, item, mainContext, now), cur.queue)
+  const left = triesPutBack({ ...cur, queue, telling: cur.telling.filter(t => !tries.includes(t)) }, t => ids.has(t.id))
+  const own = fresh.filter(i => i.tryId === undefined || tries.some(t => t.id === i.tryId))
+  if (by.isStopped()) return { next: keepItems(left, key, own.filter(i => i.lead === true)), items: [], tries, wereKept: [] }
+  if (defers) return { next: keepItems(left, key, own), items: [], tries, wereKept: [] }
+  if (!isRead) return { next: left, items: own, tries, wereKept: [] }
+  const before = left.kept[key] ?? []
+  const fitted = fitDelivery(before, own)
+  return { next: { ...left, kept: keptAs(left.kept, key, fitted.keep) }, items: fitted.deliver, tries, wereKept: fitted.deliver.filter(i => before.includes(i)) }
+}
+
+// The prompt a hook told all this with did not enter: its tries and what had been kept go back as if it had not delivered, unless the conversation was replaced since (then only what is no role is still told).
+export function promptRefused(cur: Behavior, by: Teller, { tries, wereKept }: Delivered): Behavior {
+  const isCurrent = cur.conversation === by.conversation
+  const back = wereKept.filter(i => isCurrent || !i.role)
+  const left = back.length === 0 ? cur : { ...cur, kept: { ...cur.kept, [mainContext]: [...back, ...(cur.kept[mainContext] ?? [])] } }
+  return isCurrent ? triesPutBack({ ...left, telling: [...left.telling, ...tries] }, t => tries.some(r => r.id === t.id)) : left
+}
+
+// Whether a moment's read is still to answer: it answers the role too, so no other read of the role is made.
+export const momentOpen = (cur: Behavior): boolean => cur.owedMoments.length > 0 || cur.pendingStart !== null || cur.telling.some(t => t.at !== null && t.marked === null)
 
 // What of the role and the policy parts the main conversation was not told under this key, or null when it was told both; and the marks of such a claim, made and taken back. A mark is taken back only while it still names the claim's key, and is cleared,
 // never set to what it named before: reads overlap, so the earlier key may name a text this conversation was never told, and one a connect to another plan or card set meanwhile stands.
-export const unclaimedRole = (cur: Behavior, key: string, parts: boolean): RoleClaim | null => {
+const unclaimedRole = (cur: Behavior, key: string, parts: boolean): RoleClaim | null => {
   const claim = { key, role: cur.roleTold !== key, parts: parts && cur.partsTold !== key }
   return claim.role || claim.parts ? claim : null
 }
-export const claimed = (cur: Behavior, claim: RoleClaim | null): Behavior => (claim === null ? cur : { ...cur, ...(claim.role ? { roleTold: claim.key } : {}), ...(claim.parts ? { partsTold: claim.key } : {}) })
-export const unclaimed = (cur: Behavior, claim: RoleClaim | null): Behavior =>
+const claimed = (cur: Behavior, claim: RoleClaim | null): Behavior => (claim === null ? cur : { ...cur, ...(claim.role ? { roleTold: claim.key } : {}), ...(claim.parts ? { partsTold: claim.key } : {}) })
+const unclaimed = (cur: Behavior, claim: RoleClaim | null): Behavior =>
   claim === null ? cur : { ...cur, ...(claim.role && cur.roleTold === claim.key ? { roleTold: null } : {}), ...(claim.parts && cur.partsTold === claim.key ? { partsTold: null } : {}) }
 
 export const owe = (owed: Record<string, string[]>, key: string, event: string): Record<string, string[]> => {
@@ -105,20 +172,21 @@ export const settleOwed = (owed: Record<string, string[]>, key: string, event: s
   return { events, owed: left.length === 0 ? rest : { ...rest, [key]: left } }
 }
 
-// The start state an earlier release left in `$.state`: it owed the main conversation's start by the session event it was told as, knew no owed moments, and kept the start to be told in a value of its own (`pendingStart`), with no occurrence id.
-type MomentState = 'pendingStart' | 'owedMoments' | 'telling' | 'conversation' | 'emptied'
+// The start state an earlier release left in `$.state`: it owed the main conversation's start by the session event it was told as, knew no owed moments, and kept the start to be told (`pendingStart`, with no occurrence id) and the entries kept for a next
+// hook (`overflow`) in values of their own.
+type MomentState = 'pendingStart' | 'owedMoments' | 'telling' | 'kept' | 'conversation' | 'emptied'
 export type EarlierBehavior = Omit<Behavior, MomentState> & Partial<Pick<Behavior, MomentState>>
 export type EarlierPendingStart = Omit<NonNullable<PendingStart>, 'momentId'> | null
 
 const momentOfEvent = (event: string): SessionMoment | null => (Object.keys(MOMENT_EVENTS) as SessionMoment[]).find(m => MOMENT_EVENTS[m] === event) ?? null
 
-// That state in this release's shape. Each start the main conversation owes by one of the four session events becomes the owed moment it stands for, and the start to be told moves in here, each with an id of its own (`mint`), so every read of it names
-// its occurrence. The earlier release forgot what a compaction or a clear emptied as it told it, so for one still untold it is forgotten here. An owed event of any other kind is kept, and a value with nothing of the earlier release in it comes back as given.
-// After a revert to that release and a release that follows it, the earlier forms stand beside this release's fields, which that release kept as it found them: they are converted all the same, and the start it recorded is the newer one.
-export function startStateOfEarlierRelease(behavior: EarlierBehavior, pending: EarlierPendingStart, mint: () => string): Behavior {
+// That state in this release's shape. Each start the main conversation owes by one of the four session events becomes the owed moment it stands for, and the start to be told and the kept entries move in here, each start with an id of its own (`mint`), so every
+// read of it names its occurrence. The earlier release forgot what a compaction or a clear emptied as it told it, so for one still untold it is forgotten here. An owed event of any other kind is kept, and a value with nothing of the earlier release in it comes
+// back as given. After a revert to that release and a release that follows it, the earlier forms stand beside this release's fields, which that release kept as it found them: they are converted all the same, and the start it recorded is the newer one.
+export function startStateOfEarlierRelease(behavior: EarlierBehavior, pending: EarlierPendingStart, overflow: Behavior['kept'], mint: () => string): Behavior {
   const main = behavior.owed[mainContext] ?? []
   const moments = main.map(momentOfEvent).filter((m): m is SessionMoment => m !== null)
-  if (behavior.telling !== undefined && moments.length === 0 && pending === null) return behavior as Behavior
+  if (behavior.telling !== undefined && moments.length === 0 && pending === null && Object.keys(overflow).length === 0) return behavior as Behavior
   const left = main.filter(e => momentOfEvent(e) === null)
   const { [mainContext]: _was, ...rest } = behavior.owed
   const shaped: Behavior = {
@@ -127,9 +195,10 @@ export function startStateOfEarlierRelease(behavior: EarlierBehavior, pending: E
     pendingStart: behavior.pendingStart ?? null,
     owedMoments: moments.reduce((acc, moment) => oweMoment(acc, { moment, momentId: mint() }), behavior.owedMoments ?? []),
     telling: behavior.telling ?? [],
+    kept: { ...behavior.kept, ...overflow },
     conversation: behavior.conversation ?? 0,
     emptied: behavior.emptied ?? false,
-    ...(moments.some(m => m === 'compaction' || m === 'clear') ? NOTHING_TOLD : {}),
   }
-  return pending === null ? shaped : startArrived(shaped, { ...pending, momentId: mint() })
+  const told = moments.some(m => m === 'compaction' || m === 'clear') ? nothingTold(shaped) : shaped
+  return pending === null ? told : startArrived(told, { ...pending, momentId: mint() })
 }

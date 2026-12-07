@@ -19,7 +19,7 @@ describe('the start state an earlier release left, in its plain function', () =>
 
   plain('each owed start naming one of the four session events becomes its owed moment, each with an id of its own; other owed events are kept', () => {
     n = 0
-    const r = startStateOfEarlierRelease(earlier({ main: ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'], a1: ['subagent.start'] }), null, mint)
+    const r = startStateOfEarlierRelease(earlier({ main: ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'], a1: ['subagent.start'] }), null, {}, mint)
     expect(r.owedMoments).toEqual([
       { moment: 'start', momentId: 'id-1' },
       { moment: 'resume', momentId: 'id-2' },
@@ -32,40 +32,46 @@ describe('the start state an earlier release left, in its plain function', () =>
 
   plain('a main conversation that owes another event keeps it, and one that owes none gains an empty list of moments', () => {
     n = 0
-    expect(startStateOfEarlierRelease(earlier({ main: ['subagent.stop', 'session.start'] }), null, mint).owed).toEqual({ main: ['subagent.stop'] })
-    expect(startStateOfEarlierRelease(earlier({}), null, mint)).toEqual(NO_BEHAVIOR)
+    expect(startStateOfEarlierRelease(earlier({ main: ['subagent.stop', 'session.start'] }), null, {}, mint).owed).toEqual({ main: ['subagent.stop'] })
+    expect(startStateOfEarlierRelease(earlier({}), null, {}, mint)).toEqual(NO_BEHAVIOR)
   })
 
   plain('the start to be told moves in with an id of its own, also beside a state the earlier release never wrote', () => {
     n = 0
-    expect(startStateOfEarlierRelease(earlier({}), PENDING, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-1' })
-    expect(startStateOfEarlierRelease(NO_BEHAVIOR, PENDING, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-2' })
+    expect(startStateOfEarlierRelease(earlier({}), PENDING, {}, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-1' })
+    expect(startStateOfEarlierRelease(NO_BEHAVIOR, PENDING, {}, mint).pendingStart).toEqual({ ...PENDING, momentId: 'id-2' })
   })
 
   // a revert to the earlier release and a release after it: that plugin kept this release's fields as it found them, and owed and recorded starts its own way beside them
   plain('what the earlier release owed or recorded beside the fields of this one is converted too, and its start is newer than one left waiting from before it', () => {
     n = 0
     const left = { ...NO_BEHAVIOR, pendingStart: { ...PENDING, momentId: 'before the revert' }, owedMoments: [{ moment: 'resume' as const, momentId: 'owed before' }], owed: { main: ['session.start'] } }
-    const r = startStateOfEarlierRelease(left, PENDING, mint)
+    const r = startStateOfEarlierRelease(left, PENDING, {}, mint)
     expect(r.owed).toEqual({})
     expect(r.owedMoments).toEqual([{ moment: 'resume', momentId: 'owed before' }, { moment: 'start', momentId: 'id-1' }])
     expect(r.pendingStart).toEqual({ ...PENDING, momentId: 'id-2' })
-    expect(startStateOfEarlierRelease({ ...NO_BEHAVIOR, owed: { main: ['session.start'] } }, null, mint)).toEqual({ ...NO_BEHAVIOR, owedMoments: [{ moment: 'start', momentId: 'id-3' }] })
+    expect(startStateOfEarlierRelease({ ...NO_BEHAVIOR, owed: { main: ['session.start'] } }, null, {}, mint)).toEqual({ ...NO_BEHAVIOR, owedMoments: [{ moment: 'start', momentId: 'id-3' }] })
   })
 
   plain('what a compaction or a clear emptied is forgotten for one still untold, and for no other start', () => {
     const told = { roleTold: 'plan:23', partsTold: 'plan:23' }
     const forgotten = { roleTold: null, partsTold: null, emptied: true }
-    expect(startStateOfEarlierRelease({ ...earlier({ main: ['session.after_clear'] }), ...told }, null, mint)).toMatchObject(forgotten)
-    expect(startStateOfEarlierRelease({ ...earlier({}), ...told }, PENDING, mint)).toMatchObject(forgotten)
-    expect(startStateOfEarlierRelease({ ...earlier({ main: ['session.resume'] }), ...told }, { ...PENDING, source: 'startup' }, mint)).toMatchObject({ ...told, emptied: false })
+    expect(startStateOfEarlierRelease({ ...earlier({ main: ['session.after_clear'] }), ...told }, null, {}, mint)).toMatchObject(forgotten)
+    expect(startStateOfEarlierRelease({ ...earlier({}), ...told }, PENDING, {}, mint)).toMatchObject(forgotten)
+    expect(startStateOfEarlierRelease({ ...earlier({ main: ['session.resume'] }), ...told }, { ...PENDING, source: 'startup' }, {}, mint)).toMatchObject({ ...told, emptied: false })
+  })
+
+  plain('the entries kept for a next hook move in; a compaction still to be told drops the role among them, and keeps the rest', () => {
+    const overflow = { main: [{ text: 'a text', role: false }, { text: 'the role', role: true }], a1: [{ text: 'for the sub-agent', role: false }] }
+    expect(startStateOfEarlierRelease(earlier({}), null, overflow, mint).kept).toEqual(overflow)
+    expect(startStateOfEarlierRelease(earlier({}), PENDING, overflow, mint).kept).toEqual({ main: [{ text: 'a text', role: false }], a1: overflow.a1 })
   })
 
   plain('running it on its own output changes nothing and mints no id', () => {
     n = 0
-    const once = startStateOfEarlierRelease(earlier({ main: ['session.after_compaction'] }), PENDING, mint)
+    const once = startStateOfEarlierRelease(earlier({ main: ['session.after_compaction'] }), PENDING, {}, mint)
     const minted = n
-    expect(startStateOfEarlierRelease(once, null, mint)).toBe(once)
+    expect(startStateOfEarlierRelease(once, null, {}, mint)).toBe(once)
     expect(n).toBe(minted)
   })
 })
@@ -146,6 +152,15 @@ for (const surface of SURFACES) {
       expect(told.filter(l => l.includes('compaction moment text'))).toHaveLength(1)
       expect(told.join('\n')).not.toContain('BUNDLE')
       expect(d.world.momentReads).toEqual([{ moment: 'compaction', moment_id: expect.any(String), plugin_version: expect.any(String), reply_to_file: true }])
+    })
+
+    test('the entries the earlier release kept for the next hook are told by it, once', async ($, on) => {
+      const d = await loaded($, on)
+      d.seedState('overflow', { main: [{ text: 'A text kept before the reload.', role: false }] })
+      d.seedState('behavior', { ...earlier({}), ...ROLE_TOLD })
+      await startSession($, d, surface)
+      const told = said(await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) + said(await $.tool.call({ tool: 'Bash', command: 'ls' } as any))
+      expect(told.split('A text kept before the reload.')).toHaveLength(2)
     })
 
     test('a conversion whose write the host refuses is made by the next hook: what was owed is told, once', async ($, on) => {
