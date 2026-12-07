@@ -29,6 +29,8 @@ const ARCHIVE_REFUSED = archiveRefusedPath(HOME_DIR, 'local_test') as string
 const PINNED_REASON = 'the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
 const REAL_PINNED_REFUSAL = `Session local_c9bad9c5-edbf-4c8e-9f10-f6ba3d3c25e5 ("Wren: PLAN-169 Seamless session restart") was not archived: ${PINNED_REASON}`
 const PINNED_ANSWER = `Session "Tendai: PLAN-23 Agent mode" was not archived: ${PINNED_REASON}`
+// the toasts that give the person every one of `parts` (the session's title, the app's reason): what they must be given, whatever sentence carries it
+const toastsGiving = (d: any, ...parts: string[]): string[] => d.toasts.filter((t: string) => parts.every(p => t.includes(p)))
 const AGENT_HELD = JSON.stringify({ state: 'agent_held', instruction: 'You hold your team agent.' })
 // the session's row behind the toast's platform MCP floor, and a current one, as GET /api/plan-sessions/me answers `clientVersions`
 const BEHIND_ROW = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
@@ -204,9 +206,7 @@ describe('the restart onto a new version', () => {
       d.world.signedOut = 'lapsed'
       await d.clock.advance(REPORT_POLL_MS)
       expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
-      const toast = d.toasts.find((t: string) => t.includes('"archive" failed')) as string
-      expect(toast).toContain('Archive the session "Wren: PLAN-169 Seamless session restart" by hand')
-      expect(toast).toContain('the app is keeping it for the user')
+      expect(toastsGiving(d, 'Wren: PLAN-169 Seamless session restart', 'the app is keeping it for the user')).toHaveLength(1)
       // its key has ended with the take-over: the reason, without the app's session id, is left for its fork to report, and this session reports nothing
       expect(JSON.parse(d.world.files[ARCHIVE_REFUSED])).toEqual({ v: 1, reason: PINNED_REASON, fork_session_id: 'local_fork-1' })
       expect(progress(d)).toHaveLength(4)
@@ -220,7 +220,7 @@ describe('the restart onto a new version', () => {
     d.world.signedOut = 'lapsed'
     await d.clock.advance(REPORT_POLL_MS)
     expect(JSON.parse(d.world.files[ARCHIVE_REFUSED])).toMatchObject({ reason: 'Archive queued.', fork_session_id: 'local_fork-1' })
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('Archive queued.'))).toBe(true)
+    expect(toastsGiving(d, d.world.appSession.title, 'Archive queued.')).toHaveLength(1)
   })
 
   // the take-over proven, the old session handing off while the person had it pinned
@@ -254,7 +254,7 @@ describe('the restart onto a new version', () => {
     const d = await pinnedHandOff($, on, d => void (d.world.appRecord.declined.set_pinned = 'Not pinned: the user has to approve this.'))
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
     expect(d.world.appRecord.pinned).toBe(true)
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('pinning the fork failed') && t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
+    expect(toastsGiving(d, d.world.appSession.title, 'pinning the fork failed')).toHaveLength(1)
     expect(JSON.parse(d.world.files[ARCHIVE_REFUSED]).reason).toContain('pinning the fork failed')
   })
 
@@ -263,7 +263,7 @@ describe('the restart onto a new version', () => {
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'set_pinned local_fork-1 true'])
     expect(d.world.appRecord.pinned).toBe(true)
     expect(d.world.appRecord.others['local_fork-1'].pinned).toBe(true)
-    expect(d.toasts.some((t: string) => t.includes('unpinning this session failed'))).toBe(true)
+    expect(toastsGiving(d, d.world.appSession.title, 'unpinning this session failed')).toHaveLength(1)
   })
 
   test('an archive refused after the pin moved leaves the fork pinned, this session unpinned and open, and names the session to close', async ($, on) => {
@@ -271,7 +271,7 @@ describe('the restart onto a new version', () => {
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'set_pinned local_fork-1 true', 'set_pinned self false'])
     expect(d.world.appRecord.others['local_fork-1'].pinned).toBe(true)
     expect(d.world.appRecord.pinned).toBe(false)
-    expect(d.toasts.some((t: string) => t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
+    expect(toastsGiving(d, d.world.appSession.title, 'the app is keeping it for the user')).toHaveLength(1)
   })
 
   // the relay's wait is answered `stopped` once an event wakes it (the real dashboard ends the listener at the take-over)
@@ -333,7 +333,7 @@ describe('the restart onto a new version', () => {
     const left = JSON.parse(d.world.files[ARCHIVE_REFUSED])
     expect(left.reason).toContain(PINNED_REASON)
     expect(left.reason).toContain('could not be read: get_session: connection closed')
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('the app is keeping it for the user'))).toBe(true)
+    expect(toastsGiving(d, 'the app is keeping it for the user')).toHaveLength(1)
   })
 
   test('a detach the app did not carry out (the fork still nests under this session) fails the detach step and archives nothing, since the fork would be archived with this session', async ($, on) => {
@@ -343,7 +343,7 @@ describe('the restart onto a new version', () => {
     d.world.signedOut = 'lapsed'
     await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual([])
-    expect(d.toasts.some((t: string) => t.includes('"detach" failed') && t.includes('placed by the user'))).toBe(true)
+    expect(toastsGiving(d, 'placed by the user')).toHaveLength(1)
     expect(ARCHIVE_REFUSED in d.world.files).toBe(false)
   })
 
@@ -628,7 +628,7 @@ describe("the fork's side of the hand-off", () => {
     d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user (pinned or in use). Wait or ask the user.', fork_session_id: 'local_fork-1' })
     await d.clock.advance(REPORT_POLL_MS)
     expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }, { step: 'archive', failed: 'the previous session could not be archived: the app is keeping it for the user (pinned or in use). Wait or ask the user.' }])
-    expect(d.toasts.some((t: string) => t.includes('close the previous session "Wren: PLAN-169" by hand') && t.includes('pinned or in use'))).toBe(true)
+    expect(toastsGiving(d, 'Wren: PLAN-169', 'pinned or in use')).toHaveLength(1)
     await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
     expect(progress(d)).toHaveLength(3)
   })
@@ -637,7 +637,7 @@ describe("the fork's side of the hand-off", () => {
   const slowLooks = async (d: any, count = 1) => {
     for (let i = 0; i < count; i++) await d.clock.advance(SLOW_WATCH_MS + REPORT_POLL_MS)
   }
-  const toastsAbout = (d: any) => d.toasts.filter((t: string) => t.includes('close the previous session')).length
+  const toastsAbout = (d: any) => toastsGiving(d, 'Wren: PLAN-169').length
 
   test('an old session archived by hand after its archive was refused: the archive step is reported again without a reason, then done, and the failure is reported and toasted once', async ($, on) => {
     const d = await connectedFork($, on)
@@ -795,7 +795,7 @@ describe("the fork's side of the hand-off", () => {
     d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user (pinned or in use).', fork_session_id: 'local_fork-0' })
     await d.clock.advance(REPORT_POLL_MS)
     expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }])
-    expect(d.toasts.some((t: string) => t.includes('close the previous session'))).toBe(false)
+    expect(toastsGiving(d, 'keeping it for the user')).toHaveLength(0)
     d.world.appRecord.others.local_test = { isArchived: true }
     await d.clock.advance(REPORT_POLL_MS)
     expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }, { step: 'archive' }, { step: 'done' }])

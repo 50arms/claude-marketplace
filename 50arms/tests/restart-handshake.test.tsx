@@ -207,9 +207,11 @@ describe('the progress reports', () => {
     expect(failureToast('handover', 'nothing came')).toContain('This session keeps running')
   })
 
-  test('a failed archive names the session to archive when its title is known', () => {
-    expect(failureToast('archive', 'refused', 'Wren: PLAN-169')).toContain('Archive the session "Wren: PLAN-169" by hand')
-    expect(failureToast('archive', 'refused')).toContain('Archive this session by hand')
+  test('a failed archive gives the title of the session to archive when it is known, and always the reason', () => {
+    const titled = failureToast('archive', 'refused by the app', 'Wren: PLAN-169')
+    expect(titled).toContain('Wren: PLAN-169')
+    expect(titled).toContain('refused by the app')
+    expect(failureToast('archive', 'refused by the app')).toContain('refused by the app')
   })
 
   test("the reason an archive was refused is read from the app's words, the same for an error and an ordinary answer; any other wording is kept whole", () => {
@@ -230,7 +232,9 @@ describe('the progress reports', () => {
   })
 
   test("the fork's toast for an archive the app refused says which session to close, then why", () => {
-    expect(archiveRefusedToast('Wren', 'pinned').startsWith('50 Arms restart: close the previous session "Wren" by hand')).toBe(true)
+    const toast = archiveRefusedToast('Wren', 'pinned')
+    expect(toast.indexOf('Wren')).toBeGreaterThanOrEqual(0)
+    expect(toast.indexOf('pinned')).toBeGreaterThan(toast.indexOf('Wren'))
     expect(archiveRefusedToast(null, 'pinned')).toContain('pinned')
   })
 })

@@ -509,3 +509,22 @@ export const ARCHIVED_FORK_TAKE_OVER_TOAST = "50 Arms restart: the fork took ove
 export function newForkWatch(parent: string, self: string, record: RestartRecord, now: number): ForkWatch {
   return { parent, self, hold: { agent_id: record.agent_id, agent_name: record.agent_name, target: record.target }, last: null, readUntil: now + FORK_READ_WAIT_MS, reportedUnread: false, until: now + FORK_JUDGE_WAIT_MS }
 }
+
+// Whether the detach step just reported is a failed detach that went through (the watch was slow because the detach had failed): its failure is then cleared.
+export const clearsFailedDetach = (failed: RestartStep | undefined, slow: boolean, step: RestartStep): boolean => slow && failed === 'detach' && step === 'detach'
+
+// The watch once `step` was reported: `last` moves to it; a failed detach that went through also clears the failure and gives the archive its normal wait again.
+export function watchAfterStep(cur: ForkWatch, step: RestartStep, clearsFailure: boolean, now: number): ForkWatch {
+  if (!clearsFailure) return { ...cur, last: step }
+  const { failed: _cleared, ...rest } = cur
+  return { ...rest, last: step, until: now + FORK_FOLLOW_MS }
+}
+
+// The watch once a step was reported failed: it goes on slowly, in case the person finishes the step by hand.
+export const watchFailedAt = (cur: ForkWatch, step: RestartStep, now: number): ForkWatch => ({ ...cur, failed: step, until: now + SLOW_WATCH_MS })
+
+// The watch after a slow look that found nothing new: the next look is a slow one away.
+export const watchLookedSlowly = (cur: ForkWatch, now: number): ForkWatch => ({ ...cur, until: now + SLOW_WATCH_MS })
+
+// The reason reported for a stalled step: the stall's own, with why the sessions could not be read when that failed too.
+export const stallReason = (stall: { failed: string }, fault: string | null): string => (fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
