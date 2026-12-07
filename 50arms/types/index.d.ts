@@ -306,9 +306,10 @@ export type RestartStep = 'update' | 'quiet' | 'stop' | 'fork' | 'handover' | 'd
 export type RestartTarget = { plan_id: number } | { card_id: string } | { ready: true }
 
 // One restart: the release that started it (`release` names it once, by the floors the session must reach), the step reached, how it ended (`reason` when
-// it failed or was not automatic), when the ask to wrap up entered the session (`askedAt`: the quiet point must come within the stop deadline of it) and
-// whether a main turn ended after it (`askEnded`: only then can the session be at its quiet point), the session's own desktop session id (the restart record
-// is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
+// it failed or was not automatic), how many times the model was asked to say it is ready (`asks`), when the latest ask entered the session (`askedAt`, null while
+// it is being delivered) and whether a main turn ended after it (`askEnded`: only then does a session with nothing running that has not said it is ready get asked
+// again), whether the model said it is ready (`ready`: kept for the rest of the run, so a turn that starts later only delays the switch), the session's own
+// desktop session id (the restart record is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
 // over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again). `undecidedUntil`: once a hand-off read proved
 // nothing about this session's key, the epoch ms until which it is read again. `unsettled`: a run that ended without knowing for sure whether the fork took
 // over: with nothing proven (`undecided`, holding the failure to report), or having archived its fork (`fork_archived`: a fork that connected in the moment
@@ -319,8 +320,10 @@ export type RestartRun = {
   step: RestartStep | null
   outcome: 'running' | 'done' | 'failed' | 'not_automatic'
   reason: string | null
+  asks: number
   askedAt: number | null
   askEnded: boolean
+  ready: boolean
   appSessionId: string | null
   grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
   fork: { sessionId: string; deadline: number } | null
