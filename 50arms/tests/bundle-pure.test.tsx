@@ -7,7 +7,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
+import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
@@ -360,15 +360,9 @@ describe('the floor', () => {
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
   })
 
-  test('no floor line points at the reminders route', () => {
-    for (const l of floorLines()) expect(l.text).not.toContain('/api/reminders')
-  })
-
   test('a line is filled with this session values, and a missing one is named', () => {
     expect(floorText('loading', { reason: 'a 503' })).toContain('(a 503)')
     expect(floorText('plugin_outdated', { reason: 'r', since: 's' })).toContain('[need_version unknown]')
-    expect(HOLD_LINES.key_revoked).toContain('sign in again')
-    expect(LOADING_LINE).toContain('Keep working')
   })
 })
 

@@ -6280,11 +6280,6 @@ async function ownTexts($: any, budget: Budget, moment: MomentIn, roleWon: boole
   return [...(roleWon && read.role !== null ? [{ computed: read.role, place: 0 }] : []), ...(partsWon ? read.parts.map((computed, i) => ({ computed, place: i + 1 })) : [])]
 }
 
-// What a call won of the role key the main conversation holds: the role and the card's policy parts, each claimed on its own, the key it set their marks to, and what the marks said before, put back when the texts are not delivered.
-type RoleClaim = { key: string | null; role: boolean; parts: boolean; roleBefore: string | null; partsBefore: string | null }
-// the claims of the calls still running: a call ends with them, so they are no stored state
-const openRoleClaims = new Set<RoleClaim>()
-
 // The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then its loading or hold line, once per phase (`owes`: a start event, owed and told once a bundle arrives).
 async function tellEvent($: any, event: string, agentId: unknown, budget: Budget, moment: MomentIn = {}): Promise<EventOutcome> {
   const key = agentKeyOf(agentId)
@@ -6312,7 +6307,8 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   }
   // The role is fetched when `session.bind` is told, and the key the main conversation holds is claimed before the fetch, so two hooks landing together (or a hook and a retell) fetch and tell it once.
   // The card's policy parts are claimed on their own: a connect reply that carried the role and left the parts out has this call, at the next hook, tell the parts alone. A role or parts that are not delivered give their claim back.
-  const won: RoleClaim = { key: null, role: false, parts: false, roleBefore: null, partsBefore: null }
+  // `key`: what the claim set the marks to.
+  const won = { key: null as string | null, role: false, parts: false }
   // the key is already told (or being told by another hook): this call delivers nothing, and still ends a hold that nothing keeps
   let roleLost = false
   if (event === BIND_EVENT && key === mainContext) {
@@ -6324,25 +6320,15 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
       won.parts = partsHere && cur.partsTold !== roleKey
       if (!won.role && !won.parts) return cur
       won.key = roleKey
-      won.roleBefore = cur.roleTold
-      won.partsBefore = cur.partsTold
-      openRoleClaims.add(won)
       return { ...cur, ...(won.role ? { roleTold: roleKey } : {}), ...(won.parts ? { partsTold: roleKey } : {}) }
     })
     roleLost = !won.role && !won.parts
   }
   const giveBackRole = async (): Promise<void> => {
     if (!won.role && !won.parts) return
-    await update($, behavior, cur => {
-      openRoleClaims.delete(won)
-      // a newer claim that replaced this one would put this one's key back if it failed too, and a text never delivered would count as told: it puts back what this claim replaced instead
-      for (const newer of openRoleClaims) {
-        if (won.role && newer.roleBefore === won.key) newer.roleBefore = won.roleBefore
-        if (won.parts && newer.partsBefore === won.key) newer.partsBefore = won.partsBefore
-      }
-      // a connect to another plan or card may have claimed a mark while this call read: that newer claim stands, or its text would be told twice
-      return { ...cur, ...(won.role && cur.roleTold === won.key ? { roleTold: won.roleBefore } : {}), ...(won.parts && cur.partsTold === won.key ? { partsTold: won.partsBefore } : {}) }
-    })
+    // a mark that still names this claim's key is cleared, never set to what it named before: calls overlap and a compaction may fall between them, so the earlier key may name a text this conversation was never told. A text told twice is the smaller harm.
+    // a mark a connect to another plan or card claimed meanwhile stands, or its text would be told twice
+    await update($, behavior, cur => ({ ...cur, ...(won.role && cur.roleTold === won.key ? { roleTold: null } : {}), ...(won.parts && cur.partsTold === won.key ? { partsTold: null } : {}) }))
   }
   // what this call decided, so a call that delivers nothing (the lookup was given up, or a text could not be delivered) puts back what it counted told: the owed event is then told in full when the context is released
   let toldBefore: Told | null = null
@@ -6391,7 +6377,6 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     const held = await holdContext($, key, failure, true, retell)
     return { kind: 'held', text: await holdNotice($, key, held.hold, await $.clock.now()) }
   }
-  openRoleClaims.delete(won)
   // reported only once the entries are delivered: a delivery whose file could not be written was never made
   for (const { d, at } of made) await update($, behavior, cur => ({ ...cur, queue: enqueueDelivery(cur.queue, deliveryItem(bundle.version, d, new Date(at).toISOString()), key, at) }))
   // the owed event this call took is delivered: a hold kept for it ends, reported as any hold is
