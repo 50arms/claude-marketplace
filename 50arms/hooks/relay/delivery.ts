@@ -16,7 +16,7 @@ export const deliveryMode = (urgent: boolean, isTurnRunning: boolean): DeliveryM
 export const relayLine = (text: string) => `${RELAY_MARKER} ${text}`
 
 // the text of a note told again as a prompt: it says so, so the model can tell it already saw the note
-export const repeatLine = (text: string) => `${RELAY_MARKER} (repeat of an urgent note already added to this conversation) ${text}`
+export const repeatLine = (text: string) => `${RELAY_MARKER} (repeat of an urgent note already added to this conversation: you have already seen it, so act on it once, never twice) ${text}`
 
 // The turn: whether the main loop's turn is running now (turn.start .. turn.complete), and the texts of the notes appended into it that no
 // tool result has carried yet. A main-loop tool result carries every note appended so far; one still pending when the turn ends was appended

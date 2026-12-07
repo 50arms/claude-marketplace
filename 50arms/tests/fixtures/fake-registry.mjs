@@ -24,7 +24,7 @@ export async function startFakeRegistry({ version = "0.1.50", mode = "ok", body 
   const controlFile = path.join(dir, "control.json");
   const requestLog = path.join(dir, "requests.log");
   writeFileSync(requestLog, "");
-  const state = { mode, version, body };
+  const state = { mode, version, body, tags: {} };
   const flush = () => writeFileSync(controlFile, JSON.stringify(state));
   flush();
   const child = spawn(process.execPath, [path.join(here, "fake-registry-server.mjs"), controlFile, requestLog], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
@@ -39,6 +39,11 @@ export async function startFakeRegistry({ version = "0.1.50", mode = "ok", body 
     setVersion(next) {
       state.version = next;
       state.mode = "ok";
+      flush();
+    },
+    /** Holds `version` under dist-tag `tag` (`latest` is `setVersion`'s). */
+    setTag(tag, next) {
+      state.tags[tag] = next;
       flush();
     },
     setMode(next, nextBody = "") {

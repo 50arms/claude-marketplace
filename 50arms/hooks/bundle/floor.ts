@@ -38,17 +38,13 @@ export const HOLD_LINES: Record<HoldReason, string> = {
   classifier_refused: `${HELD_OPENING} The permission classifier refused the plugin's own call to 50 Arms: tell the person to allow the plugin's server in their permissions.`,
 }
 
-// The plugin events a line that has no event of its own is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
-// other event never passes a hold line through (`textsOf`), so this list is the only source of the moments a loading or hold line is told on.
+// The plugin events a loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
+// other event never passes a hold line through (`textsOf`), except the reason of a refused sub-agent start, which is itself the result of a tool call (`refusalWords`).
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The catalog events that name a reason of their own; the line is told under that event.
-const OWN_EVENT: Partial<Record<FloorReason, string>> = {
-  signed_out: 'signed_out',
-  dashboard_unreachable: 'dashboard.unreachable',
-  relay_broken: 'relay.broken',
-  key_revoked: 'key.revoked',
-}
+// The moments the floor send lists a hold or loading line under: `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
+// texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
+export const REPORTED_ON = TOLD_ON.filter(e => e !== 'tool.before' && e !== 'prompt.submit')
 
 const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, loading: LOADING_LINE, ...HOLD_LINES }
 
@@ -57,7 +53,7 @@ const REASONS = Object.keys(TEXTS) as FloorReason[]
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
 // (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the foreground-lock notice, the disk
-// check's fault lines). Told under the catalog event nearest to when each is told.
+// check's fault lines). Each is reported under `session.start` (set once in `floorLines`).
 const slot = (name: string): string => `{{slot:${name}}}`
 
 export type NoticeReason =
@@ -67,40 +63,37 @@ export type NoticeReason =
   | 'permission_expired' | 'machine_registered'
   | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
 
-const NOTICES: { reason: NoticeReason; event: string; text: string }[] = [
-  { reason: 'relay_stopped', event: 'relay.broken', text: stoppedLine(slot('detail'), slot('fix')) },
-  { reason: 'relay_refused', event: 'relay.broken', text: refusedLine(slot('detail'), slot('fix')) },
-  { reason: 'relay_delayed', event: 'relay.broken', text: delayedLine(slot('message')) },
-  { reason: 'relay_stalled', event: 'relay.broken', text: stalledLine(slot('seconds')) },
-  { reason: 'revoke_note', event: 'key.revoked', text: revokeNote({ ended: true }) },
-  { reason: 'revoke_note_failed', event: 'key.revoked', text: revokeNote({ ended: false }) },
-  { reason: 'sign_in_note_no_target', event: 'signed_out', text: signInNote(null, true) },
-  { reason: 'sign_in_note_refused', event: 'signed_out', text: signInNote(slot('target'), false) },
-  { reason: 'sign_in_note_connected', event: 'signed_out', text: signInNote(slot('target'), true) },
-  { reason: 'sign_in_approved', event: 'signed_out', text: signInApprovedNote(slot('code'), slot('target')) },
-  { reason: 'sign_in_approved_no_target', event: 'signed_out', text: signInApprovedNote(slot('code'), null) },
-  { reason: 'sign_in_denied', event: 'signed_out', text: signInDeniedNote(slot('code')) },
-  { reason: 'sign_in_expired', event: 'signed_out', text: signInExpiredNote(slot('code')) },
-  { reason: 'permission_expired', event: 'key.revoked', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
+const NOTICES: { reason: NoticeReason; text: string }[] = [
+  { reason: 'relay_stopped', text: stoppedLine(slot('detail'), slot('fix')) },
+  { reason: 'relay_refused', text: refusedLine(slot('detail'), slot('fix')) },
+  { reason: 'relay_delayed', text: delayedLine(slot('message')) },
+  { reason: 'relay_stalled', text: stalledLine(slot('seconds')) },
+  { reason: 'revoke_note', text: revokeNote({ ended: true }) },
+  { reason: 'revoke_note_failed', text: revokeNote({ ended: false }) },
+  { reason: 'sign_in_note_no_target', text: signInNote(null, true) },
+  { reason: 'sign_in_note_refused', text: signInNote(slot('target'), false) },
+  { reason: 'sign_in_note_connected', text: signInNote(slot('target'), true) },
+  { reason: 'sign_in_approved', text: signInApprovedNote(slot('code'), slot('target')) },
+  { reason: 'sign_in_approved_no_target', text: signInApprovedNote(slot('code'), null) },
+  { reason: 'sign_in_denied', text: signInDeniedNote(slot('code')) },
+  { reason: 'sign_in_expired', text: signInExpiredNote(slot('code')) },
+  { reason: 'permission_expired', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
   // told before any sign-in, when no bundle can be read, so it is plugin text and never a policy
-  { reason: 'machine_registered', event: 'signed_out', text: machineRegisteredNote(slot('code')) },
-  { reason: 'report_failed', event: 'dashboard.unreachable', text: failureLine(slot('reason')) },
-  { reason: 'foreground_lock', event: 'session.start', text: foregroundLockNotice(slot('reason')) },
-  { reason: 'disk_check_failed', event: 'session.start', text: diskFaultLine(new Error(slot('detail'))) },
-  { reason: 'disk_floors_unavailable', event: 'session.start', text: floorsUnavailableLine(slot('floors_path')) },
+  { reason: 'machine_registered', text: machineRegisteredNote(slot('code')) },
+  { reason: 'report_failed', text: failureLine(slot('reason')) },
+  { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
+  { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
+  { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
 ]
 
-export type FloorLine = { reason: FloorReason | NoticeReason | WorkflowEvent; event: string; text: string }
+export type FloorLine = { reason: string; event: string; text: string }
 
-// The whole set, one line per (reason, event): a reason with an event of its own under it, any other under each moment it is told on. Sent as PUT /api/plan-sessions/me/plugin-floor.
+// The whole set, one line per (reason, event): each reason under every moment in `REPORTED_ON`, each workflow line under its own event. Sent as PUT /api/plan-sessions/me/plugin-floor, which takes a reason only as a
+// snake_case key, so a workflow line's reason is its event's key with underscores, and refuses a set of more than 100 lines whole.
 export function floorLines(): FloorLine[] {
-  const held = REASONS.flatMap(reason => {
-    const own = OWN_EVENT[reason]
-    const events: readonly string[] = own === undefined ? TOLD_ON : [own]
-    return events.map(event => ({ reason, event, text: TEXTS[reason] }))
-  })
-  const workflow = (Object.keys(WORKFLOW_FLOORS) as WorkflowEvent[]).map(event => ({ reason: event, event, text: WORKFLOW_FLOORS[event] }))
-  return [...held, ...NOTICES, ...workflow]
+  const held = REASONS.flatMap(reason => REPORTED_ON.map(event => ({ reason, event, text: TEXTS[reason] })))
+  const workflow = Object.entries(WORKFLOW_FLOORS).map(([event, text]) => ({ reason: event.replaceAll('.', '_'), event, text }))
+  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.start' })), ...workflow]
 }
 
 export const floorBody = (pluginVersion: string) => ({ plugin_version: pluginVersion, lines: floorLines() })
@@ -114,13 +107,11 @@ export function floorText(reason: FloorReason, values: FloorValues): string {
 
 const fillFloor = (text: string, values: FloorValues): string => text.replace(/\{\{slot:([a-z_][a-z0-9_]*)\}\}/g, (_all, name: string) => values[name] ?? `[${name} unknown]`)
 
-// The 50 Arms workflow texts an agent is told at a moment the plugin itself recognises (a Stop check that finds work idle, a refused sub-agent start, a queued job): each is a policy on the plugin event
-// of its own name, rendered from the bundle. The line here is its floor, told only when no bundle text arrives (a bundle that cannot be read, a context held), with the same slots filled. Never read back from the app.
-export const PACING_STOP =
-  'Record any unrecorded state on the card it concerns, pause with PUT /api/plan-sessions/me/pause {waits_on: "pacing"}, do not do the work yourself, and wait until you are told to continue.'
+// The 50 Arms workflow texts an agent is told at a moment the plugin itself recognises (a Stop check that finds work idle, a refused sub-agent start): each is a policy on the plugin event of its own name, rendered from the
+// bundle. The line here is its floor, told only when no bundle text arrives (a bundle that cannot be read, a context held, an event with no policy on it), with the same slots filled. Never read back from the app.
+const PACING_STOP = 'Put all outstanding work on its cards or plan, push unpushed code, pause with PUT /api/plan-sessions/me/pause {waits_on: "pacing"}, do not do the work yourself, and wait until you are told to continue.'
 const DESIGNER_HEAD =
   "The board's plan-design review grade is {{slot:design_grade_model}} at {{slot:design_grade_effort}} effort, so a screen design runs on {{slot:design_floor_model}} or better at {{slot:design_floor_effort}} effort or higher"
-const PACING_FLOOR = `Usage pacing: {{slot:pacing_cause}}. {{slot:ticket_text}}${PACING_STOP}`
 
 export const WORKFLOW_FLOORS = {
   'turn.stop.held_idle':
@@ -128,25 +119,24 @@ export const WORKFLOW_FLOORS = {
   'turn.stop.ready_cards':
     'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now, or record on the card why it cannot run (dependency, problem, block).',
   'turn.stop.review_runnable':
-    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while their build waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem, block).',
-  'subagent.refused.pacing_level': PACING_FLOOR,
-  'subagent.refused.pacing_budget': PACING_FLOOR,
+    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem, block).',
+  'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
+  'subagent.refused.pacing_budget': `Usage pacing: no sub-agent slot is free on this account. ${PACING_STOP}`,
+  'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
+  'subagent.refused.pacing_figures': 'Account figures: level {{slot:pacing_level}}, {{slot:running_sub_agents}} sub-agent(s) running, {{slot:pacing_budget_text}}; {{slot:pacing_reset_text}}.',
+  'subagent.refused.pacing_ticket_waiting':
+    'Your spawn is queued as ticket {{slot:pacing_ticket}}, place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when the ticket is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
+  'subagent.refused.pacing_ticket_ready':
+    'Your ticket {{slot:pacing_ticket}} is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
   'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and the plugin cannot tell which effort the agent type {{slot:agent_type}} runs on.`,
   'subagent.refused.designer_below_floor': `${DESIGNER_HEAD}, and this designer start runs on {{slot:requested_model}} at {{slot:requested_effort}} effort.`,
   'subagent.refused.designer_fix_agent_type':
     "Start the designer again on {{slot:cheapest_agent_type}} (the cheapest of the plugin's agent types that meets it), and drop or change any model parameter so it is not below {{slot:design_floor_model}}.",
   'subagent.refused.designer_fix_none': "None of the plugin's agent types runs at that floor, so no designer can start on this board until one does.",
-  'session.job.queued':
-    "50 Arms assigned this session queued job {{slot:item}}, and the session has already taken it for you: never call its take route. Its worktree is ready at {{slot:worktree_path}}, on {{slot:branch}} at {{slot:commit_sha}}: work there by its absolute path and `git -C`, and never cd into it. Do what its `instruction` says. The job, as its take answered it:
-{{slot:job_answer}}",
-  'session.job.queued_no_worktree':
-    '50 Arms assigned this session queued job {{slot:item}}, and the session has already taken it for you: never call its take route. It names no worktree to work in. Do what its `instruction` says. The job, as its take answered it:
-{{slot:job_answer}}',
-  'session.job.handed_back':
-    '50 Arms assigned this session {{slot:job_label}}, and the session took it, but could not prepare it: {{slot:job_error}}. The session handed the job back to the queue, so it no longer holds it: do not work it and never call its take route. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it now, before 50 Arms offers the job again; otherwise tell the person what failed.',
 } as const
 
-export type WorkflowEvent = keyof typeof WORKFLOW_FLOORS
+// One workflow event the plugin fires, with the slots it fills. A refusal or a Stop block is one or more of them, told in order.
+export type WorkflowPart = { event: keyof typeof WORKFLOW_FLOORS; slots: FloorValues }
 
 // The words of a workflow moment: the bundle's text for its event when one arrived (`told`), else the floor line with the same slots.
-export const workflowText = (event: WorkflowEvent, slots: FloorValues, told: string | null): string => told ?? fillFloor(WORKFLOW_FLOORS[event], slots)
+export const workflowText = (part: WorkflowPart, told: string | null): string => told ?? fillFloor(WORKFLOW_FLOORS[part.event], part.slots)

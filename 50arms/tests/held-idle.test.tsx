@@ -14,8 +14,8 @@ const DETAIL = '/api/plans/23/connected-session/detail'
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 const held = (id: string, activity: string | null, title = `Card ${id}`) => ({ id, title, activity })
 // the stand-in bundle carries no policy for these events, so a Stop reason is the event's floor line with the plugin's slots filled
-const heldIdleReason = (cards: { id: string; title: string }[]) => workflowText('turn.stop.held_idle', heldIdleSlots(cards), null)
-const blockReason = (cards: { id: string; title: string }[]) => workflowText('turn.stop.ready_cards', readyCardSlots(cards), null)
+const heldIdleReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.held_idle', slots: heldIdleSlots(cards) }, null)
+const blockReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.ready_cards', slots: readyCardSlots(cards) }, null)
 
 describe('held idle (pure)', () => {
   test("a held card with no activity and no sub-agent briefed on it is idle; a sub-agent or tool on it, or a card the session has worked, makes it active", () => {

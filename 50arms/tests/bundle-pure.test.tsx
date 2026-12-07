@@ -4,11 +4,13 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, roleQuery, requestedEndpointsQuery, rewindTold, startsNewContext } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsContextAgain, startsNewContext } from '../hooks/bundle/bundle'
+import { startMoment } from '../hooks/context/events'
+import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { HOLD_LINES, LOADING_LINE, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
+import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
-import { settleOwed } from '../hooks/bundle/state'
+import { NO_BEHAVIOR, settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
@@ -23,21 +25,22 @@ const attachment = (id: number, text: string, over: Partial<BundleAttachment> = 
   SECTIONS[sectionId] = section(text)
   return { attachment_id: id, mechanism: 'plugin.context', frequency: 'every', matcher: null, section_ids: [sectionId], ...over }
 }
-const MECHANISMS: BundleMechanism[] = [{ mechanism: 'plugin.context', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }, { mechanism: 'plugin.subagent_start', cap: null, over_cap_pointer: null }]
+const MECHANISMS: BundleMechanism[] = [{ mechanism: 'plugin.context', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }, { mechanism: 'plugin.subagent_start', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }, { mechanism: 'plugin.stop_block', cap: null, over_cap_pointer: null }]
 const event = (key: string, attachments: BundleAttachment[], over: Partial<BundleEvent> = {}): BundleEvent => ({
   event: key,
   matchers: [],
   hook_slots: [],
-  mechanism_keys: ['plugin.context', 'plugin.subagent_start'],
+  mechanism_keys: ['plugin.context', 'plugin.subagent_start', 'plugin.stop_block'],
   attachments,
   computed: [],
+  reads: [],
   ...over,
 })
 const bundle = (events: BundleEvent[], version = V1, mechanisms = MECHANISMS): Bundle => ({ version, min_plugin_version: '0.17.167', floor_lines_plugin_version: null, sections: { ...SECTIONS }, mechanisms, events })
 const moment = (key: string, over = {}) => ({ event: key, matchers: {}, slots: {}, card: null as string | null, mechanisms: null as readonly string[] | null, ...over })
 
 describe('reading a bundle answer', () => {
-  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [] }] }
+  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
 
   test('reads a bundle', () => {
     const r = readBundleBody(body)
@@ -47,6 +50,19 @@ describe('reading a bundle answer', () => {
       expect(r.bundle.sections.s1?.text).toBe('hello')
       expect(r.bundle.mechanisms.map(m => m.mechanism)).toEqual(['plugin.context'])
     }
+  })
+
+  // DX-8589: the plugin context's own cap and pointer for a sub-agent's first context; a bundle served before it has none
+  test("reads a mechanism's sub_agent cap and pointer, none when it is absent or null, and refuses one with no count", () => {
+    const withSub = (sub: unknown) => ({ ...body, mechanisms: [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, ...(sub === undefined ? {} : { sub_agent: sub }) }] })
+    const read = (sub: unknown) => {
+      const r = readBundleBody(withSub(sub))
+      return r.kind === 'bundle' ? r.bundle.mechanisms[0]?.sub_agent : 'not a bundle'
+    }
+    expect(read({ cap: 10_000, over_cap_pointer: 'p' })).toEqual({ cap: 10_000, over_cap_pointer: 'p' })
+    expect(read(undefined)).toBeNull()
+    expect(read(null)).toBeNull()
+    expect(() => readBundleBody(withSub({ over_cap_pointer: 'p' }))).toThrow(/sub_agent.cap is not a count/)
   })
 
   test('refuses an attachment that names a section the bundle does not list, and an event that names a mechanism it does not list', () => {
@@ -59,19 +75,35 @@ describe('reading a bundle answer', () => {
     expect(() => readBundleBody(old)).toThrow(/answer.sections is not an object/)
   })
 
-  test('reads the requested endpoints answer: its computed text, or null when the session read no spec', () => {
+  test('reads the reads an event names, refuses an event without the field and a read whose mechanism the event does not name', () => {
+    const read = { key: 'open_refs', path: '/api/behavior-events/open-refs', mechanism: 'plugin.context' }
+    const withReads = (reads: unknown) => ({ ...body, events: [{ ...body.events[0], ...(reads === undefined ? { reads: undefined } : { reads }) }] })
+    const r = readBundleBody(withReads([read]))
+    expect(r.kind === 'bundle' ? r.bundle.events[0]?.reads : null).toEqual([read])
+    expect(() => readBundleBody(withReads(undefined))).toThrow(/reads is not a list/)
+    expect(() => readBundleBody(withReads([{ key: 'open_refs' }]))).toThrow(/reads\[0\] has no key/)
+    expect(() => readBundleBody(withReads([{ ...read, mechanism: 'plugin.stop_block' }]))).toThrow(/does not name/)
+  })
+
+  test('reads a call-time read answer: its computed text carrying the read key, or null when it has nothing to tell', () => {
+    const read = { key: 'requested_endpoints', path: '/api/behavior-events/requested-endpoints', mechanism: 'plugin.context' }
     const computed = { key: 'requested_endpoints', mechanism: 'plugin.context', frequency: 'every', text: 'Endpoints you read', chars: 18, rules: [RULE] }
-    expect(readRequestedEndpointsBody({ computed })).toEqual(computed)
-    expect(readRequestedEndpointsBody({ computed: null })).toBeNull()
-    expect(() => readRequestedEndpointsBody({})).toThrow(/no computed/)
-    expect(() => readRequestedEndpointsBody({ computed: { key: 'requested_endpoints' } })).toThrow(BundleShapeError)
-    expect(requestedEndpointsQuery('0.17.169')).toEqual({ plugin_version: '0.17.169' })
+    expect(readCallTimeBody({ computed }, read)).toEqual(computed)
+    expect(readCallTimeBody({ computed: null }, read)).toBeNull()
+    expect(() => readCallTimeBody({}, read)).toThrow(/no computed/)
+    expect(() => readCallTimeBody({ computed: { key: 'requested_endpoints' } }, read)).toThrow(BundleShapeError)
+    expect(() => readCallTimeBody({ computed: { ...computed, key: 'open_refs' } }, read)).toThrow(/not "requested_endpoints"/)
+    expect(callTimeReadQuery('0.17.169', null)).toEqual({ plugin_version: '0.17.169' })
+    expect(callTimeReadQuery('0.17.169', 'a1')).toEqual({ plugin_version: '0.17.169', agent_id: 'a1' })
   })
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed })).toEqual(computed)
-    expect(readRoleBody({ computed: null })).toBeNull()
+    expect(readRoleBody({ computed })).toEqual({ role: computed, parts: [] })
+    expect(readRoleBody({ computed: null })).toEqual({ role: null, parts: [] })
+    const part = { ...computed, key: 'card_policies', text: 'Part', chars: 4 }
+    expect(readRoleBody({ computed, card_policies: [part, part] })).toEqual({ role: computed, parts: [part, part] })
+    expect(() => readRoleBody({ computed, card_policies: 'text' })).toThrow(BundleShapeError)
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
     expect(roleQuery('0.17.170')).toEqual({ plugin_version: '0.17.170' })
@@ -155,15 +187,13 @@ describe('when a held bundle may be used', () => {
 describe('owed start events', () => {
   const owed = { main: ['session.start', 'session.after_compaction'], a1: ['subagent.start'] }
 
-  test('a prompt tells them with its own event, the refusal of a tool call tells only them, any other call leaves them owed', () => {
-    expect(settleOwed(owed, 'main', 'prompt.submit', 'with')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
+  test('the refusal of a tool call tells only them, any other call leaves them owed', () => {
     expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
     expect(settleOwed(owed, 'main', 'turn.stop', 'none')).toEqual({ events: [], owed })
   })
 
   test('an owed event a call tells itself is told once: it leaves the list and is not told again with the owed ones', () => {
     expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: ['session.after_compaction'], a1: ['subagent.start'] } })
-    expect(settleOwed(owed, 'main', 'session.start', 'with')).toEqual({ events: ['session.after_compaction'], owed: { a1: ['subagent.start'] } })
   })
 })
 
@@ -225,16 +255,21 @@ describe('deciding an event from the bundle', () => {
     expect(decide(b, moment('prompt.submit', { card: 'X-2' }), one.told).deliveries).toHaveLength(1)
   })
 
-  test('a compaction or clear starts the context again: once-only texts are told again on the first event after it', () => {
-    const b = bundle([event('session.after_compaction', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
-    const first = decide(b, moment('session.after_compaction'), {})
+  test("a sub-agent's compaction starts its context again: once-only texts are told again on the first event after it", () => {
+    const b = bundle([event('subagent.compacted', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
+    const first = decide(b, moment('subagent.compacted'), {})
     expect(first.deliveries).toHaveLength(1)
     // the same event again: the compaction itself restarts the count
-    expect(decide(b, moment('session.after_compaction'), first.told).deliveries).toHaveLength(1)
-    expect(startsNewContext('session.after_compaction')).toBe(true)
-    expect(startsNewContext('session.after_clear')).toBe(true)
+    expect(decide(b, moment('subagent.compacted'), first.told).deliveries).toHaveLength(1)
     expect(startsNewContext('subagent.compacted')).toBe(true)
     expect(startsNewContext('prompt.submit')).toBe(false)
+  })
+
+  // CP-236: the main conversation's compaction and clear are moments its role read is made at; the plugin no longer tells their events
+  test('a compaction and a clear start the main conversation again; a start and a resume do not, and the old events start nothing', () => {
+    expect(['start', 'resume', 'compaction', 'clear'].map(m => startsContextAgain(m as any))).toEqual([false, false, true, true])
+    expect(startsNewContext('session.after_compaction')).toBe(false)
+    expect(startsNewContext('session.after_clear')).toBe(false)
   })
 
   test('computed sections follow the attachments, by the mechanism and frequency the bundle names, with no attachment id', () => {
@@ -251,9 +286,9 @@ describe('deciding an event from the bundle', () => {
     expect(d.missingSlots).toEqual(['mood'])
   })
 
-  test('an over-cap entry is delivered as the bundle pointer with the length and the file it was written to', () => {
+  test('an over-cap entry of a mechanism other than the plugin context is delivered as the bundle pointer with the length and the file it was written to', () => {
     const long = 'x'.repeat(150)
-    const b = bundle([event('session.start', [attachment(1, long)])])
+    const b = bundle([event('session.start', [attachment(1, long, { mechanism: 'plugin.subagent_start' })])])
     const [entry] = entriesOf(b, decide(b, moment('session.start'), {}).deliveries)
     expect(entry?.overCap).toEqual({ cap: 100, pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', fullChars: 150 })
     expect(entry?.text).toBe(long)
@@ -261,7 +296,7 @@ describe('deciding an event from the bundle', () => {
   })
 
   test('the cap holds for everything one hook tells through a mechanism: texts that are each under it but add up past it are one entry over it', () => {
-    const b = bundle([event('session.start', [attachment(1, 'a'.repeat(60)), attachment(2, 'b'.repeat(60))], { computed: [{ key: 'plan_event_text', mechanism: 'plugin.context', frequency: 'every', text: 'c'.repeat(60), chars: 60, rules: [] }] })])
+    const b = bundle([event('session.start', [attachment(1, 'a'.repeat(60), { mechanism: 'plugin.subagent_start' }), attachment(2, 'b'.repeat(60), { mechanism: 'plugin.subagent_start' })], { computed: [{ key: 'plan_event_text', mechanism: 'plugin.subagent_start', frequency: 'every', text: 'c'.repeat(60), chars: 60, rules: [] }] })])
     const deliveries = decide(b, moment('session.start'), {}).deliveries
     expect(deliveries.map(d => d.text.length)).toEqual([122, 60])
     const entries = entriesOf(b, deliveries)
@@ -271,9 +306,9 @@ describe('deciding an event from the bundle', () => {
   })
 
   test('a mechanism with no cap never goes to a file, and each mechanism is its own entry', () => {
-    const b = bundle([event('session.start', [attachment(1, 'x'.repeat(500), { mechanism: 'plugin.subagent_start' }), attachment(2, 'short')])])
+    const b = bundle([event('session.start', [attachment(1, 'x'.repeat(500), { mechanism: 'plugin.stop_block' }), attachment(2, 'short')])])
     const entries = entriesOf(b, decide(b, moment('session.start'), {}).deliveries)
-    expect(entries.map(e => [e.mechanism, e.overCap])).toEqual([['plugin.subagent_start', null], ['plugin.context', null]])
+    expect(entries.map(e => [e.mechanism, e.overCap])).toEqual([['plugin.stop_block', null], ['plugin.context', null]])
   })
 
   test('requested endpoints fetched for the moment are delivered after the event\'s own texts, by their own mechanism and frequency', () => {
@@ -313,32 +348,46 @@ describe('the floor', () => {
     expect(new Set(identities).size).toBe(identities.length)
     expect(lines.length).toBeLessThanOrEqual(100)
     for (const l of lines) expect([...l.text].length).toBeLessThanOrEqual(10_000)
-    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'signed_out', text: SIGN_IN_INVITATION })
-    expect(lines.find(l => l.reason === 'key_revoked')?.event).toBe('key.revoked')
-    expect(lines.find(l => l.reason === 'dashboard_unreachable')?.event).toBe('dashboard.unreachable')
-    expect(lines.find(l => l.reason === 'relay_broken')?.event).toBe('relay.broken')
-    expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...TOLD_ON])
+    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.start', text: SIGN_IN_INVITATION })
+    // CP-196: every reported event is one the catalog keeps; what an agent is told stays TOLD_ON
+    const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
+    expect(lines.filter(l => RETIRED.includes(l.event))).toEqual([])
+    expect(lines.filter(l => l.reason === 'key_revoked').map(l => l.event)).toEqual([...REPORTED_ON])
+    expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...REPORTED_ON])
+    expect(REPORTED_ON).toEqual(['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted'])
+    expect(lines).toHaveLength(86)
     expect(TOLD_ON).toContain('prompt.submit')
+    expect(TOLD_ON).toContain('tool.before')
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
   })
 
-  test('the machine-registered note is a floor line told on signed_out, and each workflow event has a floor line under its own name', () => {
+  // 50 Arms refuses the whole set when one reason is no snake_case key (danxbot src/behavior-delivery/plugin-floor.ts, SNAKE_KEY)
+  test('the machine-registered note and each workflow event are lines of the set, every reason a key 50 Arms takes', () => {
     const lines = floorLines()
-    expect(lines.find(l => l.reason === 'machine_registered')).toEqual({ reason: 'machine_registered', event: 'signed_out', text: expect.stringContaining('{{slot:code}}') })
-    for (const event of Object.keys(WORKFLOW_FLOORS)) expect(lines.filter(l => l.reason === event && l.event === event)).toHaveLength(1)
-    expect(Object.keys(WORKFLOW_FLOORS).sort()).toEqual([
-      'session.job.handed_back', 'session.job.queued', 'session.job.queued_no_worktree',
-      'subagent.refused.designer_below_floor', 'subagent.refused.designer_effort_unknown', 'subagent.refused.designer_fix_agent_type', 'subagent.refused.designer_fix_none',
-      'subagent.refused.pacing_budget', 'subagent.refused.pacing_level',
-      'turn.stop.held_idle', 'turn.stop.ready_cards', 'turn.stop.review_runnable',
+    for (const l of lines) expect(l.reason).toMatch(/^[a-z][a-z0-9_]{0,63}$/)
+    expect(lines.find(l => l.reason === 'machine_registered')?.text).toContain('{{slot:code}}')
+    expect(lines.filter(l => /^(turn\.stop|subagent\.refused)\./.test(l.event)).map(l => `${l.reason} ${l.event}`).sort()).toEqual([
+      'subagent_refused_designer_below_floor subagent.refused.designer_below_floor',
+      'subagent_refused_designer_effort_unknown subagent.refused.designer_effort_unknown',
+      'subagent_refused_designer_fix_agent_type subagent.refused.designer_fix_agent_type',
+      'subagent_refused_designer_fix_none subagent.refused.designer_fix_none',
+      'subagent_refused_pacing_budget subagent.refused.pacing_budget',
+      'subagent_refused_pacing_figures subagent.refused.pacing_figures',
+      'subagent_refused_pacing_level subagent.refused.pacing_level',
+      'subagent_refused_pacing_queue subagent.refused.pacing_queue',
+      'subagent_refused_pacing_ticket_ready subagent.refused.pacing_ticket_ready',
+      'subagent_refused_pacing_ticket_waiting subagent.refused.pacing_ticket_waiting',
+      'turn_stop_held_idle turn.stop.held_idle',
+      'turn_stop_ready_cards turn.stop.ready_cards',
+      'turn_stop_review_runnable turn.stop.review_runnable',
     ])
   })
 
   test('a workflow moment is the bundle text when one arrived and the floor line, with its slots filled, when none did', () => {
-    const slots = { card_count: '2', card_list: 'DX-1 A; DX-2 B' }
-    expect(workflowText('turn.stop.ready_cards', slots, 'From the policy.')).toBe('From the policy.')
-    expect(workflowText('turn.stop.ready_cards', slots, null)).toContain('2 ready, unblocked card(s) nobody is working: DX-1 A; DX-2 B.')
-    expect(workflowText('turn.stop.ready_cards', {}, null)).toContain('[card_count unknown]')
+    const part = { event: 'turn.stop.ready_cards' as const, slots: { card_count: '2', card_list: 'DX-1 A; DX-2 B' } }
+    expect(workflowText(part, 'From the policy.')).toBe('From the policy.')
+    expect(workflowText(part, null)).toContain('2 ready, unblocked card(s) nobody is working: DX-1 A; DX-2 B.')
+    expect(workflowText({ ...part, slots: {} }, null)).toContain('[card_count unknown]')
   })
 
   test('no floor line points at the reminders route', () => {
@@ -373,10 +422,10 @@ describe('holds', () => {
   test('a value the plugin does not know is left out of the hold line, so the line names it unknown', () => {
     const notConnected = failureOf(fail({ serverNotConnected: true }))
     expect(notConnected.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', notConnected, 'tool.before', 0).main!, RETRY_WINDOW_MS)).toContain('[unreachable_since unknown]')
+    expect(holdLine(holdOn({}, 'main', notConnected, 0).main!, RETRY_WINDOW_MS)).toContain('[unreachable_since unknown]')
     const noNeed = failureOf(fail({ status: 426, body: {} }))
     expect(noNeed.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', noNeed, 'tool.before', 0).main!, RETRY_WINDOW_MS)).toContain('[need_version unknown]')
+    expect(holdLine(holdOn({}, 'main', noNeed, 0).main!, RETRY_WINDOW_MS)).toContain('[need_version unknown]')
     expect(failureOf(fail({ status: 503, body: { error: 'dashboard_unreachable' } })).values).toEqual({})
   })
 
@@ -395,7 +444,7 @@ describe('holds', () => {
 
   test('the loading line for the first 2 minutes, then the hold line naming the reason and since when', () => {
     const f = failureOf(fail({ status: 426, body: { plugin: { need: '0.17.200' } } }))
-    const holds = holdOn({}, 'main', f, 'tool.before', 1_000)
+    const holds = holdOn({}, 'main', f, 1_000)
     const hold = holds.main!
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS - 1)).toBe('loading')
     expect(holdLine(hold, 1_000 + 30_000)).toContain('loading')
@@ -409,30 +458,36 @@ describe('holds', () => {
     expect(line).not.toMatch(/run no tool/)
   })
 
-  test('a later failure keeps the time the hold began and the event it began on', () => {
-    const a = holdOn({}, 'main', failureOf(fail()), 'tool.before', 1_000)
-    const b = holdOn(a, 'main', failureOf(fail({ keyRevoked: true })), 'prompt.submit', 50_000)
+  test('a later failure keeps the time the hold began', () => {
+    const a = holdOn({}, 'main', failureOf(fail()), 1_000)
+    const b = holdOn(a, 'main', failureOf(fail({ keyRevoked: true })), 50_000)
     expect(b.main?.since).toBe(1_000)
-    expect(b.main?.event).toBe('tool.before')
     expect(b.main?.reason).toBe('key_revoked')
   })
 
   test("one context's hold holds no other", () => {
-    const holds = holdOn({}, 'a1', failureOf(fail()), 'subagent.start', 1)
+    const holds = holdOn({}, 'a1', failureOf(fail()), 1)
     expect(holds.main).toBeUndefined()
     expect(release(holds, 'a1').ended?.reason).toBe('fetch_failed')
     expect(release(holds, 'main').ended).toBeNull()
   })
 
   test('the ready list is left only once the hold line starts, never during the loading window', () => {
-    const hold = holdOn({}, 'main', failureOf(fail()), 'tool.before', 0).main!
+    const hold = holdOn({}, 'main', failureOf(fail()), 0).main!
     expect(leavesReadyList(hold, 30_000)).toBe(false)
     expect(leavesReadyList(hold, RETRY_WINDOW_MS)).toBe(true)
     expect(leavesReadyList(undefined, RETRY_WINDOW_MS)).toBe(false)
   })
 
   test('the hold report: open once the hold line starts, the end once released, with agent_id null for the main conversation', () => {
-    const hold = holdOn({}, 'main', failureOf(fail()), 'tool.before', 0).main!
+    const hold = holdOn({}, 'main', failureOf(fail()), 0).main!
+    // CP-196: the report names the context's kept event, whichever moment began the hold
+    // a hold already persisted by 0.17.189 carries an `event` key of any retired moment: the report ignores it
+    for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
+      const h = { ...holdOn({}, 'main', failureOf(fail()), 0).main!, event: began }
+      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
+      expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
+    }
     expect(reportStepOf(hold, 'loading', false)).toBe('none')
     expect(reportStepOf(hold, 'held', false)).toBe('open')
     expect(reportStepOf({ ...hold, reported: 'open' }, 'held', false)).toBe('none')
@@ -440,7 +495,7 @@ describe('holds', () => {
     // a hold that ended inside the loading window was never reported open and needs no report
     expect(reportStepOf(hold, 'loading', true)).toBe('none')
     const item = holdReport(hold, null, '0.17.167', null)
-    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'tool.before', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
+    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.start', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
     expect(holdReport(hold, 'a1', '0.17.167', '2026-01-01T00:00:00.000Z').ended_at).toBe('2026-01-01T00:00:00.000Z')
   })
 })
@@ -523,5 +578,182 @@ describe('the report queue', () => {
     const s = settleFailure(q, [1], 400, 'refused', 0, '0.17.167')
     expect(s.loud[0]?.what).toBe('floor send')
     expect(s.queue.entries.map(e => e.what)).toEqual(['report_failed report'])
+  })
+})
+
+// CP-197 (RULE-11): written first. The plugin context mechanism's entry over its cap is split into consecutive entries within the cap, in order and whole: no file, no pointer.
+describe('the plugin context mechanism splits an entry over its cap (CP-197)', () => {
+  test('is split into entries each within the cap, in order and whole, with no file and no pointer', () => {
+    const lines = Array.from({ length: 40 }, (_, n) => `rule ${n}: ${'w'.repeat(20)}`)
+    const full = lines.join('\n')
+    const b = bundle([event('session.start', [attachment(1, full)])])
+    const entries = entriesOf(b, decide(b, moment('session.start'), {}).deliveries)
+    expect(entries.length).toBeGreaterThan(1)
+    expect(entries.every(e => e.mechanism === 'plugin.context' && e.overCap === null)).toBe(true)
+    expect(entries.every(e => [...e.text].length <= 100)).toBe(true)
+    expect(entries.map(e => deliveredText(e, null)).join('')).toBe(full)
+    // cut at a line break where one is in reach: no rule is cut between two entries
+    expect(entries.slice(0, -1).every(e => e.text.endsWith('\n'))).toBe(true)
+  })
+
+  test('a text with no line break is cut at the limit, never inside a character, and still joins to the whole text', () => {
+    const full = '😀'.repeat(250)
+    const b = bundle([event('session.start', [attachment(1, full)])])
+    const entries = entriesOf(b, decide(b, moment('session.start'), {}).deliveries)
+    expect(entries.map(e => [...e.text].length)).toEqual([100, 100, 50])
+    expect(entries.map(e => e.text).join('')).toBe(full)
+  })
+
+  test("the per-entry limit is the mechanism's cap, and never above what was measured whole (99,000)", () => {
+    const big = 'q'.repeat(120_000)
+    const high = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 500_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    expect(entriesOf(high, decide(high, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
+    const none = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: null, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    expect(entriesOf(none, decide(none, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
+  })
+
+  // DX-8589: a sub-agent's first context keeps the settings-hook 10,000 with a pointer (`sub_agent`), every other entry of the mechanism is split within its 99,000
+  test("a sub-agent's first context uses the mechanism's sub_agent cap and pointer; every other hook, and a bundle with no sub_agent, splits", () => {
+    const big = 'q'.repeat(30_000)
+    const POINTER = 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.'
+    const served = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: POINTER } }, ...MECHANISMS.slice(1)])
+    const deliveries = decide(served, moment('subagent.start'), {}).deliveries
+    const [start] = entriesOf(served, deliveries, true)
+    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, })
+    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, group: 0 }])
+    // a sub_agent with no pointer is split within its own cap
+    const split = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: null } }, ...MECHANISMS.slice(1)])
+    expect(entriesOf(split, decide(split, moment('subagent.start'), {}).deliveries, true).map(e => [...e.text].length)).toEqual([10_000, 10_000, 10_000])
+    // today's bundle (no sub_agent): a sub-agent's first context is split within the mechanism's cap, as before
+    const today = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 10_000, over_cap_pointer: POINTER }, ...MECHANISMS.slice(1)])
+    expect(entriesOf(today, decide(today, moment('subagent.start'), {}).deliveries, true).every(e => e.overCap === null && [...e.text].length <= 10_000)).toBe(true)
+  })
+
+  test('a text over what one delivery carries (132,000) is split into pieces within the entry cap, in order and whole, never dropped (CP-230)', () => {
+    const text = 'r'.repeat(200_000)
+    const b = bundle([event('session.bind', [attachment(1, text)])])
+    const entries = entriesOf(b, decide(b, moment('session.bind'), {}).deliveries)
+    expect(entries.length).toBeGreaterThan(1)
+    expect(entries.every(e => e.overCap === null && [...e.text].length <= 99_000)).toBe(true)
+    expect(entries.map(e => e.text).join('')).toBe(text)
+  })
+
+  test('a text within the limit is one piece, unchanged', () => {
+    expect(splitText('short', 10)).toEqual(['short'])
+    expect(splitText('', 10)).toEqual([''])
+  })
+})
+
+// CP-236: the role read made at a session moment, the slots its texts name, the moment a start reads at, and the start state an earlier release left
+describe('the role read at a moment (CP-236)', () => {
+  const text = (key: string, value: string, mechanism = 'plugin.context') => ({ key, mechanism, frequency: 'every', text: value, chars: [...value].length, rules: [RULE] })
+  const ROLE = text('role', 'You orchestrate PLAN-9.')
+
+  test('the read names the plugin version, the moment and its occurrence', () => {
+    expect(momentQuery('0.17.300', { moment: 'compaction', momentId: 'occ-1' })).toEqual({ plugin_version: '0.17.300', moment: 'compaction', moment_id: 'occ-1' })
+  })
+
+  test('reads the role and the moment texts in their order, each of any kind the dashboard names, and a session with no role', () => {
+    const texts = [text('moment_text', 'Mantra.'), text('plan_event_text', 'Plan text.'), text('requested_endpoints', 'Endpoints.'), text('open_refs', 'Refs.', 'plugin.context')]
+    expect(readMomentBody({ computed: ROLE, moment_texts: texts })).toEqual({ role: ROLE, parts: [], texts })
+    expect(readMomentBody({ computed: null, moment_texts: [] })).toEqual({ role: null, parts: [], texts: [] })
+    const part = text('card_policies', 'Part.')
+    expect(readMomentBody({ computed: ROLE, card_policies: [part], moment_texts: texts })).toEqual({ role: ROLE, parts: [part], texts })
+  })
+
+  test('refuses an answer with no moment_texts list, a text it cannot read, and a role of another key', () => {
+    expect(() => readMomentBody({ computed: null })).toThrow(BundleShapeError)
+    expect(() => readMomentBody({ computed: null, moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
+    expect(() => readMomentBody({ computed: text('moment_text', 'x'), moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
+  })
+
+  test('lists the slots texts name, each once, in the order of first use', () => {
+    expect(slotNames([])).toEqual([])
+    expect(slotNames(['No slot here.'])).toEqual([])
+    expect(slotNames(['Plan {{slot:plan_id}} {{slot:plan_name}}.'])).toEqual(['plan_id', 'plan_name'])
+    expect(slotNames(['{{slot:owed_list}} then {{slot:owed_list}} again.', 'Cards: {{slot:card_list}}, {{slot:owed_list}}.'])).toEqual(['owed_list', 'card_list'])
+    // a marker inside a call-time section counts the same
+    expect(slotNames(['Your open refs with {{slot:disk_free}} free: DX-1.'])).toEqual(['disk_free'])
+  })
+
+  test('the moment a start reads at, by its source; the plugin\'s own clears read as a new session or a clear, and a fork or any other source reads at none', () => {
+    const at = (source: string, extra: { loopReset?: true; compactionClear?: true } = {}) => startMoment({ source, ...extra })
+    expect(['startup', 'sign-in', 'resume', 'compact', 'clear'].map(s => at(s))).toEqual(['start', 'start', 'resume', 'compaction', 'clear'])
+    expect(at('fork')).toBeNull()
+    expect(at('other')).toBeNull()
+    expect(at('clear', { loopReset: true })).toBe('start')
+    expect(at('clear', { compactionClear: true })).toBe('clear')
+  })
+})
+
+describe('the role a connect reply carries (CP-197)', () => {
+  const computed = (text: string, chars = [...text].length) => ({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] } })
+
+  test('a reply whose role is read whole counts as the role told', () => {
+    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.role.text).toBe('Your role.')
+  })
+
+  test('the policy parts of a reply are whole, left out (an error, a cut or unreadable part) or not served (no key)', () => {
+    const part = (text: string, chars = [...text].length) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] })
+    const role = computed('Your role.')
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('A'), part('B')] } })?.parts).toEqual({ kind: 'whole', parts: [part('A'), part('B')] })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [] } })?.parts).toEqual({ kind: 'whole', parts: [] })
+    expect(roleOfConnectReply({ role })?.parts).toEqual({ kind: 'unserved' })
+    expect(roleOfConnectReply({ role, card_policies_error: 'too big' })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('cut', 50)] } })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: 'text' } })?.parts).toEqual({ kind: 'left_out' })
+  })
+
+  test('texts of their own group are never joined with another text of their mechanism, so the role and each part are split on their own', () => {
+    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const own = ['role', 'part1', 'part2'].map((key, place) => ({ computed: { key, mechanism: 'plugin.context', frequency: 'every', text: 'x'.repeat(100_000), chars: 100_000, rules: [] }, place }))
+    const entries = entriesOf(b, decide(b, moment('session.bind'), {}, [], own).deliveries)
+    expect(entries.map(e => [...e.text].length)).toEqual([99_000, 1_000, 99_000, 1_000, 99_000, 1_000])
+    expect(new Set(entries.map(e => e.group)).size).toBe(3)
+  })
+
+  test('no role, a null role, a role that cannot be read and a role shorter than its own count (a cut preview) are none', () => {
+    expect(roleOfConnectReply({ session: {} })).toBeNull()
+    expect(roleOfConnectReply({ role: null })).toBeNull()
+    expect(roleOfConnectReply({ role: { computed: null } })).toBeNull()
+    expect(roleOfConnectReply({ role: 'text' })).toBeNull()
+    expect(roleOfConnectReply({ role: { computed: { key: 'other' } } })).toBeNull()
+    expect(roleOfConnectReply({ role: computed('Your ro', 200) })).toBeNull()
+    expect(roleOfConnectReply(undefined)).toBeNull()
+  })
+})
+
+describe('what one hook tells together (CP-197)', () => {
+  const item = (n: number, role = false) => ({ text: 'x'.repeat(n), role })
+
+  test("entries within the bound are all told, this hook's own first and the kept ones after", () => {
+    const kept = [{ text: 'kept', role: false }]
+    const fresh = [{ text: 'fresh', role: false }]
+    expect(fitDelivery(kept, fresh, 100)).toEqual({ deliver: [...fresh, ...kept], keep: [] })
+  })
+
+  test('over the bound with no role: the longest prefix that fits is told and the rest is kept, in order and whole', () => {
+    const fit = fitDelivery([], [item(60), item(30), item(30), item(10)], 100)
+    expect(fit.deliver.map(i => i.text.length)).toEqual([60, 30])
+    expect(fit.keep.map(i => i.text.length)).toEqual([30, 10])
+  })
+
+  test('texts and a role that together pass the bound are two deliveries: the texts now, the role alone in the next', () => {
+    const texts = [item(40), item(30)]
+    const role = [item(60, true), item(50, true)]
+    const first = fitDelivery([], [...texts, ...role], 150)
+    expect(first.deliver).toEqual(texts)
+    expect(first.keep).toEqual(role)
+    // the next hook has small texts of its own that still fit beside the role: told together, nothing passes the bound
+    expect(fitDelivery(first.keep, [item(10)], 150)).toEqual({ deliver: [item(10), ...role], keep: [] })
+    // ...and when they do not, the role is told alone and the texts wait: a role is deferred once, never starved
+    const second = fitDelivery(first.keep, [item(60)], 150)
+    expect(second.deliver).toEqual(role)
+    expect(second.keep).toEqual([item(60)])
+    expect(fitDelivery(second.keep, [], 150)).toEqual({ deliver: [item(60)], keep: [] })
+  })
+
+  test('an entry that alone passes the bound is still told, so it never stalls the queue', () => {
+    expect(fitDelivery([], [item(500)], 100).deliver).toHaveLength(1)
   })
 })

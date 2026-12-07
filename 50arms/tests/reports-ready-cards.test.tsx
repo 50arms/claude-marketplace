@@ -15,8 +15,8 @@ const BOARD = 7
 const GPT_BOARD = 9
 const INSTRUCTION = 'Dispatch each now, or record on the card why it cannot run (dependency, problem, block).'
 // the stand-in bundle carries no policy for these events, so a Stop reason is the event's floor line with the plugin's slots filled
-const blockReason = (cards: { id: string; title: string }[]) => workflowText('turn.stop.ready_cards', readyCardSlots(cards), null)
-const reviewReason = (cards: { id: string; title: string; gate: string }[]) => workflowText('turn.stop.review_runnable', reviewCardSlots(cards), null)
+const blockReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.ready_cards', slots: readyCardSlots(cards) }, null)
+const reviewReason = (cards: { id: string; title: string; gate: string }[]) => workflowText({ event: 'turn.stop.review_runnable', slots: reviewCardSlots(cards) }, null)
 
 function card(over: Partial<CardRow> = {}): CardRow {
   return { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, ...over }
@@ -85,7 +85,7 @@ describe('ready (pure)', () => {
     const cards = Array.from({ length: 6 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}`, gate: 'plan-dependency' }))
     expect(reviewCardSlots(cards).card_count).toBe('6')
     expect(reviewReason(cards)).toBe(
-      'Your plan has 6 card(s) whose plan review can run now while their build waits: DX-1 Card 1 (plan-dependency); DX-2 Card 2 (plan-dependency); DX-3 Card 3 (plan-dependency); DX-4 Card 4 (plan-dependency); DX-5 Card 5 (plan-dependency), and 1 more. Start each review now, or record on the card why it cannot run (problem, block).',
+      'Your plan has 6 card(s) whose plan review can run now while the build of each waits: DX-1 Card 1 (plan-dependency); DX-2 Card 2 (plan-dependency); DX-3 Card 3 (plan-dependency); DX-4 Card 4 (plan-dependency); DX-5 Card 5 (plan-dependency), and 1 more. Start each review now, or record on the card why it cannot run (problem, block).',
     )
     expect(reviewCardSlots([cards[0]])).toEqual({ card_count: '1', card_list: 'DX-1 Card 1 (plan-dependency)' })
   })
@@ -98,8 +98,7 @@ describe('ready (pure)', () => {
     const cards = Array.from({ length: 7 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
     expect(readyCardSlots(cards).card_count).toBe('7')
     expect(blockReason(cards)).toBe(`Your plan has 7 ready, unblocked card(s) nobody is working: DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more. ${INSTRUCTION}`)
-    expect(readyCardSlots([{ id: 'DX-9', title: '  Fix
-  the   thing ' }])).toEqual({ card_count: '1', card_list: 'DX-9 Fix the thing' })
+    expect(readyCardSlots([{ id: 'DX-9', title: '  Fix\n  the   thing ' }])).toEqual({ card_count: '1', card_list: 'DX-9 Fix the thing' })
     expect(readyCardSlots([{ id: 'DX-9', title: `${'x'.repeat(85)}` }]).card_list).toBe(`DX-9 ${'x'.repeat(80)}…`)
   })
 })
@@ -147,16 +146,13 @@ for (const surface of SURFACES) {
     const STOP = { stop_hook_active: false, background_tasks: [] } as any
 
     // DX-8429 (DEC-3506): each Stop reason is the bundle's text of its own event, with the count and the card list as slots; the floor line is told only when none arrives
-    test('the stop reasons are the bundle texts of their events, filled with the count and the card list, and the floor line when the bundle has no text', async ($, on) => {
+    test('the stop reasons are the bundle texts of their events, filled with the count and the card list', async ($, on) => {
       const d = await started($, on)
       const slots = ['card_count', 'card_list']
-      d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['POLICY ready {{slot:card_count}}: {{slot:card_list}}'], { id: 2400, mechanism: 'plugin.stop_block', slots, hookSlots: slots })
+      d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['POLICY ready {{slot:card_count}}: {{slot:card_list}}', 'POLICY dispatch.'], { id: 2400, mechanism: 'plugin.stop_block', slots, hookSlots: slots })
       d.world.bundle.events['turn.stop.review_runnable'] = bundleEvent('turn.stop.review_runnable', ['POLICY review {{slot:card_count}}: {{slot:card_list}}'], { id: 2500, mechanism: 'plugin.stop_block', slots, hookSlots: slots })
       d.world.readyRows[BOARD] = [card({ id: 'DX-1', title: 'First' }), card({ id: 'DX-2', title: 'Waits', review_runnable: true, next_pre_gate: 'plan-dependency', waiting_on: true })]
-      const r = await $.classic.Stop(STOP)
-      expect(r.block).toContain('POLICY ready 1: DX-1 First')
-      expect(r.block).toContain('POLICY review 1: DX-2 Waits (plan-dependency)')
-      expect(r.block).not.toContain('nobody is working')
+      expect((await $.classic.Stop(STOP)).block).toBe('POLICY ready 1: DX-1 First\n\nPOLICY dispatch.\n\nPOLICY review 1: DX-2 Waits (plan-dependency)')
     })
 
     test('ready cards block the stop once, naming at most five and counting the rest', async ($, on) => {

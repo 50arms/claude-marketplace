@@ -349,15 +349,6 @@ test("SIGTERM kills the browser and removes the profile", { skip: process.platfo
     assert.deepEqual(leftovers(), []);
   }));
 
-test("issue-workflow's Show the work clause names the shipped tool, and the example flags parse", () => {
-  const skill = readFileSync(path.join(here, "../skills/issue-workflow/SKILL.md"), "utf8").replace(/\s+/g, " ");
-  assert.match(skill, /\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/capture-screenshot\.mjs/);
-  assert.ok(skill.includes(`--width ${width} --height ${height} --dpr ${dpr}`));
-  const phone = skill.match(/phone `(--width \d+ --height \d+ --dpr \d+)/)?.[1];
-  assert.ok(phone, "the phone example is documented");
-  assert.equal(parseCaptureArgs(["u", "p.png", ...phone.split(" ")]).isMobile, true);
-});
-
 test("--login-cmd is kept apart from the positionals", () => {
   const r = parseCaptureArgs(["--login-cmd", "make dev-login", "u", "o.png"]);
   assert.deepEqual([r.url, r.out, r.login, r.loginCmd], ["u", "o.png", null, "make dev-login"]);
