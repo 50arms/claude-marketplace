@@ -369,8 +369,7 @@ for (const surface of SURFACES) {
         d.world.cardPolicies = [PART('PARTA alone.')]
         d.world.roleOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
         const failed = ((await $.prompt.submit({ text: 'one' })).context ?? []) as string[]
-        expect(failed.join('
-')).toMatch(/are loading/)
+        expect(failed.join('\n')).toMatch(/are loading/)
         expect(failed.some(isTold)).toBe(false)
         d.world.roleOverride = undefined
         const arrived = await toolContext($)
@@ -378,8 +377,7 @@ for (const surface of SURFACES) {
         const later = [...(await toolContext($)), ...(((await $.prompt.submit({ text: 'two' })).context ?? []) as string[])]
         expect(later.some(isTold)).toBe(false)
         expect(told(arrived, 'ROLE')).toEqual([])
-        expect(later.join('
-')).not.toMatch(/are loading|could not deliver/)
+        expect(later.join('\n')).not.toMatch(/are loading|could not deliver/)
         expect(d.world.roleReads).toHaveLength(2)
       })
 
