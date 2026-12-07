@@ -9,9 +9,6 @@ export type HeldCard = { id: string; title: string }
 // A card of the detail's `cards` (every card this session holds), as `heldIdleOf` judges it.
 type DetailCard = { id: string; title: string; activity: string | null }
 
-export const MAX_LISTED_CARDS = 5
-export const MAX_TITLE_CHARS = 80
-
 export function detailPath(planId: number): string {
   return `/api/plans/${planId}/connected-session/detail`
 }
@@ -109,24 +106,6 @@ export function heldIdleOf(body: unknown, worked: ReadonlySet<string>): Read<Hel
     if (isHeldIdle({ id: c.id, title: c.title, activity: c.activity }, worked)) idle.push({ id: c.id, title: c.title })
   }
   return { ok: true, value: idle }
-}
-
-function truncate(title: string): string {
-  const points = Array.from(title.replace(/\s+/g, ' ').trim())
-  return points.length > MAX_TITLE_CHARS ? `${points.slice(0, MAX_TITLE_CHARS).join('')}…` : points.join('')
-}
-
-// The block reason for `cards` (at least one): the first few named, the rest counted, and the one instruction.
-// Refusal (section 565 "Refusals" of the event-system plan): a Stop block that refuses a stop while a held card is worked by nothing; the check decides it, so it stays code.
-// The seeded behavior policy that states this check is `profile.orchestrator.actionable-work.1` (its rule `profile.orchestrator.actionable-work.1.rule`: a card you hold that nobody is working is assigned to no agent).
-export function heldIdleReason(cards: readonly HeldCard[]): string {
-  const listed = cards.slice(0, MAX_LISTED_CARDS).map(c => `${c.id} ${truncate(c.title)}`)
-  const more = cards.length > listed.length ? `, and ${cards.length - listed.length} more` : ''
-  return (
-    `You hold ${cards.length} card${cards.length === 1 ? '' : 's'} nobody is working: ${listed.join('; ')}${more}. ` +
-    'Work each now (a sub-agent), or record on the card why it waits and release it with ' +
-    '`DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.'
-  )
 }
 
 export function heldSkippedLine(reason: string): string {

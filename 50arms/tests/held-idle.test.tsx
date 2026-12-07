@@ -4,14 +4,18 @@ import "./run-tests-with-npm-test.generated"
 // a failed or slow read never blocks.
 import { describe, expect } from 'claude-code/testing'
 
-import { BRIEF_PENDING_TTL_MS, NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardIdsIn, workedCards, heldIdleOf, heldIdleReason } from '../hooks/reports/held-idle'
-import { READY_CARDS_DEADLINE_MS, blockReason } from '../hooks/reports/ready-cards'
+import { BRIEF_PENDING_TTL_MS, NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardIdsIn, workedCards, heldIdleOf } from '../hooks/reports/held-idle'
+import { READY_CARDS_DEADLINE_MS, cardListSlots } from '../hooks/reports/ready-cards'
+import { workflowText } from '../hooks/bundle/floor'
 import { test, SURFACES, answerReportEvents, dashboard, startSession } from './plan-kit'
 
 const BOARD = 7
 const DETAIL = '/api/plans/23/connected-session/detail'
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 const held = (id: string, activity: string | null, title = `Card ${id}`) => ({ id, title, activity })
+// the stand-in bundle carries no policy for these events, so a Stop reason is the event's floor line with the plugin's slots filled
+const heldIdleReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.held_idle', slots: cardListSlots(cards) }, null)
+const blockReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.ready_cards', slots: cardListSlots(cards) }, null)
 
 describe('held idle (pure)', () => {
   test("a held card with no activity and no sub-agent briefed on it is idle; a sub-agent or tool on it, or a card the session has worked, makes it active", () => {
@@ -59,14 +63,6 @@ describe('held idle (pure)', () => {
     expect(briefResumed(b, 'a1', 'no card here')).toBe(b)
     expect(briefClaimed(b, 'a1', 3).pending).toHaveLength(1)
     expect([...briefedCards(b, [], ['a1'])].sort()).toEqual(['DX-1', 'DX-3'])
-  })
-
-  test('the reason names at most five cards, counts the rest and gives the release call', () => {
-    const cards = Array.from({ length: 7 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
-    const reason = heldIdleReason(cards)
-    expect(reason).toContain('You hold 7 cards nobody is working: DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more.')
-    expect(reason).toContain('DELETE /api/issues/<id>/assigned-agent')
-    expect(heldIdleReason([cards[0]])).toContain('You hold 1 card nobody is working: DX-1 Card 1.')
   })
 })
 

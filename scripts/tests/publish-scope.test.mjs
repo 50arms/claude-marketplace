@@ -18,7 +18,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const repo = {
   tests: new Map([
     ["50arms/tests/context-stamp.test.tsx", `import { stamp } from '../${spell("hooks", "context", "stamp")}'`],
-    ["50arms/tests/issue-workflow-gates.test.mjs", `readFileSync(join(skills, '${["issue", "workflow"].join("-")}', 'SKILL.md'))`],
+    ["50arms/tests/ready-all-gates.test.mjs", `readFileSync(join(skills, 'ready-all', 'SKILL.md'))`],
     ["scripts/tests/publish.test.mjs", "scripts/publish"],
   ]),
 };
@@ -32,17 +32,17 @@ test("a code file no test names is a broad change, never none", () => {
 });
 
 test("a skill edit runs the tests that read that skill", () => {
-  const scope = publishScope(["50arms/skills/issue-workflow/SKILL.md"], repo);
+  const scope = publishScope(["50arms/skills/ready-all/SKILL.md"], repo);
   assert.equal(scope.kind, "files");
-  assert.deepEqual(scope.files, ["50arms/tests/issue-workflow-gates.test.mjs"]);
+  assert.deepEqual(scope.files, ["50arms/tests/ready-all-gates.test.mjs"]);
 });
 
 test("a skill folder is matched as a whole quoted path segment, never as a substring of another word", () => {
   const tests = new Map([
-    ["50arms/tests/a.test.mjs", "readFileSync(join(skills, 'plan-workflows', 'SKILL.md'))"],
-    ["50arms/tests/b.test.mjs", "readFileSync(join(skills, 'plan-workflow', 'SKILL.md'))"],
+    ["50arms/tests/a.test.mjs", "readFileSync(join(skills, 'ready-alls', 'SKILL.md'))"],
+    ["50arms/tests/b.test.mjs", "readFileSync(join(skills, 'ready-all', 'SKILL.md'))"],
   ]);
-  assert.deepEqual(publishScope(["50arms/skills/plan-workflow/SKILL.md"], { tests }).files, ["50arms/tests/b.test.mjs"]);
+  assert.deepEqual(publishScope(["50arms/skills/ready-all/SKILL.md"], { tests }).files, ["50arms/tests/b.test.mjs"]);
 });
 
 test("a code file runs the tests that import it", () => {

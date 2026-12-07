@@ -78,6 +78,19 @@ describe('background Bash runs', () => {
     expect(reason([call('t1', 'Bash', { command: 'make test', run_in_background: true })])).toMatch(/the run started by tool call t1/)
   })
 
+  // CP-244: the app refused the call before it started (is_error, no launch message): nothing runs, no notice can come, TaskStop has no id.
+  test('a background call whose result is an error with no launch message opens no run, so the sub-agent can finish', () => {
+    const refused = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'Refusing to run it: the command names git in a form too complex to verify.' }] } }
+    expect(kind([call('t1', 'Bash', { command: 'git -C x status', run_in_background: true }), refused])).toBe('pass')
+    expect(kind([call('t1', 'Bash', { command: 'git -C x status', run_in_background: true }), refused, call('t2', 'Bash', { command: 'make test', run_in_background: true }), result('t2', LAUNCH('b2'))])).toBe('refuse')
+  })
+
+  test('a background call that started still holds the finish, even when its result is flagged an error alongside the launch message', () => {
+    const flagged = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: LAUNCH('b1') }] } }
+    expect(kind([call('t1', 'Bash', { command: 'make test', run_in_background: true }), flagged])).toBe('refuse')
+    expect(kind(started)).toBe('refuse')
+  })
+
   test('a foreground Bash call is no spawn, and a Bash call that quotes the launch message is no run', () => {
     expect(kind([call('t1', 'Bash', { command: 'ls' }), result('t1', 'file.txt')])).toBe('pass')
     expect(kind([call('t1', 'Bash', { command: 'cat log' }), result('t1', LAUNCH('b1'))])).toBe('pass')

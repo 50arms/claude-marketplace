@@ -1,13 +1,13 @@
 import "./run-tests-with-npm-test.generated"
-// DX-4234 / DX-5554 / CP-146: the bundle's text for every signed-in session (SessionStart startup / resume / compact, and every sub-agent's start), read from the policy bundle through the session's own dashboard server
-// (R-2: `50arms_api`, never the package's CLI), and the silence rules: a session with no usable key is told one invitation to sign in (nothing at its sub-agents, nothing for a revoked key); a signed-in session that
-// cannot be given the bundle is held (the loading line, then the hold line) and owed its start. The bundle decides the words: a plan-connected session's after-compaction text carries the briefing, a session on no plan's does not.
+// DX-4234 / DX-5554 / CP-146: what every signed-in session is told at its start, resume and compaction (CP-236: the texts the role read made at that moment answers; moment-read.test.tsx) and at every sub-agent's start (the bundle's),
+// read through the session's own dashboard server (R-2: `50arms_api`, never the package's CLI), and the silence rules: a session with no usable key is told one invitation to sign in (nothing at its sub-agents, nothing for a revoked key); a
+// signed-in session that cannot be given the bundle is held (the loading line, then the hold line) and owed its start. The dashboard decides the words: a plan-connected session's compaction texts carry the briefing, a session on no plan's do not.
 import { describe, expect } from 'claude-code/testing'
 
 import { SIGN_IN_INVITATION } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, BUNDLE_EVENT_KEY, EVENT_TEXT, TOLD, SURFACES, clearedEvent, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
+import { test, EVENT_TEXT, SURFACES, dashboard, deliveredReports, firstPrompt, startSession, said } from './plan-kit'
 
 const START = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
 const BUNDLE_PATH = '/api/behavior-events/bundle'
@@ -15,7 +15,6 @@ const MIN = 60_000
 const BUNDLE_WAIT_MS = 4_000
 const tool = async ($: any) => (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
-const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 const joined = (lines: string[] | undefined) => (lines ?? []).join('\n')
 
 for (const surface of SURFACES) {
@@ -30,28 +29,22 @@ for (const surface of SURFACES) {
       return d
     }
 
-    for (const [source, event] of [['startup', 'session_start'], ['resume', 'session_resume'], ['compact', 'after_compaction']] as const) {
-      test(`a connected session's ${source} is told the ${event} text, and the delivery is reported`, async ($, on) => {
-        const d = await started($, on)
-        const r = await firstPrompt($, source)
-        expect(r.startLines).toEqual([TOLD(event)])
-        await d.clock.settle()
-        expect(deliveredReports(d, BUNDLE_EVENT_KEY[event]!)).toHaveLength(1)
-      })
-    }
-
-    test('a fork has no event and a clear is told the bundle\'s after-clear text only when it has one', async ($, on) => {
+    // CP-236 (AC 100238): a start whose source maps to no moment reads nothing and tells nothing, as a fork always did
+    test('a fork reads at no moment: no role read, no text, no report', async ($, on) => {
       const d = await started($, on)
+      // the session's start told its texts and its role; what a fork does is counted from here
+      await firstPrompt($, 'startup')
+      await d.clock.settle()
+      d.world.momentReads.length = 0
+      d.world.roleReads.length = 0
+      // what a start could report: a session event's texts or the role (the prompt's own texts are reported as every prompt's are)
+      const startReports = () => ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'session.bind'].flatMap(event => deliveredReports(d, event))
+      const reported = startReports().length
       expect((await firstPrompt($, 'fork')).startLines).toBeUndefined()
-      // the default bundle carries no text for a clear
-      expect((await firstPrompt($, 'clear')).startLines).toBeUndefined()
-      d.world.bundle.events['session.after_clear'] = clearedEvent()
-      d.world.bundle.version = 'c'.repeat(63) + '3'
-      await d.clock.advance(2 * MIN)
-      const cleared = await firstPrompt($, 'clear')
-      expect(cleared.startLines).toHaveLength(1)
-      expect(cleared.startLines![0]).toContain(EVENT_TEXT('after_clear'))
-      expect((await firstPrompt($, 'fork')).startLines).toBeUndefined()
+      await d.clock.settle()
+      expect(d.world.momentReads).toEqual([])
+      expect(d.world.roleReads).toEqual([])
+      expect(startReports()).toHaveLength(reported)
     })
 
     test("a connected session's sub-agent is told the sub_agent_start text", async ($, on) => {
@@ -73,13 +66,16 @@ for (const surface of SURFACES) {
         Object.assign(d.world, world)
         for (const [source, event] of [['startup', 'session_start'], ['resume', 'session_resume'], ['compact', 'after_compaction']] as const) {
           const r = await firstPrompt($, source)
-          // no compaction briefing: the bundle of a session on no plan has none
+          // no compaction briefing: the dashboard tells a session on no plan none
           expect(r.startLines).toEqual([EVENT_TEXT(event)])
         }
         const r = await $.classic.SubagentStart(START)
         await d.clock.settle()
         expect(r.additionalContext).toEqual([EVENT_TEXT('sub_agent_start')])
-        for (const event of ['session.start', 'session.resume', 'session.after_compaction', 'subagent.start']) expect(deliveredReports(d, event)).toHaveLength(1)
+        // CP-236: each moment's texts came from its own role read, which records them: the plugin reports only the sub-agent's start
+        expect(d.world.momentReads.map(m => m.moment)).toEqual(['start', 'resume', 'compaction'])
+        expect(deliveredReports(d, 'subagent.start')).toHaveLength(1)
+        for (const event of ['session.start', 'session.resume', 'session.after_compaction']) expect(deliveredReports(d, event)).toEqual([])
       })
     }
 

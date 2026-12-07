@@ -178,3 +178,11 @@ test("a hold for a run the box never saw is refused with its reason", async (t) 
   const box = await withBox(t);
   await assert.rejects(openHold({ host: "127.0.0.1", port: box.port, runId: randomUUID(), container: "c" }), (error) => error instanceof BoxError && error.message.includes("409") && error.message.includes("never asked"));
 });
+
+test("a wait-status line still in flight behind the grant is skipped: the container's name is registered all the same", async () => {
+  const lines = [{ t: "status", s: "holds 4608 MiB" }, { t: "registered" }];
+  const sent = [];
+  await registerContainer({ send: (m) => sent.push(m), next: async () => lines.shift() }, "claude-plugins-test-1-2");
+  assert.deepEqual(sent, [{ container: "claude-plugins-test-1-2" }]);
+  assert.equal(lines.length, 0);
+});

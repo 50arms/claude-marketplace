@@ -4,7 +4,7 @@ import type { RelayState } from '../../types'
 // `plan_events_wait` tool ("Event relay in-process"): no spawned process, no state file.
 
 // The tag every relayed row starts with, so the model knows what kind of message it is. How to handle each kind lives in
-// 50arms:plan-workflow's "Live events", never repeated per message. No hook field names a row's source, so the text is the marker.
+// the plan policy text ("Live events"), never repeated per message. No hook field names a row's source, so the text is the marker.
 export const RELAY_MARKER = '[50 Arms plan event]'
 
 export const RELAY_TOOL = 'plan_events_wait'
@@ -44,7 +44,7 @@ export const OLD_SERVER_AFTER_MS = 8_000
 export const RELAY_STALL_MS = 90_000
 export const RELAY_STALL_CHECK_MS = 30_000
 
-// The outbox's host calls (a state read or write, the clock, the model note, the dashboard call that takes the session off the ready list) each answer within
+// The outbox's host calls (a state read or write, the clock, the model note, the plugin's own leave of the ready loop) each answer within
 // RELAY_CALL_MS or are a failure: a call that never settles must not leave the head of the outbox held or the pump unable to run. A timed-out issue
 // puts the head back for the backoff; a timed-out step after a refusal is toasted and the head is released by the backoff all the same.
 export const RELAY_CALL_MS = 10_000

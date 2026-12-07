@@ -4,10 +4,11 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, roleQuery, requestedEndpointsQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext, unfitLine } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsNewContext } from '../hooks/bundle/bundle'
+import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
+import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
@@ -32,13 +33,14 @@ const event = (key: string, attachments: BundleAttachment[], over: Partial<Bundl
   mechanism_keys: ['plugin.context', 'plugin.subagent_start', 'plugin.stop_block'],
   attachments,
   computed: [],
+  reads: [],
   ...over,
 })
 const bundle = (events: BundleEvent[], version = V1, mechanisms = MECHANISMS): Bundle => ({ version, min_plugin_version: '0.17.167', floor_lines_plugin_version: null, sections: { ...SECTIONS }, mechanisms, events })
 const moment = (key: string, over = {}) => ({ event: key, matchers: {}, slots: {}, card: null as string | null, mechanisms: null as readonly string[] | null, ...over })
 
 describe('reading a bundle answer', () => {
-  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['clock_time'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [] }] }
+  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
 
   test('reads a bundle', () => {
     const r = readBundleBody(body)
@@ -73,22 +75,41 @@ describe('reading a bundle answer', () => {
     expect(() => readBundleBody(old)).toThrow(/answer.sections is not an object/)
   })
 
-  test('reads the requested endpoints answer: its computed text, or null when the session read no spec', () => {
+  test('reads the reads an event names, refuses an event without the field and a read whose mechanism the event does not name', () => {
+    const read = { key: 'open_refs', path: '/api/behavior-events/open-refs', mechanism: 'plugin.context' }
+    const withReads = (reads: unknown) => ({ ...body, events: [{ ...body.events[0], ...(reads === undefined ? { reads: undefined } : { reads }) }] })
+    const r = readBundleBody(withReads([read]))
+    expect(r.kind === 'bundle' ? r.bundle.events[0]?.reads : null).toEqual([read])
+    expect(() => readBundleBody(withReads(undefined))).toThrow(/reads is not a list/)
+    expect(() => readBundleBody(withReads([{ key: 'open_refs' }]))).toThrow(/reads\[0\] has no key/)
+    expect(() => readBundleBody(withReads([{ ...read, mechanism: 'plugin.stop_block' }]))).toThrow(/does not name/)
+  })
+
+  test('reads a call-time read answer: its computed text carrying the read key, or null when it has nothing to tell', () => {
+    const read = { key: 'requested_endpoints', path: '/api/behavior-events/requested-endpoints', mechanism: 'plugin.context' }
     const computed = { key: 'requested_endpoints', mechanism: 'plugin.context', frequency: 'every', text: 'Endpoints you read', chars: 18, rules: [RULE] }
-    expect(readRequestedEndpointsBody({ computed })).toEqual(computed)
-    expect(readRequestedEndpointsBody({ computed: null })).toBeNull()
-    expect(() => readRequestedEndpointsBody({})).toThrow(/no computed/)
-    expect(() => readRequestedEndpointsBody({ computed: { key: 'requested_endpoints' } })).toThrow(BundleShapeError)
-    expect(requestedEndpointsQuery('0.17.169')).toEqual({ plugin_version: '0.17.169' })
+    expect(readCallTimeBody({ computed }, read)).toEqual(computed)
+    expect(readCallTimeBody({ computed: null }, read)).toBeNull()
+    expect(() => readCallTimeBody({}, read)).toThrow(/no computed/)
+    expect(() => readCallTimeBody({ computed: { key: 'requested_endpoints' } }, read)).toThrow(BundleShapeError)
+    expect(() => readCallTimeBody({ computed: { ...computed, key: 'open_refs' } }, read)).toThrow(/not "requested_endpoints"/)
+    expect(callTimeReadQuery('0.17.169', null)).toEqual({ plugin_version: '0.17.169' })
+    expect(callTimeReadQuery('0.17.169', 'a1')).toEqual({ plugin_version: '0.17.169', agent_id: 'a1' })
   })
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed })).toEqual(computed)
-    expect(readRoleBody({ computed: null })).toBeNull()
+    expect(readRoleBody({ computed }).role).toEqual(computed)
+    expect(readRoleBody({ computed: null }).role).toBeNull()
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
-    expect(roleQuery('0.17.170')).toEqual({ plugin_version: '0.17.170' })
+  })
+
+  test('reads the policy parts of the role answer: every part in order, none without the key, and anything but a list is an error', () => {
+    const part = (text: string) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [RULE] })
+    expect(readRoleBody({ computed: null, card_policies: [part('A'), part('B')] }).parts).toEqual([part('A'), part('B')])
+    expect(readRoleBody({ computed: null }).parts).toEqual([])
+    expect(() => readRoleBody({ computed: null, card_policies: 'text' })).toThrow(BundleShapeError)
   })
 
   test('reads the unchanged answer with the floor version', () => {
@@ -169,15 +190,13 @@ describe('when a held bundle may be used', () => {
 describe('owed start events', () => {
   const owed = { main: ['session.start', 'session.after_compaction'], a1: ['subagent.start'] }
 
-  test('a prompt tells them with its own event, the refusal of a tool call tells only them, any other call leaves them owed', () => {
-    expect(settleOwed(owed, 'main', 'prompt.submit', 'with')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
+  test('the refusal of a tool call tells only them, any other call leaves them owed', () => {
     expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
     expect(settleOwed(owed, 'main', 'turn.stop', 'none')).toEqual({ events: [], owed })
   })
 
   test('an owed event a call tells itself is told once: it leaves the list and is not told again with the owed ones', () => {
     expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: ['session.after_compaction'], a1: ['subagent.start'] } })
-    expect(settleOwed(owed, 'main', 'session.start', 'with')).toEqual({ events: ['session.after_compaction'], owed: { a1: ['subagent.start'] } })
   })
 })
 
@@ -197,7 +216,7 @@ describe('matching and slots', () => {
   })
 
   test('fills a slot and names one it cannot fill, never leaving a blank', () => {
-    expect(fillSlots('It is {{slot:clock_time}}.', { clock_time: '12:00' })).toEqual({ text: 'It is 12:00.', missing: [] })
+    expect(fillSlots('It is {{slot:disk_free}}.', { disk_free: '12:00' })).toEqual({ text: 'It is 12:00.', missing: [] })
     const r = fillSlots('Hi {{slot:who}} and {{slot:who}}', {})
     expect(r.missing).toEqual(['who'])
     expect(r.text).toBe('Hi [who unavailable] and [who unavailable]')
@@ -239,14 +258,12 @@ describe('deciding an event from the bundle', () => {
     expect(decide(b, moment('prompt.submit', { card: 'X-2' }), one.told).deliveries).toHaveLength(1)
   })
 
-  test('a compaction or clear starts the context again: once-only texts are told again on the first event after it', () => {
-    const b = bundle([event('session.after_compaction', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
-    const first = decide(b, moment('session.after_compaction'), {})
+  test("a sub-agent's compaction starts its context again: once-only texts are told again on the first event after it", () => {
+    const b = bundle([event('subagent.compacted', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
+    const first = decide(b, moment('subagent.compacted'), {})
     expect(first.deliveries).toHaveLength(1)
     // the same event again: the compaction itself restarts the count
-    expect(decide(b, moment('session.after_compaction'), first.told).deliveries).toHaveLength(1)
-    expect(startsNewContext('session.after_compaction')).toBe(true)
-    expect(startsNewContext('session.after_clear')).toBe(true)
+    expect(decide(b, moment('subagent.compacted'), first.told).deliveries).toHaveLength(1)
     expect(startsNewContext('subagent.compacted')).toBe(true)
     expect(startsNewContext('prompt.submit')).toBe(false)
   })
@@ -258,8 +275,8 @@ describe('deciding an event from the bundle', () => {
   })
 
   test('fills the slots the plugin owns, and a slot it cannot fill is a line naming the slot and the event', () => {
-    const b = bundle([event('prompt.submit', [attachment(1, 'It is {{slot:clock_time}} and {{slot:mood}}.')])])
-    const d = decide(b, moment('prompt.submit', { slots: { clock_time: '12:00' } }), {}).deliveries[0]!
+    const b = bundle([event('prompt.submit', [attachment(1, 'It is {{slot:disk_free}} and {{slot:mood}}.')])])
+    const d = decide(b, moment('prompt.submit', { slots: { disk_free: '12:00' } }), {}).deliveries[0]!
     expect(d.text).toContain('It is 12:00 and [mood unavailable].')
     expect(d.text).toContain('"mood" of the "prompt.submit" event')
     expect(d.missingSlots).toEqual(['mood'])
@@ -334,21 +351,32 @@ describe('the floor', () => {
     expect(lines.filter(l => l.reason === 'key_revoked').map(l => l.event)).toEqual([...REPORTED_ON])
     expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...REPORTED_ON])
     expect(REPORTED_ON).toEqual(['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted'])
-    expect(lines).toHaveLength(72)
     expect(TOLD_ON).toContain('prompt.submit')
     expect(TOLD_ON).toContain('tool.before')
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
   })
 
-  test('no floor line points at the reminders route', () => {
-    for (const l of floorLines()) expect(l.text).not.toContain('/api/reminders')
+  // 50 Arms refuses the whole set when one reason is no snake_case key (danxbot src/behavior-delivery/plugin-floor.ts, SNAKE_KEY)
+  test('the machine-registered note and each workflow event are lines of the set, every reason a key 50 Arms takes', () => {
+    const lines = floorLines()
+    for (const l of lines) expect(l.reason).toMatch(/^[a-z][a-z0-9_]{0,63}$/)
+    expect(lines.find(l => l.reason === 'machine_registered')?.text).toContain('{{slot:code}}')
+    // one line under each workflow event, whose reason is the event's key with underscores, and each text is the event's own floor line
+    for (const [event, text] of Object.entries(WORKFLOW_FLOORS)) expect(lines.filter(l => l.event === event)).toEqual([{ reason: event.replaceAll('.', '_'), event, text }])
+  })
+
+  test('a workflow moment is the bundle text when one arrived and the floor line, with its slots filled, when none did', () => {
+    const part = { event: 'turn.stop.ready_cards' as const, slots: { card_count: '2', card_list: 'DX-1 A; DX-2 B' } }
+    expect(workflowText(part, 'From the policy.')).toBe('From the policy.')
+    const filled = workflowText(part, null)
+    expect(filled).toContain('DX-1 A; DX-2 B')
+    expect(filled).not.toContain('{{slot:')
+    expect(workflowText({ ...part, slots: {} }, null)).toContain('[card_count unknown]')
   })
 
   test('a line is filled with this session values, and a missing one is named', () => {
     expect(floorText('loading', { reason: 'a 503' })).toContain('(a 503)')
     expect(floorText('plugin_outdated', { reason: 'r', since: 's' })).toContain('[need_version unknown]')
-    expect(HOLD_LINES.key_revoked).toContain('sign in again')
-    expect(LOADING_LINE).toContain('Keep working')
   })
 })
 
@@ -400,12 +428,8 @@ describe('holds', () => {
     expect(holdLine(hold, 1_000 + 30_000)).toContain('loading')
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS)).toBe('held')
     const line = holdLine(hold, 1_000 + RETRY_WINDOW_MS)
-    expect(line).toContain('critical 50 Arms bug')
     expect(line).toContain('0.17.200')
     expect(line).toContain(new Date(1_000).toISOString())
-    // dan, 2026-11-28: the line never tells the agent to stop running tools
-    expect(line).toMatch(/keep working/)
-    expect(line).not.toMatch(/run no tool/)
   })
 
   test('a later failure keeps the time the hold began', () => {
@@ -539,7 +563,7 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     const b = bundle([event('session.start', [attachment(1, full)])])
     const entries = entriesOf(b, decide(b, moment('session.start'), {}).deliveries)
     expect(entries.length).toBeGreaterThan(1)
-    expect(entries.every(e => e.mechanism === 'plugin.context' && e.overCap === null && e.unfit === null)).toBe(true)
+    expect(entries.every(e => e.mechanism === 'plugin.context' && e.overCap === null)).toBe(true)
     expect(entries.every(e => [...e.text].length <= 100)).toBe(true)
     expect(entries.map(e => deliveredText(e, null)).join('')).toBe(full)
     // cut at a line break where one is in reach: no rule is cut between two entries
@@ -569,8 +593,8 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     const served = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: POINTER } }, ...MECHANISMS.slice(1)])
     const deliveries = decide(served, moment('subagent.start'), {}).deliveries
     const [start] = entriesOf(served, deliveries, true)
-    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, unfit: null })
-    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, unfit: null, group: 0 }])
+    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, })
+    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, group: 0 }])
     // a sub_agent with no pointer is split within its own cap
     const split = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: null } }, ...MECHANISMS.slice(1)])
     expect(entriesOf(split, decide(split, moment('subagent.start'), {}).deliveries, true).map(e => [...e.text].length)).toEqual([10_000, 10_000, 10_000])
@@ -579,14 +603,13 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     expect(entriesOf(today, decide(today, moment('subagent.start'), {}).deliveries, true).every(e => e.overCap === null && [...e.text].length <= 10_000)).toBe(true)
   })
 
-  test('a text over what one delivery carries (132,000) cannot be told even split: it is unfit, never cut into entries', () => {
-    const b = bundle([event('session.bind', [attachment(1, 'r'.repeat(132_001))])])
+  test('a text over what one delivery carries (132,000) is split into pieces within the entry cap, in order and whole, never dropped (CP-230)', () => {
+    const text = 'r'.repeat(200_000)
+    const b = bundle([event('session.bind', [attachment(1, text)])])
     const entries = entriesOf(b, decide(b, moment('session.bind'), {}).deliveries)
-    expect(entries).toHaveLength(1)
-    expect(entries[0]).toMatchObject({ unfit: 132_001, overCap: null })
-    expect(unfitLine('session.bind', 132_001)).toContain('132001 characters')
-    const exact = bundle([event('session.bind', [attachment(2, 'r'.repeat(132_000))])])
-    expect(entriesOf(exact, decide(exact, moment('session.bind'), {}).deliveries).every(e => e.unfit === null)).toBe(true)
+    expect(entries.length).toBeGreaterThan(1)
+    expect(entries.every(e => e.overCap === null && [...e.text].length <= 99_000)).toBe(true)
+    expect(entries.map(e => e.text).join('')).toBe(text)
   })
 
   test('a text within the limit is one piece, unchanged', () => {
@@ -595,11 +618,72 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
   })
 })
 
+// CP-236: the role read made at a session moment, the slots its texts name, the moment a start reads at, and the start state an earlier release left
+describe('the role read at a moment (CP-236)', () => {
+  const text = (key: string, value: string, mechanism = 'plugin.context') => ({ key, mechanism, frequency: 'every', text: value, chars: [...value].length, rules: [RULE] })
+  const ROLE = text('role', 'You orchestrate PLAN-9.')
+
+  test('the read names the plugin version, the moment and its occurrence', () => {
+    expect(momentQuery('0.17.300', { moment: 'compaction', momentId: 'occ-1' })).toEqual({ plugin_version: '0.17.300', moment: 'compaction', moment_id: 'occ-1' })
+  })
+
+  test('reads the role and the moment texts in their order, each of any kind the dashboard names, and a session with no role', () => {
+    const texts = [text('moment_text', 'Mantra.'), text('plan_event_text', 'Plan text.'), text('requested_endpoints', 'Endpoints.'), text('open_refs', 'Refs.', 'plugin.context')]
+    expect(readMomentBody({ computed: ROLE, moment_texts: texts })).toEqual({ role: ROLE, parts: [], texts })
+    expect(readMomentBody({ computed: null, moment_texts: [] })).toEqual({ role: null, parts: [], texts: [] })
+    const part = text('card_policies', 'Part.')
+    expect(readMomentBody({ computed: ROLE, card_policies: [part], moment_texts: texts })).toEqual({ role: ROLE, parts: [part], texts })
+  })
+
+  test('refuses an answer with no moment_texts list, a text it cannot read, and a role of another key', () => {
+    expect(() => readMomentBody({ computed: null })).toThrow(BundleShapeError)
+    expect(() => readMomentBody({ computed: null, moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
+    expect(() => readMomentBody({ computed: text('moment_text', 'x'), moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
+  })
+
+  test('lists the slots texts name, each once, in the order of first use', () => {
+    expect(slotNames([])).toEqual([])
+    expect(slotNames(['No slot here.'])).toEqual([])
+    expect(slotNames(['Plan {{slot:plan_id}} {{slot:plan_name}}.'])).toEqual(['plan_id', 'plan_name'])
+    expect(slotNames(['{{slot:owed_list}} then {{slot:owed_list}} again.', 'Cards: {{slot:card_list}}, {{slot:owed_list}}.'])).toEqual(['owed_list', 'card_list'])
+    // a marker inside a call-time section counts the same
+    expect(slotNames(['Your open refs with {{slot:disk_free}} free: DX-1.'])).toEqual(['disk_free'])
+  })
+
+  test('the moment a start reads at, by its source; the plugin\'s own clears read as a new session or a clear, and a fork or any other source reads at none', () => {
+    const at = (source: string, extra: { loopReset?: true; compactionClear?: true } = {}) => startMoment({ source, ...extra })
+    expect(['startup', 'sign-in', 'resume', 'compact', 'clear'].map(s => at(s))).toEqual(['start', 'start', 'resume', 'compaction', 'clear'])
+    expect(at('fork')).toBeNull()
+    expect(at('other')).toBeNull()
+    expect(at('clear', { loopReset: true })).toBe('start')
+    expect(at('clear', { compactionClear: true })).toBe('clear')
+  })
+})
+
 describe('the role a connect reply carries (CP-197)', () => {
   const computed = (text: string, chars = [...text].length) => ({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] } })
 
   test('a reply whose role is read whole counts as the role told', () => {
-    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.text).toBe('Your role.')
+    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.role.text).toBe('Your role.')
+  })
+
+  test('the policy parts of a reply are whole, left out (an error, a cut or unreadable part) or not served (no key)', () => {
+    const part = (text: string, chars = [...text].length) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] })
+    const role = computed('Your role.')
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('A'), part('B')] } })?.parts).toEqual({ kind: 'whole', parts: [part('A'), part('B')] })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [] } })?.parts).toEqual({ kind: 'whole', parts: [] })
+    expect(roleOfConnectReply({ role })?.parts).toEqual({ kind: 'unserved' })
+    expect(roleOfConnectReply({ role, card_policies_error: 'too big' })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: [part('cut', 50)] } })?.parts).toEqual({ kind: 'left_out' })
+    expect(roleOfConnectReply({ role: { ...role, card_policies: 'text' } })?.parts).toEqual({ kind: 'left_out' })
+  })
+
+  test('texts of their own group are never joined with another text of their mechanism, so the role and each part are split on their own', () => {
+    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const own = ['role', 'part1', 'part2'].map((key, place) => ({ computed: { key, mechanism: 'plugin.context', frequency: 'every', text: 'x'.repeat(100_000), chars: 100_000, rules: [] }, place }))
+    const entries = entriesOf(b, decide(b, moment('session.bind'), {}, [], own).deliveries)
+    expect(entries.map(e => [...e.text].length)).toEqual([99_000, 1_000, 99_000, 1_000, 99_000, 1_000])
+    expect(new Set(entries.map(e => e.group)).size).toBe(3)
   })
 
   test('no role, a null role, a role that cannot be read and a role shorter than its own count (a cut preview) are none', () => {

@@ -40,10 +40,12 @@ server or long-running process for this repo.
 - `./scripts/publish.sh <patch|minor|major> [plugin ...]` — bumps the
   `version` field in each edited plugin's `.claude-plugin/plugin.json`,
   commits the bump. Inside an agent worktree it detects
-  `DANX_AGENT_WORKTREE` and **skips its push** (finalize owns the push).
-- `bash "$DANX_SCRIPTS_DIR/agent-finalize.sh" <agent> <CARD-ID> "<title>" "<bullet>" ...`
-  — the unconditional last step before the dispatch-complete call: squashes the
-  branch onto `origin/main` and pushes. Prints `PUSHED <sha>` on success.
+  `DANX_AGENT_WORKTREE` and **skips its push** (`npm run land` puts the card on `main`).
+- `npm run land -- ID=<CARD-ID> TITLE='<commit title>' RETRO_FILE=<retro json>`
+  — the only way a card reaches `main`: registers the pushed `card/<CARD-ID>` with the
+  landing runner, which checks the batch (`.danxbot/config/landing.json`) and moves
+  `main` itself. Prints `STACKED <sha> landing` on success. `npm run lock-done` and
+  `npm run add-worktree` are the install's other agent commands, from the same script.
 
 ## The load-bearing rule
 
@@ -51,4 +53,4 @@ The marketplace loader diffs each plugin's `version` field, not commit
 shas. **Any edit to a plugin's `skills/`, `rules/`, or `agents/` files must
 be followed by a version bump via `publish.sh` for that plugin**, or the
 change ships to zero consumers even though it's on GitHub. See
-`.danxbot/config/workflow.md` for the full edit → bump → finalize sequence.
+`.danxbot/config/workflow.md` for the full edit → bump → land sequence.

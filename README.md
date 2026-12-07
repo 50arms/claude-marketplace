@@ -1,7 +1,7 @@
 # 50arms marketplace
 
-Source repo and marketplace (`50arms`) of one Claude Code plugin, `50arms` — the plan and issue workflows,
-every dev rule used while working a card, and the hooks that serve them.
+Source repo and marketplace (`50arms`) of one Claude Code plugin, `50arms`: the worker agents, the ready-all skill, the
+dashboard MCP server, and the hooks that tell a session the workflow texts and rules 50 Arms serves.
 
 ## Install
 
@@ -47,4 +47,4 @@ This is the session's one dashboard server: a connected repo declares no dashboa
 
 ## Design notes
 
-- **No `rules/` directory.** Plugins don't ship prose rule files — rule content lives inside `skills/<name>/SKILL.md` body, with the skill description handling auto-invocation via Claude's skill matcher.
+- **No prose rules.** The plugin ships no `rules/` directory and no skill that holds a rule: how an agent works is written in 50 Arms behavior policies and agent profiles, and an agent reads it from there.

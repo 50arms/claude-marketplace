@@ -129,26 +129,19 @@ function truncate(title: string): string {
   return points.length > MAX_TITLE_CHARS ? `${points.slice(0, MAX_TITLE_CHARS).join('')}…` : points.join('')
 }
 
-// The block reason for `cards` (at least one): the first few named, the rest counted, and the one instruction.
-// Refusal (section 565 "Refusals" of the event-system plan): a Stop block that refuses a stop while ready cards wait (the card procedure's "Delivery" and plan-workflow "Scope"); the check decides it, so it stays code.
-// The seeded behavior policy that states this check is `profile.orchestrator.pausing.5` (its rule `profile.orchestrator.pausing.5.rule`: never pause while an unclaimed ready card exists).
-export function blockReason(cards: readonly ReadyCard[]): string {
+// The slots of the ready-cards and the held-idle Stop reasons (`turn.stop.ready_cards`, `turn.stop.held_idle`, `cards` at least one): the count and the first few cards named, the rest counted. The words are the policy's, and the floor's when none arrives.
+// The check decides the refusal, so it stays code; the seeded behavior policy that states the ready-cards one is `profile.orchestrator.pausing.5` (never pause while an unclaimed ready card exists).
+export function cardListSlots(cards: readonly { id: string; title: string }[]): Record<string, string> {
   const listed = cards.slice(0, MAX_LISTED_CARDS).map(c => `${c.id} ${truncate(c.title)}`)
   const more = cards.length > listed.length ? `, and ${cards.length - listed.length} more` : ''
-  return (
-    `Your plan has ${cards.length} ready, unblocked card${cards.length === 1 ? '' : 's'} nobody is working: ${listed.join('; ')}${more}. ` +
-    'Dispatch each now, or record on the card why it cannot run (dependency, problem, block).'
-  )
+  return { card_count: String(cards.length), card_list: `${listed.join('; ')}${more}` }
 }
 
-// The block reason for review-runnable cards (at least one): each named with its pending gate, and the instruction.
-export function reviewReason(cards: readonly ReviewableCard[]): string {
+// The slots of the review-runnable Stop reason (`turn.stop.review_runnable`, `cards` at least one): each card named with its pending gate.
+export function reviewCardSlots(cards: readonly ReviewableCard[]): Record<string, string> {
   const listed = cards.slice(0, MAX_LISTED_CARDS).map(c => `${c.id} ${truncate(c.title)} (${c.gate})`)
   const more = cards.length > listed.length ? `, and ${cards.length - listed.length} more` : ''
-  return (
-    `Your plan has ${cards.length} card${cards.length === 1 ? '' : 's'} whose plan review can run now while ${cards.length === 1 ? 'its' : 'their'} build waits: ${listed.join('; ')}${more}. ` +
-    'Start each review now, or record on the card why it cannot run (problem, block).'
-  )
+  return { card_count: String(cards.length), card_list: `${listed.join('; ')}${more}` }
 }
 
 // The one line a failed read shows: the stop is allowed, and why the check could not run.

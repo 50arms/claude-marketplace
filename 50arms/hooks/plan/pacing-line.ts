@@ -2,6 +2,7 @@ import { errText } from './load'
 import type { Api } from './load'
 import { isSignedOut } from './mcp'
 import type { UsageBody } from './usage'
+import type { WorkflowPart } from '../bundle/floor'
 
 // the ONE pacing cache. 50 Arms serves the calling session's own account's verdict, and the one-sentence line
 // a new sub-agent is handed, at GET /api/pacing/line (the account is placed server-side from the x-danx-session-id header the dashboard
@@ -44,6 +45,8 @@ export type PacingEnv = {
   agentGrade: (subagentType: string) => Promise<{ model: string | null; effort: string | null } | undefined>
   // every agent type this plugin defines, listed from its agent files with what each names. Rejects when the files cannot be listed or read.
   ownAgentTypes: () => Promise<{ type: string; model: string | null; effort: string | null }[]>
+  // the reason of a refused start, told to the loop that asked for it (undefined: the main conversation): the words of these events in order, each the bundle's text or its floor line. Never rejects.
+  refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => Promise<string>
   toast: (text: string) => void
   // called when the slot-refused state (slotWaiting) changes, so the session title is redrawn at once; a host that draws no title leaves it out
   onSlotChange?: () => void
@@ -220,8 +223,8 @@ export const CONNECT_POLL_MS = 500
 export type RefusalCause = 'level' | 'budget' | 'reserved'
 const REFUSAL_CAUSES: readonly string[] = ['level', 'budget', 'reserved']
 // The queue ticket a refused claim answers: its id, its place among the account's waiting tickets (1 is the front), or state
-// `ready` for a ready ticket whose hold cannot be used now. Null when the answer names none (an answer of a server before the queue, or nothing queued).
-export type ClaimTicket = { id: string; place: number; state: 'waiting' | 'ready' }
+// `ready` for a ready ticket whose hold cannot be used now, and how many minutes 50 Arms holds a slot for it once it is ready. Null when the answer names none (nothing queued).
+export type ClaimTicket = { id: string; place: number; state: 'waiting' | 'ready'; holdMinutes: number }
 export type Claim =
   // `pacing` is null for a granted ready ticket, whose answer reads no account figures (DEC-3533 v4)
   | { kind: 'claimed'; pacing: Pacing | null; clientToken: string }
@@ -242,16 +245,17 @@ function ticketIdOf(id: unknown): string | null {
   return typeof id === 'string' && id !== '' ? id : null
 }
 
-// The ticket an answer names: null when it names none (an older server has no `ticket` key), 'invalid' when the ticket is malformed.
+// The ticket an answer names: null when it names none (the route always answers the key, `null` for none), 'invalid' when the key is missing or the ticket is malformed.
 function ticketOf(body: any): ClaimTicket | null | 'invalid' {
   const t = body.ticket
-  if (t === undefined || t === null) return null
+  if (t === null) return null
   if (typeof t !== 'object') return 'invalid'
   const id = ticketIdOf(t.id)
   if (id === null) return 'invalid'
   if (!Number.isInteger(t.place) || t.place < 0) return 'invalid'
   if (t.state !== 'waiting' && t.state !== 'ready') return 'invalid'
-  return { id, place: t.place, state: t.state }
+  if (!Number.isInteger(t.hold_minutes) || t.hold_minutes <= 0) return 'invalid'
+  return { id, place: t.place, state: t.state, holdMinutes: t.hold_minutes }
 }
 
 // A client claim token, one per claim: a claim the deadline cut off is released by it (DEC-3533), so it never holds a phantom slot. Unique enough per

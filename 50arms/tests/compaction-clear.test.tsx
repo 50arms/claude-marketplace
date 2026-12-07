@@ -7,7 +7,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { CLEAR_MARK_PREFIX, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, compactionClearMarkKey, parseControlFile, usedReleaseKey } from '../hooks/compaction/control'
 import { relayLine } from '../hooks/relay/delivery'
-import { CLEARED_MARK, CLEARED_SESSION_ID, CLOCK_START, EVENT_TEXT, OWN_SESSION, RECORD_PATH, SESSION_ID, HOME_DIR, SURFACES, clearedEvent, dashboard, startSession, test } from './plan-kit'
+import { CLEARED_MARK, CLEARED_SESSION_ID, CLOCK_START, EVENT_TEXT, OWN_SESSION, RECORD_PATH, SESSION_ID, HOME_DIR, SURFACES, clearedMoment, dashboard, startSession, test } from './plan-kit'
 
 // the desktop's own session id, which every process of the session sees and the sidebar names it by (the engine's session id changes at a clear; this one does not)
 const HOST_VAR = 'CLAUDE_CODE_HOST_SESSION_ID'
@@ -48,8 +48,8 @@ for (const surface of SURFACES) {
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       const d = dashboard(on, { stateSteps: true })
       d.world.context = { tokens: 120_000, window: 1_000_000 }
-      // a plain /clear tells nothing in the kit's default bundle; the cleared briefing is the bundle's text for the clear the plugin opens
-      d.world.bundle.events['session.after_clear'] = clearedEvent()
+      // a plain /clear tells nothing in the kit's default; the cleared briefing is the clear moment's text, which the role read made at the clear the plugin opens answers (CP-236)
+      d.world.momentTexts.clear = clearedMoment()
       setup(d)
       await startSession($, d, surface)
       return d

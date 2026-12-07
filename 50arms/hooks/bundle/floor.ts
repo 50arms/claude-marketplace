@@ -1,6 +1,7 @@
 import { foregroundLockNotice } from '../context/foreground'
 import { diskFaultLine, floorsUnavailableLine } from '../context/disk'
 import { delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
+import { machineRegisteredNote } from '../plan/registration'
 import { permissionExpiredNote, revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from '../plan/notes'
 import { failureLine } from './reports'
 import type { FloorReason, HoldReason } from '../../types'
@@ -38,7 +39,7 @@ export const HOLD_LINES: Record<HoldReason, string> = {
 }
 
 // The plugin events a loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
-// other event never passes a hold line through (`textsOf`), so this list is the only source of the moments a loading or hold line is told on.
+// other event never passes a hold line through (`textsOf`), except the reason of a refused sub-agent start, which is itself the result of a tool call (`refusalWords`).
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
 // The moments the floor send lists a hold or loading line under: `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
@@ -59,7 +60,7 @@ export type NoticeReason =
   | 'relay_stopped' | 'relay_refused' | 'relay_delayed' | 'relay_stalled'
   | 'revoke_note' | 'revoke_note_failed'
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
-  | 'permission_expired'
+  | 'permission_expired' | 'machine_registered'
   | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
 
 const NOTICES: { reason: NoticeReason; text: string }[] = [
@@ -77,18 +78,22 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'sign_in_denied', text: signInDeniedNote(slot('code')) },
   { reason: 'sign_in_expired', text: signInExpiredNote(slot('code')) },
   { reason: 'permission_expired', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
+  // told before any sign-in, when no bundle can be read, so it is plugin text and never a policy
+  { reason: 'machine_registered', text: machineRegisteredNote(slot('code')) },
   { reason: 'report_failed', text: failureLine(slot('reason')) },
   { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
   { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
 ]
 
-export type FloorLine = { reason: FloorReason | NoticeReason; event: string; text: string }
+export type FloorLine = { reason: string; event: string; text: string }
 
-// The whole set, one line per (reason, event): each reason under every moment in `REPORTED_ON`. Sent as PUT /api/plan-sessions/me/plugin-floor.
+// The whole set, one line per (reason, event): each reason under every moment in `REPORTED_ON`, each workflow line under its own event. Sent as PUT /api/plan-sessions/me/plugin-floor, which takes a reason only as a
+// snake_case key, so a workflow line's reason is its event's key with underscores, and refuses a set of more than 100 lines whole.
 export function floorLines(): FloorLine[] {
   const held = REASONS.flatMap(reason => REPORTED_ON.map(event => ({ reason, event, text: TEXTS[reason] })))
-  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.start' }))]
+  const workflow = Object.entries(WORKFLOW_FLOORS).map(([event, text]) => ({ reason: event.replaceAll('.', '_'), event, text }))
+  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.start' })), ...workflow]
 }
 
 export const floorBody = (pluginVersion: string) => ({ plugin_version: pluginVersion, lines: floorLines() })
@@ -97,5 +102,41 @@ export type FloorValues = Record<string, string>
 
 // A floor line as the agent reads it: the placeholders filled with this session's values. A value the caller did not give is named, never left blank.
 export function floorText(reason: FloorReason, values: FloorValues): string {
-  return TEXTS[reason].replace(/\{\{slot:([a-z_][a-z0-9_]*)\}\}/g, (_all, name: string) => values[name] ?? `[${name} unknown]`)
+  return fillFloor(TEXTS[reason], values)
 }
+
+const fillFloor = (text: string, values: FloorValues): string => text.replace(/\{\{slot:([a-z_][a-z0-9_]*)\}\}/g, (_all, name: string) => values[name] ?? `[${name} unknown]`)
+
+// The 50 Arms workflow texts an agent is told at a moment the plugin itself recognises (a Stop check that finds work idle, a refused sub-agent start): each is a policy on the plugin event of its own name, rendered from the
+// bundle. The line here is its floor, told only when no bundle text arrives (a bundle that cannot be read, a context held, an event with no policy on it), with the same slots filled. Never read back from the app.
+const PACING_STOP = 'Put all outstanding work on its cards or plan, push unpushed code, pause with PUT /api/plan-sessions/me/pause {waits_on: "pacing"}, do not do the work yourself, and wait until you are told to continue.'
+const DESIGNER_HEAD =
+  "The board's plan-design review grade is {{slot:design_grade_model}} at {{slot:design_grade_effort}} effort, so a screen design runs on {{slot:design_floor_model}} or better at {{slot:design_floor_effort}} effort or higher"
+
+export const WORKFLOW_FLOORS = {
+  'turn.stop.held_idle':
+    'You hold {{slot:card_count}} card(s) nobody is working: {{slot:card_list}}. Work each now (a sub-agent), or record on the card why it waits and release it with `DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.',
+  'turn.stop.ready_cards':
+    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now, or record on the card why it cannot run (dependency, problem, block).',
+  'turn.stop.review_runnable':
+    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem, block).',
+  'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
+  'subagent.refused.pacing_budget': `Usage pacing: no sub-agent slot is free on this account. ${PACING_STOP}`,
+  'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
+  'subagent.refused.pacing_figures': 'Account figures: level {{slot:pacing_level}}, {{slot:running_sub_agents}} sub-agent(s) running, {{slot:pacing_budget_text}}; {{slot:pacing_reset_text}}.',
+  'subagent.refused.pacing_ticket_waiting':
+    'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
+  'subagent.refused.pacing_ticket_ready':
+    'Your place in the queue is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
+  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and the plugin cannot tell which effort the agent type {{slot:agent_type}} runs on.`,
+  'subagent.refused.designer_below_floor': `${DESIGNER_HEAD}, and this designer start runs on {{slot:requested_model}} at {{slot:requested_effort}} effort.`,
+  'subagent.refused.designer_fix_agent_type':
+    "Start the designer again on {{slot:cheapest_agent_type}} (the cheapest of the plugin's agent types that meets it), and drop or change any model parameter so it is not below {{slot:design_floor_model}}.",
+  'subagent.refused.designer_fix_none': "None of the plugin's agent types runs at that floor, so no designer can start on this board until one does.",
+} as const
+
+// One workflow event the plugin fires, with the slots it fills. A refusal or a Stop block is one or more of them, told in order.
+export type WorkflowPart = { event: keyof typeof WORKFLOW_FLOORS; slots: FloorValues }
+
+// The words of a workflow moment: the bundle's text for its event when one arrived (`told`), else the floor line with the same slots.
+export const workflowText = (part: WorkflowPart, told: string | null): string => told ?? fillFloor(WORKFLOW_FLOORS[part.event], part.slots)

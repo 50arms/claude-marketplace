@@ -35,6 +35,24 @@ export const makeTest =
     base(name, { timeoutMs: KIT_TEST_TIMEOUT_MS }, kitBody(body))
 export const test = makeTest(baseTest as any)
 
+/**
+ * CP-236: the person's Stop. A Bash call whose command, a prompt whose text, or a sub-agent start whose brief, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
+ * interrupt as what aborts `next.signal`: the hooks beneath run on and nobody reads their answer. `testWithStop` is `test` with that hook loaded.
+ */
+export const STOPPED = 'given up by the person'
+export const STOPPED_AFTER_MS = 500
+const personStops = {
+  name: 'person-stops',
+  tier: 'prepend',
+  // self-contained, as the runner loads it as a module of its own: it repeats the two values above
+  register(on: any) {
+    on('tool.call', { tool: 'Bash' }, async ($: any, e: any, next: any) => (e.command === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
+    on('prompt.submit', async ($: any, e: any, next: any) => (e.text === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ drop: 'stopped' }))]) : next(e)))
+    on('agent.spawn', async ($: any, e: any, next: any) => (e.prompt === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
+  },
+}
+export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
+
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x
 const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').replaceAll('\\', '/')
@@ -42,7 +60,7 @@ const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').
 export const SURFACES = ['terminal', 'desktop'] as const
 // CP-67: the plugin's skills (one folder each under 50arms/skills). The test runtime refuses `node:fs` in a kit file ("a hooks module imports its own files by relative path and claude-code, nothing else"), so this list cannot be read from the folder and is kept by hand. The engine refuses a command named
 // after one: `$.command.register: "/<name>" refused: it is the plugin's /50arms:<name>` (claude.exe 2.1.309), and the kit refuses it the same way.
-export const PLUGIN_SKILLS = ['ready-all', 'fix-agent-behavior', 'issue-workflow', 'plan-workflow', 'prepare-for-compaction']
+export const PLUGIN_SKILLS = ['ready-all']
 
 const text = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false })
 // DX-4317: the dashboard origin the fixture answers (`dashboard_url`): deliberately not the production
@@ -79,8 +97,13 @@ export const NEXT_BUNDLE_VERSION = `${'b'.repeat(63)}2`
 export const PLUGIN_VERSION = '0.17.170'
 export const bundleFileText = (sessionId: string, version: string) => JSON.stringify({ v: 1, sessionId, version })
 export const BUNDLE_FILE_PATH = (sessionId: string) => `${HOME_DIR}/.config/danxbot/behavior-bundle/${sessionId}.json`
+/** CP-171: the call-time reads the hosted bundle names for an event (danxbot `CALL_TIME_READS`): the requested endpoints after a compaction, the open refs after a compaction, a clear and a sub-agent's compaction. */
+export const CALL_TIME_READS = (event: string) => [
+  ...(event === 'session.after_compaction' ? [{ key: 'requested_endpoints', path: '/api/behavior-events/requested-endpoints', mechanism: 'plugin.context' }] : []),
+  ...(['session.after_compaction', 'session.after_clear', 'subagent.compacted'].includes(event) ? [{ key: 'open_refs', path: '/api/behavior-events/open-refs', mechanism: 'plugin.context' }] : []),
+]
 /** One bundle event with one attachment per text: `texts` are the sections, by mechanism (`plugin.context` unless named). */
-export const bundleEvent = (event: string, texts: string[], extra: { mechanism?: string; frequency?: string; matcher?: Record<string, string> | null; id?: number; slots?: string[]; hookSlots?: string[]; computed?: unknown[]; cap?: number; pointer?: string } = {}) => ({
+export const bundleEvent = (event: string, texts: string[], extra: { mechanism?: string; frequency?: string; matcher?: Record<string, string> | null; id?: number; slots?: string[]; hookSlots?: string[]; computed?: unknown[]; reads?: { key: string; path: string; mechanism: string }[]; cap?: number; pointer?: string } = {}) => ({
   event,
   matchers: ['tool_name', 'tool_command', 'tool_path'],
   hook_slots: extra.hookSlots ?? [],
@@ -93,6 +116,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
     sections: [{ label: 'rule', kind: 'rule', text, chars: text.length, rules: [{ ref: `BPR-${(extra.id ?? 1000) + i}`, content_hash: 'c'.repeat(64) }], slots: extra.slots ?? [] }],
   })),
   computed: extra.computed ?? [],
+  reads: extra.reads ?? CALL_TIME_READS(event),
 })
 
 /**
@@ -110,11 +134,12 @@ export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
       if (listed === -1) mechanisms.push(m)
       else if (m.cap !== null) mechanisms[listed] = m
     }
+    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null })
     return {
       event: event.event,
       matchers: event.matchers,
       hook_slots: event.hook_slots,
-      mechanism_keys: [...new Set([...event.attachments.map(a => a.mechanism), ...event.mechanisms.map(m => m.mechanism), ...(event.computed as { mechanism: string }[]).map(c => c.mechanism)])],
+      mechanism_keys: [...new Set([...event.attachments.map(a => a.mechanism), ...event.mechanisms.map(m => m.mechanism), ...(event.computed as { mechanism: string }[]).map(c => c.mechanism), ...event.reads.map(r => r.mechanism)])],
       attachments: event.attachments.map(a => ({
         attachment_id: a.attachment_id,
         mechanism: a.mechanism,
@@ -130,6 +155,7 @@ export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
         }),
       })),
       computed: event.computed,
+      reads: event.reads,
     }
   })
   return { sections, mechanisms, events: wire }
@@ -198,8 +224,33 @@ export const MOMENT_EVENTS = [
 export const agentChangedText = (name: string) => `Your team agent lapsed and this session signed in again as ${name}. Sign as ${name} from now on.`
 /** What a finish is told as: the `subagent.finished` text, then the `subagent.stop` text. */
 export const finishedAgentsText = (labels: readonly string[], stopText: string) => `Finished: ${labels.join('; ')}.\n\n${stopText}`
-/** The bundle event a test sets (`world.bundle.events['session.after_clear']`) so a clear is followed by the cleared briefing: a plain /clear tells nothing in the kit's default bundle. */
-export const clearedEvent = () => bundleEvent('session.after_clear', [EVENT_TEXT('after_clear'), CLEARED_TEMPLATE], { id: 1200, slots: BRIEFING_SLOTS })
+/**
+ * CP-236: one text of a role read made at a moment (`moment_texts`), in the bundle's computed form: the moment's own text unless `key` names another kind (`plan_event_text`, `requested_endpoints`, `open_refs`), by `plugin.context` unless
+ * `mechanism` names another.
+ */
+export const momentText = (text: string, extra: { key?: string; mechanism?: string } = {}) => ({ key: extra.key ?? 'moment_text', mechanism: extra.mechanism ?? 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [{ ref: 'BPR-7000', content_hash: 'd'.repeat(64) }] })
+/** Each SessionStart source with the moment it reads its texts at. */
+export const SESSION_MOMENTS = [
+  ['startup', 'start'],
+  ['resume', 'resume'],
+  ['compact', 'compaction'],
+  ['clear', 'clear'],
+] as const
+/** The role as the role route answers it. */
+export const roleEntry = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
+/** The bundle's `session.bind`, without which no role is told. */
+export const bindRole = (d: { world: any }, cap = 10_000) => (d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], { cap }))
+/** A text of `n` lines of 99 characters and a line break each, so a split has line breaks to cut at. */
+export const textLines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
+/** What a tool call told the model: its context, or the denial another hook gave it. */
+export const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
+/** The texts a test sets for the clear moment (`world.momentTexts.clear`) so a clear is followed by the cleared briefing: a plain /clear tells nothing in the kit's default. */
+export const clearedMoment = () => [momentText(EVENT_TEXT('after_clear')), momentText(CLEARED_TEMPLATE)]
+/** CP-236: the four session events as DX-9464 leaves them in the bundle, with no attachment and no computed section: what a test sets (`world.bundle.events`) so a slot the plugin fills can come only from the moment texts' own markers. */
+export const RETIRED_SESSION_EVENTS = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear']
+export const retireSessionEvents = (d: { world: any }) => {
+  for (const event of RETIRED_SESSION_EVENTS) d.world.bundle.events[event] = bundleEvent(event, [], { reads: [] })
+}
 /** What the plugin reported delivering for one catalog event (`GET`-free: from the recorded `POST behavior-events` bodies); `await d.clock.settle()` first, the reports go out in the background. */
 export const deliveredReports = (d: { world: { deliveryReports: { body: any }[] } }, event: string): any[] =>
   d.world.deliveryReports.flatMap(r => r.body.reports as any[]).filter(r => r.kind === 'delivery' && r.event === event)
@@ -229,6 +280,8 @@ export const NO_DASHBOARD_URL = Symbol('no dashboard_url')
 export const CLASSIFIER_REFUSAL = 'The server-side auto mode classifier gave no verdict for mcp__plugin_50arms_platform__plan_events_wait'
 export const SIGN_IN_HALT = "Not signed in to the 50 Arms dashboard. Call `session_connect` (with `title`: your session's own title) to request access; the user approves it in their browser, then this tool works."
 export const KEY_LAPSED_HALT = `The dashboard no longer accepts this session's key (it lapsed after a day unused), so this session is signed out. ${SIGN_IN_HALT}`
+// CP-226: what a newer platform MCP answers every call once the session's fork took over its team agent (the dashboard's 401 key_superseded), as a tool error
+export const KEY_SUPERSEDED_HALT = "This session was superseded at 2026-10-03T08:05:00.000Z by its fork, session fork-1, which now holds this session's team agent and its plan or card and carries on the work.\n\nMake no further 50 Arms call: do not call session_connect or any other 50 Arms dashboard tool again and do not request access again. End this session."
 export const REVOKER = 'dana'
 export const REVOKED_AT = '2026-10-04T07:00:00.000Z'
 export const KEY_REVOKED_HALT = `STOP ALL WORK NOW. ${REVOKER} revoked your access to the 50 Arms dashboard at ${REVOKED_AT}.\n\nCommit your work in progress now (commit what you have; do not run agent-finalize.sh and do not merge). Then end this session: tell the person what you committed and stop.\n\nDo not call session_connect or any other 50 Arms dashboard tool again, do not request access again and do not look for another route.`
@@ -358,7 +411,7 @@ export function dashboard(
     // answers KEY_LAPSED_HALT, a session that never signed in SIGN_IN_HALT; 'revoked' answers KEY_REVOKED_HALT to every tool and never asks) and the connect tools run the request-and-approve dance
     // (world.signIn): approval_required, then approval_pending after `waitMs` on the fake clock, until a test sets `approved`
     // (then the key is stored: the tools work again and session_connect connects to the plan it is given) or `answer`
-    signedOut?: 'signed-out' | 'lapsed' | 'revoked'
+    signedOut?: 'signed-out' | 'lapsed' | 'revoked' | 'superseded'
     // CP-88: the machine has no registration yet
     unregistered?: boolean
     // session_connect refuses (ok: false, 409 plan_archived) / throws
@@ -446,23 +499,16 @@ export function dashboard(
   // DX-5231: the arguments of each `/compact` the plugin ran itself
   const compactRuns: unknown[] = []
   const world = {
-    // CP-43: the session's ready mark, every repo a PUT named, how many DELETEs came, a scripted answer to the repo list, the team's repos (GET /api/repos with github_remote),
-    // the status a card read answers, what the plan read adds to its answer, and what the /clear command does
+    // CP-43 / DX-9227: the session's ready mark as the dashboard holds it (its sign-in marks it, the report that its clear ran marks it again; a test sets it for the sign-in), the releases the plugin reported cleared, a scripted answer to that report,
+    // a scripted answer to the plan-less claim, the status a card read answers, what the plan read adds to its answer, and what the /clear command does
     readyMark: null as string | null,
-    loseAgentAtMark: false,
     agentClaim: null as object | null,
-    readyMarks: [] as string[],
-    readyCleared: 0,
-    // what happens between the session's look and its mark: the card it took, a hold of the write
-    cardAtMark: null as { id: string; title: string } | null,
-    markHold: null as Promise<void> | null,
-    // a hold of the ready DELETE, so a person's leave of the list can be slower than the loop's own leave
-    readyClearHold: null as Promise<void> | null,
+    clearedReports: [] as string[],
+    clearedRefusal: null as { status: number; body: any } | null,
     // the agent the next plan-less claim hands out, when not the one it held
     agentNext: null as { id: number; name: string; avatar_url: null } | null,
     // how many claims went through `session_connect`; a leave that throws in the engine; what refuses the mark; what holds the plan read and the card read
     leaveDeny: null as string | null,
-    markRefusal: null as { status: number; body: any } | null,
     planReadHold: null as Promise<void> | null,
     cardReadHold: null as Promise<void> | null,
     // what the plan leave answers instead, as the MCP's tool result; what holds `request_permission` on its way
@@ -567,6 +613,21 @@ export function dashboard(
     // plugin set, in order
     // `afterRead`: one function per get_session, in order, run right after that read answered (the app is renamed between a reader's read and its write, as a model's set_session_title does)
     appSession: { title: 'Tendai: PLAN-23 Agent mode', set: [] as string[], reads: 0, afterRead: [] as (() => void)[], failSet: undefined as string | undefined, setDelayMs: 0, unavailable: false, refused: 0 },
+    // CP-226: what else the app's session server answers and records for the restart: this session's id, permission mode and parent (a fork's), each detach and archive
+    // call (`moves`, in order, as `<tool> <session_id>`), and a refusal a test scripts for one tool
+    appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string>,
+      // CP-226: whether this session was moved to top level (a fork's `detached`), and the records `get_session` answers for other sessions by id (a fork reads its parent's `isArchived`)
+      detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>>,
+      // CP-226: run right after each detach or archive took effect, with its move (a test changes the world at that moment, as a fork connecting just then does)
+      afterMove: undefined as ((move: string) => void) | undefined },
+    // CP-226: what GET /api/plan-sessions/me answers as `clientVersions` (where the session's clients stand against the Upgrade required floors); left out while undefined
+    clientVersions: undefined as unknown,
+    // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
+    appStart: { calls: [] as any[], answer: undefined as { text: string; isError?: boolean } | undefined },
+    // CP-226: answers a test scripts for a dashboard route by `<METHOD> <path>`, served before every other route
+    routeAnswers: {} as Record<string, { status: number; body: unknown }>,
+    // CP-226: a 50arms_api call (`<METHOD> <path>`) that the engine rejects before the server answers it, with this message (a thrown call, status 0)
+    routeThrows: {} as Record<string, string>,
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
     connectors: { reconnects: [] as string[] },
     // DX-4233: the plugin server's tools the session lists (see toolListAnswer)
@@ -588,12 +649,32 @@ export function dashboard(
     deliveryReports: [] as { body: any }[],
     // DX-8225: what the requested-endpoints read answers as its `computed` (null: the session read no spec), each read's query and whether it asked for a file, and a whole-answer override
     requestedEndpoints: null as unknown,
+    // CP-171: what the open-refs read answers as its `computed` (null: none), each read's query and whether it asked for a file, and a whole-answer override
+    openRefs: null as unknown,
+    openRefReads: [] as { plugin_version?: string; agent_id?: string; reply_to_file?: boolean }[],
+    openRefsOverride: undefined as undefined | { status: number; body?: unknown },
     requestedEndpointReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
     role: null as unknown,
+    // DX-8624: the card's policy parts the role read answers as `card_policies` (undefined: a dashboard that does not serve the key yet)
+    cardPolicies: undefined as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
+    // CP-236: the role read made at a moment (`moment`, `moment_id` in its query) answers `{computed: role, moment_texts}`. `momentTexts` are the texts a test made up for a moment (a moment it does not set answers the kit's default: the
+    // texts the bundle told for that moment's event before the role read carried them, `defaultMomentTexts`); `momentReads` each such read's query (`roleReads` lists only the reads with no moment); `momentsRecorded` each occurrence the
+    // stand-in recorded, once per id (as the dashboard records a repeated id's read nothing); `momentOverride` an error answer for every moment read while set (`roleOverride` answers them too, as it answers the whole route);
+    // `momentThrows` the engine's refusal of the call; `momentDelayMs` how long after it is asked a read answers (it records then, whether the plugin still waits or not)
+    momentTexts: {} as Record<string, unknown[]>,
+    momentReads: [] as { moment?: string; moment_id?: string; plugin_version?: string; reply_to_file?: boolean }[],
+    momentsRecorded: [] as { moment: string; moment_id: string }[],
+    momentOverride: undefined as undefined | { status: number; body?: unknown },
+    momentThrows: undefined as undefined | string,
+    momentDelayMs: 0,
+    // a one-shot hold of the next role read, one made at a moment too: its answer is made as the call arrives (`reached` is then called) and is on its way until `until` resolves
+    roleHold: null as null | { reached: () => void; until: Promise<void> },
+    // the same for the next `session_connect` the plugin makes itself: it connects nothing until `until` resolves
+    connectHold: null as null | { reached: () => void; until: Promise<void> },
     // DX-8226: the stand-in MCP answers a `reply_to_file` call inline instead of with the file form (a broken MCP), or names a sha256 that is not the file's
     inlineReplies: false,
     // the paths the stand-in MCP answered with the file form, in order; and whether the machine refuses the plugin's write of an over-cap text's carrier file
@@ -629,19 +710,20 @@ export function dashboard(
     fileTimes: {} as Record<string, number>,
     // DX-4993: what `git status --porcelain=v1 -b` prints in the session's directory (the resume briefing), or its exit code when it fails
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
+    // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
+    cardConnect: {} as Record<string, Record<string, unknown>>,
+    // CP-215 (DX-7788): what DELETE /api/plan-sessions/me/connect (a fix Job card given back with its worktree error) answers: the dashboard's accepted answer by default
+    giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above
     processes: {} as Record<string, { exitCode?: number; stdout: string; stderr?: string; throws?: string }>,
-    // A queued job's take (POST /api/dispatch-queue/<id>/take) answers this by item id (an item with no entry: the 403 a take of an offer this session does not hold gets),
-    // and its leave (DELETE, the same path) answers `leaveReply`, by default the route's 200 {id}
-    takeReplies: {} as Record<number, { status?: number; body: unknown }>,
-    leaveReply: undefined as { status: number; body: unknown } | undefined,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     // DX-4423: null while the session holds a key
-    signedOut: (options.signedOut ?? null) as 'signed-out' | 'lapsed' | 'revoked' | null,
+    signedOut: (options.signedOut ?? null) as 'signed-out' | 'lapsed' | 'revoked' | 'superseded' | null,
     signIn: { requested: false, approved: false, waitMs: 45_000, expireAfterCalls: undefined as number | undefined, answer: undefined as { text: string; isError?: boolean; waits?: boolean } | undefined, calls: [] as any[] },
     // CP-88: the machine's registration. Registered by default; `unregistered` opens it. A `registration_only` call is kept out of `calls` (the suites that count the
     // sign-in's session_connect calls stay about their own subject) and recorded here: the first answers required, the next ones wait `waitMs` and answer pending until `registered` is set
+    fixJobGiveBack: null as { status: number; body: any } | null,
     machine: { registered: !options.unregistered, requested: false, waitMs: 45_000, refuse: false as false | 'deny' | 'error', active: 0, maxActive: 0, calls: [] as any[] },
     // DX-4435: what the key's own claim route (POST /api/permission-requests/:publicId/claim) answers: a status, or 'notFound'
     // DX-4686: the key's claim route answers only after this long on the harness clock (a step after the plan load that holds the refresh lock)
@@ -683,6 +765,8 @@ export function dashboard(
   fixturesOf.set(on, [...(fixturesOf.get(on) ?? []), world])
 
   function route(method: string, path: string, body: any, query: any) {
+    const scripted = world.routeAnswers[`${method} ${path}`]
+    if (scripted !== undefined) return reply(scripted.body, scripted.status)
     if (method === 'GET' && path === '/api/plan-sessions/me') {
       // DX-4233: GET /api/plan-sessions/me answers this as its body, whatever its shape (a string makes the plugin's session read throw)
       if (world.plansBody !== undefined) return reply(world.plansBody)
@@ -713,8 +797,11 @@ export function dashboard(
         // DX-6692: the session's ready loop and whether its job has ended, as the server judges it
         ready_loop: readyLoopView(),
         ...(options.dashboardUrl === NO_DASHBOARD_URL ? {} : { dashboard_url: options.dashboardUrl === undefined ? DASHBOARD_URL : options.dashboardUrl }),
+        ...(world.clientVersions === undefined ? {} : { clientVersions: world.clientVersions }),
       })
     }
+    // CP-226: the restart progress route takes every report (a test scripts a refusal through routeAnswers) and answers the step
+    if (method === 'POST' && path === '/api/session-restart-progress') return reply({ step: body?.step })
     const planOne = /^\/api\/plans\/(\d+)$/.exec(path)
     if (method === 'GET' && planOne) {
       const p = plans.find(x => x.id === Number(planOne[1]))
@@ -781,53 +868,23 @@ export function dashboard(
       const decided = world.permissionClaim === 'approved' || world.permissionClaim === 'claimed'
       return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null })
     }
-    // CP-43: the ready list (50 Arms DX-6610, plan-sessions-routes handleMarkReady / handleClearReady) and the team's repos
-    if (method === 'PUT' && path === '/api/plan-sessions/me/ready') {
-      world.readyMarks.push(body.repo)
-      if (world.markRefusal !== null) return reply(world.markRefusal.body, world.markRefusal.status)
-      // the agent lapses between the session's look and its mark: from here the hold gate refuses every gated route
-      if (world.loseAgentAtMark) {
-        world.loseAgentAtMark = false
-        world.agent = null
-        world.agentGate = 'agent_not_held'
-        return reply({ error: 'agent_not_held', state: 'agent_not_held', instruction: 'You hold no team agent: call session_connect to claim one.' }, 403)
-      }
-      if (world.cardAtMark !== null) {
-        world.card = world.cardAtMark
-        world.cardAtMark = null
-      }
-      if (!world.repos.some(r => r.name === body.repo)) return reply({ error: 'repo_not_found' }, 404)
-      // DX-6692: the rejoin after an agreed clear leaves the ended job the session still holds, as its own leave (the agent is kept), in the same transaction as the mark. DX-6697: decided
-      // before anything is written, so a job that reopened (or an agreement emptied) since is no leave: nothing is undone, and the call joins as below
-      const heldJob = () => (world.planId !== null ? { kind: 'plan' as const, id: world.planId } : world.card !== null ? { kind: 'card' as const, id: world.card.id } : null)
-      const held = heldJob()
-      const job = world.readyLoop?.job ?? null
-      if (held !== null && world.clearAgreed && world.readyLoop?.ended === true && job?.kind === held.kind && job.id === held.id) {
-        world.readySteps.push(`leave ${held.id}`)
+    // DX-9227: the session's report that its /clear ran (`POST /api/plan-sessions/me/cleared {release_id}`, plan-sessions-routes handleCleared). While the release stands (the job ended, the session agreed, the release is the one the
+    // stream named) the ended job the session still holds is left and the session is marked ready for the loop's repo, in one step; any other release changes nothing. The answer is the mark the session holds now, so a repeat after a lost reply reads it again.
+    if (method === 'POST' && path === '/api/plan-sessions/me/cleared') {
+      world.clearedReports.push(body.release_id)
+      if (world.clearedRefusal !== null) return reply(world.clearedRefusal.body, world.clearedRefusal.status)
+      const loop = world.readyLoop
+      if (loop !== null && loop.ended && world.clearAgreed && world.releaseId === body.release_id) {
+        const held = world.planId !== null ? world.planId : world.card !== null ? world.card.id : null
+        if (held !== null) world.readySteps.push(`leave ${held}`)
         world.planId = null
         world.card = null
+        world.readyMark = loop.repo
+        world.clearAgreed = false
+        world.readyLoop = { repo: loop.repo, job: null, ended: false }
+        world.readySteps.push(`mark ${loop.repo}`)
       }
-      // DX-6697: a session that holds work is marked nothing: it joins the ready loop with that work as its job (a card Done or Cancelled has ended at once), and joining again on the same job
-      // and repo changes nothing
-      const work = heldJob()
-      if (work !== null) {
-        const same = world.readyLoop !== null && world.readyLoop.repo === body.repo && world.readyLoop.job?.kind === work.kind && world.readyLoop.job.id === work.id
-        if (!same) {
-          world.readyLoop = { repo: body.repo, job: work, ended: work.kind === 'card' && ['Done', 'Cancelled'].includes(world.cardStatus[work.id]) }
-          world.clearAgreed = false
-        }
-        // DX-6697 (50 Arms readJoinedReadyLoop): a join on the loop's own job while it has not ended empties the handshake, so a job that reopened after an agreement starts a fresh one
-        // instead of riding that agreement into the next rejoin. On an ended job an agreement stays
-        if (!world.readyLoop!.ended) world.clearAgreed = false
-        world.readySteps.push(`join ${work.id}`)
-        return reply({ ready: null, repo: body.repo, since: null, ready_loop: readyLoopView() })
-      }
-      world.readyMark = body.repo
-      // the rejoin ends the handshake: the loop keeps its repo and has no job
-      world.clearAgreed = false
-      if (world.readyLoop !== null) world.readyLoop = { repo: body.repo, job: null, ended: false }
-      world.readySteps.push(`mark ${body.repo}`)
-      return reply({ ready: true, repo: body.repo, since: '2026-10-03T08:00:00.000Z', ready_loop: readyLoopView() })
+      return reply({ rejoined: world.readyMark !== null, repo: world.readyMark, since: world.readyMark === null ? null : '2026-10-03T08:00:00.000Z', ready_loop: readyLoopView() })
     }
     // the plan-less claim: an open route, so the hold gate lets it through, and a no-agent answer is a 200
     if (method === 'POST' && path === '/api/plan-sessions/me/agent') {
@@ -835,15 +892,6 @@ export function dashboard(
       world.agent = world.agentNext ?? world.agent ?? { id: 6, name: 'Tendai', avatar_url: null }
       world.agentGate = null
       return reply({ state: 'agent_held', agent: world.agent, instruction: 'Use this name.' })
-    }
-    if (method === 'DELETE' && path === '/api/plan-sessions/me/ready') {
-      const cleared = world.readyMark !== null || world.readyLoop !== null
-      world.readyMark = null
-      // DX-6692: the one way the server's loop ends
-      world.readyLoop = null
-      world.clearAgreed = false
-      world.readyCleared++
-      return reply({ cleared })
     }
     // as the real routes answer: the list pages (50 by default), one repo by name is its bare row, and `github_remote` is opt-in on both: a read whose `fields` does not name it gets none
     // CP-190: `worktree_card_command` is opt-in too, and a repo that sets none declares null
@@ -856,13 +904,6 @@ export function dashboard(
       const from = query?.offset ?? 0
       return reply({ repos: world.repos.slice(from, from + (query?.limit ?? 50)).map(repoRow), total: world.repos.length })
     }
-    // a queued job's take and its leave (50 Arms dispatch-queue-routes): as each test scripts them
-    const queueTake = /^\/api\/dispatch-queue\/(\d+)\/take$/.exec(path)
-    if (method === 'POST' && queueTake) {
-      const scripted = world.takeReplies[Number(queueTake[1])]
-      return scripted === undefined ? reply({ error: 'dispatch_queue_take_not_offered' }, 403) : reply(scripted.body, scripted.status ?? 200)
-    }
-    if (method === 'DELETE' && queueTake) return world.leaveReply === undefined ? reply({ id: Number(queueTake[1]) }) : reply(world.leaveReply.body, world.leaveReply.status)
     const boardOne = /^\/api\/boards\/([0-9]+)$/.exec(path)
     if (method === 'GET' && boardOne) return world.boards[Number(boardOne[1])] === undefined ? reply({ error: 'Not found' }, 404) : reply({ id: Number(boardOne[1]), ...world.boards[Number(boardOne[1])] })
     const repoOne = /^\/api\/repos\/([^/]+)$/.exec(path)
@@ -870,6 +911,9 @@ export function dashboard(
       const row = world.repos.find(r => r.name === repoOne[1])
       return row === undefined ? reply({ error: 'Not found' }, 404) : reply(repoRow(row))
     }
+    // DX-9096: a plan session's fix-job give-back; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
+    if (method === 'DELETE' && path === '/api/plan-sessions/me/connect') return reply(world.giveBack.body, world.giveBack.status)
+    if (method === 'POST' && /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
 
@@ -878,7 +922,7 @@ export function dashboard(
   // when `timeout_ms` passes on the fake clock; or {stopped}. A test scripts one-off answers (`script`) and feeds events (`push`).
   const server = {
     calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string }[],
-    buffer: [] as { cursor: string; text: string; urgent: boolean; acks: { eventId: number; attempt: number }[]; offer?: unknown }[],
+    buffer: [] as { cursor: string; text: string; urgent: boolean; acks: { eventId: number; attempt: number }[] }[],
     plan: undefined as number | undefined,
     script: [] as (() => any)[],
     stopped: undefined as { reason: string; detail: string; fix: string } | undefined,
@@ -942,6 +986,8 @@ export function dashboard(
   const delivered: { text: string }[] = []
   // DX-5093: every prompt the plugin submitted, marked or not (`delivered` holds only the plan-event ones)
   const submitted: string[] = []
+  // what every prompt the session took carried beside its text, the plugin's own prompts too (a test sees no answer of those)
+  const promptContexts: string[] = []
   // every prompt submit the plugin made, refused ones too, with the fake-clock time it was made at (a retry is one of these; the outbox tests count them)
   const attempts: { at: number; text: string }[] = []
   const told: string[] = []
@@ -979,6 +1025,7 @@ export function dashboard(
     if (deliveryFlags.submitRejects !== undefined) throw new Error(deliveryFlags.submitRejects)
     if (deliveryFlags.submitDrops !== undefined) return { drop: deliveryFlags.submitDrops } as any
     submitted.push(e.text)
+    promptContexts.push(...((e.context ?? []) as string[]))
     if (e.text.startsWith(RELAY_MARKER)) delivered.push({ text: e.text })
     // core answers the context it was given beside the text
     return { text: e.text, context: e.context } as any
@@ -1073,19 +1120,44 @@ export function dashboard(
       return bundleEvent(BUNDLE_EVENT_KEY[name], texts, { id })
     })
     if (world.planId !== null) named.push(bundleEvent('subagent.compacted', [SUB_BRIEFING_TEMPLATE], { id: 1100, slots: ['sub_agent_id', 'sub_agent_name'] }))
-    // the time stamp is the `clock_time` slot of a prompt's text (CP-146): the stand-in's `prompt.submit` text is the slot alone, as the plugin used to hand it
-    const prompt = bundleEvent('prompt.submit', ['{{slot:clock_time}}'], { id: 900, slots: ['clock_time'], hookSlots: ['clock_time'] })
-    const events = [...[...named, prompt, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)]
+    const events = [...[...named, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)]
     return reply({ version: world.bundle.version, min_plugin_version: world.bundle.minPlugin, floor_lines_plugin_version: world.bundle.floorVersion, ...assembleBundle(events) })
   }
   const isRoleRead = (a: any) => a.method === 'GET' && a.path === '/api/plan-sessions/me/role'
+  const isMomentRead = (a: any) => isRoleRead(a) && a.query?.moment !== undefined
+  // CP-236: the kit's texts for a moment a test did not set: the moment event's text as the stand-in bundle tells it (the briefing after a compaction of a session on a plan), and the call-time sections the old reads answered (the requested
+  // endpoints after a compaction, the open refs after a compaction or a clear). A clear has no text of its own here, as the default bundle has none for it.
+  function defaultMomentTexts(moment: string): unknown[] {
+    const own = (name: string) => momentText(typeof world.eventText[name] === 'string' ? world.eventText[name] : EVENT_TEXT(name))
+    const texts = moment === 'start' ? [own('session_start')] : moment === 'resume' ? [own('session_resume')] : moment === 'compaction' ? [own('after_compaction'), ...(world.planId !== null ? [momentText(BRIEFING_TEMPLATE)] : [])] : []
+    const endpoints = moment === 'compaction' && world.requestedEndpoints !== null ? [world.requestedEndpoints] : []
+    const refs = (moment === 'compaction' || moment === 'clear') && world.openRefs !== null ? [world.openRefs] : []
+    return [...texts, ...endpoints, ...refs]
+  }
+  // what every read of the role route answers: the role and, from a dashboard that serves them, the card's policy parts
+  const roleBody = () => ({ computed: world.role, ...(world.cardPolicies === undefined ? {} : { card_policies: world.cardPolicies }) })
+  // the role route's override answers every read of the route, one made at a moment too; `momentOverride` answers only those
+  function momentAnswer(query: any) {
+    if (world.momentOverride !== undefined) return reply(world.momentOverride.body ?? { error: 'moment boom' }, world.momentOverride.status)
+    if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
+    if (!world.momentsRecorded.some(r => r.moment_id === query.moment_id)) world.momentsRecorded.push({ moment: query.moment, moment_id: query.moment_id })
+    return reply({ ...roleBody(), moment_texts: world.momentTexts[query.moment] ?? defaultMomentTexts(query.moment) })
+  }
   function roleAnswer(a: any) {
     const query = a.query ?? {}
+    if (query.moment !== undefined) return momentAnswer(query)
     world.roleReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
     if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
-    return reply({ computed: world.role })
+    return reply(roleBody())
   }
   const isRequestedEndpointsRead =(a: any) => a.method === 'GET' && a.path === '/api/behavior-events/requested-endpoints'
+  const isOpenRefsRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/open-refs'
+  function openRefsAnswer(a: any) {
+    const query = a.query ?? {}
+    world.openRefReads.push({ plugin_version: query.plugin_version, ...(query.agent_id === undefined ? {} : { agent_id: query.agent_id }), reply_to_file: a.reply_to_file })
+    if (world.openRefsOverride !== undefined) return reply(world.openRefsOverride.body ?? { error: 'open refs boom' }, world.openRefsOverride.status)
+    return reply({ computed: world.openRefs })
+  }
   function requestedEndpointsAnswer(a: any) {
     const query = a.query ?? {}
     world.requestedEndpointReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
@@ -1237,12 +1309,12 @@ export function dashboard(
       const room = known && line.level === 'on_pace' && (line.budget === null || live + (line.reserved_agents ?? 0) < line.budget)
       // DX-5595: the cause 50 Arms' `refusalOf` names, in its order: the level, the budget against the live count, then the budget against the count plus the held slots
       const refusal = !known ? null : line.level !== 'on_pace' ? 'level' : line.budget !== null && live >= line.budget ? 'budget' : 'reserved'
-      if (!room) return { value: reply({ ...line, sub_agents: live, claimed: false, claim_id: null, refusal }) }
+      if (!room) return { value: reply({ ticket: null, ...line, sub_agents: live, claimed: false, claim_id: null, refusal }) }
       const id = `claim-${claimsAllowed.length + 1}`
       claimsAllowed.push(id)
       heldClaims.add(id)
       claimIdsByToken.set(claimBodies[claimBodies.length - 1]?.client_token, id)
-      return { value: reply({ ...line, sub_agents: live, claimed: true, claim_id: id, refusal: null }) }
+      return { value: reply({ ticket: null, ...line, sub_agents: live, claimed: true, claim_id: id, refusal: null }) }
     }
     // DX-4234 / DX-4632: the restart notice is the server's own tool, named without arguments; kept out of `calls` like the context reads
     if (e.server === SERVER && e.tool === 'restart_notice') {
@@ -1286,12 +1358,32 @@ export function dashboard(
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
       return { value: replied(e.args, requestedEndpointsAnswer(e.args)) }
     }
-    // CP-166: the session's role, read only when `session.bind` is told: kept out of `calls` and of the context reads
-    if (e.server === SERVER && e.tool === '50arms_api' && isRoleRead(e.args)) {
+    // CP-171: the agent's open refs, read when a compaction, a clear or a sub-agent's compaction is told: kept out of `calls` and of the context reads
+    if (e.server === SERVER && e.tool === '50arms_api' && isOpenRefsRead(e.args)) {
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
-      return { value: replied(e.args, roleAnswer(e.args)) }
+      return { value: replied(e.args, openRefsAnswer(e.args)) }
+    }
+    // CP-166: the session's role, read only when `session.bind` is told: kept out of `calls` and of the context reads. CP-236: a read made at a moment is recorded in `momentReads`, and may be refused or answer late
+    if (e.server === SERVER && e.tool === '50arms_api' && isRoleRead(e.args)) {
+      if (isMomentRead(e.args)) {
+        const query = e.args.query
+        world.momentReads.push({ moment: query.moment, moment_id: query.moment_id, plugin_version: query.plugin_version, reply_to_file: e.args.reply_to_file })
+        if (world.momentThrows !== undefined) return { deny: world.momentThrows }
+        if (world.momentDelayMs > 0) await clock.sleep(world.momentDelayMs)
+      }
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
+      if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
+      const answered = roleAnswer(e.args)
+      const hold = world.roleHold
+      if (hold !== null) {
+        world.roleHold = null
+        hold.reached()
+        await hold.until
+      }
+      return { value: replied(e.args, answered) }
     }
     // CP-146: the plugin's reports of what it delivered and held (POST behavior-events) and its floor lines (PUT plugin-floor), kept in their own lists; a `reportReplies` entry for the route answers an error or a delay
     if (e.server === SERVER && e.tool === '50arms_api' && ((e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/behavior-events') || (e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/plugin-floor'))) {
@@ -1347,11 +1439,22 @@ export function dashboard(
       if (app.unavailable) return { value: { content: [{ type: 'text', text: 'Session state unavailable; cannot verify tool permissions.' }], isError: true } }
       if (e.tool === 'get_session') app.reads++
       if (e.tool === 'get_session') {
-        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: 'local_test', title: app.title }, null, 2) }], isError: false } }
+        const rec = world.appRecord
+        const id = e.args?.session_id
+        const other = id !== 'self' && id !== rec.sessionId ? rec.others[id] : undefined
+        if (other !== undefined) return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: id, ...other }, null, 2) }], isError: false } }
+        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: rec.sessionId, title: app.title, isArchived: false, permissionMode: rec.permissionMode, parentSessionId: rec.parentSessionId, detached: rec.detached }, null, 2) }], isError: false } }
         app.afterRead.shift()?.()
         return answer
       }
       if (e.tool === 'set_session_title' && app.failSet !== undefined) return { value: { content: [{ type: 'text', text: app.failSet }], isError: true } }
+      if (e.tool === 'detach_session' || e.tool === 'archive_session') {
+        const refused = world.appRecord.refuse[e.tool]
+        if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
+        world.appRecord.moves.push(`${e.tool} ${e.args.session_id}`)
+        world.appRecord.afterMove?.(`${e.tool} ${e.args.session_id}`)
+        return { value: { content: [{ type: 'text', text: e.tool === 'detach_session' ? `Session ${e.args.session_id} is now a top-level session.` : `Archived session ${e.args.session_id}.` }], isError: false } }
+      }
       if (e.tool === 'set_session_title') {
         // the app takes the title only after this long (a write in flight while another caller acts)
         if (app.setDelayMs > 0) await clock.sleep(app.setDelayMs)
@@ -1360,6 +1463,12 @@ export function dashboard(
         app.title = e.args.title
         return { value: { content: [{ type: 'text', text: `Renamed this session to "${app.title}" (was "${was}").` }], isError: false } }
       }
+    }
+    if (e.server === 'ccd_session' && e.tool === 'start_session') {
+      world.appStart.calls.push(e.args)
+      const scripted = world.appStart.answer
+      if (scripted !== undefined) return { value: { content: [{ type: 'text', text: scripted.text }], isError: scripted.isError === true } }
+      return { value: { content: [{ type: 'text', text: `Started session "${e.args.title}" (session_id: local_fork-1, name: fork). It runs on its own; you get a note here when its turn ends.` }], isError: false } }
     }
     if (e.server === 'ccd_connectors') {
       if (e.tool === 'reconnect_session_connector') {
@@ -1396,13 +1505,15 @@ export function dashboard(
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (options.mcp === 'refused') return { deny: CLASSIFIER_REFUSAL }
-      const haltText = () => (world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT)
+      if (e.tool === '50arms_api' && world.routeThrows[`${e.args.method} ${e.args.path}`] !== undefined) return { deny: world.routeThrows[`${e.args.method} ${e.args.path}`] }
+      const haltText = () => (world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : world.signedOut === 'superseded' ? KEY_SUPERSEDED_HALT : SIGN_IN_HALT)
       // DX-4233: a scripted wait answer is the engine's own (a refusal it makes before the server sees the call: not connected, not bound), so it
       // comes first, whatever the key's state
       if (e.tool === 'plan_events_wait' && server.script.length > 0) return planEventsWait(e.args)
       // a revoked key stops EVERY tool, session_connect included, and asks for nothing; only session_connect with person_sign_in clears it and asks
       if (world.signedOut === 'revoked' && e.tool === 'session_connect' && e.args.person_sign_in === true) world.signedOut = 'signed-out'
-      if (world.signedOut === 'revoked' || (world.signedOut !== null && e.tool !== 'session_connect')) {
+      // CP-226: a superseded key, like a revoked one, stops every tool, session_connect included
+      if (world.signedOut === 'revoked' || world.signedOut === 'superseded' || (world.signedOut !== null && e.tool !== 'session_connect')) {
         return { value: { content: [{ type: 'text', text: haltText() }], isError: true } }
       }
       // an unregistered machine answers a plain session_connect with its registration, and makes no access request
@@ -1505,6 +1616,12 @@ export function dashboard(
         })
       }
       if (e.tool === 'session_connect') {
+        const connectHold = world.connectHold
+        if (connectHold !== null) {
+          world.connectHold = null
+          connectHold.reached()
+          await connectHold.until
+        }
         // a THROWN call (argument validation, an outdated MCP): the one error-result path
         if (options.connectThrows) return { deny: 'session_connect: the MCP server is outdated' }
         // refusals are `ok: false` envelopes (handleConnect / lockPlanForConnect / planArchivedError)
@@ -1543,7 +1660,7 @@ export function dashboard(
         world.titleSeen = e.args.title
         if (planNumberOf(e.args.target) === undefined) {
           world.card = { id: e.args.target, title: 'x' }
-          return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target } } }) }
+          return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target }, ...(world.cardConnect[e.args.target] ?? {}) } }) }
         }
         world.planId = planNumberOf(e.args.target)
         return { value: text({ ok: true, status: 200, body: { session: { planId: world.planId } } }) }
@@ -1559,8 +1676,6 @@ export function dashboard(
         }
         await h.hold
       }
-      if (e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/ready' && world.markHold !== null) await world.markHold
-      if (e.args.method === 'DELETE' && e.args.path === '/api/plan-sessions/me/ready' && world.readyClearHold !== null) await world.readyClearHold
       if (e.args.method === 'GET' && /^\/api\/plans\/\d+$/.test(String(e.args.path)) && world.planReadHold !== null) await world.planReadHold
       if (e.args.method === 'GET' && /^\/api\/issues\/[^/]+$/.test(String(e.args.path)) && world.cardReadHold !== null) await world.cardReadHold
       if (options.hangFirstLoad && e.args.path === '/api/plan-sessions/me' && api.filter(a => a.path === '/api/plan-sessions/me').length === 2) {
@@ -1597,6 +1712,8 @@ export function dashboard(
   // reaches the host: the way a test makes a turn start, a plan disconnect or a long wait land at one precise point of an async function
   const beforeStateRead = new Map<string, () => Promise<void>>()
   const beforeStateWrite = new Map<string, () => Promise<void>>()
+  // CP-236: a step before the first write of a key whose value passes `when` (once): the way a test lands a step, such as a wait on the harness clock the hook's deadline fires during, on one precise state change of the plugin's
+  const beforeStateWriteWhere: { key: string; when: (value: any) => boolean; step: () => Promise<void> }[] = []
   const takeStep = async (steps: Map<string, () => Promise<void>>, key: string) => {
     const step = steps.get(key)
     if (step === undefined) return
@@ -1605,6 +1722,8 @@ export function dashboard(
   }
   on('state.set', async (_$: any, e: any, next: any) => {
     if (beforeStateWrite.size > 0) await takeStep(beforeStateWrite, e.key)
+    const where = beforeStateWriteWhere.findIndex(w => w.key === e.key && w.when(e.value))
+    if (where !== -1) await beforeStateWriteWhere.splice(where, 1)[0].step()
     if (refuseNextWrite.delete(e.key)) return { deny: `${e.key} write refused` } as any
     // a write of the plugin's view that the host refuses: the one way a refresh can throw past its own catch
     if (flags.viewWriteFails && e.key === 'view') {
@@ -1758,6 +1877,9 @@ export function dashboard(
   on('session.cwd', () => ({ value: '/work/repo' }) as any)
   // Every `$.process.run` the plugin makes, as its argv
   const runCalls: string[][] = []
+  // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
+  // no implementation of its own)
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
   on('process.run', async (_$: any, e: any) => {
     runCalls.push([...e.argv])
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))
@@ -1782,9 +1904,7 @@ export function dashboard(
     if (sendMode.current === 'throws') throw new Error('the host dropped the send')
     return (sendMode.current === 'refused' ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }) as any
   })
-  on('agent.list', async () => {
-    return { value: world.agents } as any
-  })
+  on('agent.list', () => ({ value: world.agents }) as any)
   // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
   const spawns: string[][] = []
   on('process.spawn', async function* (_$: any, e: any) {
@@ -1860,14 +1980,14 @@ export function dashboard(
     server,
     delivered,
     submitted,
+    promptContexts,
     attempts,
     // the plan_events_wait calls the plugin made
     calls: server.calls,
     // events appear on the dashboard: a held wait answers at once
     // (DX-4721: every record the server answers carries a boolean `urgent`; a test that does not say is a not-urgent record)
     // (DX-5846: so does `acks`, the events the record asks the session to acknowledge; a test that does not say asks for none)
-    // (a queued job offered to the session carries `offer`; a test that does not say sends a record with none, as an older server does)
-    push: (...events: { cursor: string; text: string; urgent?: boolean; acks?: { eventId: number; attempt: number }[]; offer?: unknown }[]) => {
+    push: (...events: { cursor: string; text: string; urgent?: boolean; acks?: { eventId: number; attempt: number }[] }[]) => {
       server.buffer.push(...events.map(e => ({ urgent: false, acks: [], ...e })))
       server.wake?.()
     },
@@ -1919,7 +2039,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.
@@ -1988,7 +2108,7 @@ export async function leaveSession($: any, d: Dashboard, surface: string) {
 }
 
 // DX-4234: a session start reaches the model on the FIRST PROMPT's context, beside its time stamp (SessionStart is recorded only: the engine
-// has not bound the session then). The stamp is the `clock_time` slot of the bundle's `prompt.submit` text, so a prompt of a session that cannot read the bundle (signed out) has none.
+// has not bound the session then). The stamp is the plugin's own line, so a prompt of every session has one.
 // `startLines` is what the start added: the prompt's context without the stamp line, or undefined when it added nothing.
 export const STAMP_LINE = /^(\d\d\/\d\d\/\d{4} )?\d\d:\d\d:\d\d [+-]\d\d:\d\d \+\S/
 export async function firstPrompt($: any, source: string, input: Record<string, unknown> = {}): Promise<{ startLines: string[] | undefined; context: string[] }> {
