@@ -101,6 +101,34 @@ describe('a server that is really absent, or a signed-in session whose claim fai
     expect((await pending).deny).toMatch(NEVER_CONNECTED)
   })
 
+  test('a signed-in session whose server lists only the sign-in tools for a moment: its spawns stay under the cap, it holds its plan, and it recovers with no restart', async ($, on) => {
+    resetPacing()
+    on('agent.spawn', async (_$: any, e: any) => ({ model: e.model ?? 'parent-model', agentId: 'new' }) as any)
+    on('tool.call', () => ({ result: {}, text: 'ran', isError: false }) as any)
+    const d = dashboard(on)
+    await startSession($, d, 'desktop')
+    const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', ...BAND })
+    const before = await texts(band)
+    expect(before).not.toContain(SIGNED_OUT_LABEL)
+    d.world.tools = 'signed-out'
+    d.world.listLag = 1_000
+    const pending = spawn($)
+    await d.clock.advance(PACING_READ_DEADLINE_MS + 1)
+    expect((await pending).deny).toMatch(/Usage pacing/)
+    expect(d.claimsAllowed).toEqual([])
+    await $.command.run({ command: '50arms-plan' })
+    await d.clock.advance(20_000)
+    expect(await texts(band)).not.toContain(SIGNED_OUT_LABEL)
+    expect(d.world.planId).toBe(23)
+    d.world.listLag = 0
+    await d.clock.advance(20_000)
+    await $.command.run({ command: '50arms-plan' })
+    await d.clock.settle()
+    expect(d.world.tools).toBe('full')
+    expect(await texts(band)).not.toContain('Disconnected')
+    expect(d.restartCalls).toEqual([])
+  })
+
   test('a signed-in session whose server then drops is still refused its sub-agent start', async ($, on) => {
     resetPacing()
     on('agent.spawn', async (_$: any, e: any) => ({ model: e.model ?? 'parent-model', agentId: 'new' }) as any)

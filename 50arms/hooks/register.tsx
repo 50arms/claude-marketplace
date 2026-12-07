@@ -467,8 +467,10 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
     res = await $.mcp.call(server, '50arms_api', { method, path, ...extra, background: true })
   } catch (err: any) {
     const failed = failedCall(err)
-    // the server is connected and lists tools, but not this one: a session with no key (its server lists only the bootstrap tools), which is signed out, never a server that is absent
-    if (failed.unreachable === true && (await serverListsWithout($, server, '50arms_api'))) return { ok: false, status: 0, body: { error: SIGNED_OUT_MARK } }
+    // the server is connected and lists tools, but not this one: a session with no key (its server lists only the bootstrap tools), which is signed out, never a server that is absent.
+    // Not for a session a dashboard call already answered in: its server listing only the bootstrap tools for a moment (restarted, a key stored again) is an unreachable server, as it was,
+    // which keeps its spawns under the strict pacing cap and leaves its plan, role and relay held until the list is back
+    if (failed.unreachable === true && !dashboardAnswered && (await serverListsWithout($, server, '50arms_api'))) return { ok: false, status: 0, body: { error: SIGNED_OUT_MARK } }
     return failed
   }
   const outcome = await wholeAnswer($, toolOutcome(res), extra.reply_to_file === true)
@@ -479,9 +481,9 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   return outcome
 }
 
-// The engine words a tool a connected server lacks the same as a server that is not connected ("no connected MCP tool"). The session's tool list tells them apart: the server's
-// tools listed without `tool` is a server that is there and serves no such tool (a session with no key: the server lists only `session_connect` and `restart_notice`); none of the
-// server's tools listed (not connected yet, or gone), or a list that cannot be read (not bound), is none.
+// The engine words a tool a connected server lacks the same as a server that is not connected ("no connected MCP tool"), so that answer is told apart by the session's tool list: the
+// server's tools listed without `tool` is a server that is there and serves no such tool (an old pinned server without the relay's tool, or a session with no key: the server lists only
+// `session_connect` and `restart_notice`); none of the server's tools listed (not connected yet, or gone), or a list that cannot be read (not bound), is none.
 async function serverListsWithout($: any, server: string, tool: string): Promise<boolean> {
   let names: string[]
   try {
@@ -2810,20 +2812,6 @@ async function checkRelayStall($: any): Promise<void> {
   startRelay($, run.planId)
 }
 
-// the engine words a tool the server lacks the same as a server that is not connected ("no connected MCP tool"), so that answer is told
-// apart by the session's tool list: the plugin server's tools listed without the relay's is evidence of an old pinned server; none listed (the
-// server is not connected yet or has gone), or a list that cannot be read (not bound), is none.
-async function serverLacksRelayTool($: any): Promise<boolean> {
-  let names: string[]
-  try {
-    names = (await $.tool.list()).map((t: any) => t.name)
-  } catch {
-    return false
-  }
-  const ownTools = names.filter(name => name.startsWith(toolName('')))
-  return ownTools.length > 0 && !ownTools.includes(toolName(RELAY_TOOL))
-}
-
 // what the evidence (a failed wait with the plugin server's tools listed but not the relay's) comes to. It is proof only after
 // OLD_SERVER_AFTER_FAILURES of them in a row spanning OLD_SERVER_AFTER_MS: with the backoff that is the 4th failure (3 counted, the 8 s passed). Then the
 // dashboard is asked afresh, because the list is dynamic: it lags a sign-in or a grant, and shrinks to the bootstrap tools at a key loss.
@@ -2850,7 +2838,7 @@ async function waitForEvents($: any, run: RelayRun, cursor: string | null): Prom
     return got
   } catch (err: any) {
     const message = errMessage(err)
-    const lacksTool = isServerNotConnected(message) && (await serverLacksRelayTool($))
+    const lacksTool = isServerNotConnected(message) && (await serverListsWithout($, SERVER, RELAY_TOOL))
     if (!lacksTool) {
       run.lacking = null
       return classifyText(message)
