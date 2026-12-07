@@ -195,7 +195,7 @@ describe('the restart onto a new version', () => {
     d.world.signedOut = 'lapsed'
     await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('the app is keeping it for the user (pinned or in use)') && t.includes('Archive the session "Tendai: PLAN-23 Agent mode" by hand'))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('the app is keeping it for the user (pinned or in use)') && t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
     // its key has ended with the take-over: the reason is left for the fork to report, and this session reports nothing
     expect(JSON.parse(d.world.files[ARCHIVE_REFUSED]).reason).toContain('the app is keeping it for the user (pinned or in use)')
     expect(progress(d)).toHaveLength(4)
@@ -232,7 +232,7 @@ describe('the restart onto a new version', () => {
     const d = await pinnedHandOff($, on, d => void (d.world.appRecord.declined.set_pinned = 'Not pinned: the user has to approve this.'))
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
     expect(d.world.appRecord.pinned).toBe(true)
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('pinning the fork failed') && t.includes('Archive the session "Tendai: PLAN-23 Agent mode" by hand'))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('pinning the fork failed') && t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
     expect(JSON.parse(d.world.files[ARCHIVE_REFUSED]).reason).toContain('pinning the fork failed')
   })
 
@@ -249,17 +249,17 @@ describe('the restart onto a new version', () => {
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'set_pinned local_fork-1 true', 'set_pinned self false'])
     expect(d.world.appRecord.others['local_fork-1'].pinned).toBe(true)
     expect(d.world.appRecord.pinned).toBe(false)
-    expect(d.toasts.some((t: string) => t.includes('Archive the session "Tendai: PLAN-23 Agent mode" by hand'))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
   })
 
   test('a detach the app did not carry out (the fork still nests under this session) fails the detach step and archives nothing, since the fork would be archived with this session', async ($, on) => {
     const d = await forked($, on)
-    d.world.appRecord.declined.detach_session = 'Session local_fork-1 was not moved: it was placed by the user.'
+    d.world.appRecord.declined.detach_session = 'Not moved: placed by the user.'
     d.world.files[REPORT] = forkReport()
     d.world.signedOut = 'lapsed'
     await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual([])
-    expect(d.toasts.some((t: string) => t.includes('"detach" failed') && t.includes('it was placed by the user'))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes('"detach" failed') && t.includes('placed by the user'))).toBe(true)
     expect(ARCHIVE_REFUSED in d.world.files).toBe(false)
   })
 

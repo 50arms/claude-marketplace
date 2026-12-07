@@ -1126,9 +1126,9 @@ async function handOff($: any, forkId: string): Promise<void> {
   await update($, restartRun, cur => (cur === null ? cur : { ...cur, takenOver: true }))
   try {
     const said = mcpText(await desktopCall($, 'detach_session', { session_id: forkId }))
-    if ((await appSession($, forkId))?.detached !== true) throw new Error(`the app answered "${said.slice(0, 200)}" but the fork still nests under this session`)
+    if ((await appSession($, forkId))?.detached !== true) throw new Error(`the app answered "${said.slice(0, 200)}", the fork still nests here`)
   } catch (err) {
-    return failRestart($, `detaching the fork failed: ${errMessage(err)}`)
+    return failRestart($, `detach failed: ${errMessage(err)}`)
   }
   if (!(await takeRestartStep($, 'archive'))) return
   let refused: string
