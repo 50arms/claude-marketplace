@@ -207,21 +207,16 @@ for (const surface of SURFACES) {
       expect(d.world.roleReads).toHaveLength(1)
     })
 
-    test('a role alone over 132,000 is told once as a line saying so and reported to the person: the session keeps working and nothing is held', async ($, on) => {
+    test('a role alone over 132,000 is split and told over consecutive hooks, whole and in order: nothing is dropped and no "keep working" line is told (CP-230)', async ($, on) => {
       const d = await started($, on)
       BOUND(d, 99_000)
-      d.world.role = ROLE(lines('ROLE', 1_500))
-      const first = await firstPrompt($, 'startup')
-      const said = first.context.filter(c => c.includes('more than the 132000'))
-      expect(said).toHaveLength(1)
-      expect(said[0]).toContain('Tell the person')
-      expect(first.context.some(c => c.startsWith('ROLE'))).toBe(false)
-      expect(d.toasts.filter(t => t.includes('was not delivered'))).toHaveLength(1)
-      expect(first.context.join('\n')).not.toMatch(/are loading/)
-      expect(((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).deny).toBeUndefined()
-      const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
-      expect(next.some(c => c.includes('more than the 132000'))).toBe(false)
-      expect(d.world.roleReads).toHaveLength(1)
+      const role = lines('ROLE', 1_500)
+      d.world.role = ROLE(role)
+      const told: string[] = ((await firstPrompt($, 'startup')).context ?? []) as string[]
+      for (let i = 0; i < 5 && told.join('').length < role.length; i++) told.push(...(((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]))
+      expect(told.filter(c => c.length > 1000).join('')).toContain(role)
+      expect(told.join(String.fromCharCode(10))).not.toMatch(/not delivered|keep working/)
+      expect(d.toasts.filter(t => t.includes('was not delivered'))).toHaveLength(0)
     })
 
     // CP-197 code-architecture round 2: the dashboard answers `naming: needed` on every first connect or move of a desktop session, and the plugin then makes its own `session_connect` to the same target with the title

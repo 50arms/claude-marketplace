@@ -59,6 +59,22 @@ for (const surface of SURFACES) {
       expect(briefings(await k.toolResult('a1'))).toEqual([])
     })
 
+    // CP-171: the sub-agent's open refs are a read the bundle names for its compaction, made for that sub-agent's id
+    test("the sub-agent's compaction reads its open refs by its agent id and tells them after its briefing; the main agent's compaction reads none for a sub-agent", async ($, on) => {
+      const k = await started($, on)
+      const text = 'Open refs you listed:\nDX-9 In flight card (In Progress)'
+      k.d.world.openRefs = { key: 'open_refs', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [] }
+      await k.propose('a1')
+      await k.compactStart()
+      await k.prompt()
+      expect(k.d.world.openRefReads.every((r: any) => r.agent_id === undefined)).toBe(true)
+      const before = k.d.world.openRefReads.length
+      const own = (await k.toolResult('a1')).join('\n')
+      expect(own).toContain(SUB_BRIEFING('a1', NAME))
+      expect(own).toContain('DX-9 In flight card (In Progress)')
+      expect(k.d.world.openRefReads.slice(before)).toEqual([{ plugin_version: expect.any(String), agent_id: 'a1', reply_to_file: true }])
+    })
+
     test("the main agent's own automatic compaction still briefs the main agent once, and no sub-agent", async ($, on) => {
       const k = await started($, on)
       await k.propose()

@@ -221,7 +221,9 @@ export async function awaitGrant(connection, onStatus) {
 /** Tells the box the container's name and waits for it to take it; the container starts only after this resolves. */
 export async function registerContainer(connection, container) {
   connection.send({ container });
-  const line = await connection.next();
+  // A wait-status line the box sent right behind the grant can still be in flight: it is not the answer, so it is skipped.
+  let line = await connection.next();
+  while (line?.t === "status") line = await connection.next();
   if (line?.t === "registered") return;
   if (line?.t === "refused") throw new BoxError(`the test box refused the container ${container}${line.reason ? ` (${line.reason})` : ""}: ${line.s}`);
   throw new BoxError(line === null ? "the test box ended its connection before it took the container's name" : `the test box answered the container's name with ${JSON.stringify(line).slice(0, 300)}`);

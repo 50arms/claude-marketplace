@@ -30,8 +30,10 @@ const BUILD = { purpose: 'build', context: null }
 
 const makeRuns = (d: any) => d.runCalls.filter((argv: string[]) => argv[0] === 'make')
 const said = (r: any): string => ((r?.context ?? []) as string[]).join('\n')
-// no route of the deleted take and leave is called, and nothing is handed back
+// no route of the deleted take and leave is called
 const queueCalls = (d: any) => d.api.filter((a: any) => String(a.path).startsWith('/api/dispatch-queue/'))
+// the give-back of a fix Job card whose worktree could not be made (CP-215, DX-7788)
+const giveBacks = (d: any) => d.api.filter((a: any) => a.method === 'DELETE' && a.path === '/api/plan-sessions/me/connect')
 // the tool's own answer under the plugin's hook: the card connect envelope, with what the test scripted in `world.cardConnect`
 const answersConnects = (on: any, d: any) =>
   on('tool.call', { tool: CONNECT.tool }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { session: { cardId: CARD }, ...(d.world.cardConnect[CARD] ?? {}) } }), isError: false }) as any)
@@ -111,7 +113,7 @@ for (const surface of SURFACES) {
       expect(queueCalls(d)).toEqual([])
     })
 
-    test('a failed worktree command is one failure line naming its exit and output; the job is not handed back', async ($, on) => {
+    test('a failed worktree command is one failure line naming its exit and output; the job is given back with only the error', async ($, on) => {
       const d = dashboard(on)
       answersConnects(on, d)
       d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
@@ -122,8 +124,25 @@ for (const surface of SURFACES) {
       expect(said(r)).toContain('`make add-worktree BRANCH=landing-fix AT=abc123`')
       expect(said(r)).toContain('exited 2')
       expect(said(r)).toContain('fatal: origin has no commit abc123')
-      expect(said(r)).toContain('nothing was handed back')
+      expect(said(r)).toContain('gave the job back to the queue')
+      expect(said(r)).not.toContain('still holds')
       expect(queueCalls(d)).toEqual([])
+      expect(giveBacks(d)).toEqual([{ method: 'DELETE', path: '/api/plan-sessions/me/connect', query: { target: CARD }, body: { worktree_error: expect.stringContaining('fatal: origin has no commit abc123') } }])
+    })
+
+    test('a give-back the dashboard refuses is told as it is and is not sent again, not even by a reconnect of the holder', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'shared install damaged' }
+      d.world.giveBack = { status: 403, body: { error: 'not your job' } }
+      await startSession($, d, surface)
+      const r = await connect($, d)
+      expect(said(r)).toContain('dashboard refused')
+      expect(said(r)).toContain('not your job')
+      expect(said(r)).toContain('did not try again')
+      expect(said(await connect($, d))).toBe('')
+      expect(giveBacks(d)).toHaveLength(1)
     })
 
     test('a worktree command the engine cannot run, and an answer with no path, are failure lines too', async ($, on) => {
