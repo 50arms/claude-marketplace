@@ -5,8 +5,9 @@ import { describe, expect } from 'claude-code/testing'
 
 import { NO_BEHAVIOR } from '../hooks/bundle/state'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, OWN_SESSION, SURFACES, answerEngineClear, bundleEvent, dashboard, engineClears, firstPrompt, momentText, startSession, SESSION_MOMENTS, roleEntry } from './plan-kit'
+import { test, testWithStop, OWN_SESSION, STOPPED, STOPPED_AFTER_MS, SURFACES, answerEngineClear, bundleEvent, dashboard, engineClears, firstPrompt, momentText, startSession, SESSION_MOMENTS, roleEntry } from './plan-kit'
 
+const MIN = 60_000
 const ROLE_TEXT = 'Your role: work the plan.'
 const PART_TEXT = 'The policies of the card.'
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-23', title: 'Tendai: PLAN-23 a plan' } as any
@@ -38,10 +39,13 @@ const REPLACED = [
 
 for (const surface of SURFACES) {
   describe(`a try at a moment that ends before its hook on ${surface}`, () => {
+    // what the model's next connect, and its next Bash call, runs until
     let connectHeld: Promise<void> = Promise.resolve()
+    let callHeld: Promise<void> = Promise.resolve()
     // `prepare` sets the stand-in dashboard, and the state a reload of the module finds, before the session starts
     async function started($: any, on: any, prepare: (d: any) => void = () => {}) {
       connectHeld = Promise.resolve()
+      callHeld = Promise.resolve()
       answerEngineClear(on)
       // the model's connect, whose reply carries the role and the policy part whole
       on('tool.call', { tool: CONNECT.tool }, async () => {
@@ -49,7 +53,12 @@ for (const surface of SURFACES) {
         const role = { computed: roleEntry(ROLE_TEXT), card_policies: [{ ...roleEntry(PART_TEXT), key: 'card_policies' }] }
         return { result: {}, text: JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23, planName: 'A plan' } }, role }), isError: false } as any
       })
-      on('tool.call', () => ({ result: {}, text: 'done' }) as any)
+      on('tool.call', async () => {
+        const held = callHeld
+        callHeld = Promise.resolve()
+        await held
+        return { result: {}, text: 'done' } as any
+      })
       const d: any = dashboard(on, { stateSteps: true })
       d.world.bundle.events['prompt.submit'] = bundleEvent('prompt.submit', [])
       d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [])
@@ -95,7 +104,91 @@ for (const surface of SURFACES) {
         await old
         expect(seen(await next($), moment)).toEqual(ONCE)
       })
+
+      test(`a tool call that outlasts ${replaced} takes nothing of the new conversation: it is told its moment, its role and its policies once`, async ($, on) => {
+        const d = await started($, on)
+        await firstPrompt($, 'startup')
+        const call = gate()
+        callHeld = call.until
+        const old = tool($)
+        await d.clock.settle()
+        await replace($, d)
+        call.release()
+        await old
+        expect(seen(await next($), moment)).toEqual(ONCE)
+      })
+
+      test(`a prompt that began before ${replaced} and only then reaches the start it owed takes it no more: the new conversation is told its role and its policies once`, async ($, on) => {
+        const d = await started($, on)
+        d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
+        await firstPrompt($, 'startup')
+        d.world.momentOverride = undefined
+        await d.clock.advance(MIN)
+        // the prompt's first write finds no start waiting; the owed one is taken by a later one
+        d.beforeNextWrite('behavior', async () => d.beforeNextWrite('behavior', () => replace($, d)))
+        await prompt($)
+        expect(seen(await next($), moment)).toEqual(ONCE)
+      })
     }
+
+    for (const [hook, stopped] of [
+      ['prompt', ($: any) => $.prompt.submit({ text: STOPPED })],
+      ['tool call', ($: any) => $.tool.call({ tool: 'Bash', command: STOPPED } as any)],
+    ] as const) {
+      testWithStop(`a ${hook} the person stopped while it read the compaction counts none of it as told: the next hooks tell the texts, the role and the policies once, whether its read still answers or not`, async ($, on) => {
+        const d = await started($, on)
+        await firstPrompt($, 'startup')
+        await start($, 'compact')
+        const session = gate()
+        d.world.apiHolds.push({ method: 'GET', path: '/api/plan-sessions/me', hold: session.until })
+        const given = stopped($)
+        await d.clock.advance(STOPPED_AFTER_MS)
+        await given
+        const told = await next($)
+        session.release()
+        await d.clock.settle()
+        expect(seen([...told, ...(await next($))], 'compaction')).toEqual(ONCE)
+      })
+
+      testWithStop(`a ${hook} the person stopped while it read the role alone does not count it as told: the next hooks tell the role and the policies once`, async ($, on) => {
+        const d = await started($, on)
+        const role = gate()
+        const reached = new Promise<void>(atRead => (d.world.roleHold = { reached: atRead, until: role.until }))
+        const given = stopped($)
+        await reached
+        await d.clock.advance(STOPPED_AFTER_MS)
+        await given
+        role.release()
+        await d.clock.settle()
+        expect(seen(await next($), 'start')).toEqual({ ...ONCE, text: 0 })
+      })
+    }
+
+    testWithStop('a tool call the person stopped while it ran gives back the owed compaction it was told before it ran: the next hooks tell the texts, the role and the policies once', async ($, on) => {
+      const d = await started($, on)
+      await firstPrompt($, 'startup')
+      d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
+      await firstPrompt($, 'compact')
+      d.world.momentOverride = undefined
+      await d.clock.advance(MIN)
+      const call = gate()
+      callHeld = call.until
+      const given = $.tool.call({ tool: 'Bash', command: STOPPED } as any)
+      await d.clock.advance(STOPPED_AFTER_MS)
+      await given
+      call.release()
+      await d.clock.settle()
+      expect(seen(await next($), 'compaction')).toEqual(ONCE)
+    })
+
+    test('a prompt the engine did not let enter told nothing: the next one is told the start, the role and the policies once', async ($, on) => {
+      const d = await started($, on)
+      await start($, 'startup')
+      d.relay.dropPrompts('a Stop stands')
+      await prompt($)
+      d.relay.acceptPrompts()
+      expect(seen(await next($), 'start')).toEqual(ONCE)
+    })
 
     test('a prompt whose conversation is replaced after it counted the start told, and before it delivers, tells none of it: the new conversation is told its role once', async ($, on) => {
       const d = await started($, on)

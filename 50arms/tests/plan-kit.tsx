@@ -35,6 +35,23 @@ export const makeTest =
     base(name, { timeoutMs: KIT_TEST_TIMEOUT_MS }, kitBody(body))
 export const test = makeTest(baseTest as any)
 
+/**
+ * CP-236: the person's Stop. A Bash call whose command, or a prompt whose text, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
+ * interrupt as what aborts `next.signal`: the hooks beneath run on and nobody reads their answer. `testWithStop` is `test` with that hook loaded.
+ */
+export const STOPPED = 'given up by the person'
+export const STOPPED_AFTER_MS = 500
+const personStops = {
+  name: 'person-stops',
+  tier: 'prepend',
+  // self-contained, as the runner loads it as a module of its own: it repeats the two values above
+  register(on: any) {
+    on('tool.call', { tool: 'Bash' }, async ($: any, e: any, next: any) => (e.command === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
+    on('prompt.submit', async ($: any, e: any, next: any) => (e.text === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ drop: 'stopped' }))]) : next(e)))
+  },
+}
+export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
+
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x
 const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').replaceAll('\\', '/')
