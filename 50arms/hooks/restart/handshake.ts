@@ -271,9 +271,9 @@ export function forkStall(last: RestartStep): { step: RestartStep; failed: strin
   return null
 }
 
-// Whether the desktop app's refusal of `get_session` proves the session no longer exists (the app answers "Session <id> not found."): a deleted session is not open either, so the
-// fork treats it as archived. Any other refusal (a closing connection, "Session state unavailable") proves nothing.
-export const sessionGoneAnswer = (text: string): boolean => /\bSession \S+ not found\b/i.test(text)
+// Whether the desktop app's refusal of `get_session` for `sessionId` proves that very session no longer exists (the app answers "Session <id> not found."): a deleted session is not
+// open either, so the fork treats it as archived. Any other refusal (a closing connection, "Session state unavailable", another session's id) proves nothing.
+export const sessionGoneAnswer = (text: string, sessionId: string): boolean => text.includes(`Session ${sessionId} not found`)
 
 // The update step's outcome, from its exit code and the one JSON line it prints (`{step: "update", ok, detail, installed}`): installed, or the reason it failed.
 export type UpdateOutcome = { ok: true; detail: string } | { ok: false; reason: string }

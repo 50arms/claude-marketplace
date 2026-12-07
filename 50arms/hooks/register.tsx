@@ -842,6 +842,8 @@ async function takeRestartStep($: any, step: RestartStep): Promise<boolean> {
     taken = next !== null
     return next ?? cur
   })
+  // this session's own run has started: the watch on its old predecessor (it can run for hours) must not report onto the row of the new run
+  if (taken && step === 'update') await endForkWatch($)
   if (taken && PREDECESSOR_REPORTS.includes(step)) await reportRestartProgress($, step)
   return taken
 }
@@ -852,12 +854,19 @@ let restartReports: Promise<void> = Promise.resolve()
 
 // One step, or its failure, reported to the dashboard's restart progress route (the "Upgrade required" toast shows it). A step the session's row already
 // holds is taken as reported; any other refusal is told in a toast and the restart carries on: the report shows the operator where it stands, it decides nothing.
-function reportRestartProgress($: any, step: RestartStep, failed: string | null = null): Promise<void> {
+// True when the dashboard settled the step (recorded, already reported, or refused with a 4xx, which will not change); false when it gave no answer (status 0) or failed
+// (5xx), and the fork's watch then sends the same report again at its next look. A retried report is toasted once, not at every look.
+let retryToasted: RestartStep | null = null
+function reportRestartProgress($: any, step: RestartStep, failed: string | null = null): Promise<boolean> {
   const sent = restartReports.then(async () => {
     const answer = await api($, 'POST', RESTART_PROGRESS_PATH, { body: progressBody(step, failed) })
-    if (progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body).kind === 'refused') $.ui.toast(`50 Arms could not report the restart step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX))
+    const refused = progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body).kind === 'refused'
+    const retry = refused && (answer.status === 0 || answer.status >= 500)
+    if (refused && !(retry && retryToasted === step)) $.ui.toast(`50 Arms could not report the restart step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX))
+    retryToasted = retry ? step : null
+    return !retry
   })
-  restartReports = sent.catch(() => {})
+  restartReports = sent.then(() => {}, () => {})
   return sent
 }
 
@@ -1265,35 +1274,52 @@ async function lookAtPredecessor($: any): Promise<void> {
         parent = await appSession($, watch.parent)
       } catch (err) {
         // only the app's own answer that the session does not exist proves it gone (a deleted session is not open either); a failed read proves nothing
-        if (slow && sessionGoneAnswer(errMessage(err))) gone = true
+        if (slow && sessionGoneAnswer(errMessage(err), watch.parent)) gone = true
         else throw err
       }
       parentTitle = typeof parent?.title === 'string' && parent.title !== '' ? parent.title : null
-      seen = { detached: (await appSelf($))?.detached === true, parentArchived: parent?.isArchived === true || gone }
+      // in the slow watch only, an archived old session was detached too (a failed detach is otherwise never reported once the person archived it by hand)
+      const archived = parent?.isArchived === true || gone
+      seen = { detached: (await appSelf($))?.detached === true || (slow && archived), parentArchived: archived }
     } catch (err) {
       fault = errMessage(err)
     }
     let last: RestartStep = watch.last
+    let slowNow = slow
+    let until = watch.until
     for (const step of forkStepsToReport(last, seen)) {
-      await reportRestartProgress($, step)
+      // a report the dashboard did not answer (status 0, 5xx) keeps `last`: it is sent again at the next look
+      if (!(await reportRestartProgress($, step))) return
       last = step
-      await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: step }))
+      if (slowNow && watch.failed === 'detach' && step === 'detach') {
+        // the failed detach went through: the failure is cleared and the archive gets its normal wait again
+        slowNow = false
+        until = now + FORK_FOLLOW_MS
+        await update($, forkWatch, cur => {
+          if (cur === null) return cur
+          const { failed: _cleared, ...rest } = cur
+          return { ...rest, last: step, until }
+        })
+      } else await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: step }))
     }
     if (last === 'done') return endForkWatch($)
     // the next look of a failed step's slow watch; the failure was reported and toasted once, so nothing more is said until the predecessor turns out archived
-    if (slow) return void (await update($, forkWatch, cur => (cur === null ? cur : { ...cur, until: now + SLOW_WATCH_MS })))
+    if (slowNow) return void (await update($, forkWatch, cur => (cur === null ? cur : { ...cur, until: now + SLOW_WATCH_MS })))
     // the predecessor was detached and could not archive itself: it left the app's reason for this fork, which fails the step at once (waiting longer changes nothing for the
-    // reason), and the watch goes on slowly in case the person archives it by hand
+    // reason), and the watch goes on slowly in case the person archives it by hand. The toast shows once, though the failure report is sent again until it is answered.
     const refused = last === 'detach' ? await readArchiveRefusal($, watch.parent, watch.self) : null
     if (refused !== null) {
-      $.ui.toast(archiveRefusedToast(parentTitle, refused).slice(0, FAILURE_TOAST_MAX))
-      await reportRestartProgress($, 'archive', `the previous session could not be archived: ${refused}`)
+      if (watch.told !== true) {
+        $.ui.toast(archiveRefusedToast(parentTitle, refused).slice(0, FAILURE_TOAST_MAX))
+        await update($, forkWatch, cur => (cur === null ? cur : { ...cur, told: true }))
+      }
+      if (!(await reportRestartProgress($, 'archive', `the previous session could not be archived: ${refused}`))) return
       return void (await update($, forkWatch, cur => (cur === null ? cur : { ...cur, failed: 'archive' as const, until: now + SLOW_WATCH_MS })))
     }
-    if (now < watch.until) return
+    if (now < until) return
     const stall = forkStall(last)
     if (stall === null) return endForkWatch($)
-    await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
+    if (!(await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`))) return
     await update($, forkWatch, cur => (cur === null ? cur : { ...cur, failed: stall.step, until: now + SLOW_WATCH_MS }))
   } finally {
     forkLookBusy = false
