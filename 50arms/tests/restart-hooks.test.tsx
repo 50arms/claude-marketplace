@@ -635,8 +635,10 @@ describe("the fork's side of the hand-off", () => {
   })
 
   // the old session archived by hand after its archive step was reported failed: the fork goes on at a slow pace and reports the step again, then done
-  const slowLooks = async (d: any, count = 1) => {
-    for (let i = 0; i < count; i++) await d.clock.advance(SLOW_WATCH_MS + REPORT_POLL_MS)
+  // the five-minute wait passes at once (the machine's clock jumps, as a sleep does) and the next tick is the watch's look: no 150 ticks of fake clock
+  const slowLook = async (d: any) => {
+    d.suspend(SLOW_WATCH_MS)
+    await d.clock.advance(REPORT_POLL_MS * 2)
   }
   const toastsAbout = (d: any) => toastsGiving(d, 'Wren: PLAN-169').length
   // a fork whose module reloaded while its slow watch ran: the watch as it was kept, `until` 0 so its first look is at once, with no five-minute wait on the fake clock
@@ -664,9 +666,11 @@ describe("the fork's side of the hand-off", () => {
     await d.clock.advance(REPORT_POLL_MS)
     expect(progress(d)).toHaveLength(3)
     expect(toastsAbout(d)).toBe(1)
-    // the one full slow wait: the person archives the old session by hand, and the watch's next look, five minutes on, finds it
+    // the person archives the old session by hand, and the watch's next look, five minutes on, finds it
     d.world.appRecord.others.local_test = { isArchived: true, title: 'Wren: PLAN-169' }
-    await slowLooks(d)
+    await d.clock.advance(REPORT_POLL_MS * 2)
+    expect(progress(d)).toHaveLength(3)
+    await slowLook(d)
     expect(progress(d).slice(3)).toEqual([{ step: 'archive' }, { step: 'done' }])
     expect(toastsAbout(d)).toBe(1)
     await d.clock.advance(REPORT_POLL_MS * 2)
