@@ -11,7 +11,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UNPROVEN_STOP_READS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
+import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
@@ -313,12 +313,27 @@ describe('the restart onto a new version', () => {
     expect(stoppedLines(d)).toEqual([])
   })
 
-  test('a listener whose own key read proves nothing for every bounded read is told as any lost listener is', async ($, on) => {
+  test('a listener whose own key read proves nothing for as long as the restart waits when undecided is read again that long, then told as any lost listener is', async ($, on) => {
     const d = await forked($, on)
     d.world.routeAnswers[ROW] = UNREACHABLE
-    await stopListener(d, () => {}, UNPROVEN_STOP_READS + 1)
-    await d.clock.advance(120_000)
+    await stopListener(d, () => {}, 30)
+    await d.clock.advance(UNDECIDED_WAIT_MS - 20_000)
+    expect(stoppedLines(d)).toEqual([])
+    await d.clock.advance(60_000)
     expect(stoppedLines(d)).toHaveLength(1)
+  })
+
+  test("an archive refused while this session's own record cannot be read keeps the app's reason: the step fails with it and the reason is left for the fork", async ($, on) => {
+    const d = await forked($, on)
+    d.world.appRecord.declined.archive_session = PINNED_ANSWER
+    d.world.appRecord.afterCall = tool => void (tool === 'archive_session' && (d.world.appRecord.selfReadFails = true))
+    d.world.files[REPORT] = forkReport()
+    d.world.signedOut = 'lapsed'
+    await d.clock.advance(REPORT_POLL_MS)
+    const left = JSON.parse(d.world.files[ARCHIVE_REFUSED])
+    expect(left.reason).toContain(PINNED_REASON)
+    expect(left.reason).toContain('could not be read: get_session: connection closed')
+    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('the app is keeping it for the user'))).toBe(true)
   })
 
   test('a detach the app did not carry out (the fork still nests under this session) fails the detach step and archives nothing, since the fork would be archived with this session', async ($, on) => {

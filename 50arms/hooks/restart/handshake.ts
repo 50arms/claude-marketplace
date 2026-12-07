@@ -65,9 +65,6 @@ export const STOP_DEADLINE_MS = 600_000
 export const RECORD_WAIT_MS = 10_000
 // How long the fork, once it took over, watches for its predecessor to detach it and archive itself before it reports the step that stalled.
 export const FORK_FOLLOW_MS = 60_000
-// How many times a stopped event listener of a session whose restart reached its fork is looked at again when its own key read proved nothing (an unreachable
-// dashboard), each after the relay's backoff, before the stop is told as any lost listener is.
-export const UNPROVEN_STOP_READS = 4
 // The update step may run this long: it runs two package installs.
 export const UPDATE_TIMEOUT_MS = 600_000
 // The permission modes in which no step of the restart asks a person.
