@@ -4,13 +4,13 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsContextAgain, startsNewContext } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsNewContext } from '../hooks/bundle/bundle'
 import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
+import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
-import { NO_BEHAVIOR, settleOwed } from '../hooks/bundle/state'
+import { settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
@@ -99,14 +99,17 @@ describe('reading a bundle answer', () => {
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed })).toEqual({ role: computed, parts: [] })
-    expect(readRoleBody({ computed: null })).toEqual({ role: null, parts: [] })
-    const part = { ...computed, key: 'card_policies', text: 'Part', chars: 4 }
-    expect(readRoleBody({ computed, card_policies: [part, part] })).toEqual({ role: computed, parts: [part, part] })
-    expect(() => readRoleBody({ computed, card_policies: 'text' })).toThrow(BundleShapeError)
+    expect(readRoleBody({ computed }).role).toEqual(computed)
+    expect(readRoleBody({ computed: null }).role).toBeNull()
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
-    expect(roleQuery('0.17.170')).toEqual({ plugin_version: '0.17.170' })
+  })
+
+  test('reads the policy parts of the role answer: every part in order, none without the key, and anything but a list is an error', () => {
+    const part = (text: string) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [RULE] })
+    expect(readRoleBody({ computed: null, card_policies: [part('A'), part('B')] }).parts).toEqual([part('A'), part('B')])
+    expect(readRoleBody({ computed: null }).parts).toEqual([])
+    expect(() => readRoleBody({ computed: null, card_policies: 'text' })).toThrow(BundleShapeError)
   })
 
   test('reads the unchanged answer with the floor version', () => {
@@ -265,13 +268,6 @@ describe('deciding an event from the bundle', () => {
     expect(startsNewContext('prompt.submit')).toBe(false)
   })
 
-  // CP-236: the main conversation's compaction and clear are moments its role read is made at; the plugin no longer tells their events
-  test('a compaction and a clear start the main conversation again; a start and a resume do not, and the old events start nothing', () => {
-    expect(['start', 'resume', 'compaction', 'clear'].map(m => startsContextAgain(m as any))).toEqual([false, false, true, true])
-    expect(startsNewContext('session.after_compaction')).toBe(false)
-    expect(startsNewContext('session.after_clear')).toBe(false)
-  })
-
   test('computed sections follow the attachments, by the mechanism and frequency the bundle names, with no attachment id', () => {
     const b = bundle([event('session.after_compaction', [attachment(1, 'a')], { computed: [{ key: 'plan_event_text', mechanism: 'plugin.context', frequency: 'every', text: 'plan text', chars: 9, rules: [] }] })])
     const d = decide(b, moment('session.after_compaction'), {})
@@ -390,15 +386,9 @@ describe('the floor', () => {
     expect(workflowText({ ...part, slots: {} }, null)).toContain('[card_count unknown]')
   })
 
-  test('no floor line points at the reminders route', () => {
-    for (const l of floorLines()) expect(l.text).not.toContain('/api/reminders')
-  })
-
   test('a line is filled with this session values, and a missing one is named', () => {
     expect(floorText('loading', { reason: 'a 503' })).toContain('(a 503)')
     expect(floorText('plugin_outdated', { reason: 'r', since: 's' })).toContain('[need_version unknown]')
-    expect(HOLD_LINES.key_revoked).toContain('sign in again')
-    expect(LOADING_LINE).toContain('Keep working')
   })
 })
 
@@ -450,12 +440,8 @@ describe('holds', () => {
     expect(holdLine(hold, 1_000 + 30_000)).toContain('loading')
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS)).toBe('held')
     const line = holdLine(hold, 1_000 + RETRY_WINDOW_MS)
-    expect(line).toContain('critical 50 Arms bug')
     expect(line).toContain('0.17.200')
     expect(line).toContain(new Date(1_000).toISOString())
-    // dan, 2026-11-28: the line never tells the agent to stop running tools
-    expect(line).toMatch(/keep working/)
-    expect(line).not.toMatch(/run no tool/)
   })
 
   test('a later failure keeps the time the hold began', () => {

@@ -39,14 +39,15 @@ for (const surface of SURFACES) {
       })
     }
 
-    test("a person's start (a startup the person opened) and the ready loop's fresh start both read as a start", async ($, on) => {
+    test("a person's start (a startup the person opened) and the ready loop's fresh start both read as a start and tell the role: the loop's clear left a conversation that holds none", async ($, on) => {
       const d = await started($, on, { stateSteps: true })
-      await firstPrompt($, 'startup')
+      expect((await firstPrompt($, 'startup')).context).toContain(ROLE_TEXT)
       // the ready loop's own /clear: the loop is resetting when the cleared conversation starts
       d.seedState('readyLoop', { phase: 'resetting', rejoining: false, told: null, agentName: null, agentBlockTold: null })
       await $.classic.SessionStart({ source: 'clear', cwd: '/work', session_id: `${OWN_SESSION.session_id}-loop`, transcript_path: '/work/loop.jsonl' })
-      await $.prompt.submit({ text: 'again' })
+      const again = ((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]
       await d.clock.settle()
+      expect(again.filter(l => l === ROLE_TEXT)).toHaveLength(1)
       expect(d.world.momentReads.map(m => m.moment)).toEqual(['start', 'start'])
       expect(new Set(d.world.momentReads.map(m => m.moment_id)).size).toBe(2)
     })
@@ -66,9 +67,9 @@ for (const surface of SURFACES) {
         const result = (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
         expect(d.world.roleReads).toEqual([])
         expect(d.world.momentReads).toHaveLength(1)
-        // the connect reply told the role: a start and a resume keep that conversation, a compaction and a clear start it again and are told the role once
+        // the connect reply told the role: a start keeps that conversation; a resume, a compaction and a clear replace it, and the new one is told the role once
         const all = [...(first.context ?? []), ...next, ...result]
-        expect(all.filter(l => l.startsWith('Your role'))).toEqual(source === 'compact' || source === 'clear' ? [ROLE_TEXT] : [])
+        expect(all.filter(l => l.startsWith('Your role'))).toEqual(source === 'startup' ? [] : [ROLE_TEXT])
       })
     }
 

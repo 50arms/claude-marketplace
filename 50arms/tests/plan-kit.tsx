@@ -35,6 +35,23 @@ export const makeTest =
     base(name, { timeoutMs: KIT_TEST_TIMEOUT_MS }, kitBody(body))
 export const test = makeTest(baseTest as any)
 
+/**
+ * CP-236: the person's Stop. A Bash call whose command, or a prompt whose text, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
+ * interrupt as what aborts `next.signal`: the hooks beneath run on and nobody reads their answer. `testWithStop` is `test` with that hook loaded.
+ */
+export const STOPPED = 'given up by the person'
+export const STOPPED_AFTER_MS = 500
+const personStops = {
+  name: 'person-stops',
+  tier: 'prepend',
+  // self-contained, as the runner loads it as a module of its own: it repeats the two values above
+  register(on: any) {
+    on('tool.call', { tool: 'Bash' }, async ($: any, e: any, next: any) => (e.command === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
+    on('prompt.submit', async ($: any, e: any, next: any) => (e.text === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ drop: 'stopped' }))]) : next(e)))
+  },
+}
+export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
+
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x
 const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').replaceAll('\\', '/')
@@ -650,6 +667,10 @@ export function dashboard(
     momentOverride: undefined as undefined | { status: number; body?: unknown },
     momentThrows: undefined as undefined | string,
     momentDelayMs: 0,
+    // a one-shot hold of the next role read, one made at a moment too: its answer is made as the call arrives (`reached` is then called) and is on its way until `until` resolves
+    roleHold: null as null | { reached: () => void; until: Promise<void> },
+    // the same for the next `session_connect` the plugin makes itself: it connects nothing until `until` resolves
+    connectHold: null as null | { reached: () => void; until: Promise<void> },
     // DX-8226: the stand-in MCP answers a `reply_to_file` call inline instead of with the file form (a broken MCP), or names a sha256 that is not the file's
     inlineReplies: false,
     // the paths the stand-in MCP answered with the file form, in order; and whether the machine refuses the plugin's write of an over-cap text's carrier file
@@ -664,8 +685,6 @@ export function dashboard(
     restart: {} as { json?: unknown; raw?: unknown; deny?: string; delayMs?: number; hangs?: boolean },
     // DX-4508: this session's sub-agents as `$.agent.list()` answers them (the engine's own list), none by default
     agents: [] as { id: string; type: string; description: string; status: string; parentId?: string }[],
-    // CP-236: how long after it is asked the engine answers that list, on the harness clock: the `agent_list` slot's read, which the hook's deadline does not bound, so a test can land a slot read after the deadline
-    agentListDelayMs: 0,
     titleSeen: undefined as string | undefined,
     // DX-4235: the boards GET /api/plans/mine names for the session's plan, each board's ToDo card rows as GET /api/issues answers them
     // (the ready-cards check), and a per-route override of a report or ready-cards answer (`<METHOD> <path>`): an error status (with
@@ -955,6 +974,8 @@ export function dashboard(
   const delivered: { text: string }[] = []
   // DX-5093: every prompt the plugin submitted, marked or not (`delivered` holds only the plan-event ones)
   const submitted: string[] = []
+  // what every prompt the session took carried beside its text, the plugin's own prompts too (a test sees no answer of those)
+  const promptContexts: string[] = []
   // every prompt submit the plugin made, refused ones too, with the fake-clock time it was made at (a retry is one of these; the outbox tests count them)
   const attempts: { at: number; text: string }[] = []
   const told: string[] = []
@@ -992,6 +1013,7 @@ export function dashboard(
     if (deliveryFlags.submitRejects !== undefined) throw new Error(deliveryFlags.submitRejects)
     if (deliveryFlags.submitDrops !== undefined) return { drop: deliveryFlags.submitDrops } as any
     submitted.push(e.text)
+    promptContexts.push(...((e.context ?? []) as string[]))
     if (e.text.startsWith(RELAY_MARKER)) delivered.push({ text: e.text })
     // core answers the context it was given beside the text
     return { text: e.text, context: e.context } as any
@@ -1342,7 +1364,14 @@ export function dashboard(
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
-      return { value: replied(e.args, roleAnswer(e.args)) }
+      const answered = roleAnswer(e.args)
+      const hold = world.roleHold
+      if (hold !== null) {
+        world.roleHold = null
+        hold.reached()
+        await hold.until
+      }
+      return { value: replied(e.args, answered) }
     }
     // CP-146: the plugin's reports of what it delivered and held (POST behavior-events) and its floor lines (PUT plugin-floor), kept in their own lists; a `reportReplies` entry for the route answers an error or a delay
     if (e.server === SERVER && e.tool === '50arms_api' && ((e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/behavior-events') || (e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/plugin-floor'))) {
@@ -1575,6 +1604,12 @@ export function dashboard(
         })
       }
       if (e.tool === 'session_connect') {
+        const connectHold = world.connectHold
+        if (connectHold !== null) {
+          world.connectHold = null
+          connectHold.reached()
+          await connectHold.until
+        }
         // a THROWN call (argument validation, an outdated MCP): the one error-result path
         if (options.connectThrows) return { deny: 'session_connect: the MCP server is outdated' }
         // refusals are `ok: false` envelopes (handleConnect / lockPlanForConnect / planArchivedError)
@@ -1832,7 +1867,7 @@ export function dashboard(
   const runCalls: string[][] = []
   // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
   // no implementation of its own)
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId } }) as any)
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
   on('process.run', async (_$: any, e: any) => {
     runCalls.push([...e.argv])
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))
@@ -1857,10 +1892,7 @@ export function dashboard(
     if (sendMode.current === 'throws') throw new Error('the host dropped the send')
     return (sendMode.current === 'refused' ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }) as any
   })
-  on('agent.list', async () => {
-    if (world.agentListDelayMs > 0) await clock.sleep(world.agentListDelayMs)
-    return { value: world.agents } as any
-  })
+  on('agent.list', () => ({ value: world.agents }) as any)
   // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
   const spawns: string[][] = []
   on('process.spawn', async function* (_$: any, e: any) {
@@ -1936,6 +1968,7 @@ export function dashboard(
     server,
     delivered,
     submitted,
+    promptContexts,
     attempts,
     // the plan_events_wait calls the plugin made
     calls: server.calls,

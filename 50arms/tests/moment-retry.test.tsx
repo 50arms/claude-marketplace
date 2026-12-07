@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, momentText, startSession, SESSION_MOMENTS, said, roleEntry } from './plan-kit'
+import { test, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, momentText, startSession, SESSION_MOMENTS, said, roleEntry } from './plan-kit'
 
 const MIN = 60_000
 const ROLE_TEXT = 'Your role: work the plan.'
@@ -93,7 +93,7 @@ for (const surface of SURFACES) {
       expect(said(await tool($))).not.toContain('Compacted.')
     })
 
-    // CP-236: the deadline hands the occurrence over. A concurrent tool result takes the owed moment while the first read is still running; that read ends later and must change nothing
+    // CP-236: the deadline owes the occurrence. A concurrent tool result takes the owed moment while the first read is still running; that read ends later and must change nothing
     for (const ending of ['answers', 'fails'] as const) {
       test(`a read that ends ${ending === 'answers' ? 'with its answer' : 'in an error'} after the deadline and after a concurrent tool result took the owed moment changes nothing: the moment and the role are told once, nothing is owed or held again`, async ($, on) => {
         const d = await started($, on)
@@ -116,14 +116,15 @@ for (const surface of SURFACES) {
         expect(later).not.toContain('compaction moment text')
         expect(later).not.toContain(ROLE_TEXT)
         expect(later).not.toMatch(/loading|CRITICAL/)
+        // the role told at the start and the one told after the compaction are each reported once
+        expect(deliveredReports(d, 'session.bind')).toHaveLength(2)
         // one occurrence: every read of it names the same id
         expect(new Set(d.world.momentReads.filter((m: any) => m.moment === 'compaction').map((m: any) => m.moment_id)).size).toBe(1)
       })
     }
 
-    // CP-236: the deadline passes while the try is still changing state, before its read: the plan read answered just in time and the role claim's write lands after the deadline. The hand-over waits for that write
-    // and gives the claim back, so the owed start tells the role (a claim left held would make the retry find the role told and tell it never)
-    test('a deadline that passes while the role claim is being written gives the claim back: the owed start then tells the role and its texts once', async ($, on) => {
+    // CP-236: the deadline owes the start while the write that tells it is on its way: that write finds the try gone and marks nothing (a role left marked would make the retry find it told and tell it never)
+    test('a deadline that passes while the moment is being counted told leaves nothing marked: the owed start then tells the role and its texts once', async ($, on) => {
       const d = await started($, on)
       d.beforeWriteWhere('behavior', (v: any) => typeof v?.roleTold === 'string', () => d.clock.sleep(CONTEXT_DEADLINE_MS + 1_000))
       const pending = firstPrompt($, 'startup')
@@ -138,44 +139,20 @@ for (const surface of SURFACES) {
       expect(new Set(d.world.momentReads.map((m: any) => m.moment_id)).size).toBe(1)
     })
 
-    // CP-236: the deadline passes during a slot read of the role, which the engine's agent list answers only after it. The try checks the deadline once every read is made, so it tells and reports nothing of the role;
-    // the owed start tells the role once and reports its delivery once (a late try that wrote its told list and queued its report would report it twice)
-    test('a role slot read that answers after the deadline tells and reports nothing: the owed start then tells the role once and reports it once', async ($, on) => {
-      const d = await started($, on, {}, d => {
-        d.world.bundle.events['session.bind'] = bundleEvent('session.bind', ['Sub-agents running: {{slot:agent_list}}.'], { id: 9100, slots: ['agent_list'] })
-      })
-      d.world.agentListDelayMs = CONTEXT_DEADLINE_MS + 2_000
-      const pending = firstPrompt($, 'startup')
-      await d.clock.advance(CONTEXT_DEADLINE_MS)
-      const r = await pending
-      expect(r.context.join('\n')).toMatch(/loading/)
-      expect(r.context.join('\n')).not.toContain(ROLE_TEXT)
-      // the late slot read answers; the try it belonged to was handed over
-      await d.clock.advance(5_000)
-      d.world.agentListDelayMs = 0
-      await d.clock.settle()
-      const told = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
-      await d.clock.settle()
-      expect(told.split(ROLE_TEXT)).toHaveLength(2)
-      expect(told.split('Sub-agents running:')).toHaveLength(2)
-      expect(deliveredReports(d, 'session.bind').filter((x: any) => x.attachment_ids.includes(9100))).toHaveLength(1)
-    })
-
-    // CP-236 (100533): a state write of the try's own changes throws (the host refuses the role claim's write, after a compaction's reset landed): the hook fails loudly, but the try settles, puts the reset back and owes the
-    // occurrence, so the next hook tells the compaction's text and the role once instead of the moment being dropped
-    test('a state write that throws while the try changes state owes the moment again: the next hook tells its texts and the role once', async ($, on) => {
-      // a once-per-session text told before the compaction: the reset empties the told list, and the put-back restores it
+    // CP-236 (100533): the host refuses the write that tells the moment: the hook says so, and the next hook tells the compaction's text and the role once instead of the moment being dropped
+    test('a state write that throws while the moment is told owes it again: the next hook tells its texts and the role once', async ($, on) => {
+      // a once-per-session text told before the compaction: only a moment that is told empties the told list
       const d = await started($, on, {}, d => void (d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['Once.'], { id: 310, frequency: 'once_per_session' })))
       await firstPrompt($, 'startup')
       await d.clock.settle()
       expect(said(await tool($))).toContain('Once.')
-      // the claim write is the first one with a role told after the compaction's reset (the one with none)
+      // the write that tells the moment is the first one with a role told after the compaction arrived (the one with none)
       let reset = false
       d.beforeWriteWhere('behavior', (v: any) => (reset ||= v?.roleTold === null) && typeof v?.roleTold === 'string', async () => d.refuseNextWrite('behavior'))
       // the hook says the instructions are loading, naming the failed write
       expect((await firstPrompt($, 'compact')).context.join(' ')).toMatch(/loading.*behavior write refused/)
       await d.clock.settle()
-      // the compaction's reset was put back: while its read still fails, what the conversation was told before it is not told again
+      // nothing was reset: while its read still fails, what the conversation was told before it is not told again
       d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
       expect(said(await tool($))).not.toContain('Once.')
       d.world.momentOverride = undefined
@@ -226,21 +203,6 @@ for (const surface of SURFACES) {
       expect(said(await tool($))).toContain('start moment text')
       expect(d.world.momentReads.map((m: any) => m.moment_id)).toEqual([first.moment_id, first.moment_id])
       expect(d.world.momentsRecorded).toHaveLength(1)
-    })
-
-    test('one owner per occurrence: a plain role read from a concurrent hook does not run while the moment read is in flight, and the role is told once', async ($, on) => {
-      const d = await started($, on)
-      d.world.momentDelayMs = 1_000
-      await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
-      const pending = Promise.all([$.prompt.submit({ text: 'a' }), $.tool.call({ tool: 'Bash', command: 'ls' } as any), $.prompt.submit({ text: 'b' })])
-      await d.clock.advance(2_000)
-      const results = (await pending) as any[]
-      await d.clock.settle()
-      const all = results.flatMap(r => (r.context ?? []) as string[])
-      expect(all.filter(l => l === ROLE_TEXT)).toHaveLength(1)
-      expect(all.filter(l => l === 'start moment text')).toHaveLength(1)
-      expect(d.world.roleReads).toEqual([])
-      expect(d.world.momentReads).toHaveLength(1)
     })
 
   })

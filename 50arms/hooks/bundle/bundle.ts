@@ -211,9 +211,6 @@ export function readMomentBody(body: unknown): MomentAnswer {
 // The plugin event a moment's texts were told as before the role read carried them. A line that names an event (a slot the plugin could not fill) names a moment's text by it.
 export const MOMENT_EVENTS: Readonly<Record<SessionMoment, string>> = { start: 'session.start', resume: 'session.resume', compaction: 'session.after_compaction', clear: 'session.after_clear' }
 
-// A compaction or a clear starts the main conversation again: it holds none of what it was told before.
-export const startsContextAgain = (moment: SessionMoment): boolean => moment === 'compaction' || moment === 'clear'
-
 // What a `session_connect` reply says of the card's policy parts (`card_policies` of its `role`, or `card_policies_error` beside it): `whole` (every part complete: its text as long as its own `chars`), `left_out` (the dashboard left them out for the
 // reply's size, or a part is cut or cannot be read: the next hook tells them) or `unserved` (a dashboard that does not serve them: there are none to tell).
 export type ConnectParts = { kind: 'whole'; parts: BundleComputed[] } | { kind: 'left_out' } | { kind: 'unserved' }
@@ -297,7 +294,7 @@ export const NO_TOLD: Told = {}
 export const mainContext = 'main'
 export const contextKey = (agentId: string | null): string => agentId ?? mainContext
 
-// The events that start a new context for the conversation they fire in: a sub-agent's own compaction leaves it holding none of what it was told before. The main conversation's compaction and clear are moments (`startsContextAgain`).
+// The events that start a new context for the conversation they fire in: a sub-agent's own compaction leaves it holding none of what it was told before. The main conversation's compaction and clear are moments (state.ts `startArrived`).
 export const CONTEXT_STARTS = ['subagent.compacted'] as const
 export const startsNewContext = (event: string): boolean => (CONTEXT_STARTS as readonly string[]).includes(event)
 
