@@ -440,7 +440,9 @@ export function splitText(text: string, limit: number): string[] {
     const end = Math.min(at + limit, points.length)
     let cut = end
     if (end < points.length) {
-      const lastBreak = points.lastIndexOf('\n', end - 1)
+      // only the window's second half is searched: a search back to the start of the text for every piece takes seconds on a long text with no line break
+      let lastBreak = end - 1
+      while (lastBreak >= at + limit / 2 && points[lastBreak] !== '\n') lastBreak -= 1
       if (lastBreak >= at + limit / 2) cut = lastBreak + 1
     }
     pieces.push(points.slice(at, cut).join(''))
