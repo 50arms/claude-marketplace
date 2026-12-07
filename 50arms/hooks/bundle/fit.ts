@@ -4,7 +4,7 @@
 
 import { DELIVERY_MAX_CHARS } from './bundle'
 
-// An entry a hook adds to the model's context. `role` marks an entry of the session's role: a role is the one text big enough to need a delivery of its own. `lead` marks a loading or hold line, which leads a tool result.
+// An entry a hook adds to the model's context. `role` marks an entry of the session's role or of the card's policy parts: those are the texts big enough to need a delivery of their own. `lead` marks a loading or hold line, which leads a tool result.
 export type Item = { text: string; role: boolean; lead?: boolean }
 
 const size = (items: readonly Item[]): number => items.reduce((n, i) => n + [...i.text].length, 0)
