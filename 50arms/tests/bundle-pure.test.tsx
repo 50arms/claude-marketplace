@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readRequestedEndpointsBody, readRoleBody, relayStreams, roleQuery, requestedEndpointsQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext, unfitLine } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, roleQuery, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { HOLD_LINES, LOADING_LINE, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
@@ -32,13 +32,14 @@ const event = (key: string, attachments: BundleAttachment[], over: Partial<Bundl
   mechanism_keys: ['plugin.context', 'plugin.subagent_start', 'plugin.stop_block'],
   attachments,
   computed: [],
+  reads: [],
   ...over,
 })
 const bundle = (events: BundleEvent[], version = V1, mechanisms = MECHANISMS): Bundle => ({ version, min_plugin_version: '0.17.167', floor_lines_plugin_version: null, sections: { ...SECTIONS }, mechanisms, events })
 const moment = (key: string, over = {}) => ({ event: key, matchers: {}, slots: {}, card: null as string | null, mechanisms: null as readonly string[] | null, ...over })
 
 describe('reading a bundle answer', () => {
-  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['clock_time'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [] }] }
+  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['clock_time'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
 
   test('reads a bundle', () => {
     const r = readBundleBody(body)
@@ -73,13 +74,26 @@ describe('reading a bundle answer', () => {
     expect(() => readBundleBody(old)).toThrow(/answer.sections is not an object/)
   })
 
-  test('reads the requested endpoints answer: its computed text, or null when the session read no spec', () => {
+  test('reads the reads an event names, refuses an event without the field and a read whose mechanism the event does not name', () => {
+    const read = { key: 'open_refs', path: '/api/behavior-events/open-refs', mechanism: 'plugin.context' }
+    const withReads = (reads: unknown) => ({ ...body, events: [{ ...body.events[0], ...(reads === undefined ? { reads: undefined } : { reads }) }] })
+    const r = readBundleBody(withReads([read]))
+    expect(r.kind === 'bundle' ? r.bundle.events[0]?.reads : null).toEqual([read])
+    expect(() => readBundleBody(withReads(undefined))).toThrow(/reads is not a list/)
+    expect(() => readBundleBody(withReads([{ key: 'open_refs' }]))).toThrow(/reads\[0\] has no key/)
+    expect(() => readBundleBody(withReads([{ ...read, mechanism: 'plugin.stop_block' }]))).toThrow(/does not name/)
+  })
+
+  test('reads a call-time read answer: its computed text carrying the read key, or null when it has nothing to tell', () => {
+    const read = { key: 'requested_endpoints', path: '/api/behavior-events/requested-endpoints', mechanism: 'plugin.context' }
     const computed = { key: 'requested_endpoints', mechanism: 'plugin.context', frequency: 'every', text: 'Endpoints you read', chars: 18, rules: [RULE] }
-    expect(readRequestedEndpointsBody({ computed })).toEqual(computed)
-    expect(readRequestedEndpointsBody({ computed: null })).toBeNull()
-    expect(() => readRequestedEndpointsBody({})).toThrow(/no computed/)
-    expect(() => readRequestedEndpointsBody({ computed: { key: 'requested_endpoints' } })).toThrow(BundleShapeError)
-    expect(requestedEndpointsQuery('0.17.169')).toEqual({ plugin_version: '0.17.169' })
+    expect(readCallTimeBody({ computed }, read)).toEqual(computed)
+    expect(readCallTimeBody({ computed: null }, read)).toBeNull()
+    expect(() => readCallTimeBody({}, read)).toThrow(/no computed/)
+    expect(() => readCallTimeBody({ computed: { key: 'requested_endpoints' } }, read)).toThrow(BundleShapeError)
+    expect(() => readCallTimeBody({ computed: { ...computed, key: 'open_refs' } }, read)).toThrow(/not "requested_endpoints"/)
+    expect(callTimeReadQuery('0.17.169', null)).toEqual({ plugin_version: '0.17.169' })
+    expect(callTimeReadQuery('0.17.169', 'a1')).toEqual({ plugin_version: '0.17.169', agent_id: 'a1' })
   })
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
@@ -542,7 +556,7 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     const b = bundle([event('session.start', [attachment(1, full)])])
     const entries = entriesOf(b, decide(b, moment('session.start'), {}).deliveries)
     expect(entries.length).toBeGreaterThan(1)
-    expect(entries.every(e => e.mechanism === 'plugin.context' && e.overCap === null && e.unfit === null)).toBe(true)
+    expect(entries.every(e => e.mechanism === 'plugin.context' && e.overCap === null)).toBe(true)
     expect(entries.every(e => [...e.text].length <= 100)).toBe(true)
     expect(entries.map(e => deliveredText(e, null)).join('')).toBe(full)
     // cut at a line break where one is in reach: no rule is cut between two entries
@@ -572,8 +586,8 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     const served = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: POINTER } }, ...MECHANISMS.slice(1)])
     const deliveries = decide(served, moment('subagent.start'), {}).deliveries
     const [start] = entriesOf(served, deliveries, true)
-    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, unfit: null })
-    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, unfit: null, group: 0 }])
+    expect(start).toMatchObject({ overCap: { cap: 10_000, pointer: POINTER, fullChars: 30_000 }, })
+    expect(entriesOf(served, deliveries)).toEqual([{ mechanism: 'plugin.context', text: big, overCap: null, group: 0 }])
     // a sub_agent with no pointer is split within its own cap
     const split = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: null } }, ...MECHANISMS.slice(1)])
     expect(entriesOf(split, decide(split, moment('subagent.start'), {}).deliveries, true).map(e => [...e.text].length)).toEqual([10_000, 10_000, 10_000])
@@ -582,14 +596,13 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     expect(entriesOf(today, decide(today, moment('subagent.start'), {}).deliveries, true).every(e => e.overCap === null && [...e.text].length <= 10_000)).toBe(true)
   })
 
-  test('a text over what one delivery carries (132,000) cannot be told even split: it is unfit, never cut into entries', () => {
-    const b = bundle([event('session.bind', [attachment(1, 'r'.repeat(132_001))])])
+  test('a text over what one delivery carries (132,000) is split into pieces within the entry cap, in order and whole, never dropped (CP-230)', () => {
+    const text = 'r'.repeat(200_000)
+    const b = bundle([event('session.bind', [attachment(1, text)])])
     const entries = entriesOf(b, decide(b, moment('session.bind'), {}).deliveries)
-    expect(entries).toHaveLength(1)
-    expect(entries[0]).toMatchObject({ unfit: 132_001, overCap: null })
-    expect(unfitLine('session.bind', 132_001)).toContain('132001 characters')
-    const exact = bundle([event('session.bind', [attachment(2, 'r'.repeat(132_000))])])
-    expect(entriesOf(exact, decide(exact, moment('session.bind'), {}).deliveries).every(e => e.unfit === null)).toBe(true)
+    expect(entries.length).toBeGreaterThan(1)
+    expect(entries.every(e => e.overCap === null && [...e.text].length <= 99_000)).toBe(true)
+    expect(entries.map(e => e.text).join('')).toBe(text)
   })
 
   test('a text within the limit is one piece, unchanged', () => {
@@ -616,11 +629,10 @@ describe('the role a connect reply carries (CP-197)', () => {
     expect(roleOfConnectReply({ role: { ...role, card_policies: 'text' } })?.parts).toEqual({ kind: 'left_out' })
   })
 
-  test('texts of their own group are never joined with another text of their mechanism, so the role and the parts over 132,000 are never the unfit line', () => {
+  test('texts of their own group are never joined with another text of their mechanism, so the role and each part are split on their own', () => {
     const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
     const own = ['role', 'part1', 'part2'].map((key, place) => ({ computed: { key, mechanism: 'plugin.context', frequency: 'every', text: 'x'.repeat(100_000), chars: 100_000, rules: [] }, place }))
     const entries = entriesOf(b, decide(b, moment('session.bind'), {}, [], own).deliveries)
-    expect(entries.every(e => e.unfit === null)).toBe(true)
     expect(entries.map(e => [...e.text].length)).toEqual([99_000, 1_000, 99_000, 1_000, 99_000, 1_000])
     expect(new Set(entries.map(e => e.group)).size).toBe(3)
   })

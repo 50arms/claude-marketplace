@@ -624,6 +624,52 @@ for (const surface of SURFACES) {
       expect(d.relay.told.filter(t => t.includes('oldest queued event'))).toEqual([])
     })
 
+    // CP-184: a Stop's hold is reported to the dashboard with its start, the waiting count and the reason, renewed on each refusal, and cleared once a delivery lands
+    test('a session a Stop holds reports the hold, keeps its start across refusals, and clears it when a delivery lands', async ($, on) => {
+      const d = dashboard(on)
+      await startSession($, d, surface)
+      const reason = 'the session was stopped and nobody has sent input since'
+      d.relay.dropPrompts(reason)
+      d.relay.push({ cursor: 'c1', text: 'digest' })
+      await d.clock.settle()
+      expect(d.relayHolds).toHaveLength(1)
+      const first = d.relayHolds[0]
+      expect(first).toMatchObject({ held: true, waiting: 1 })
+      expect(first.reason).toContain(reason)
+      expect(Number.isNaN(Date.parse(first.since))).toBe(false)
+      await d.clock.advance(BACKOFF_MS[0] + 1_000)
+      expect(d.relayHolds.length).toBeGreaterThan(1)
+      expect(d.relayHolds.filter((h: any) => h.held === true).every((h: any) => h.since === first.since)).toBe(true)
+      d.relay.acceptPrompts()
+      await d.clock.advance(BACKOFF_MS[BACKOFF_MS.length - 1])
+      expect(d.relayHolds[d.relayHolds.length - 1]).toEqual({ held: false })
+    })
+
+    // CP-184: a refused or hung hold report never delays or drops the event's delivery
+    for (const answer of [{ status: 403 }, { status: 404 }, { holdMs: 3_600_000 }]) {
+      test(`a relay-hold report that is ${JSON.stringify(answer)} leaves the held event delivered on its backoff`, async ($, on) => {
+        const d = dashboard(on)
+        await startSession($, d, surface)
+        d.answerRelayHold(answer)
+        d.relay.dropPrompts('the session was stopped and nobody has sent input since')
+        d.relay.push({ cursor: 'c1', text: 'digest' })
+        await d.clock.settle()
+        expect(d.relayHolds).toHaveLength(1)
+        d.relay.acceptPrompts()
+        await d.clock.advance(BACKOFF_MS[0] + 1_000)
+        expect(d.relay.delivered.map(x => x.text)).toEqual(['[50 Arms plan event] digest'])
+      })
+    }
+
+    test('a refusal that is not a Stop reports no hold', async ($, on) => {
+      const d = dashboard(on)
+      await startSession($, d, surface)
+      d.relay.rejectPrompts('the session is closing')
+      d.relay.push({ cursor: 'c1', text: 'digest' })
+      await d.clock.settle()
+      expect(d.relayHolds).toEqual([])
+    })
+
     test('a failing event that a move to another plan drops no longer holds the new plan on retrying', async ($, on) => {
       const d = dashboard(on)
       answerPlanConnect(on, d)

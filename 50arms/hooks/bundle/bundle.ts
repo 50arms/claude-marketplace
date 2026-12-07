@@ -3,9 +3,9 @@
 // start, resume, compaction and sub-agent texts, the plan's own event text); this file composes none of them, it only
 // decides which attachments apply to a moment, fills the slots the plugin owns, and keeps a once-only text from being told twice.
 
-import type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleRule, BundleSection, Frequency, Held, RelayState, Told } from '../../types'
+import type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleReadSpec, BundleRule, BundleSection, Frequency, Held, RelayState, Told } from '../../types'
 
-export type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleRule, BundleSection, Frequency, Held, Told }
+export type { Bundle, BundleAttachment, BundleComputed, BundleEvent, BundleMechanism, BundleReadSpec, BundleRule, BundleSection, Frequency, Held, Told }
 
 
 // every frequency this plugin knows, keyed by the contract's `Frequency` union (types/index.d.ts): a member of the union missing here is a type error, so the list can never drift from it
@@ -120,7 +120,15 @@ function eventOf(v: unknown, where: string): BundleEvent {
     mechanism_keys: strings(o.mechanism_keys, 'mechanism_keys'),
     attachments: list(o.attachments, `${where}.attachments`).map((a, i) => attachmentOf(a, `${where}.attachments[${i}]`)),
     computed: list(o.computed, `${where}.computed`).map((c, i) => computedOf(c, `${where}.computed[${i}]`)),
+    // The call-time reads the bundle names for this event; an event without the field is a bundle shape error, never read as no reads
+    reads: list(o.reads, `${where}.reads`).map((r, i) => readSpecOf(r, `${where}.reads[${i}]`)),
   }
+}
+
+function readSpecOf(v: unknown, where: string): BundleReadSpec {
+  const o = record(v, where)
+  if (!isString(o.key) || !isString(o.path) || !o.path.startsWith('/api/') || !isString(o.mechanism)) shape(`${where} has no key, an /api/ path and mechanism`)
+  return { key: o.key, path: o.path, mechanism: o.mechanism }
 }
 
 // The body of a bundle read as the contract words it. Anything else throws a BundleShapeError naming what is wrong: a bundle the plugin cannot read is a failed fetch, never a guess.
@@ -137,21 +145,24 @@ export function readBundleBody(body: unknown): BundleRead {
   const events = list(o.events, 'answer.events').map((e, i) => eventOf(e, `events[${i}]`))
   // every name an event or an attachment gives must be listed: a delivery that cannot find its text or its cap is a bundle the plugin cannot read
   for (const e of events) {
+    for (const r of e.reads) if (!e.mechanism_keys.includes(r.mechanism)) shape(`event "${e.event}" reads "${r.key}" through the mechanism "${r.mechanism}", which the event does not name`)
     for (const key of e.mechanism_keys) if (!mechanisms.some(m => m.mechanism === key)) shape(`event "${e.event}" names the mechanism "${key}", which the bundle does not list`)
     for (const a of e.attachments) for (const id of a.section_ids) if (!Object.prototype.hasOwnProperty.call(sections, id)) shape(`event "${e.event}" names the section "${id}", which the bundle does not list`)
   }
   return { kind: 'bundle', bundle: { version: o.version, min_plugin_version: o.min_plugin_version, floor_lines_plugin_version: floor, sections, mechanisms, events } }
 }
 
-// The path and query of the requested-endpoints read: the plugin names its own version (a call below the floor is refused 426). Only the after-compaction step asks.
-export const REQUESTED_ENDPOINTS_PATH = '/api/behavior-events/requested-endpoints'
-export const requestedEndpointsQuery = (pluginVersion: string): Record<string, string> => ({ plugin_version: pluginVersion })
+// The query of a call-time read the bundle names for an event (`BundleEvent.reads`): the plugin names its own version (a call below the floor is refused 426) and, for a sub-agent's event, that sub-agent's `agent_id`.
+export const callTimeReadQuery = (pluginVersion: string, agentId: string | null): Record<string, string> => (agentId === null ? { plugin_version: pluginVersion } : { plugin_version: pluginVersion, agent_id: agentId })
 
-// The body of a requested-endpoints read: `{computed}`, the one computed text of the session's requested endpoints, or `computed: null` when it read no spec. Anything else is a BundleShapeError.
-export function readRequestedEndpointsBody(body: unknown): BundleComputed | null {
-  const o = record(body, 'requested-endpoints answer')
-  if (!Object.prototype.hasOwnProperty.call(o, 'computed')) shape('requested-endpoints answer has no computed (a text or null)')
-  return o.computed === null ? null : computedOf(o.computed, 'computed')
+// The body of a call-time read: `{computed}`, the one computed text of the read, or `computed: null` when it has nothing to tell (a session that read no spec). The text carries the read's own key. Anything else is a BundleShapeError.
+export function readCallTimeBody(body: unknown, read: BundleReadSpec): BundleComputed | null {
+  const o = record(body, `${read.key} answer`)
+  if (!Object.prototype.hasOwnProperty.call(o, 'computed')) shape(`${read.key} answer has no computed (a text or null)`)
+  if (o.computed === null) return null
+  const computed = computedOf(o.computed, 'computed')
+  if (computed.key !== read.key) shape(`${read.key} answer's computed entry has the key "${computed.key}", not "${read.key}"`)
+  return computed
 }
 
 // The session's role: fetched when `session.bind` is told, as a file like the bundle. The plugin names its own version (a call below the floor is refused 426).
@@ -415,9 +426,9 @@ export const DELIVERY_MAX_CHARS = 132_000
 
 // What one hook tells through one mechanism: every delivery it joins there, attachments and computed texts together, as ONE entry (a delivery of its own, the role and each policy part, is an entry of its own). The cap is the mechanism's, applied to that whole entry (never to a delivery, so
 // three texts under the cap cannot add up past it). Over it, the entry's whole text goes to a file and the entry told is the bundle's pointer sentence (`overCap` is set, the caller writes `text` to the file), except the
-// plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer (`pieces`). A text over
-// `DELIVERY_MAX_CHARS` cannot be told even split, so it is `unfit` (its length) and told as a line saying so, never as a part of it. `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
-export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; unfit: number | null; group: number }
+// plugin context mechanism: its entry is split into consecutive entries, each within the mechanism's cap (and never over `ENTRY_MAX_CHARS`), in order and whole, with no file and no pointer. A text over
+// `DELIVERY_MAX_CHARS` is split the same way: `fitDelivery` tells the pieces over consecutive hooks, each delivery within the bound, and never drops one. `group` numbers the entry the pieces were cut from, so a reader that needs one text (the resume prompt) joins the pieces of a group with nothing.
+export type Entry = { mechanism: string; text: string; overCap: { cap: number; pointer: string; fullChars: number } | null; group: number }
 
 // `text` cut into consecutive pieces of at most `limit` characters whose concatenation is `text`: each cut at the last line break in its window (kept with the piece before it) when that is past the window's half, so a rule is not cut
 // mid-sentence between two entries, else at the limit. A cut never falls inside a surrogate pair: the count is in code points.
@@ -461,20 +472,15 @@ export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAg
     const fullChars = length(text)
     // the plugin context is split (a pointer today's bundle still names for it is ignored), unless a sub-agent's first context has a pointer of its own
     if (mechanism === PLUGIN_CONTEXT && (sub === null || sub.over_cap_pointer === null)) {
-      if (fullChars > DELIVERY_MAX_CHARS) return [{ mechanism, text, overCap: null, unfit: fullChars, group }]
-      return splitText(text, Math.min(sub?.cap ?? listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, unfit: null, group }))
+      return splitText(text, Math.min(sub?.cap ?? listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, group }))
     }
     const cap = sub === null ? listed.cap : sub.cap
     const pointer = sub === null ? listed.over_cap_pointer : sub.over_cap_pointer
-    if (cap === null || fullChars <= cap) return [{ mechanism, text, overCap: null, unfit: null, group }]
+    if (cap === null || fullChars <= cap) return [{ mechanism, text, overCap: null, group }]
     if (pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
-    return [{ mechanism, text, overCap: { cap, pointer, fullChars }, unfit: null, group }]
+    return [{ mechanism, text, overCap: { cap, pointer, fullChars }, group }]
   })
 }
-
-// The line an `unfit` text is told as, once: the agent is told what was not delivered and to tell the person, and keeps working (nothing is held for it).
-export const unfitLine = (event: string, chars: number): string =>
-  `⚠ 50 Arms: a text of the "${event}" event is ${chars} characters, more than the ${DELIVERY_MAX_CHARS} one delivery can carry, so it was not delivered. Tell the person, then keep working.`
 
 // The text an over-cap entry tells: the bundle's pointer sentence with the length and the file the full text was written to.
 export const pointerText = (e: Entry, file: string): string => {

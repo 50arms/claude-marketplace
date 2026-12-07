@@ -4,6 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // as the role told, and a text no delivery can carry is told once and reported, never held. The kit's stand-in dashboard is `plan-kit.tsx`.
 import { describe, expect } from 'claude-code/testing'
 
+import { NO_BEHAVIOR } from '../hooks/bundle/state'
 import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
 
 const ROLE = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
@@ -25,7 +26,7 @@ for (const surface of SURFACES) {
   describe(`split delivery on ${surface}`, () => {
     // what the model's own connect answers: set by a test before its call
     let connectReply = envelope(undefined)
-    async function started($: any, on: any) {
+    async function started($: any, on: any, heldBehavior?: unknown) {
       connectReply = envelope(undefined)
       on('classic.SessionStart', () => ({}) as any)
       on('classic.SubagentStart', () => ({}) as any)
@@ -39,6 +40,7 @@ for (const surface of SURFACES) {
       })
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       d = dashboard(on)
+      if (heldBehavior !== undefined) d.seedState('behavior', heldBehavior)
       await startSession($, d, surface)
       return d
     }
@@ -209,21 +211,16 @@ for (const surface of SURFACES) {
       expect(d.world.roleReads).toHaveLength(1)
     })
 
-    test('a role alone over 132,000 is told once as a line saying so and reported to the person: the session keeps working and nothing is held', async ($, on) => {
+    test('a role alone over 132,000 is split and told over consecutive hooks, whole and in order: nothing is dropped and no "keep working" line is told (CP-230)', async ($, on) => {
       const d = await started($, on)
       BOUND(d, 99_000)
-      d.world.role = ROLE(lines('ROLE', 1_500))
-      const first = await firstPrompt($, 'startup')
-      const said = first.context.filter(c => c.includes('more than the 132000'))
-      expect(said).toHaveLength(1)
-      expect(said[0]).toContain('Tell the person')
-      expect(first.context.some(c => c.startsWith('ROLE'))).toBe(false)
-      expect(d.toasts.filter(t => t.includes('was not delivered'))).toHaveLength(1)
-      expect(first.context.join('\n')).not.toMatch(/are loading/)
-      expect(((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).deny).toBeUndefined()
-      const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
-      expect(next.some(c => c.includes('more than the 132000'))).toBe(false)
-      expect(d.world.roleReads).toHaveLength(1)
+      const role = lines('ROLE', 1_500)
+      d.world.role = ROLE(role)
+      const told: string[] = ((await firstPrompt($, 'startup')).context ?? []) as string[]
+      for (let i = 0; i < 5 && told.join('').length < role.length; i++) told.push(...(((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]))
+      expect(told.filter(c => c.length > 1000).join('')).toContain(role)
+      expect(told.join(String.fromCharCode(10))).not.toMatch(/not delivered|keep working/)
+      expect(d.toasts.filter(t => t.includes('was not delivered'))).toHaveLength(0)
     })
 
 
@@ -248,7 +245,7 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toHaveLength(1)
       })
 
-      test('the role and the parts that together pass 132,000 are told over several hooks, in order and whole, never as the unfit line', async ($, on) => {
+      test('the role and the parts that together pass 132,000 are told over several hooks, in order and whole', async ($, on) => {
         const d = await started($, on)
         BOUND(d, 99_000)
         const role = lines('ROLE', 800)
@@ -259,7 +256,6 @@ for (const surface of SURFACES) {
         const hooks = [first.context, ((await $.prompt.submit({ text: 'one' })).context ?? []) as string[], ((await $.prompt.submit({ text: 'two' })).context ?? []) as string[]]
         expect(hooks.every(c => sum(c) <= 132_000)).toBe(true)
         const all = hooks.flat()
-        expect(all.join('\n')).not.toMatch(/more than the 132000/)
         const at = (label: string) => all.findIndex(c => c.startsWith(label))
         expect(at('ROLE')).toBeLessThan(at('PARTA'))
         expect(at('PARTA')).toBeLessThan(at('PARTB'))
@@ -351,6 +347,18 @@ for (const surface of SURFACES) {
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(next.some(isTold)).toBe(false)
         expect(d.world.roleReads).toHaveLength(2)
+      })
+
+      // CP-199: a hot reload keeps $.state, so a running session's stored state was written by the release before this one and has no `partsTold`
+      test('a session whose stored state predates the parts is not told its role again: one role read, and only the parts it answers', async ($, on) => {
+        const { partsTold: _absent, ...older } = NO_BEHAVIOR
+        const d = await started($, on, { ...older, roleTold: 'plan:23' })
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE alone.')
+        const first = ((await $.prompt.submit({ text: 'one' })).context ?? []) as string[]
+        const next = ((await $.prompt.submit({ text: 'two' })).context ?? []) as string[]
+        expect([...first, ...next].some(isTold)).toBe(false)
+        expect(d.world.roleReads).toHaveLength(1)
       })
 
       test('a body without the key tells the role alone', async ($, on) => {

@@ -27,7 +27,7 @@ describe('the delivery decision', () => {
 
   test('the event text is the marker, a space and the text, unchanged', () => {
     expect(relayLine('operator commented on problem 3')).toBe('[50 Arms plan event] operator commented on problem 3')
-    expect(repeatLine('key revoked')).toBe('[50 Arms plan event] (repeat of an urgent note already added to this conversation) key revoked')
+    expect(repeatLine('key revoked')).toBe('[50 Arms plan event] (repeat of an urgent note already added to this conversation: you have already seen it, so act on it once, never twice) key revoked')
   })
 })
 

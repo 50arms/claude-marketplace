@@ -29,7 +29,7 @@ describe('redactLabel (ported from 50 Arms DX-4498)', () => {
     })
   }
 
-  for (const label of ['Run the tests', 'Review DX-4498 at e81093e1b', 'Check records.ts for definitions', 'Load 50arms:issue-workflow', 'Count internationalization-friendly strings']) {
+  for (const label of ['Run the tests', 'Review DX-4498 at e81093e1b', 'Check records.ts for definitions', 'Load the ready list', 'Count internationalization-friendly strings']) {
     test(`leaves a label with nothing path- or secret-shaped as it is: ${JSON.stringify(label)}`, () => {
       expect(redactLabel(label)).toBe(label)
     })

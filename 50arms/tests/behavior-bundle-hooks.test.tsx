@@ -850,6 +850,48 @@ for (const surface of SURFACES) {
         expect(delivered[1]).toMatchObject({ mechanism: 'plugin.context', rules: [{ ref: 'BPR-77', content_hash: 'd'.repeat(64) }] })
       })
 
+      // CP-171: the agent's open refs, a read the bundle names for the compaction, the clear and a sub-agent's compaction
+      const OPEN_REFS = (text = 'Open refs you listed:\nDX-9 In flight card (In Progress)') => ({ key: 'open_refs', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [{ ref: 'BPR-78', content_hash: 'e'.repeat(64) }] })
+
+      test('after a compaction the open refs are read beside the requested endpoints and delivered after the event, and reported only once both are answered', async ($, on) => {
+        const d = await started($, on)
+        COMPACTED(d)
+        d.world.requestedEndpoints = ENDPOINTS(1_000)
+        d.world.openRefs = OPEN_REFS()
+        const told = (await firstPrompt($, 'compact')).context.join('\n')
+        expect(told).toContain('Compacted.')
+        expect(told).toContain('GET /api/issues/:id how-to.')
+        expect(told).toContain('DX-9 In flight card (In Progress)')
+        expect(d.world.openRefReads).toEqual([{ plugin_version: PLUGIN_VERSION, reply_to_file: true }])
+        await d.clock.settle()
+        expect(deliveredReports(d, 'session.after_compaction').map(r => r.attachment_ids)).toEqual([[330], [], []])
+      })
+
+      test('after a clear the open refs are read and delivered, and a read that ends in an error holds the context and owes the clear again', async ($, on) => {
+        const d = await started($, on)
+        d.world.bundle.events['session.after_clear'] = bundleEvent('session.after_clear', ['Cleared.'], { id: 340 })
+        d.world.openRefsOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        const first = await firstPrompt($, 'clear')
+        expect(first.context.join('\n')).not.toContain('Cleared.')
+        await d.clock.settle()
+        expect(deliveredReports(d, 'session.after_clear')).toEqual([])
+        d.world.openRefsOverride = undefined
+        d.world.openRefs = OPEN_REFS()
+        await d.clock.advance(60 * MIN)
+        const told = ((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')
+        expect(told).toContain('Cleared.')
+        expect(told).toContain('DX-9 In flight card (In Progress)')
+        expect(d.world.requestedEndpointReads).toEqual([])
+      })
+
+      test('a read answering a body that is not {computed} holds the context, as a failed read does', async ($, on) => {
+        const d = await started($, on)
+        d.world.bundle.events['session.after_clear'] = bundleEvent('session.after_clear', ['Cleared.'], { id: 340 })
+        d.world.openRefsOverride = { status: 200, body: { text: 'no computed here' } }
+        const first = await firstPrompt($, 'clear')
+        expect(first.context.join('\n')).not.toContain('Cleared.')
+      })
+
       test('a compaction of a session that read no spec delivers the event\'s text and nothing more, and no other event asks for the requested endpoints', async ($, on) => {
         const d = await started($, on)
         COMPACTED(d)

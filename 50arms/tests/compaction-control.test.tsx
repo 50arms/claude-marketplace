@@ -227,16 +227,28 @@ describe('the resume briefing slots (pure)', () => {
     expect(planNameSlot(null)).toBe('no plan')
   })
 
-  test('the card and agent slots list what is there, and count the rest past eight', () => {
-    expect(cardListSlot(ok([{ id: 'DX-9', title: 'In flight card' }]))).toBe('DX-9 In flight card')
+  test('the card slot lists the open cards of the plan with what holds each, and counts the rest past 25 by the true total', () => {
+    const card = (id: string, title: string, held: Partial<{ waitingOn: string[]; openProblems: number; blocked: boolean; agent: string | null }> = {}) => ({ id, title, waitingOn: [], openProblems: 0, blocked: false, agent: null, ...held })
+    expect(cardListSlot(ok({ cards: [card('DX-9', 'Open card')], total: 1 }))).toBe('1 open: DX-9 Open card')
+    // what holds a card is named, so the reader can tell the workable cards from the held ones
+    expect(cardListSlot(ok({ cards: [card('DX-1', 'A', { waitingOn: ['DX-5', 'DX-6'] }), card('DX-2', 'B', { openProblems: 1 }), card('DX-3', 'C', { openProblems: 2, blocked: true }), card('DX-4', 'D', { agent: 'Rudo' }), card('DX-7', 'E')], total: 5 }))).toBe(
+      '5 open: DX-1 A [waiting on DX-5, DX-6]; DX-2 B [open problem]; DX-3 C [2 open problems; blocked]; DX-4 D [assigned to Rudo]; DX-7 E',
+    )
+    // 28 open cards, the read cut at 25: the 25 shown, then the rest counted from the plan's total
+    const rows = Array.from({ length: 25 }, (_, i) => card(`DX-${i + 1}`, `Card ${i + 1}`))
+    const text = cardListSlot(ok({ cards: rows, total: 28 }))
+    expect(text).toContain('28 open: DX-1 Card 1;')
+    expect(text).toContain('DX-25 Card 25, and 3 more')
+    // a list longer than the cap is cut at it and the rest counted
+    expect(cardListSlot(ok({ cards: [...rows, card('DX-26', 'Card 26')], total: 26 }))).toContain('DX-25 Card 25, and 1 more')
     expect(agentListSlot(ok([{ id: 'a1', type: '50arms:worker-sonnet-high', description: 'Build the thing' }]))).toBe('a1 (50arms:worker-sonnet-high) Build the thing')
-    const cards = Array.from({ length: 10 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
-    expect(cardListSlot(ok(cards))).toContain('DX-8 Card 8, and 2 more')
-    expect(cardListSlot(ok(cards))).not.toContain('DX-9 ')
+    const agents = Array.from({ length: 10 }, (_, i) => ({ id: `a${i + 1}`, type: 't', description: `Agent ${i + 1}` }))
+    expect(agentListSlot(ok(agents))).toContain('a8 (t) Agent 8, and 2 more')
+    expect(agentListSlot(ok(agents))).not.toContain('a9 ')
   })
 
   test('a source that could not be read is said as unknown with its reason, never as an empty value', () => {
-    const empty = [cardListSlot(ok([])), agentListSlot(ok([])), owedListSlot(ok([]))]
+    const empty = [cardListSlot(ok({ cards: [], total: 0 })), agentListSlot(ok([])), owedListSlot(ok([]))]
     expect(cardListSlot({ ok: false, reason: 'the view failed' })).toContain('the view failed')
     expect(agentListSlot({ ok: false, reason: 'the engine did not list' })).toContain('the engine did not list')
     expect(gitStatusSlot({ ok: false, reason: 'git status exited 128' })).toContain('git status exited 128')

@@ -17,14 +17,14 @@ function git(dir, ...args) {
   return execFileSync("git", args, { cwd: dir, env: { ...process.env, ...GIT_IDENTITY }, encoding: "utf8" });
 }
 
-/** A throwaway clone carrying this tree's publish.sh, with `skills/issue-workflow/SKILL.md` edited. */
+/** A throwaway clone carrying this tree's publish.sh, with `skills/ready-all/SKILL.md` edited. */
 function editedClone() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publish-test-"));
   git(REPO_ROOT, "clone", "-q", "--no-hardlinks", REPO_ROOT, dir);
   fs.copyFileSync(path.join(REPO_ROOT, "scripts", "publish.sh"), path.join(dir, "scripts", "publish.sh"));
   fs.copyFileSync(path.join(REPO_ROOT, "scripts", "check-general-audience.mjs"), path.join(dir, "scripts", "check-general-audience.mjs"));
   git(dir, "commit", "-q", "--allow-empty", "-am", "carry publish.sh");
-  fs.appendFileSync(path.join(dir, "50arms", "skills", "issue-workflow", "SKILL.md"), "\n<!-- publish test edit -->\n");
+  fs.appendFileSync(path.join(dir, "50arms", "skills", "ready-all", "SKILL.md"), "\n<!-- publish test edit -->\n");
   return dir;
 }
 
@@ -129,7 +129,7 @@ function pushHarness() {
   fs.rmSync(path.join(dir, "scripts", "update-plugins.sh"));
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "carry publish.sh");
-  fs.appendFileSync(path.join(dir, "50arms", "skills", "issue-workflow", "SKILL.md"), "\n<!-- publish test edit -->\n");
+  fs.appendFileSync(path.join(dir, "50arms", "skills", "ready-all", "SKILL.md"), "\n<!-- publish test edit -->\n");
   return { root, origin, dir, home };
 }
 
@@ -236,7 +236,7 @@ test("DX-4288: a HEAD strictly behind origin/main is refused and nothing is push
     const originBefore = originMain(h);
     const headBefore = git(h.dir, "rev-parse", "HEAD").trim();
     const versionBefore = pluginVersion(h.dir);
-    fs.appendFileSync(path.join(h.dir, "50arms", "skills", "issue-workflow", "SKILL.md"), "\n<!-- DX-4288 behind edit -->\n");
+    fs.appendFileSync(path.join(h.dir, "50arms", "skills", "ready-all", "SKILL.md"), "\n<!-- DX-4288 behind edit -->\n");
     const r = publishPushing(h);
     assert.notEqual(r.status, 0, r.out);
     assert.match(r.out, /not a fast-forward of origin\/main/);
@@ -341,7 +341,7 @@ test("DX-4232: a missing claude CLI refuses the publish and names CLAUDE_BIN", (
 
 // DX-4551: a shipped line that names the author's own setup refuses the publish before anything is validated, bumped or committed.
 for (const [what, file, line, reported] of [
-  ["a skill line", "skills/issue-workflow/SKILL.md", "\nask newms about this\n", /50arms\/skills\/issue-workflow\/SKILL\.md:\d+: a personal GitHub account or marketplace name/],
+  ["a skill line", "skills/ready-all/SKILL.md", "\nask newms about this\n", /50arms\/skills\/ready-all\/SKILL\.md:\d+: a personal GitHub account or marketplace name/],
   ["a string a script prints", "scripts/capture-screenshot.mjs", '\nconsole.log("run update-claude-plugins");\n', /50arms\/scripts\/capture-screenshot\.mjs:\d+: a personal shell alias/],
 ]) {
   test(`DX-4551: ${what} naming the author's setup refuses the publish: no commit, no bump`, () => {
@@ -366,7 +366,7 @@ for (const [what, file, line, reported] of [
 // every suite leans on runs the whole one.
 function afterPublishClone() {
   const dir = editedClone();
-  git(dir, "checkout", "-q", "--", "50arms/skills/issue-workflow/SKILL.md");
+  git(dir, "checkout", "-q", "--", "50arms/skills/ready-all/SKILL.md");
   git(dir, "commit", "-q", "--allow-empty", "-m", "50arms v9.9.9");
   return dir;
 }
@@ -400,7 +400,7 @@ test("CP-16: a change to a file every suite leans on runs the whole suite", () =
 test("CP-16: a narrow change runs only the test files that name it", () => {
   const dir = afterPublishClone();
   try {
-    fs.appendFileSync(path.join(dir, "50arms", "skills", "issue-workflow", "SKILL.md"), "\n<!-- narrow -->\n");
+    fs.appendFileSync(path.join(dir, "50arms", "skills", "ready-all", "SKILL.md"), "\n<!-- narrow -->\n");
     const r = publish(dir);
     assert.equal(r.status, 0, r.out);
     assert.equal(r.npmCalls.length, 1);

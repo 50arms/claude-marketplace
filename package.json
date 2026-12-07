@@ -6,7 +6,10 @@
     "publish:patch": "./scripts/publish.sh patch",
     "publish:minor": "./scripts/publish.sh minor",
     "publish:major": "./scripts/publish.sh major",
-    "test": "node scripts/test-in-container.mjs"
+    "test": "node scripts/test-in-container.mjs",
+    "land": "bash scripts/50arms-command.sh land",
+    "lock-done": "bash scripts/50arms-command.sh lock-done",
+    "add-worktree": "bash scripts/50arms-command.sh add-worktree"
   },
   "devDependencies": {
     "js-yaml": "^5.4.2"
