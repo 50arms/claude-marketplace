@@ -6422,8 +6422,8 @@ async function releaseWhenDelivered($: any, key: string): Promise<void> {
   if (after.holds[key]?.undelivered === true && after.owed[key] === undefined && !owesMoment && after.holds[key]?.retell === undefined) await releaseHolds($, [key], await $.clock.now(), await pluginVersion($), cur => cur, true)
 }
 
-// What a call won of the role key the main conversation holds now: the role and the card's policy parts, each claimed on its own (a connect reply can tell the role and leave the parts out), with what the claim replaced, put back when it is not delivered.
-type RoleClaim = { role: boolean; parts: boolean; roleBefore: string | null; partsBefore: string | null }
+// What a call won of the role key the main conversation holds now: the role and the card's policy parts, each claimed on its own (a connect reply can tell the role and leave the parts out). `key`: what the claim set the marks to.
+type RoleClaim = { key: string; role: boolean; parts: boolean }
 
 // The role key claimed for this call (`roleTold` and `partsTold` set to it), so two hooks landing together tell the role and the parts once: null when both are told already, or being told by another hook. `partsHere`: whether this call can tell the parts.
 async function claimRole($: any, partsHere = true): Promise<RoleClaim | null> {
@@ -6432,15 +6432,17 @@ async function claimRole($: any, partsHere = true): Promise<RoleClaim | null> {
   await update($, behavior, cur => {
     const role = cur.roleTold !== roleKey
     const parts = partsHere && cur.partsTold !== roleKey
-    claim = role || parts ? { role, parts, roleBefore: cur.roleTold, partsBefore: cur.partsTold } : null
+    claim = role || parts ? { key: roleKey, role, parts } : null
     return claim === null ? cur : { ...cur, ...(role ? { roleTold: roleKey } : {}), ...(parts ? { partsTold: roleKey } : {}) }
   })
   return claim
 }
 
+// The claim of a read that was not delivered. A mark that still names the claim's key is cleared, never set to what it named before: reads overlap and a compaction may fall between them, so the earlier key may name a text this conversation was never told. A text told twice is the smaller harm.
+// A mark a connect to another plan or card claimed meanwhile stands, or its text would be told twice.
 async function giveBackRoleClaim($: any, claim: RoleClaim | null): Promise<void> {
   if (claim === null) return
-  await update($, behavior, cur => ({ ...cur, ...(claim.role ? { roleTold: claim.roleBefore } : {}), ...(claim.parts ? { partsTold: claim.partsBefore } : {}) }))
+  await update($, behavior, cur => ({ ...cur, ...(claim.role && cur.roleTold === claim.key ? { roleTold: null } : {}), ...(claim.parts && cur.partsTold === claim.key ? { partsTold: null } : {}) }))
 }
 
 // What a moment told: its texts, as an event's are told (the entries cut from one text share a group), and the role and the card's policy parts its read answered, as entries of their own (none when they were told already, or the bundle tells no `session.bind`).

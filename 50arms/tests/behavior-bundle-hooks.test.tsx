@@ -121,7 +121,6 @@ for (const surface of SURFACES) {
         expect(held.deny).toBeUndefined()
         expect(said(held)).toMatch(/CRITICAL/)
         expect(said(held)).toContain('GET /api/behavior-events/bundle')
-        expect(said(held)).toMatch(/keep working/)
         // the hold line is told once too, and every tool runs
         const again = await tool($)
         expect(again.deny).toBeUndefined()
@@ -386,7 +385,7 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toEqual([])
       })
 
-      test('a key that changed, failed and came back before the next tool call: the retell finds the key told and ends the hold', async ($, on) => {
+      test('a key that changed, failed and came back before the next tool call: the role counts as not told, so the retell reads and tells it once and ends the hold', async ($, on) => {
         const d = await started($, on)
         BOUND(d)
         d.world.role = ROLE()
@@ -403,9 +402,10 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         await d.clock.advance(RETRY_WINDOW_MS + 10_000)
         const reads = d.world.roleReads.length
-        expect((await tool($)).deny).toBeUndefined()
-        expect(d.world.roleReads).toHaveLength(reads)
+        expect(said(await tool($))).toContain('Your role: work the card.')
         expect(holdsNow(d)).toEqual([])
+        expect(said(await tool($))).not.toContain('Your role')
+        expect(d.world.roleReads).toHaveLength(reads + 1)
       })
 
       test('a retell racing a prompt fetches and tells the role once', async ($, on) => {

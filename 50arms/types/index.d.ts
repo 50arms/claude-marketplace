@@ -267,9 +267,9 @@ export type Behavior = {
   queue: Queue
   // the floor send failed loudly in this session: it is not started again
   floorLoud: boolean
-  // the role the main conversation was last told (`session.bind`): `plan:<id>`, `card:<id>` or `none`; null before it was told one and after each compaction or clear of it
+  // the role the main conversation was last told (`session.bind`): `plan:<id>`, `card:<id>` or `none`; null before it was told one, after a read of it that failed and after each compaction or clear of the conversation
   roleTold: string | null
-  // the same key for the card's policy parts: told with the role, or alone when a connect reply carried the role and left the parts out; null before they were told and after each compaction or clear
+  // the same key for the card's policy parts: told with the role, or alone when a connect reply carried the role and left the parts out; null before they were told, after a read of them that failed and after each compaction or clear
   partsTold: string | null
 }
 
