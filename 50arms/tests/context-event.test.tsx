@@ -7,7 +7,7 @@ import { describe, expect } from 'claude-code/testing'
 import { SIGN_IN_INVITATION } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, EVENT_TEXT, SURFACES, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
+import { test, EVENT_TEXT, SURFACES, dashboard, deliveredReports, firstPrompt, startSession, said } from './plan-kit'
 
 const START = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
 const BUNDLE_PATH = '/api/behavior-events/bundle'
@@ -15,7 +15,6 @@ const MIN = 60_000
 const BUNDLE_WAIT_MS = 4_000
 const tool = async ($: any) => (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
-const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 const joined = (lines: string[] | undefined) => (lines ?? []).join('\n')
 
 for (const surface of SURFACES) {

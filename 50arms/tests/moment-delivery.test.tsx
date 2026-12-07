@@ -1,22 +1,11 @@
 import "./run-tests-with-npm-test.generated"
-// CP-236 (AC 100239, 100240): every text a moment read answers is delivered, through the path a start's texts took: joined per mechanism within the mechanism's cap, in the answer's order, once, split when over the cap and
-// told at the context's next hook when it passes what one delivery carries. Nothing is dropped by what the context was told, the plugin-only slots are filled from the markers the texts themselves carry, a moment makes no
+// CP-236 (AC 100239, 100240): every text a moment read answers is delivered, through the path a start's texts took: joined per mechanism within the mechanism's cap, in the answer's order, once, split when over
+// the cap. Nothing is dropped by what the context was told, the plugin-only slots are filled from the markers the texts themselves carry, a moment makes no
 // call-time read and reports no text it read, and a bundle that still serves an event's own attachments adds none beside the read's.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, momentText, retireSessionEvents, startSession } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, momentText, retireSessionEvents, startSession, SESSION_MOMENTS, bindRole, textLines } from './plan-kit'
 
-const MOMENTS = [
-  ['startup', 'start'],
-  ['resume', 'resume'],
-  ['compact', 'compaction'],
-  ['clear', 'clear'],
-] as const
-const ROLE = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
-const BOUND = (d: any, cap: number | undefined = 10_000) => (d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], cap === undefined ? {} : { cap }))
-// a text of `n` lines of 99 characters and a line break each, so a split has line breaks to cut at
-const lines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
-const sum = (c: readonly string[]) => c.reduce((n, x) => n + [...x].length, 0)
 const tool = async ($: any) => ((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context as string[]
 // the four kinds of text a moment's answer holds, each with its own key
 const answerOf = (moment: string, mechanism = 'plugin.context') => [
@@ -38,7 +27,7 @@ for (const surface of SURFACES) {
       return d
     }
 
-    for (const [source, moment] of MOMENTS) {
+    for (const [source, moment] of SESSION_MOMENTS) {
       test(`a ${moment} tells every text of its answer, the call-time sections included, joined in the answer's order, once, on the next prompt`, async ($, on) => {
         const d = await started($, on)
         d.world.momentTexts[moment] = answerOf(moment)
@@ -68,8 +57,8 @@ for (const surface of SURFACES) {
 
     test('a plugin.context text over the served cap arrives as consecutive entries each within it, in order and whole: no file is written and no pointer is told', async ($, on) => {
       const d = await started($, on)
-      BOUND(d)
-      const text = lines('MOMENT', 250)
+      bindRole(d)
+      const text = textLines('MOMENT', 250)
       d.world.momentTexts.compaction = [momentText(text)]
       await firstPrompt($, 'startup')
       const first = await firstPrompt($, 'compact')
@@ -79,23 +68,6 @@ for (const surface of SURFACES) {
       expect(told.join('')).toBe(text)
       expect(first.context.join('\n')).not.toMatch(/behavior-text/)
       expect(Object.keys(d.world.files).filter(f => f.includes('/behavior-text/'))).toEqual([])
-    })
-
-    test('a delivery over 132,000 characters keeps the rest and tells it at the context\'s next hook, in order, whole and never dropped', async ($, on) => {
-      const d = await started($, on)
-      BOUND(d, 99_000)
-      const role = lines('ROLE', 1_300)
-      const moment = lines('MOMENT', 150)
-      d.world.role = ROLE(role)
-      d.world.momentTexts.compaction = [momentText(moment)]
-      await firstPrompt($, 'startup')
-      const first = await firstPrompt($, 'compact')
-      expect(first.context.filter(c => c.startsWith('MOMENT')).join('')).toBe(moment)
-      expect(first.context.some(c => c.startsWith('ROLE'))).toBe(false)
-      const second = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
-      expect(second.filter(c => c.startsWith('ROLE')).join('')).toBe(role)
-      expect(sum(second)).toBeLessThanOrEqual(132_000)
-      expect((((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]).some(c => c.startsWith('ROLE'))).toBe(false)
     })
 
     test('a moment text told by the previous moment is told again: two compactions in a row tell the same text twice, each once', async ($, on) => {
@@ -132,7 +104,7 @@ for (const surface of SURFACES) {
       })
     })
 
-    for (const [source, moment] of MOMENTS) {
+    for (const [source, moment] of SESSION_MOMENTS) {
       test(`a ${moment} makes no separate call-time read and reports no text it read`, async ($, on) => {
         const d = await started($, on)
         d.world.requestedEndpoints = momentText('Requested endpoints.', { key: 'requested_endpoints' })
@@ -157,22 +129,14 @@ for (const surface of SURFACES) {
     test('a bundle that still serves attachments on the four session events tells none of them: each moment delivers exactly the read\'s texts and reports no attachment of those events', async ($, on) => {
       const d = await started($, on)
       for (const event of ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear']) d.world.bundle.events[event] = bundleEvent(event, [`BUNDLE ${event}`], { id: 5000, reads: [] })
-      for (const [, moment] of MOMENTS) d.world.momentTexts[moment] = [momentText(`${moment} read text`)]
-      for (const [source, moment] of MOMENTS) {
+      for (const [, moment] of SESSION_MOMENTS) d.world.momentTexts[moment] = [momentText(`${moment} read text`)]
+      for (const [source, moment] of SESSION_MOMENTS) {
         const first = await firstPrompt($, source)
         expect(first.startLines).toEqual([`${moment} read text`])
         expect(first.context.join('\n')).not.toContain('BUNDLE')
       }
       await d.clock.settle()
       for (const event of ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear']) expect(deliveredReports(d, event)).toEqual([])
-    })
-
-    test("a sub-agent's start and stop tell their bundle texts as before beside a moment", async ($, on) => {
-      const d = await started($, on)
-      d.world.bundle.events['subagent.start'] = bundleEvent('subagent.start', ['Sub start.'], { id: 6000 })
-      await firstPrompt($, 'startup')
-      const r = await $.classic.SubagentStart({ agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' })
-      expect(r.additionalContext).toEqual(['Sub start.'])
     })
   })
 }

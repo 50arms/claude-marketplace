@@ -7,7 +7,7 @@ import { floorLines } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { RETRY_DELAYS_MS } from '../hooks/bundle/reports'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, BUNDLE_FILE_PATH, relayPhase, EVENT_TEXT, NEXT_BUNDLE_VERSION, PLUGIN_VERSION, SURFACES, bundleEvent, bundleFileText, dashboard, deliveredReports, firstPrompt, momentText, sha256Hex, startSession } from './plan-kit'
+import { test, BUNDLE_FILE_PATH, relayPhase, EVENT_TEXT, NEXT_BUNDLE_VERSION, PLUGIN_VERSION, SURFACES, bundleEvent, bundleFileText, dashboard, deliveredReports, firstPrompt, momentText, sha256Hex, startSession, said } from './plan-kit'
 
 const MIN = 60_000
 // the mechanism whose over-cap entry still goes to a file with a pointer (CP-197: the plugin context mechanism's is split instead)
@@ -16,7 +16,6 @@ const NEWER_THAN_ANSWER = `${'c'.repeat(63)}3`
 const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
 const tool = async ($: any, agentId?: string) => (await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as any)) as any
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
-const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 const holdsNow = (d: any) => Object.keys((d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any)?.holds ?? {})
 const reports = (d: any) => d.world.deliveryReports.flatMap((r: any) => r.body.reports) as any[]
 
@@ -287,7 +286,6 @@ for (const surface of SURFACES) {
         const d = await started($, on)
         BOUND(d)
         d.world.role = ROLE()
-        d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', ['Compacted.'], { id: 330 })
         await firstPrompt($, 'startup')
         d.world.replySha256 = 'f'.repeat(64)
         const compacted = await firstPrompt($, 'compact')

@@ -3873,7 +3873,7 @@ async function renderStart($: any, start: NonNullable<PendingStart>, budget: Bud
 const asGroups = (line: string | null): Texts => (line === null ? [] : [[line]])
 
 // the groups of an outcome's texts (a held context's line is one text of one piece)
-function groupsOf(outcome: EventOutcome | MomentOutcome): Texts {
+function groupsOf(outcome: Exclude<MomentOutcome, { kind: 'abandoned' }>): Texts {
   if (outcome.kind !== 'texts') return asGroups(textsOrNotice(outcome)[0] ?? null)
   const groups: Texts = []
   outcome.entries.forEach((text, i) => {
@@ -6236,15 +6236,14 @@ async function openHoldReport($: any, key: string, hold: Hold, now: number): Pro
 
 // `held`: the context has no current bundle; `text` is its loading or hold line, null once that phase was already told (holdNotice)
 // `groups`: the number of the text each entry was cut from (the entries of one group are pieces of one text)
-type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[] } | { kind: 'signed-out' } | { kind: 'held'; text: string | null } | { kind: 'abandoned' }
+type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[] } | { kind: 'signed-out' } | { kind: 'held'; text: string | null }
 
 // `owes`: a start event, owed and told once a bundle arrives. `owed`: what the call does with the owed start events (`settleOwed`): only the notice beside a tool call (`only`) tells them.
 // `mechanisms`: the mechanisms this hook can carry; a text of another is never decided, so it is neither counted told nor reported delivered.
-// `abandoned`: asked after the slots are filled, before anything is decided; true gives the event up with nothing counted told or reported.
 // `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (`entriesOf`).
 // `role`: the role a model's connect reply carried whole (`session.bind` only): it is counted told and reported, never fetched, and no entry is rendered for it (the reply already carried it).
 // `parts`: the card's policy parts the same reply carried whole, `[]` when the dashboard serves none; absent when the reply left them out, so this call claims neither them nor a fetch of them and the next hook tells them alone.
-type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; abandoned?: () => Promise<boolean>; role?: BundleComputed; parts?: readonly BundleComputed[]; subAgentStart?: boolean }
+type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; role?: BundleComputed; parts?: readonly BundleComputed[]; subAgentStart?: boolean }
 
 // the slots the plugin owns, filled for the ones an event's texts name
 // Each source a slot needs is read only when a named slot needs it, and ends by `deadlineAt` (the hook's one deadline), a source cut off by it being a stated failure.
@@ -6359,7 +6358,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   // the key is already told (or being told by another hook): this call delivers nothing, and still ends a hold that nothing keeps
   const roleLost = binds && claim === null
   const giveBackRole = (): Promise<void> => giveBackRoleClaim($, claim)
-  // what this call decided, so a call that delivers nothing (the lookup was given up, or a text could not be delivered) puts back what it counted told: the owed event is then told in full when the context is released
+  // what this call decided, so a call that delivers nothing (a text could not be delivered) puts back what it counted told: the owed event is then told in full when the context is released
   let toldBefore: Told | null = null
   let toldAfter: Told = {}
   const rewind = async (): Promise<void> => {
@@ -6372,12 +6371,6 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   try {
     for (const m of roleLost ? events.filter(e => e.event !== event) : events) {
       const slots = await slotsOf($, m.event, namedSlots(bundle, m.event), m.event === event ? moment.extra ?? {} : {}, budget.deadlineAt)
-      // the slot reads may have ended after the lookup was given up (a start's deadline): nothing is then counted told or reported, and the start stays owed
-      if (moment.abandoned !== undefined && (await moment.abandoned())) {
-        await rewind()
-        await giveBackRole()
-        return { kind: 'abandoned' }
-      }
       // the reads the bundle names for this event, which only 50 Arms can build at this moment
       const fetched = await callTimeReads($, budget, bundle.events.find(e => e.event === m.event)?.reads ?? [], key === MAIN_KEY ? null : key)
       const own = claim !== null && m.event === BIND_EVENT ? ownTexts(moment.role === undefined ? await fetchRole($, budget) : { role: moment.role, parts: [...(moment.parts ?? [])] }, claim) : []
@@ -6456,7 +6449,7 @@ type MomentOutcome = { kind: 'texts'; entries: string[]; groups: number[]; role:
 // A moment of the main conversation (its start, a resume, a compaction, a clear): ONE role read naming the moment and its occurrence answers the role and every text the session is told then, the moment's call-time sections among them (built by
 // 50 Arms before it records the moment), and records them as delivered, so the plugin reports none of them and drops none by what the context was told. They are told as an event's texts are (`entriesOf`: joined per mechanism within its cap), with the
 // plugin-only slots their `{{slot:…}}` markers name filled. With no current bundle, or a read that fails or passes the hook's deadline, the context is held and the occurrence owed: it is read again, with the same id, once a bundle and a read answer.
-// `waitMs` and `abandoned` are tellEvent's: the bundle wait, and a lookup given up once every read is made (nothing then counts as told, and the start is owed by its caller). `attempt`: the caller's hold on this try, which the hook's deadline can hand over (`handOver`).
+// `waitMs`: the bundle wait. `abandoned`: asked once every read is made; true gives the lookup up (nothing then counts as told, and the start is owed by its caller). `attempt`: the caller's hold on this try, which the hook's deadline can hand over (`handOver`).
 // The try is the occurrence's one owner until it settles. It changes state only through `attemptChange`, and settles by delivering the moment or owing it again itself (`settleAttempt`), or by being handed over, which puts back every change it made;
 // whichever comes first owns the occurrence, and a try settled by the other changes no state again: it neither puts a told list back over a hook that took the owed occurrence since, nor reports a delivery, nor owes the occurrence a second time.
 async function tellMoment($: any, at: MomentAt, budget: Budget, given: { waitMs?: number; abandoned?: () => Promise<boolean>; retry?: true; attempt?: MomentAttempt } = {}): Promise<MomentOutcome> {
@@ -6603,17 +6596,16 @@ async function renderRole($: any, bundle: Bundle, own: readonly OwnText[], slots
 }
 
 // A compaction or a clear starts the main conversation again: it holds none of what it was told (a once-per-session text of any event is told again), its role and its card's policy parts are told again, and a role or part kept waiting for its next hook is dropped (the role is
-// told afresh, whole, to the new conversation; what else waited was counted told and reported, so it is still told). Answers what the conversation was told before, for a read that then fails to put back.
-// `reset` is called with that list as soon as the reset lands, so a caller records how to put it back before `dropKeptRole` can fail.
-async function startMainAgain($: any, reset?: (before: Told) => void): Promise<Told> {
+// told afresh, whole, to the new conversation; what else waited was counted told and reported, so it is still told).
+// `reset` is called with what the conversation was told before as soon as the reset lands, so the caller records how to put it back before `dropKeptRole` can fail.
+async function startMainAgain($: any, reset: (before: Told) => void): Promise<void> {
   let before: Told = {}
   await update($, behavior, cur => {
     before = cur.told[MAIN_KEY] ?? {}
     return { ...cur, told: { ...cur.told, [MAIN_KEY]: {} }, roleTold: null, partsTold: null }
   })
-  reset?.(before)
+  reset(before)
   await dropKeptRole($, MAIN_KEY)
-  return before
 }
 
 // The main conversation's owed moments, told with its next prompt or beside its next tool result: each is taken off the list before it is read (the take is the one owner of an occurrence, so two hooks landing together read it once) and read

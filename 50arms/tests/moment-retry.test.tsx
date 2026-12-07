@@ -5,20 +5,11 @@ import { describe, expect } from 'claude-code/testing'
 
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, momentText, startSession } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, momentText, startSession, SESSION_MOMENTS, said, roleEntry } from './plan-kit'
 
 const MIN = 60_000
-const MOMENTS = [
-  ['startup', 'start'],
-  ['resume', 'resume'],
-  ['compact', 'compaction'],
-  ['clear', 'clear'],
-] as const
 const ROLE_TEXT = 'Your role: work the plan.'
-const ROLE = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: ROLE_TEXT, chars: ROLE_TEXT.length, rules: [] }
 const tool = async ($: any) => (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any
-// a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
-const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 const holdReports = (d: any) => d.world.deliveryReports.flatMap((r: any) => r.body.reports as any[]).filter((r: any) => r.kind === 'hold')
 
 for (const surface of SURFACES) {
@@ -29,8 +20,8 @@ for (const surface of SURFACES) {
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       const d = dashboard(on, options)
       d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [])
-      d.world.role = ROLE
-      for (const [, moment] of MOMENTS) d.world.momentTexts[moment] = [momentText(`${moment} moment text`)]
+      d.world.role = roleEntry(ROLE_TEXT)
+      for (const [, moment] of SESSION_MOMENTS) d.world.momentTexts[moment] = [momentText(`${moment} moment text`)]
       // the bundle carries each event's own text too: none may be told for a failed moment
       for (const event of ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear']) d.world.bundle.events[event] = bundleEvent(event, [`BUNDLE ${event}`], { id: 7000, reads: [] })
       prepare(d)
@@ -39,7 +30,7 @@ for (const surface of SURFACES) {
     }
 
     for (const failure of ['status', 'throws'] as const) {
-      for (const [source, moment] of MOMENTS) {
+      for (const [source, moment] of SESSION_MOMENTS) {
         test(`a ${moment} whose read ${failure === 'status' ? 'answers an error status' : 'is refused by the engine'} holds the context: the loading line, then the hold line, and its texts once the read answers, never the bundle's`, async ($, on) => {
           const d = await started($, on)
           if (moment !== 'start') {
@@ -125,9 +116,6 @@ for (const surface of SURFACES) {
         expect(later).not.toContain('compaction moment text')
         expect(later).not.toContain(ROLE_TEXT)
         expect(later).not.toMatch(/loading|CRITICAL/)
-        const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
-        expect(behavior.owedMoments).toEqual([])
-        expect(behavior.holds.main).toBeUndefined()
         // one occurrence: every read of it names the same id
         expect(new Set(d.world.momentReads.filter((m: any) => m.moment === 'compaction').map((m: any) => m.moment_id)).size).toBe(1)
       })
@@ -181,19 +169,17 @@ for (const surface of SURFACES) {
       await firstPrompt($, 'startup')
       await d.clock.settle()
       expect(said(await tool($))).toContain('Once.')
-      await d.clock.settle()
-      const toldBefore = (d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any).told
-      expect(Object.keys(toldBefore.main).length).toBeGreaterThan(0)
       // the claim write is the first one with a role told after the compaction's reset (the one with none)
       let reset = false
       d.beforeWriteWhere('behavior', (v: any) => (reset ||= v?.roleTold === null) && typeof v?.roleTold === 'string', async () => d.refuseNextWrite('behavior'))
       // the hook says the instructions are loading, naming the failed write
       expect((await firstPrompt($, 'compact')).context.join(' ')).toMatch(/loading.*behavior write refused/)
       await d.clock.settle()
-      const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
-      expect(behavior.owedMoments.map((m: any) => m.moment)).toEqual(['compaction'])
-      // the compaction's reset was put back: what the conversation was told before it is told still
-      expect(behavior.told.main).toEqual(toldBefore.main)
+      // the compaction's reset was put back: while its read still fails, what the conversation was told before it is not told again
+      d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
+      expect(said(await tool($))).not.toContain('Once.')
+      d.world.momentOverride = undefined
+      await d.clock.advance(MIN)
       const told = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
       expect(told.split('compaction moment text')).toHaveLength(2)
       expect(told.split(ROLE_TEXT)).toHaveLength(2)
@@ -207,8 +193,11 @@ for (const surface of SURFACES) {
       await firstPrompt($, 'resume')
       await firstPrompt($, 'compact')
       await tool($)
-      const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
-      expect(behavior.owedMoments.map((m: any) => m.moment)).toEqual(['resume', 'compaction'])
+      d.world.momentOverride = undefined
+      await d.clock.advance(MIN)
+      const told = said(await tool($))
+      expect(told).toContain('resume moment text')
+      expect(told.indexOf('resume moment text')).toBeLessThan(told.indexOf('compaction moment text'))
     })
 
     test('an occurrence has its own id: two compactions in a row, and a startup then a compaction, carry different ids', async ($, on) => {
@@ -221,7 +210,7 @@ for (const surface of SURFACES) {
       expect(new Set(d.world.momentReads.map((m: any) => m.moment_id)).size).toBe(3)
     })
 
-    test("a sign-in's start sends an id on its first read and the same id on its retry; the id is kept in the state the session keeps, where a reload finds it", async ($, on) => {
+    test("a sign-in's start sends an id on its first read and the same id on its retry", async ($, on) => {
       const d = await started($, on, { signedOut: 'signed-out', connected: false })
       expect((await firstPrompt($, 'startup')).startLines).toBeDefined()
       d.world.signedOut = null
@@ -232,9 +221,6 @@ for (const surface of SURFACES) {
       expect(d.world.momentReads).toHaveLength(1)
       const first = d.world.momentReads[0]
       expect(first.moment_id).toEqual(expect.any(String))
-      // what a reloaded module reads: the owed moment, with its id
-      const kept = (d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any).owedMoments
-      expect(kept).toEqual([{ moment: 'start', momentId: first.moment_id }])
       d.world.momentOverride = undefined
       await d.clock.advance(MIN)
       expect(said(await tool($))).toContain('start moment text')
@@ -257,16 +243,5 @@ for (const surface of SURFACES) {
       expect(d.world.momentReads).toHaveLength(1)
     })
 
-    test('a failed read gives the role key back: the next successful read tells the role once, never twice and never zero times', async ($, on) => {
-      const d = await started($, on)
-      d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
-      const failed = await firstPrompt($, 'startup')
-      expect(failed.context).not.toContain(ROLE_TEXT)
-      d.world.momentOverride = undefined
-      await d.clock.advance(MIN)
-      const told = [said(await tool($)), said(await tool($)), ((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')].join('\n')
-      expect(told.split(ROLE_TEXT)).toHaveLength(2)
-      expect(told.split('start moment text')).toHaveLength(2)
-    })
   })
 }

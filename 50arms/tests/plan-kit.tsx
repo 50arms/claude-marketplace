@@ -211,6 +211,21 @@ export const finishedAgentsText = (labels: readonly string[], stopText: string) 
  * `mechanism` names another.
  */
 export const momentText = (text: string, extra: { key?: string; mechanism?: string } = {}) => ({ key: extra.key ?? 'moment_text', mechanism: extra.mechanism ?? 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [{ ref: 'BPR-7000', content_hash: 'd'.repeat(64) }] })
+/** Each SessionStart source with the moment it reads its texts at. */
+export const SESSION_MOMENTS = [
+  ['startup', 'start'],
+  ['resume', 'resume'],
+  ['compact', 'compaction'],
+  ['clear', 'clear'],
+] as const
+/** The role as the role route answers it. */
+export const roleEntry = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
+/** The bundle's `session.bind`, without which no role is told. */
+export const bindRole = (d: { world: any }, cap = 10_000) => (d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], { cap }))
+/** A text of `n` lines of 99 characters and a line break each, so a split has line breaks to cut at. */
+export const textLines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
+/** What a tool call told the model: its context, or the denial another hook gave it. */
+export const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 /** The texts a test sets for the clear moment (`world.momentTexts.clear`) so a clear is followed by the cleared briefing: a plain /clear tells nothing in the kit's default. */
 export const clearedMoment = () => [momentText(EVENT_TEXT('after_clear')), momentText(CLEARED_TEMPLATE)]
 /** CP-236: the four session events as DX-9464 leaves them in the bundle, with no attachment and no computed section: what a test sets (`world.bundle.events`) so a slot the plugin fills can come only from the moment texts' own markers. */

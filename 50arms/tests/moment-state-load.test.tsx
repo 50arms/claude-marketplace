@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as plain } from 'claude-code/testing'
 
 import { NO_BEHAVIOR, startStateOfEarlierRelease } from '../hooks/bundle/state'
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, startSession } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, momentText, startSession, said } from './plan-kit'
 
 describe('the start state an earlier release left, in its plain function', () => {
   let n = 0
@@ -61,7 +61,6 @@ const EARLIER = [
   ['session.after_compaction', 'compaction'],
   ['session.after_clear', 'clear'],
 ] as const
-const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 const PENDING = { sessionId: OWN_SESSION.session_id, source: 'compact', transcriptPath: '/work/main.jsonl', predecessorId: null }
 
 for (const surface of SURFACES) {
@@ -135,8 +134,9 @@ for (const surface of SURFACES) {
       const told = ((await $.prompt.submit({ text: 'hello' })).context ?? []) as string[]
       expect(told.join('\n')).toContain('start moment text')
       expect(d.world.momentReads.map((m: any) => m.moment)).toEqual(['start'])
-      const behavior = d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any
-      expect(behavior.owed.main ?? []).not.toContain('session.start')
+      const next = said(await $.tool.call({ tool: 'Bash', command: 'ls' } as any))
+      expect(next).toContain('Sub stop.')
+      expect(next).not.toContain('BUNDLE')
     })
 
     test('a hook arriving before the session start ran, a prompt or a tool result, never meets the old shape', async ($, on) => {

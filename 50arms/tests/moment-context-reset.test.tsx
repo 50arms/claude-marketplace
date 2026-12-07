@@ -1,20 +1,16 @@
 import "./run-tests-with-npm-test.generated"
-// CP-236 (AC 100242, 100336): a compaction or a clear moment starts the main conversation again BEFORE anything of the moment is delivered: a once-per-session text of any other event is told again, the role is told again and a
-// role kept waiting for the next hook is dropped, and the sub-agents' own told lists are left alone. A start and a resume do none of this. A moment read that fails undoes the reset, so what was told stays told while the
+// CP-236 (AC 100242, 100336): a compaction or a clear moment starts the main conversation again BEFORE anything of the moment is delivered: a once-per-session text of any other event is told again, the role is told again,
+// and the sub-agents' own told lists are left alone. A start and a resume do none of this. A moment read that fails undoes the reset, so what was told stays told while the
 // context is held, and the retry makes it once.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, startSession } from './plan-kit'
+import { test, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, startSession, roleEntry, said } from './plan-kit'
 
 const MIN = 60_000
 const ROLE_TEXT = 'Your role: work the plan.'
-const ROLE = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
 const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
-// a text of `n` lines of 99 characters and a line break each, so a split has line breaks to cut at
-const lines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
 const bash = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
 const read = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Read', path: '/work/a.ts' } as any)) as any).context ?? []) as string[]
-const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 const count = (lines: string[], text: string) => lines.filter(l => l.includes(text)).length
 
 // the ways the main conversation starts again: a compaction, a clear, and a compaction by clear (the plugin's own /clear for a session that still held work)
@@ -34,7 +30,7 @@ for (const surface of SURFACES) {
       d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['Once.'], { id: 310, frequency: 'once_per_session' })
       d.world.bundle.events['subagent.start'] = bundleEvent('subagent.start', ['Mantra.'], { id: 300, frequency: 'once_per_session' })
       d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [])
-      d.world.role = ROLE(ROLE_TEXT)
+      d.world.role = roleEntry(ROLE_TEXT)
       await startSession($, d, surface)
       return d
     }
@@ -74,22 +70,6 @@ for (const surface of SURFACES) {
         expect(count(await bash($), 'Once.')).toBe(0)
       })
     }
-
-    test("a role kept waiting for the context's next hook is dropped by the next compaction: the role is told afresh and whole, once", async ($, on) => {
-      const d = await started($, on)
-      d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], { cap: 99_000 })
-      const role = lines('ROLE', 1_300)
-      d.world.role = ROLE(role)
-      d.world.momentTexts.start = [momentText(lines('START', 150))]
-      // the start's text and the role together pass what one delivery carries: the role waits for the next hook
-      const first = await firstPrompt($, 'startup')
-      expect(first.context.some(c => c.startsWith('ROLE'))).toBe(false)
-      // a compaction before that hook: the kept role is dropped, and the compaction's read tells it afresh
-      d.world.momentTexts.compaction = [momentText('Compacted.')]
-      const compacted = await firstPrompt($, 'compact')
-      const after = [...compacted.context, ...(((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]), ...(await bash($))]
-      expect(after.filter(c => c.startsWith('ROLE')).join('')).toBe(role)
-    })
 
     describe('a read that fails', () => {
       test('undoes the reset: what was told before stays told while the context is held, a text told in the held window is told once there, and the retry makes the reset once', async ($, on) => {
