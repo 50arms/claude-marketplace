@@ -2,7 +2,7 @@
 // with `offer: {item_id, assignment_id}` (null on every other record). The plugin, not the model, takes such a job: it takes it with the offer's assignment id, runs the
 // repo's own worktree command when the take answers a `worktree`, and only then tells the model the job, with the take's whole answer and the worktree's path. A take ends
 // the offer, so the model could never take it again: everything it needs is in that one prompt. When anything after the take fails, the plugin leaves the job (it goes
-// back to the queue) with the error, and the model is told what failed (`session.job.handed_back`) when the take had landed and its worktree could not be made. The pure part is here; every `$` call is in the hooks module.
+// back to the queue) with the error, and the model is told what failed (jobHandedBack) when the take had landed and its worktree could not be made. The pure part is here; every `$` call is in the hooks module.
 
 export type Offer = { item_id: number; assignment_id: number }
 
@@ -58,11 +58,13 @@ export function worktreePathOf(argv: readonly string[], run: { exitCode: number;
 
 export const commandFailed = (argv: readonly string[], message: string) => `the worktree command \`${argv.join(' ')}\` could not run: ${message}`
 
-// The prompt that tells the model the job it now holds: the take is done, and its answer is the job. The event is the wording (a prepared worktree, or a job that names none), the slots are what the plugin fills.
-export function jobPromptSlots(itemId: number, answer: unknown, prepared: { path: string; worktree: Worktree } | null): { event: 'session.job.queued' | 'session.job.queued_no_worktree'; slots: Record<string, string> } {
-  const job = { item: String(itemId), job_answer: JSON.stringify(answer, null, 2) }
-  if (prepared === null) return { event: 'session.job.queued_no_worktree', slots: job }
-  return { event: 'session.job.queued', slots: { ...job, worktree_path: prepared.path, branch: prepared.worktree.branch, commit_sha: prepared.worktree.commit } }
+// The one prompt that tells the model the job it now holds: the take is done, and its answer is the job
+export function jobPrompt(itemId: number, answer: unknown, prepared: { path: string; worktree: Worktree } | null): string {
+  const where =
+    prepared === null
+      ? 'It names no worktree to work in.'
+      : `Its worktree is ready at ${prepared.path}, on ${prepared.worktree.branch} at ${prepared.worktree.commit}: work there by its absolute path and \`git -C\`, and never cd into it.`
+  return `50 Arms assigned this session queued job ${itemId}, and the session has already taken it for you: never call its take route. ${where} Do what its \`instruction\` says. The job, as its take answered it:\n${JSON.stringify(answer, null, 2)}`
 }
 
 // What the model is told when a job the plugin took is handed back: the job it was offered, the error it was left with (which names the command, its exit and the tail of its output, or why no
@@ -76,9 +78,8 @@ function jobLabel(itemId: number, answer: any): string {
   return `queued job ${itemId}${named.length > 0 ? ` (${named.join('; ')})` : ''}`
 }
 
-// What is told when a job the plugin took is handed back (`session.job.handed_back`): the job it was offered and the error it was left with.
-export function jobHandedBackSlots(itemId: number, answer: unknown, error: string): { event: 'session.job.handed_back'; slots: Record<string, string> } {
-  return { event: 'session.job.handed_back', slots: { job_label: jobLabel(itemId, answer), job_error: error } }
+export function jobHandedBack(itemId: number, answer: unknown, error: string): string {
+  return `50 Arms assigned this session ${jobLabel(itemId, answer)}, and the session took it, but could not prepare it: ${error}. The session handed the job back to the queue, so it no longer holds it: do not work it and never call its take route. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it now, before 50 Arms offers the job again; otherwise tell the person what failed.`
 }
 
 // The failures already told to the model, one entry per job and error, so an identical failure at the next offer of the same job wakes the session no more. The newest FAILURES_TOLD_MAX are kept.

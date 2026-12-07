@@ -85,7 +85,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { busyToast, commandFailed, failureWasTold, jobHandedBackSlots, jobPromptSlots, leaveFailedToast, leftToast, notTakenToast, NOT_HOLDER, PROMPT_REFUSED, RELOADED_WHILE_PREPARING, takePath, takePlanOf, withFailureTold, withoutFailuresOf, worktreePathOf, type FailureTold, type Offer } from './ready/offer'
+import { busyToast, commandFailed, failureWasTold, jobHandedBack, jobPrompt, leaveFailedToast, leftToast, notTakenToast, NOT_HOLDER, PROMPT_REFUSED, RELOADED_WHILE_PREPARING, takePath, takePlanOf, withFailureTold, withoutFailuresOf, worktreePathOf, type FailureTold, type Offer } from './ready/offer'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -2995,9 +2995,7 @@ async function takeQueueJob($: any, offer: Offer, urgent: boolean): Promise<void
       if ('error' in path) return await leaveQueueJob($, offer.item_id, path.error, false, taken.body)
       prepared = { path: path.path, worktree: plan.worktree }
     }
-    // the job as one prompt: the bundle's text of the event for its wording (a prepared worktree or none), or its floor line
-    const job = jobPromptSlots(offer.item_id, taken.body, prepared)
-    const issued = await issueEvent($, await workflowReason($, job.event, job.slots, 'plugin.prompt', await hookBudget($)), urgent)
+    const issued = await issueEvent($, jobPrompt(offer.item_id, taken.body, prepared), urgent)
     // the prompt is the engine's from its call (relay/outbox.ts): a reload from here on must not leave a job the model is being told
     await update($, queueJobTaking, () => null)
     const failure = await issued.done.catch((err: any) => notTakenLine(errMessage(err)))
@@ -3032,10 +3030,7 @@ async function tellHandedBack($: any, itemId: number, answer: unknown, error: st
     first = !failureWasTold(cur, itemId, error)
     return first ? withFailureTold(cur, itemId, error) : cur
   })
-  if (first) detach($, 'Queued job', (async () => {
-    const back = jobHandedBackSlots(itemId, answer, error)
-    await tellModelAwake($, await workflowReason($, back.event, back.slots, 'plugin.prompt', await hookBudget($)))
-  })())
+  if (first) detach($, 'Queued job', tellModelAwake($, jobHandedBack(itemId, answer, error)))
 }
 
 // A job the module was taking when it was reloaded: the new module can never finish it, so it is left. A take that never landed holds nothing to give back.
