@@ -7038,7 +7038,8 @@ export const register: Register = (on, options) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
     return afterCheckFault($, e, next)
   })
-  on('tool.call', { tool: /^(Enter|Exit)Worktree$/ }, onOwnMove)
+  on('tool.call', { tool: 'EnterWorktree' }, onOwnMove)
+  on('tool.call', { tool: 'ExitWorktree' }, onOwnMove)
   // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a
   // minute), and a start the check refuses never holds a slot. The engine refuses a second agent.spawn registration without a matcher, so the order is the order of the steps of this one hook, not of two registrations. A fault of the
   // check itself is judged by git and the record alone (`faultVerdict`) and never touches a start the check already passed on, whatever usage pacing then does.
