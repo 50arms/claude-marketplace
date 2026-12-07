@@ -9,7 +9,9 @@
 // marketplace copy is updated (`claude plugin marketplace update <marketplace>`), then the plugin in every scope it is installed in
 // (`claude plugin update <plugin>@<marketplace> --scope <scope>`, run in the project folder for a project scope). Run from any other
 // folder (a plugin folder named to Claude Code, which hot-reloads it) there is nothing installed to update: the step is skipped and
-// says so. The `claude` that runs is the one running this session (`CLAUDE_CODE_EXECPATH`).
+// says so. The `claude` that runs is the one running this session: the program of process `CLAUDE_PID`. The engine puts `CLAUDE_PID` (its own
+// pid) in every environment `$.process.hookEnv` answers, and `CLAUDE_CODE_EXECPATH` in none (CP-238, measured on 2.1.335), so the path is
+// asked of the operating system (`executableOfPid`), never guessed from an install folder.
 //
 // The outcome is one record, the first step of the restart's progress: `{step: "update", ok, detail, installed}`. It never throws:
 // a failure is `ok: false` with its reason in `detail`, and the caller starts no fork.
@@ -23,6 +25,8 @@ import { oneLine, refreshInstall } from "./dashboard-mcp-package.mjs";
 export const UPDATE_STEP = "update";
 /** One `claude plugin ...` command may not wait longer than this. */
 export const CLAUDE_CLI_TIMEOUT_MS = 120_000;
+
+const POWERSHELL = "powershell.exe";
 
 const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -53,13 +57,13 @@ export function installedScopes(install) {
   return entries.map((e) => ({ scope: e.scope, projectPath: e.projectPath, version: e.version }));
 }
 
-/** `claude <args>`, output captured. Resolves the combined output on exit 0; rejects with one line otherwise (or on a timeout / a failed start). */
-function runClaude(claude, args, { spawnFn, env, cwd, timeoutMs }) {
-  const label = `claude ${args.join(" ")}`;
+/** `<command> <args>`, output captured. Resolves the combined output on exit 0; rejects with one line otherwise (or on a timeout / a failed start). */
+function runCommand(command, args, { spawnFn, env, cwd, timeoutMs }) {
+  const label = `${path.basename(command, ".exe") === "claude" ? "claude" : command} ${args.join(" ")}`;
   return new Promise((resolve, reject) => {
     let output = "";
     let timedOut = false;
-    const child = spawnFn(claude, args, { env, cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawnFn(command, args, { env, cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
@@ -82,22 +86,46 @@ function runClaude(claude, args, { spawnFn, env, cwd, timeoutMs }) {
   });
 }
 
+/**
+ * The program that process `pid` runs, asked of the operating system: Windows `(Get-Process -Id <pid>).Path`, Linux the `/proc/<pid>/exe`
+ * link, macOS `ps -o comm=`. Throws when it cannot be read.
+ */
+export async function executableOfPid(pid, { spawnFn = spawn, platform = process.platform, timeoutMs = CLAUDE_CLI_TIMEOUT_MS } = {}) {
+  if (!Number.isInteger(pid) || pid < 1) throw new Error(`${pid} is not a process id`);
+  if (platform === "linux") return fs.readlinkSync(`/proc/${pid}/exe`);
+  const [command, args] = platform === "win32"
+    ? [POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid}).Path`]]
+    : ["ps", ["-p", String(pid), "-o", "comm="]];
+  const found = (await runCommand(command, args, { spawnFn, timeoutMs })).trim();
+  if (!found) throw new Error(`${command} named no program for process ${pid}`);
+  return found;
+}
+
+/** The `claude` running this session: the program of the engine's own pid, `env.CLAUDE_PID`. Throws with the reason when it cannot be named. */
+async function claudeOf(env, { spawnFn, exeOfPid, timeoutMs }) {
+  const raw = env.CLAUDE_PID;
+  if (!/^[1-9][0-9]*$/.test(raw ?? "")) throw new Error(`CLAUDE_PID is ${raw === undefined ? "unset" : `"${raw}"`}, so the claude that runs this session cannot be found`);
+  const program = await exeOfPid(Number(raw), { spawnFn, timeoutMs });
+  if (!/^claude(\.exe)?$/i.test(path.basename(program))) throw new Error(`process ${raw} runs ${program}, not a claude program`);
+  return program;
+}
+
 /** Updates the marketplace copy, then the plugin in each scope. Returns the plugin's installed versions, one per scope. */
 async function updatePlugin(install, { env, spawnFn, claude, timeoutMs }) {
-  await runClaude(claude, ["plugin", "marketplace", "update", install.marketplace], { spawnFn, env, timeoutMs });
+  await runCommand(claude, ["plugin", "marketplace", "update", install.marketplace], { spawnFn, env, timeoutMs });
   for (const s of installedScopes(install)) {
     const args = ["plugin", "update", install.key, "--scope", s.scope];
-    await runClaude(claude, args, { spawnFn, env, cwd: s.projectPath, timeoutMs });
+    await runCommand(claude, args, { spawnFn, env, cwd: s.projectPath, timeoutMs });
   }
   return installedScopes(install).map((s) => s.version);
 }
 
 /**
  * The update step. `ok: true` with what is installed (`installed.platform_mcp`, `installed.plugin`: the versions, or `skipped`), or
- * `ok: false` with the reason: then the caller must not fork. Seams: `spawnFn` (the `claude` commands and npm), `claude` (its path),
+ * `ok: false` with the reason: then the caller must not fork. Seams: `spawnFn` (the `claude` commands and npm), `claude` (its path; else `env.CLAUDE_PID`'s program, `exeOfPid` the seam),
  * `root` (the plugin folder), plus `refreshInstall`'s own (`fetchFn`, `npm`, `installTimeoutMs`).
  */
-export async function updateForRestart({ env = process.env, spawnFn = spawn, claude = env.CLAUDE_CODE_EXECPATH, root = env.CLAUDE_PLUGIN_ROOT ?? SELF_ROOT, cliTimeoutMs = CLAUDE_CLI_TIMEOUT_MS, ...installOptions } = {}) {
+export async function updateForRestart({ env = process.env, spawnFn = spawn, claude, exeOfPid = executableOfPid, root = env.CLAUDE_PLUGIN_ROOT ?? SELF_ROOT, cliTimeoutMs = CLAUDE_CLI_TIMEOUT_MS, ...installOptions } = {}) {
   const installed = { platform_mcp: null, plugin: null };
   const fail = (what, err) => ({ step: UPDATE_STEP, ok: false, detail: oneLine(`${what} failed: ${err.message}`), installed });
   const install = pluginInstallOf(root);
@@ -106,8 +134,8 @@ export async function updateForRestart({ env = process.env, spawnFn = spawn, cla
     installed.plugin = "skipped";
     pluginNote = `plugin run from the plugin folder ${install.root}: no marketplace install to update, skipped`;
   } else {
-    if (!claude) return fail("updating the plugin", new Error("CLAUDE_CODE_EXECPATH is unset, so the claude that runs this session cannot be found"));
     try {
+      claude ??= await claudeOf(env, { spawnFn, exeOfPid, timeoutMs: cliTimeoutMs });
       installed.plugin = (await updatePlugin(install, { env, spawnFn, claude, timeoutMs: cliTimeoutMs })).join(", ");
     } catch (err) {
       return fail("updating the plugin", err);
