@@ -196,9 +196,10 @@ describe('the progress reports', () => {
   })
 
   test("only the app's own answer that a session does not exist proves it gone; a failed read proves nothing", () => {
-    expect(sessionGoneAnswer('get_session: Session local_00000000-0000-0000-0000-000000000000 not found.')).toBe(true)
-    expect(sessionGoneAnswer('get_session: connection closed')).toBe(false)
-    expect(sessionGoneAnswer('get_session: Session state unavailable; cannot verify tool permissions.')).toBe(false)
+    expect(sessionGoneAnswer('get_session: Session local_a not found.', 'local_a')).toBe(true)
+    expect(sessionGoneAnswer('get_session: Session local_b not found.', 'local_a')).toBe(false)
+    expect(sessionGoneAnswer('get_session: connection closed', 'local_a')).toBe(false)
+    expect(sessionGoneAnswer('get_session: Session state unavailable; cannot verify tool permissions.', 'local_a')).toBe(false)
   })
 
   test('a failure after the take-over tells the person the fork carries the work on; before it, that this session keeps running', () => {

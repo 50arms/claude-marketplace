@@ -1348,6 +1348,8 @@ export function dashboard(
         const rec = world.appRecord
         const id = e.args?.session_id
         const other = id !== 'self' && id !== rec.sessionId ? rec.others[id] : undefined
+        // a session the app no longer knows (deleted): its own answer, as the real app words it
+        if (other !== undefined && other.gone === true) return { value: { content: [{ type: 'text', text: `Session ${id} not found.` }], isError: true } }
         if (other !== undefined) return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: id, ...other }, null, 2) }], isError: false } }
         if (rec.selfReadFails) return { value: { content: [{ type: 'text', text: 'connection closed' }], isError: true } }
         const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: rec.sessionId, title: app.title, isArchived: rec.archived, permissionMode: rec.permissionMode, parentSessionId: rec.parentSessionId, detached: rec.detached, pinned: rec.pinned }, null, 2) }], isError: false } }

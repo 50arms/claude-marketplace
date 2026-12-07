@@ -668,6 +668,87 @@ describe("the fork's side of the hand-off", () => {
     expect(progress(d).slice(3)).toEqual([{ step: 'archive' }, { step: 'done' }])
   })
 
+  test('a restart this session starts itself ends the old watch: nothing of it is reported onto the new run', async ($, on) => {
+    on('tool.call', { tool: API }, () => ({ result: {}, text: OUTDATED, isError: false }) as any)
+    const d = await connectedFork($, on)
+    d.world.processes.node = UPDATED
+    d.world.routeAnswers['POST /api/session-launch-grants'] = GRANT_ANSWER
+    d.world.appRecord.detached = true
+    await d.clock.advance(REPORT_POLL_MS)
+    await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
+    expect(progress(d)).toHaveLength(3)
+    // this session's own later restart, for a newer release than the one it was forked for
+    d.world.clientVersions = { outdated: true, mcp: { version: '0.1.648', required: '0.1.700' }, plugin: { version: '0.17.204', required: null } }
+    await $.tool.call({ tool: API, method: 'GET', path: '/api/plans/23' } as any)
+    await d.clock.settle()
+    expect(d.runCalls.filter((argv: string[]) => String(argv[1]).endsWith('/scripts/update-for-restart.mjs'))).toHaveLength(1)
+    d.world.appRecord.others.local_test = { isArchived: true }
+    await slowLooks(d, 2)
+    expect(progress(d).filter((b: any) => b.step === 'done' || (b.step === 'archive' && b.failed === undefined))).toEqual([])
+  })
+
+  test('a report the dashboard did not answer is sent again at the next look, in order, and loses no step', async ($, on) => {
+    const d = await connectedFork($, on)
+    d.world.appRecord.detached = true
+    d.world.appRecord.others.local_test = { isArchived: true }
+    d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`] = { status: 503, body: { error: 'unavailable' } }
+    await d.clock.advance(REPORT_POLL_MS * 3)
+    const sent = progress(d).length
+    delete d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`]
+    await d.clock.advance(REPORT_POLL_MS * 2)
+    expect(progress(d).slice(sent)).toEqual([{ step: 'detach' }, { step: 'archive' }, { step: 'done' }])
+  })
+
+  test('a refused archive whose failure report was not answered is reported again, and its toast shows once', async ($, on) => {
+    const d = await connectedFork($, on)
+    d.world.appRecord.others.local_test = { isArchived: false, title: 'Wren: PLAN-169' }
+    d.world.appRecord.detached = true
+    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user.', fork_session_id: 'local_fork-1' })
+    await d.clock.advance(REPORT_POLL_MS)
+    d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`] = { status: 503, body: { error: 'unavailable' } }
+    await d.clock.advance(REPORT_POLL_MS * 3)
+    delete d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`]
+    await d.clock.advance(REPORT_POLL_MS * 2)
+    expect(progress(d).filter((b: any) => b.step === 'archive' && String(b.failed).includes('keeping it')).length).toBeGreaterThan(1)
+    expect(toastsAbout(d)).toBe(1)
+    const sent = progress(d).length
+    await d.clock.advance(REPORT_POLL_MS * 3)
+    expect(progress(d)).toHaveLength(sent)
+  })
+
+  test('after a failed detach, an old session archived by hand reports detach, archive and done', async ($, on) => {
+    const d = await connectedFork($, on)
+    await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
+    expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach', failed: `the previous session did not detach this fork within ${FORK_FOLLOW_MS / 1000} s` }])
+    d.world.appRecord.others.local_test = { isArchived: true }
+    await slowLooks(d)
+    expect(progress(d).slice(2)).toEqual([{ step: 'detach' }, { step: 'archive' }, { step: 'done' }])
+  })
+
+  test('a detach that succeeds on a retry gives the archive its normal wait: a refusal left later is still reported', async ($, on) => {
+    const d = await connectedFork($, on)
+    await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
+    expect(progress(d)).toHaveLength(2)
+    d.world.appRecord.detached = true
+    await slowLooks(d)
+    expect(progress(d).slice(2)).toEqual([{ step: 'detach' }])
+    d.world.appRecord.others.local_test = { isArchived: false, title: 'Wren: PLAN-169' }
+    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user.', fork_session_id: 'local_fork-1' })
+    await d.clock.advance(REPORT_POLL_MS * 2)
+    expect(progress(d).at(-1)).toMatchObject({ step: 'archive', failed: 'the previous session could not be archived: the app is keeping it for the user.' })
+  })
+
+  test('an old session the app no longer knows counts as archived in the slow watch, once the app says so itself', async ($, on) => {
+    const d = await connectedFork($, on)
+    d.world.appRecord.detached = true
+    await d.clock.advance(REPORT_POLL_MS)
+    await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
+    expect(progress(d)).toHaveLength(3)
+    d.world.appRecord.others.local_test = { gone: true }
+    await slowLooks(d)
+    expect(progress(d).slice(3)).toEqual([{ step: 'archive' }, { step: 'done' }])
+  })
+
   test('a reload while the slow watch runs goes on from it: the archive and done follow once the old session is archived', async ($, on) => {
     on('tool.call', { tool: CONNECT }, () => ({ result: {}, text: OK, isError: false }) as any)
     const d = dashboard(on, { entrypoint: 'claude-desktop' } as any)
