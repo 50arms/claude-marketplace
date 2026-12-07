@@ -15,6 +15,11 @@
 //   5. detach, archive: a report from this run's fork showing the grant's team agent and target proves the take-over (the dashboard moves the agent at the
 //      fork's first connect, and one agent is held by one session), so this session detaches the fork to top level and archives itself at once, since it
 //      holds nothing any more. A fork that has taken over is never archived by the restart: it holds the agent's work, and it reports any failure of its own.
+//      The app answers a detach or archive it will not carry out as an ordinary answer, never an error (a pinned session is kept for the person): the fork's
+//      own record shows whether it was detached, and an archive answer saying the session "was not archived" is the archive step failing. This session's key has
+//      ended, so it leaves the app's reason beside the record; the fork reports the archive step failed with it and tells the person which session to close.
+//      The app keeps a pinned session for the person, so the pin moves with the work: when this session is pinned, the fork is pinned first, then this session is
+//      unpinned, then it is archived (a pin is never left on neither); a session that was not pinned is archived alone. A refused move ends there as a failed archive step.
 //      Before the take-over this session still holds everything: a fork that reports another agent or hold is archived, this session keeps running, and this
 //      session reports the failure. At the deadline with no report, this session's own row read no longer answering is the take-over (its key ended; how its
 //      platform MCP words that varies by version, so no wording is read): the fork is kept; a row read that still answers means none, and the fork is archived.
@@ -68,11 +73,13 @@ export const AUTOMATIC_MODES: readonly string[] = ['auto', 'bypassPermissions']
 // model's, so the plugin's own permission check allows exactly these, raised by the plugin only.
 export const APP_START_SERVER = 'ccd_session'
 export const APP_SESSION_SERVER = 'ccd_session_mgmt'
+export const APP_SIDEBAR_SERVER = 'ccd_sidebar'
 export const RESTART_APP_TOOLS: readonly string[] = [
   `mcp__${APP_START_SERVER}__start_session`,
   `mcp__${APP_SESSION_SERVER}__get_session`,
   `mcp__${APP_SESSION_SERVER}__detach_session`,
   `mcp__${APP_SESSION_SERVER}__archive_session`,
+  `mcp__${APP_SIDEBAR_SERVER}__set_pinned`,
 ]
 export const isRestartAppTool = (tool: string): boolean => RESTART_APP_TOOLS.includes(tool)
 
@@ -326,6 +333,9 @@ export const restartRecordPath = (home: string, appSessionId: string): string | 
   APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.json` : null
 export const forkReportPath = (home: string, appSessionId: string): string | null =>
   APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.report.json` : null
+// Where the predecessor leaves why the app would not archive it, for its fork to report (the predecessor's key has ended at the take-over, so it cannot).
+export const archiveRefusedPath = (home: string, appSessionId: string): string | null =>
+  APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.archive-refused.json` : null
 
 // The record: the predecessor, the release it restarts for (the fork marks it done in its own run, so it never restarts for it again), the grant and what it
 // hands over (the agent and the plan, card or ready place the fork must hold), the fork once its start answered, and when the fork took the record up
@@ -434,10 +444,40 @@ export function judgeReport(run: RestartRun, report: ForkReport): { ok: true } |
   return { ok: true }
 }
 
+// The desktop app answers a call it will not carry out as an ordinary answer, never as an error: archiving a session it keeps for the user (pinned, open on
+// screen, still working) answers that the session "was not archived" and why. The reason, in the app's own words; null for any other answer.
+const NOT_ARCHIVED = /\bnot archived\b:?/i
+const ARCHIVE_REASON_MAX = 300
+export function archiveRefusalOf(answer: string): string | null {
+  const said = answer.trim()
+  const found = NOT_ARCHIVED.exec(said)
+  if (found === null) return null
+  const reason = said.slice(found.index + found[0].length).trim()
+  return (reason === '' ? said : reason).slice(0, ARCHIVE_REASON_MAX)
+}
+
+// What the predecessor leaves for its fork when it could not archive itself: the app's reason.
+export const archiveRefusalText = (reason: string, at: number): string => JSON.stringify({ v: 1, reason, at })
+
+// A refusal as the predecessor wrote it; null for a text that is not one (it may be one still being written: it is read again).
+export function parseArchiveRefusal(text: string): { reason: string } | null {
+  let r: any
+  try {
+    r = JSON.parse(text)
+  } catch {
+    return null
+  }
+  return isObject(r) && r.v === 1 && isText(r.reason) ? { reason: r.reason } : null
+}
+
+// The fork's one toast when the previous session could not be archived: which session to close first, then why.
+export const archiveRefusedToast = (title: string | null, reason: string): string =>
+  `50 Arms restart: close the previous session${title === null ? '' : ` "${title}"`} by hand; this session took over its work, but the app did not archive it: ${reason}`
+
 // The person is told a failed restart in one toast: which step, and why. Before the take-over the session keeps working as it was; after it (detach or
 // archive failing) the fork already carries the work on, and this session holds nothing.
-export function failureToast(step: RestartStep | null, reason: string): string {
-  if (step === 'detach' || step === 'archive') return `50 Arms restart: the fork took over this session's work, but "${step}" failed: ${reason}. Archive this session by hand.`
+export function failureToast(step: RestartStep | null, reason: string, title: string | null = null): string {
+  if (step === 'detach' || step === 'archive') return `50 Arms restart: the fork took over this session's work, but "${step}" failed: ${reason}. Archive ${title === null ? 'this session' : `the session "${title}"`} by hand.`
   return `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`
 }
 

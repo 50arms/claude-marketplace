@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
+import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveRefusalOf, archiveRefusalText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -675,9 +675,9 @@ async function setAppTitle($: any, to: string): Promise<void> {
 // One call to the desktop app's session server. The app holds no state for a session that has only just started and refuses every call of it until it does
 // ("Session state unavailable"): inside the start-up window the call waits for that step and a refusal past the deadline fails loudly; after it the call is made once, as any
 // other, and a refusal then is told by its caller. An answer at any time marks the session up, which clears a session step that failed at the deadline.
-async function desktopCall($: any, tool: string, args: object): Promise<any> {
+async function desktopCall($: any, tool: string, args: object, server: string = DESKTOP_SESSION_SERVER): Promise<any> {
   const got = await startupOf($).whenUpInWindow('session', async () => {
-    const r = await $.mcp.call(DESKTOP_SESSION_SERVER, tool, args)
+    const r = await $.mcp.call(server, tool, args)
     if (r.isError) throw new Error(`${tool}: ${mcpText(r)}`)
     return r
   }, true)
@@ -895,7 +895,7 @@ async function settleUnsettled($: any, outcome: Api): Promise<void> {
 
 // A failed run is told once: the toast names the step and why, and the step is reported failed while this session can still report it (failedStepToReport).
 async function tellFailure($: any, run: RestartRun, reason: string): Promise<void> {
-  $.ui.toast(failureToast(run.step, reason).slice(0, FAILURE_TOAST_MAX))
+  $.ui.toast(failureToast(run.step, reason, run.step === 'detach' || run.step === 'archive' ? await appTitleOf($) : null).slice(0, FAILURE_TOAST_MAX))
   const step = failedStepToReport(run.step)
   if (step !== null) await reportRestartProgress($, step, reason)
 }
@@ -915,6 +915,16 @@ async function restartHoldsSignIn($: any): Promise<boolean> {
 // The desktop app's record of this session (`get_session` with `self`), parsed; it throws when the app refuses it.
 async function appSelf($: any): Promise<any> {
   return appSession($, 'self')
+}
+
+// This session's title as the desktop app shows it (the name the person looks for in the sidebar); null when the app does not answer.
+async function appTitleOf($: any): Promise<string | null> {
+  try {
+    const held = (await appSelf($))?.title
+    return typeof held === 'string' && held.trim() !== '' ? held.trim() : null
+  } catch {
+    return null
+  }
 }
 
 // The desktop app's record of a session (`get_session`: its `isArchived`, and for a session another started its `parentSessionId` and `detached`), parsed;
@@ -1086,7 +1096,9 @@ async function endFork($: any, reason: string): Promise<void> {
   if (run === null || run.fork === null) return
   let stopped = ''
   try {
-    await desktopCall($, 'archive_session', { session_id: run.fork.sessionId, reason: 'A restart fork that failed its hand-off' })
+    // the app answers an archive it will not make as an ordinary answer, never an error (archiveRefusalOf)
+    const refused = archiveRefusalOf(mcpText(await desktopCall($, 'archive_session', { session_id: run.fork.sessionId, reason: 'A restart fork that failed its hand-off' })))
+    if (refused !== null) stopped = `; the app did not archive the fork either: ${refused}`
   } catch (err) {
     stopped = `; stopping the fork failed too: ${errMessage(err)}`
   }
@@ -1104,23 +1116,56 @@ async function endUndecided($: any, reason: string): Promise<void> {
 }
 
 // The fork took over: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a failed step:
-// the fork keeps running and carries the work on, this session stays with nothing held, and nothing retries.
+// the fork keeps running and carries the work on, this session stays with nothing held, and nothing retries. The app answers a call it will not carry out as an
+// ordinary answer, never an error, so neither answer is taken as done: the fork's own record shows whether it was moved to top level (a fork still nested here
+// would be archived with this session), and an archive answer saying the session "was not archived" is the failure, with the app's reason (a pinned session is
+// kept for the person). The fork cannot ask this session why (its key has ended), so the reason is left beside the restart record for the fork to report.
 async function handOff($: any, forkId: string): Promise<void> {
   if (!(await takeRestartStep($, 'detach'))) return
   stopRestartTicker()
   await update($, restartRun, cur => (cur === null ? cur : { ...cur, takenOver: true }))
   try {
-    await desktopCall($, 'detach_session', { session_id: forkId })
+    const said = mcpText(await desktopCall($, 'detach_session', { session_id: forkId }))
+    if ((await appSession($, forkId))?.detached !== true) throw new Error(`the app answered "${said.slice(0, 200)}" but the fork still nests under this session`)
   } catch (err) {
     return failRestart($, `detaching the fork failed: ${errMessage(err)}`)
   }
   if (!(await takeRestartStep($, 'archive'))) return
+  let refused: string
   try {
-    await desktopCall($, 'archive_session', { session_id: 'self', reason: 'Restarted onto the new 50 Arms version; its fork carries on the work' })
+    await movePinToFork($, forkId)
+    const said = mcpText(await desktopCall($, 'archive_session', { session_id: 'self', reason: 'Restarted onto the new 50 Arms version; its fork carries on the work' }))
+    const reason = archiveRefusalOf(said)
+    // a session that is archived ends with this answer: a run that goes on past it was refused
+    if (reason === null) return void (await takeRestartStep($, 'done'))
+    refused = reason
   } catch (err) {
-    return failRestart($, `archiving this session failed: ${errMessage(err)}`)
+    refused = errMessage(err)
   }
-  await takeRestartStep($, 'done')
+  await leaveArchiveRefusal($, refused)
+  await failRestart($, `archiving this session failed: ${refused}`)
+}
+
+// The app keeps a pinned session for the person, so a pin moves with the work: when this session is pinned, the fork is pinned first, then this session is
+// unpinned (so a pin is never on neither), and a session that was not pinned moves nothing. The app answers a pin it will not set as an ordinary answer, so each
+// move is checked against the session's own record; a move that did not happen ends the hand-off there (the caller's failed archive step).
+async function movePinToFork($: any, forkId: string): Promise<void> {
+  if ((await appSelf($))?.pinned !== true) return
+  await setPinned($, forkId, true, 'the fork')
+  await setPinned($, 'self', false, 'this session')
+}
+
+async function setPinned($: any, sessionId: string, pinned: boolean, who: string): Promise<void> {
+  const said = mcpText(await desktopCall($, 'set_pinned', { session_id: sessionId, pinned }, APP_SIDEBAR_SERVER))
+  if (((await appSession($, sessionId))?.pinned === true) !== pinned) throw new Error(`${pinned ? 'pinning' : 'unpinning'} ${who} failed: the app answered "${said.slice(0, 200)}" but ${who} is ${pinned ? 'not pinned' : 'still pinned'}`)
+}
+
+// Why this session could not be archived, left for its fork beside the restart record (the fork reports it to the dashboard and tells the person).
+async function leaveArchiveRefusal($: any, reason: string): Promise<void> {
+  const home = await homeDir($)
+  const run = await read($, restartRun)
+  const path = home === null || run?.appSessionId == null ? null : archiveRefusedPath(home, run.appSessionId)
+  if (path !== null) await $.fs.write(path, archiveRefusalText(reason, await $.clock.now()))
 }
 
 // After a reload of the module: a run waiting for its quiet point or its take-over takes that up again. A run cut off inside a step that awaits the outside
@@ -1204,9 +1249,12 @@ async function lookAtPredecessor($: any): Promise<void> {
     if (watch === null) return endForkWatch($)
     if (watch.last === null) return judgeOwnRow($, watch)
     let seen = { detached: false, parentArchived: false }
+    let parentTitle: string | null = null
     let fault: string | null = null
     try {
-      seen = { detached: (await appSelf($))?.detached === true, parentArchived: (await appSession($, watch.parent))?.isArchived === true }
+      const parent = await appSession($, watch.parent)
+      parentTitle = typeof parent?.title === 'string' && parent.title !== '' ? parent.title : null
+      seen = { detached: (await appSelf($))?.detached === true, parentArchived: parent?.isArchived === true }
     } catch (err) {
       fault = errMessage(err)
     }
@@ -1217,6 +1265,13 @@ async function lookAtPredecessor($: any): Promise<void> {
       await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: step }))
     }
     if (last === 'done') return endForkWatch($)
+    // the predecessor was detached and could not archive itself: it left the app's reason, which ends the wait, since waiting longer changes nothing
+    const refused = last === 'detach' ? await readArchiveRefusal($, watch.parent) : null
+    if (refused !== null) {
+      $.ui.toast(archiveRefusedToast(parentTitle, refused).slice(0, FAILURE_TOAST_MAX))
+      await reportRestartProgress($, 'archive', `the previous session could not be archived: ${refused}`)
+      return endForkWatch($)
+    }
     if ((await $.clock.now()) < watch.until) return
     const stall = forkStall(last)
     if (stall !== null) await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
@@ -1224,6 +1279,14 @@ async function lookAtPredecessor($: any): Promise<void> {
   } finally {
     forkLookBusy = false
   }
+}
+
+// Why the predecessor could not archive itself, as it left it beside the restart record; null while there is none (or one still being written).
+async function readArchiveRefusal($: any, parent: string): Promise<string | null> {
+  const home = await homeDir($)
+  const path = home === null ? null : archiveRefusedPath(home, parent)
+  if (path === null || !(await $.fs.exists(path))) return null
+  return parseArchiveRefusal(await $.fs.read(path))?.reason ?? null
 }
 
 // The fork's judgement of its own take-over, from its own row read. A read that does not answer proves nothing: the fork connected by the grant, so it may
@@ -3560,7 +3623,8 @@ async function onSessionConnect($: any, e: any, next: any) {
   await noteDashboardVersion($, answerOf(ran).appVersion)
   await noteOutdated($, isOutdatedRefusal(answerOf(ran).status, answerOf(ran).body) ? { kind: 'refused' } : null)
   // the model's own connect succeeded: when this session is a restart's fork, it takes the restart up (judges its own take-over, reports, follows the predecessor's detach and archive)
-  if (!raisedByPlugin(next.origin) && e.disconnect !== true && answerOf(ran).ok && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
+  // (a fork that held neither a plan nor a card is answered by its team agent's claim, `agent_held`, which is no envelope: signedInAnswer reads it)
+  if (!raisedByPlugin(next.origin) && e.disconnect !== true && (answerOf(ran).ok || signedInAnswer(ran)) && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
   // the model's own leave of a plan or card, accepted, is a natural break (a pause never is: the dashboard always gives it an expiry); the band's Disconnect (the plugin's own call) is a person's press and clears nothing
   if (isModelLeave(e, target, next.origin)) {
     const outcome = answerOf(ran)
