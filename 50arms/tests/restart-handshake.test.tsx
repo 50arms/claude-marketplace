@@ -25,6 +25,7 @@ import {
   firstConnectOf,
   forkReportPath,
   forkStall,
+  sessionGoneAnswer,
   forkStepsToReport,
   holdsSignIn,
   isRestartAppTool,
@@ -192,6 +193,12 @@ describe('the progress reports', () => {
     expect(forkStall('handover')).toEqual({ step: 'detach', failed: `the previous session did not detach this fork within ${FORK_FOLLOW_MS / 1000} s` })
     expect(forkStall('detach')).toEqual({ step: 'archive', failed: `the previous session was not archived within ${FORK_FOLLOW_MS / 1000} s` })
     expect(forkStall('done')).toBeNull()
+  })
+
+  test("only the app's own answer that a session does not exist proves it gone; a failed read proves nothing", () => {
+    expect(sessionGoneAnswer('get_session: Session local_00000000-0000-0000-0000-000000000000 not found.')).toBe(true)
+    expect(sessionGoneAnswer('get_session: connection closed')).toBe(false)
+    expect(sessionGoneAnswer('get_session: Session state unavailable; cannot verify tool permissions.')).toBe(false)
   })
 
   test('a failure after the take-over tells the person the fork carries the work on; before it, that this session keeps running', () => {

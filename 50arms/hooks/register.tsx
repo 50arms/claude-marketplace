@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveReasonOf, archiveRefusalText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
+import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, SLOW_WATCH_MS, sessionGoneAnswer, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveReasonOf, archiveRefusalText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1251,13 +1251,25 @@ async function lookAtPredecessor($: any): Promise<void> {
     const watch = await read($, forkWatch)
     if (watch === null) return endForkWatch($)
     if (watch.last === null) return judgeOwnRow($, watch)
+    // a detach or archive step already reported failed: the watch goes on at SLOW_WATCH_MS, and its look is only the predecessor read, never a second report of the failure
+    const slow = watch.failed !== undefined
+    const now = await $.clock.now()
+    if (slow && now < watch.until) return
     let seen = { detached: false, parentArchived: false }
     let parentTitle: string | null = null
     let fault: string | null = null
     try {
-      const parent = await appSession($, watch.parent)
+      let parent: any = null
+      let gone = false
+      try {
+        parent = await appSession($, watch.parent)
+      } catch (err) {
+        // only the app's own answer that the session does not exist proves it gone (a deleted session is not open either); a failed read proves nothing
+        if (slow && sessionGoneAnswer(errMessage(err))) gone = true
+        else throw err
+      }
       parentTitle = typeof parent?.title === 'string' && parent.title !== '' ? parent.title : null
-      seen = { detached: (await appSelf($))?.detached === true, parentArchived: parent?.isArchived === true }
+      seen = { detached: (await appSelf($))?.detached === true, parentArchived: parent?.isArchived === true || gone }
     } catch (err) {
       fault = errMessage(err)
     }
@@ -1268,17 +1280,21 @@ async function lookAtPredecessor($: any): Promise<void> {
       await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: step }))
     }
     if (last === 'done') return endForkWatch($)
-    // the predecessor was detached and could not archive itself: it left the app's reason for this fork, which ends the wait, since waiting longer changes nothing
+    // the next look of a failed step's slow watch; the failure was reported and toasted once, so nothing more is said until the predecessor turns out archived
+    if (slow) return void (await update($, forkWatch, cur => (cur === null ? cur : { ...cur, until: now + SLOW_WATCH_MS })))
+    // the predecessor was detached and could not archive itself: it left the app's reason for this fork, which fails the step at once (waiting longer changes nothing for the
+    // reason), and the watch goes on slowly in case the person archives it by hand
     const refused = last === 'detach' ? await readArchiveRefusal($, watch.parent, watch.self) : null
     if (refused !== null) {
       $.ui.toast(archiveRefusedToast(parentTitle, refused).slice(0, FAILURE_TOAST_MAX))
       await reportRestartProgress($, 'archive', `the previous session could not be archived: ${refused}`)
-      return endForkWatch($)
+      return void (await update($, forkWatch, cur => (cur === null ? cur : { ...cur, failed: 'archive' as const, until: now + SLOW_WATCH_MS })))
     }
-    if ((await $.clock.now()) < watch.until) return
+    if (now < watch.until) return
     const stall = forkStall(last)
-    if (stall !== null) await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
-    await endForkWatch($)
+    if (stall === null) return endForkWatch($)
+    await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
+    await update($, forkWatch, cur => (cur === null ? cur : { ...cur, failed: stall.step, until: now + SLOW_WATCH_MS }))
   } finally {
     forkLookBusy = false
   }
