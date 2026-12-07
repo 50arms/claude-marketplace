@@ -1,8 +1,9 @@
 import "./run-tests-with-npm-test.generated"
-// CP-236 (AC 101053, 100916; code-architecture round 5): a hook's try at a moment can end before the hook does (the conversation was replaced, the module reloaded, a later step of the hook threw), and a session read can fail. In each
+// CP-236 (AC 101053, 100916; code-architecture rounds 5 and 6): a hook's try at a moment can end before the hook does (the conversation was replaced, the module reloaded, a later step of the hook threw, the person stopped it), a prompt may not enter, and a session read can fail. In each
 // case nothing counts as told that did not arrive in the conversation the session has now, and the moment, the role and the card's policies are told there once.
 import { describe, expect } from 'claude-code/testing'
 
+import { DELIVERY_MAX_CHARS } from '../hooks/bundle/bundle'
 import { NO_BEHAVIOR } from '../hooks/bundle/state'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
 import { test, testWithStop, OWN_SESSION, STOPPED, STOPPED_AFTER_MS, SURFACES, answerEngineClear, bundleEvent, dashboard, engineClears, firstPrompt, momentText, startSession, SESSION_MOMENTS, roleEntry } from './plan-kit'
@@ -181,6 +182,18 @@ for (const surface of SURFACES) {
       expect(seen(await next($), 'compaction')).toEqual(ONCE)
     })
 
+    test('a fork, which is told nothing, that starts while a prompt reads the start ends nothing: that prompt tells the start, the role and the policies once', async ($, on) => {
+      const d = await started($, on)
+      const session = gate()
+      await start($, 'startup')
+      d.world.apiHolds.push({ method: 'GET', path: '/api/plan-sessions/me', hold: session.until })
+      const reading = prompt($)
+      await d.clock.settle()
+      await start($, 'fork')
+      session.release()
+      expect(seen([...contextOf(await reading), ...(await next($))], 'start')).toEqual(ONCE)
+    })
+
     test('a prompt the engine did not let enter told nothing: the next one is told the start, the role and the policies once', async ($, on) => {
       const d = await started($, on)
       await start($, 'startup')
@@ -188,6 +201,15 @@ for (const surface of SURFACES) {
       await prompt($)
       d.relay.acceptPrompts()
       expect(seen(await next($), 'start')).toEqual(ONCE)
+    })
+
+    test('a prompt that did not enter and had left a long role for the next hook leaves it no more: the role is read again with the start, and told once', async ($, on) => {
+      const d = await started($, on, d => (d.world.role = roleEntry(ROLE_TEXT + 'x'.repeat(DELIVERY_MAX_CHARS - ROLE_TEXT.length))))
+      await start($, 'startup')
+      d.relay.dropPrompts('a Stop stands')
+      await prompt($)
+      d.relay.acceptPrompts()
+      expect(seen([...(await next($)), ...(await next($))], 'start')).toEqual(ONCE)
     })
 
     test('a prompt whose conversation is replaced after it counted the start told, and before it delivers, tells none of it: the new conversation is told its role once', async ($, on) => {

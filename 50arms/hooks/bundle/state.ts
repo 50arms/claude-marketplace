@@ -132,12 +132,12 @@ export function hookTold(cur: Behavior, by: Teller, ids: ReadonlySet<string>, { 
   return { next: { ...left, kept: keptAs(left.kept, key, fitted.keep) }, items: fitted.deliver, tries, wereKept: fitted.deliver.filter(i => before.includes(i)) }
 }
 
-// The prompt a hook told all this with did not enter: its tries and what had been kept go back as if it had not delivered, unless the conversation was replaced since (then only what is no role is still told).
+// The prompt a hook told all this with did not enter: its tries and what had been kept go back as if it had not delivered, and what did not fit of its tries goes, since they are read again. A conversation replaced since is told only what was kept and is no role.
 export function promptRefused(cur: Behavior, by: Teller, { tries, wereKept }: Delivered): Behavior {
-  const isCurrent = cur.conversation === by.conversation
-  const back = wereKept.filter(i => isCurrent || !i.role)
-  const left = back.length === 0 ? cur : { ...cur, kept: { ...cur.kept, [mainContext]: [...back, ...(cur.kept[mainContext] ?? [])] } }
-  return isCurrent ? triesPutBack({ ...left, telling: [...left.telling, ...tries] }, t => tries.some(r => r.id === t.id)) : left
+  const kept = cur.kept[mainContext] ?? []
+  if (cur.conversation !== by.conversation) return { ...cur, kept: keptAs(cur.kept, mainContext, [...wereKept.filter(i => !i.role), ...kept]) }
+  const isRefused = (id: string | undefined): boolean => tries.some(t => t.id === id)
+  return triesPutBack({ ...cur, kept: keptAs(cur.kept, mainContext, [...wereKept, ...kept.filter(i => !isRefused(i.tryId))]), telling: [...cur.telling, ...tries] }, t => isRefused(t.id))
 }
 
 // Whether a moment's read is still to answer: it answers the role too, so no other read of the role is made.
