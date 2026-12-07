@@ -100,7 +100,7 @@ export function decideSpawn(verdict: PacingVerdict | null, requested: string | u
 // The designer profile's name: a spawn whose brief's first non-empty line starts with it followed by a space (`gate-designer <card id>`).
 const DESIGNER_PROFILE = 'gate-designer'
 // The brief's first non-empty line, or null for a brief that is not a string or has none.
-export function firstLine(prompt: unknown): string | null {
+function firstLine(prompt: unknown): string | null {
   if (typeof prompt !== 'string') return null
   return prompt.split(/\r?\n/).map(line => line.trim()).find(line => line !== '') ?? null
 }

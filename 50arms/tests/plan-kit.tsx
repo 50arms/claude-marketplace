@@ -15,6 +15,8 @@ export const planNumberOf = (target: unknown): number | undefined => (typeof tar
 // 25-minute keepalive case takes 2-3.5 s on a quiet machine and crossed 5 s under load, refusing a publish. Every case built on this kit gets
 // this bounded ceiling instead; it is a ceiling on machine load, not an assertion about speed (R-48), and a real hang still fails.
 export const KIT_TEST_TIMEOUT_MS = 60_000
+// what a test makes a `$.process.run` answer (`throws`: the engine denies the run)
+export type ProcessAnswer = { exitCode?: number; stdout: string; stderr?: string; throws?: string }
 // The fixtures each test built, keyed by the `on` it was given: a test whose body returns with a one-shot hold (`apiHolds`, `processHolds`) never used fails, since a hold whose method, path or
 // command no longer matches the plugin's call holds nothing, and the test would pass while testing nothing. A body that takes no `on` builds no fixture, so it runs as given.
 const fixturesOf = new WeakMap<object, { apiHolds: { method: string; path: string }[]; processHolds: { command: string }[] }[]>()
@@ -521,7 +523,7 @@ export function dashboard(
     permissionAsks: 0,
     claimsByConnect: 0,
     reposAnswer: null as { status: number; body: any } | null,
-    // CP-190: the team's boards by id (GET /api/boards/:id), and the board each card lives on (GET /api/issues/:id with board_id)
+    // the team's boards by id (GET /api/boards/:id), and the board each card lives on (GET /api/issues/:id with board_id)
     boards: {} as Record<number, { repo_name: string }>,
     cardBoards: {} as Record<string, number>,
     repos: [] as { name: string; github_remote: { owner: string; repo: string } | null; worktree_card_command?: string[] | null }[],
@@ -714,8 +716,8 @@ export function dashboard(
     cardConnect: {} as Record<string, Record<string, unknown>>,
     // CP-215 (DX-7788): what DELETE /api/plan-sessions/me/connect (a fix Job card given back with its worktree error) answers: the dashboard's accepted answer by default
     giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
-    // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above
-    processes: {} as Record<string, { exitCode?: number; stdout: string; stderr?: string; throws?: string }>,
+    // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv, for a program a test answers per command.
+    processes: {} as Record<string, ProcessAnswer | ((argv: string[]) => ProcessAnswer)>,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     // DX-4423: null while the session holds a key
@@ -894,7 +896,7 @@ export function dashboard(
       return reply({ state: 'agent_held', agent: world.agent, instruction: 'Use this name.' })
     }
     // as the real routes answer: the list pages (50 by default), one repo by name is its bare row, and `github_remote` is opt-in on both: a read whose `fields` does not name it gets none
-    // CP-190: `worktree_card_command` is opt-in too, and a repo that sets none declares null
+    // `worktree_card_command` is opt-in too, and a repo that sets none declares null
     const repoRow = (r: (typeof world.repos)[number]) => {
       const { worktree_card_command, ...rest } = r
       return { name: r.name, ...(query?.fields?.github_remote === true ? { github_remote: rest.github_remote } : {}), ...(query?.fields?.worktree_card_command === true ? { worktree_card_command: worktree_card_command ?? null } : {}) }
@@ -1884,7 +1886,10 @@ export function dashboard(
     runCalls.push([...e.argv])
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))
     if (processHold !== -1) await world.processHolds.splice(processHold, 1)[0].hold
-    const answer: { exitCode?: number; stdout: string; stderr?: string; throws?: string } = world.processes[e.argv[0]] ?? world.gitStatus
+    const given = world.processes[e.argv[0]]
+    // where the session stands, by default: in a linked worktree on the held card's own branch, so the worktree check goes on in a test that is not about it
+    const standing: ProcessAnswer = { stdout: `/work/.git/worktrees/kit\n/work/.git\n/work/.claude/worktrees/kit\ncard/${world.card?.id ?? 'KIT-1'}\n` }
+    const answer: ProcessAnswer = typeof given === 'function' ? given([...e.argv]) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : world.gitStatus))
     if (answer.throws !== undefined) return { deny: answer.throws } as any
     return { value: { exitCode: answer.exitCode ?? 0, stdout: answer.stdout, stderr: answer.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } } as any
   })
