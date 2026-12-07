@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
 import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
-import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE } from './context/events'
+import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
 import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
@@ -183,7 +183,7 @@ const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as 
 // where an earlier release kept the start to be told; moved into `behavior.pendingStart` as this module loads (settleMoments), and null from then on. It goes with that conversion, once no session can hold the earlier form
 const earlierPendingStart = atom({ plugin: '50arms', key: 'pendingStart' } as const, null as EarlierPendingStart)
 // the start texts this conversation is still owed: a start that found the session without a usable key (signed out, or its key revoked) could not ask 50 Arms for them. The first load that finds the
-// session signed in turns this into a pending start (`source: 'sign-in'`), so the start texts reach the model on its next prompt or tool result, from the moment it signs in.
+// session signed in turns this into a pending start (`source: 'sign-in'`), so the start texts reach the model on its next prompt or tool result, from the moment it signs in. A later start of the session takes its place (onClassicSessionStart).
 const mantraOwed = atom({ plugin: '50arms', key: 'mantraOwed' } as const, false)
 // the interim sub-agent notices held back from the model (hooks/context/interim-notice.ts), kept by $.state across a reload of the module
 const heldNotices = atom({ plugin: '50arms', key: 'heldNotices' } as const, [] as HeldNotice[])
@@ -500,12 +500,13 @@ async function serverStanding($: any, server: string): Promise<ServerStanding> {
   const own = await ownToolNames($, server)
   if (own === null) return 'ready'
   if (own.length === 0) return 'absent'
-  const due = await read($, signInDueUntil)
   if (own.includes(serverToolName(server, '50arms_api'))) {
     // the list shows the key: the window is over
-    if (due !== null) await update($, signInDueUntil, () => null)
+    if ((await read($, signInDueUntil)) !== null) await update($, signInDueUntil, () => null)
     return 'ready'
   }
+  // asked of the newest value (`tryNow` says why that takes an `update`): a hook that began before the sign-in was completed finds its window too
+  const due = await update($, signInDueUntil, cur => cur)
   return due !== null && (await $.clock.now()) < due ? 'sign-in-due' : 'signed-out'
 }
 
@@ -4642,7 +4643,7 @@ async function clearNotice($: any, start: NonNullable<PendingStart>, deadlineAt:
 // The reads a pending start asks of the dashboard: the wait for the plugin's server, the plan read and the moment's read share ONE deadline, the hook's (`budget.deadlineAt`), which the hook's own bundle wait obeys too. A session
 // the plan read finds signed in is told the moment's texts, on a plan or not; one on no plan then also asks the restart notice. Whatever fails before
 // the plan read answers, the moment is owed: a session KNOWN to be on a plan (its record on disk) is also held; any other is told nothing and, on a start
-// or resume, still asks the restart notice, which is the server's own lookup and needs neither the dashboard read nor a key.
+// or resume whose plan read the dashboard answered with a failure, still asks the restart notice, which is the server's own lookup and needs neither the dashboard read nor a key.
 async function sessionContext($: any, taken: MomentTry, budget: Budget): Promise<StartTold> {
   const at = taken.at as MomentAt
   const start = taken.start as NonNullable<PendingStart>
@@ -4828,6 +4829,8 @@ async function onClassicSessionStart($: any, e: any, next: any) {
     ...(startsTurn ? { startsTurn: true as const } : {}),
   }
   await settleMoments($)
+  // this start is told, owed or left to a sign-in by itself, so one an earlier start left to a sign-in is not told beside it (a fork's start reads nothing, and leaves it)
+  if (startMoment(start) !== null) await update($, mantraOwed, () => false)
   await update($, behavior, cur => startArrived(cur, start))
   if (startsTurn) detach($, 'Resume after compaction', resumeAfterCompaction($))
   return below

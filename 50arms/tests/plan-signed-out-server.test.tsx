@@ -11,7 +11,7 @@ import { REFUSAL_PREFIX } from '../hooks/plan/pacing-guard'
 import { STARTUP_DEADLINE_MS, STARTUP_FAILURE_LINE } from '../hooks/plan/startup'
 import { PACING_READ_DEADLINE_MS, resetPacing } from '../hooks/plan/pacing-line'
 import { bandLabel } from '../hooks/plan/words'
-import { test, dashboard, EVENT_TEXT, firstPrompt, forceRefresh, relayPhase, startSession, STAMP_LINE } from './plan-kit'
+import { test, dashboard, EVENT_TEXT, firstPrompt, forceRefresh, momentText, relayPhase, SESSION_MOMENTS, startSession, STAMP_LINE } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
 const texts = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).join(' | ')
@@ -325,8 +325,7 @@ for (const [name, answer] of [['refused its plan', PLAN_REFUSED], ['finding no t
 
 describe('a session start inside the window of a completed sign-in', () => {
   // until the key is stored (the approval answers the waiting call), then the first prompt, while the list is still the bootstrap one
-  async function firstPromptInWindow($: any, on: any) {
-    const d = await signedOutSession($, on)
+  async function signInToWindow($: any, d: any) {
     d.world.listDelayMs = 10_000
     const band = await mountBand($)
     await band.press({ key: 'sign-in' })
@@ -335,6 +334,10 @@ describe('a session start inside the window of a completed sign-in', () => {
     for (let i = 0; i < 120 && d.world.signedOut !== null; i++) await d.clock.advance(500)
     expect(d.world.signedOut).toBeNull()
     await d.clock.settle()
+  }
+  async function firstPromptInWindow($: any, on: any) {
+    const d = await signedOutSession($, on)
+    await signInToWindow($, d)
     const first = await firstPrompt($, 'startup')
     return { d, first }
   }
@@ -361,6 +364,41 @@ describe('a session start inside the window of a completed sign-in', () => {
     const { d } = await firstPromptInWindow($, on)
     await d.clock.advance(20_000)
     await prompt($)
+    expect(d.restartCalls).toEqual([])
+  })
+
+  test('is read once, with the id it got when it arrived', async ($, on) => {
+    const { d } = await firstPromptInWindow($, on)
+    const arrived = d.stateWrites.filter((w: any) => w.key === 'behavior').flatMap((w: any) => w.value.pendingStart?.momentId ?? [])
+    await d.clock.advance(20_000)
+    await prompt($)
+    await prompt($)
+    expect(d.world.momentReads.map((m: any) => [m.moment, m.moment_id])).toEqual([['start', arrived[0]]])
+  })
+
+  // the conversation's first start found the session signed out, so its texts wait for the sign-in; another start then falls into the window
+  for (const [source, moment] of SESSION_MOMENTS.filter(([source]) => source !== 'startup')) {
+    test(`a ${moment} in the window, after a start that was told the invitation, is told once by itself, with no start texts beside it`, async ($, on) => {
+      const d = await signedOutSession($, on)
+      for (const [, each] of SESSION_MOMENTS) d.world.momentTexts[each] = [momentText(`${each} moment text`)]
+      expect((await firstPrompt($, 'startup')).startLines).toEqual([SIGN_IN_INVITATION])
+      await signInToWindow($, d)
+      expect((await firstPrompt($, source)).startLines).toBeUndefined()
+      await d.clock.advance(20_000)
+      expect([...(await prompt($)), ...(await prompt($))]).toEqual([`${moment} moment text`])
+    })
+  }
+
+  // its connection record is on disk, so it is a session known to be on a plan: it is told that its instructions are still loading, as for any start the server could not be asked for
+  test('a resume of a session on a plan in the window is told the loading line, then its texts once', async ($, on) => {
+    const d = await signedOutSession($, on, { connected: true })
+    d.world.momentTexts.resume = [momentText('resume moment text')]
+    await signInToWindow($, d)
+    const first = await firstPrompt($, 'resume')
+    expect(first.startLines).toHaveLength(1)
+    expect(first.startLines![0]).toMatch(/loading/)
+    await d.clock.advance(20_000)
+    expect([...(await prompt($)), ...(await prompt($))].filter(l => /loading|resume moment text/.test(l))).toEqual(['resume moment text'])
     expect(d.restartCalls).toEqual([])
   })
 })
