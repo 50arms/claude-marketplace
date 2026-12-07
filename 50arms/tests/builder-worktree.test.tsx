@@ -7,6 +7,9 @@ import { faultVerdict, isCheckedStart, worktreeCheck, type CheckEnv } from '../h
 import { cardArgv, cardFormOf, cardRowOf, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
 import { test } from './plan-kit'
 
+// the test engine has the timer; the plugin typings do not name it
+declare const setTimeout: (fn: () => void, ms: number) => unknown
+
 const CARD = 'AB-7'
 const WORKTREE = '/work/repo/.claude/worktrees/AB-7'
 const JOB_WORKTREE = '/work/repo/.claude/worktrees/landing-fix'

@@ -26,7 +26,8 @@ const leaveCard = async ($: any, d: any) => {
 const nextMessage = (d: any) => d.clock.advance(2000)
 const makeRuns = (d: any) => d.runFolders.filter((r: any) => r.argv[0] === 'make')
 const toldOf = (d: any): string[] => d.relay.told.filter((t: string) => t.includes(CARD))
-// real time, for the one behaviour that depends on it: a hook's own 10 s
+// real time, for the one behaviour that depends on it: a hook's own 10 s. The test engine has the timer; the plugin typings do not name it
+declare const setTimeout: (fn: () => void, ms: number) => unknown
 const realTime = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 // The session holds the card, whose repo `app` declares a card form, and starts in that repo's main checkout. The folders answer git as the real ones do; the app's EnterWorktree moves the session.
@@ -204,15 +205,19 @@ describe('no fault leaves a card session unable to edit or to start a sub-agent'
     expect(toldOf(d)).toHaveLength(1)
   })
 
-  test("a folder that is not shown to be the card's repo is never refused: another repo's checkout, and one with an origin that names no repo", async ($, on) => {
-    const { d, app } = build(on)
-    await startSession($, d, 'desktop')
-    app.origin = '/srv/git/app.git'
-    expect((await edit($)).deny).toBeUndefined()
-    expect((await spawn($)).deny).toBeUndefined()
-    expect(toldOf(d)).toHaveLength(1)
-    expect(makeRuns(d)).toEqual([])
-  })
+  for (const [what, origin] of [["another repo's checkout", 'git@github.com:Acme/Other.git'], ['an origin that names no GitHub repo', '/srv/git/app.git']]) {
+    test(`a folder that is not shown to be the card's repo is never refused, only told: ${what}`, async ($, on) => {
+      const { d, app } = build(on)
+      app.origin = origin
+      await startSession($, d, 'desktop')
+      for (const step of [edit, spawn, edit]) {
+        expect((await step($)).deny).toBeUndefined()
+        await nextMessage(d)
+      }
+      expect(toldOf(d)).toHaveLength(1)
+      expect(makeRuns(d)).toEqual([])
+    })
+  }
 
   test('a move the app accepts but does not show is refused once and then goes on, and the session is told', async ($, on) => {
     const { d, app } = build(on)
