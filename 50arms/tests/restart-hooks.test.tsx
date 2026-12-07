@@ -195,6 +195,36 @@ describe('the restart onto a new version', () => {
     expect(d.world.appStart.calls).toHaveLength(1)
   })
 
+  test('a newer release arriving while the session finishes starts no second restart: the update step runs again at the quiet point and the one fork follows', async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    d.world.agents = [running('a1b2c3')]
+    await sayReady($, d)
+    await endTurn($, d)
+    expect(updateRuns(d)).toHaveLength(1)
+    d.world.clientVersions = { ...BEHIND_ROW, mcp: { version: '0.1.646', required: '0.1.700' } }
+    await callDashboard($, d)
+    expect(updateRuns(d)).toHaveLength(1)
+    expect(asks(d)).toHaveLength(1)
+    d.world.agents = []
+    await d.clock.advance(QUIET_CHECK_MS)
+    expect(updateRuns(d)).toHaveLength(2)
+    expect(asks(d)).toHaveLength(1)
+    expect(d.world.appStart.calls).toHaveLength(1)
+  })
+
+  test('an update at the quiet point that fails forks nothing, says why and reports it at the step it is on', async ($, on) => {
+    const d = await behindLater($, on)
+    await callDashboard($, d)
+    await sayReady($, d)
+    d.world.processes.node = { exitCode: 1, stdout: `${JSON.stringify({ step: 'update', ok: false, detail: 'installing the newest plugin failed: offline', installed: {} })}
+` }
+    await endTurn($, d)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    expect(progress(d).at(-1)).toEqual({ step: 'stop', failed: 'installing the newest plugin failed: offline' })
+    expect(d.toasts.some((t: string) => t.includes('"stop"') && t.includes('offline'))).toBe(true)
+  })
+
   test('work that runs for hours is waited for, never failed: the run stays at quiet and forks when it is done', async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
