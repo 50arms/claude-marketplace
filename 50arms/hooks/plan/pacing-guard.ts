@@ -58,7 +58,9 @@ export const REFUSAL_PREFIX = 'Usage pacing:'
 const CAUSE_EVENTS = { level: 'subagent.refused.pacing_level', budget: 'subagent.refused.pacing_budget', reserved: 'subagent.refused.pacing_queue' } as const
 
 // What a pacing refusal tells, in order, each event fired only while its case holds; the words of each are its policy's (`env.refusalWords`). First the cause. Then the account's figures, when the answer carries them (one for a
-// ready ticket carries none). Then the queue ticket, when the answer names one: the refused spawn waits on it and 50 Arms messages this session when it is ready.
+// ready ticket carries none). Then the queue place, when the answer names a ticket: the refused spawn waits on it and 50 Arms messages this session when it is ready.
+// No text the plugin writes names the ticket's number, because no screen shows it and an agent repeats it to people: the floor lines of the two ticket events carry the place and the hold only. The slot `pacing_ticket` is still
+// filled, because the dashboard's own wording of those two events names it until that wording drops it; a slot a text does not name is never told, so the value is harmless once it does, and withheld it would be told as an unavailable slot.
 export function pacingRefusal(v: PacingVerdict | null, why: RefusalCause, ticket: ClaimTicket | null): WorkflowPart[] {
   const parts: WorkflowPart[] = [{ event: CAUSE_EVENTS[why], slots: {} }]
   if (v !== null) {

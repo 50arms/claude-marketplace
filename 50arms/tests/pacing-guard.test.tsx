@@ -67,6 +67,27 @@ describe('decideSpawn (the decision table)', () => {
     for (const why of ['level', 'budget', 'reserved'] as const) expect(workflowText(pacingRefusal(null, why, null)[0]!, null).startsWith(REFUSAL_PREFIX)).toBe(true)
   })
 
+  // no text the plugin writes names the ticket's number (no screen shows it, and an agent repeats it to people), though its slot is still filled for the dashboard's own wording
+  test('the floor lines of a queued refusal name the place, the ready message and the hold, never the ticket number, a pacing-message wait or a retry', () => {
+    const waiting = { id: 'tkt-9', place: 2, state: 'waiting' as const, holdMinutes: 10 }
+    for (const reason of [pacingRefusal(v({ level: 'over_pace', budget: 0 }), 'level', waiting), pacingRefusal(v({ budget: 3, subAgents: 3 }), 'budget', waiting), pacingRefusal(v({ budget: 3, subAgents: 2, reservedAgents: 1 }), 'reserved', waiting)].map(parts => parts.map(p => workflowText(p, null)).join('\n\n'))) {
+      expect(reason).toContain('queued at place 2 in the queue')
+      expect(reason).not.toContain('tkt-9')
+      expect(reason).toContain('messages this session when its place is ready')
+      expect(reason).toContain('10 minutes')
+      expect(reason).not.toMatch(/retry/i)
+      expect(reason.startsWith(REFUSAL_PREFIX)).toBe(true)
+    }
+  })
+
+  test('the floor line of a ready ticket says the place is ready, without its number, and that 50 Arms returns it to the queue, with no figures', () => {
+    const reason = pacingRefusal(null, 'reserved', { id: 'tkt-3', place: 0, state: 'ready', holdMinutes: 10 }).map(p => workflowText(p, null)).join('\n\n')
+    expect(reason).toContain('Your place in the queue is ready')
+    expect(reason).not.toContain('tkt-3')
+    expect(reason).toContain('messages this session when it is ready again')
+    expect(reason).not.toContain('level')
+  })
+
   test('a claimed verdict with room, or no cap, allows', () => {
     expect(decideSpawn(v({ budget: 3, subAgents: 1 }), 'haiku', false)).toEqual({ kind: 'allow' })
     expect(decideSpawn(v({ budget: null, subAgents: 40 }), 'opus', false)).toEqual({ kind: 'allow' })
@@ -324,6 +345,17 @@ describe('the agent.spawn hook', () => {
     await d.clock.settle()
     expect(deliveredReports(d, 'subagent.refused.pacing_budget').map(x => x.attachment_ids)).toEqual([[2100, 2101, 2102]])
     expect(deliveredReports(d, 'subagent.refused.pacing_ticket_waiting').map(x => x.attachment_ids)).toEqual([[2200]])
+  })
+
+  // the ticket slot is still sent for the dashboard's own wording, so a release of the plugin or of the dashboard first leaves no text broken: a text that names it is filled, one that no longer does tells no number
+  test('a ticket text that no longer names the ticket slot tells none, and one that does is filled, never as an unavailable slot', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: { ...wire({ budget: 2, sub_agents: 2 }), ticket: { id: 150, place: 3, state: 'waiting', hold_minutes: 12 } } } })
+    const slots = ['pacing_ticket_place', 'pacing_hold_minutes']
+    d.world.bundle.events['subagent.refused.pacing_ticket_waiting'] = bundleEvent('subagent.refused.pacing_ticket_waiting', ['POLICY place {{slot:pacing_ticket_place}} for {{slot:pacing_hold_minutes}}.'], { id: 2200, slots, hookSlots: slots })
+    const r = await spawn($)
+    expect(r.deny).toContain('POLICY place 3 for 12.')
+    expect(r.deny).not.toContain('150')
+    expect(r.deny).not.toContain('unavailable')
   })
 
   testWithStop('a start the person stopped before 50 Arms refused it counts none of the refusal as told: the next refusal still tells a text told once per session', async ($, on) => {
@@ -1044,14 +1076,16 @@ describe('failures of the guard itself', () => {
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     const started = async () => ({ model: 'm', agentId: 'a' }) as any
     const r = await spawnGuard(env(queued))(e, started)
-    expect(r.deny).toContain('ticket tkt-7, place 1')
+    expect(r.deny).toContain('queued at place 1 in the queue')
+    expect(r.deny).not.toContain('tkt-7')
     expect(r.deny).not.toMatch(/retry/i)
     const unqueued = await spawnGuard(env({ ...queued, ticket: null }))(e, started)
     expect(unqueued.deny).toMatch(NO_SLOT)
     expect(unqueued.deny).not.toContain('ticket')
-    // 50 Arms sends the ticket id as a JSON number (its database BIGINT), not text: the spawn is refused with the ticket named, never as an unclaimable spawn
+    // 50 Arms sends the ticket id as a JSON number (its database BIGINT), not text: the spawn is refused with its queue place named, never as an unclaimable spawn
     const numeric = await spawnGuard(env({ ...queued, ticket: { id: 150, place: 1, state: 'waiting', hold_minutes: 10 } }))(e, started)
-    expect(numeric.deny).toContain('ticket 150, place 1')
+    expect(numeric.deny).toContain('queued at place 1 in the queue')
+    expect(numeric.deny).not.toContain('150')
     expect(numeric.deny).not.toContain('malformed')
   })
 

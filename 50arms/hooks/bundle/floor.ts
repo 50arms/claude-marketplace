@@ -125,9 +125,9 @@ export const WORKFLOW_FLOORS = {
   'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
   'subagent.refused.pacing_figures': 'Account figures: level {{slot:pacing_level}}, {{slot:running_sub_agents}} sub-agent(s) running, {{slot:pacing_budget_text}}; {{slot:pacing_reset_text}}.',
   'subagent.refused.pacing_ticket_waiting':
-    'Your spawn is queued as ticket {{slot:pacing_ticket}}, place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when the ticket is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
+    'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
   'subagent.refused.pacing_ticket_ready':
-    'Your ticket {{slot:pacing_ticket}} is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
+    'Your place in the queue is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
   'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and the plugin cannot tell which effort the agent type {{slot:agent_type}} runs on.`,
   'subagent.refused.designer_below_floor': `${DESIGNER_HEAD}, and this designer start runs on {{slot:requested_model}} at {{slot:requested_effort}} effort.`,
   'subagent.refused.designer_fix_agent_type':

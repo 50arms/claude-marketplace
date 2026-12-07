@@ -120,7 +120,8 @@ for (const surface of SURFACES) {
       d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'fatal: origin has no commit abc123' }
       await startSession($, d, surface)
       const r = await connect($, d)
-      expect(said(r)).toContain(`queued job ${ITEM}`)
+      expect(said(r)).toContain(`the queued job for ${CARD}`)
+      expect(said(r)).not.toContain(String(ITEM))
       expect(said(r)).toContain('`make add-worktree BRANCH=landing-fix AT=abc123`')
       expect(said(r)).toContain('exited 2')
       expect(said(r)).toContain('fatal: origin has no commit abc123')
@@ -179,7 +180,7 @@ for (const surface of SURFACES) {
       d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'no space left on device' }
       expect(said(await connect($, d))).toContain('no space left on device')
       d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, item_id: ITEM + 1 } }
-      expect(said(await connect($, d))).toContain(`queued job ${ITEM + 1}`)
+      expect(said(await connect($, d))).toContain(`the queued job for ${CARD}`)
       // a success starts the job over
       d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
       d.world.processes['make'] = { stdout: `${WORKTREE_PATH}\n` }
