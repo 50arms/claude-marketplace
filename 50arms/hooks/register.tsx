@@ -103,7 +103,7 @@ import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERV
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
-import { faultVerdict, isCheckedStart, worktreeCheck, type CheckEnv } from './builder/guard'
+import { faultVerdict, isCheckedStart, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, isRightPlace, leaveFailedText, repoOfBoard, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
@@ -5205,10 +5205,10 @@ async function readCardForm($: any, card: string): Promise<CardForm> {
   return form
 }
 
-// ONE git call: where the session stands, asked in its project root, which a shell's `cd` does not move and a worktree move does. A call that fails to run is `unknown`, never a guess.
-async function sessionStanding($: any): Promise<Standing> {
+// ONE git call: where the session stands, asked in its project root, which a shell's `cd` does not move and a worktree move does; or what the folder `at` is. A call that fails to run is `unknown`, never a guess.
+async function sessionStanding($: any, at?: string): Promise<Standing> {
   try {
-    const out = await $.process.run([...GIT_QUESTION], { cwd: await $.session.root(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
+    const out = await $.process.run([...GIT_QUESTION], { cwd: at ?? (await $.session.root()), timeoutMs: GIT_STATUS_TIMEOUT_MS })
     return standingOf({ exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
   } catch (err: any) {
     return unknownStanding(errMessage(err))
@@ -5244,10 +5244,11 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
     worktree: async (card, top) => {
       const form = await readCardForm($, card)
       if (form.kind === 'none') return null
-      const notItsRepo = folderIsRepoError(form.repo, await folderRepo($, top), form.remote)
-      if (notItsRepo !== null) return { error: notItsRepo, isCardsRepo: false }
+      const folder = await folderRepo($, top)
+      const notItsRepo = folderIsRepoError(form.repo, folder, form.remote)
+      if (notItsRepo !== null) return { error: notItsRepo, isOtherRepo: folderIsOtherRepo(folder, form.remote) }
       const made = await runWorktreeCommand($, cardArgv(form.template, card), top)
-      return 'error' in made ? { ...made, isCardsRepo: true } : made
+      return 'error' in made ? { ...made, isOtherRepo: false } : made
     },
     enter: path => moveSession($, { tool: 'EnterWorktree', path }),
     tell: text => tellModel($, text),
@@ -5255,6 +5256,17 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
     waitFor: run => waitForHook($, run),
     signal,
   }
+}
+
+// The session's own EnterWorktree, passed on as it is: what the app answers is read, and a refusal of the card's real worktree is the one thing that ends a refusal of the check without the move. A call a person stopped, and one
+// the engine never ran (`InputValidationError`: the tool was not loaded, or its arguments are wrong), is no answer of the app. The app takes a relative path from the shell's folder.
+async function onEnterWorktree($: any, e: any, next: any): Promise<any> {
+  const r = await next(e)
+  if (e.agentId !== undefined || raisedByPlugin(next.origin) || next.signal.aborted || typeof e.path !== 'string') return r
+  if ((r.deny === undefined && r.isError !== true) || String(r.deny ?? r.text).includes('InputValidationError')) return r
+  const path = /^([A-Za-z]:|[\\/])/.test(e.path) ? e.path : `${await $.session.cwd()}/${e.path}`
+  await noteRefusedEntry(checkEnv($, next.signal), await sessionStanding($, path))
+  return r
 }
 
 // The answer of a registration whose worktree check threw or ran out of time (a timeout has no message of its own)
@@ -7016,6 +7028,7 @@ export const register: Register = (on, options) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
     return afterCheckFault($, e, next)
   })
+  on('tool.call', { tool: 'EnterWorktree' }, onEnterWorktree)
   // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a
   // minute), and a start the check refuses never holds a slot. The engine refuses a second agent.spawn registration without a matcher, so the order is the order of the steps of this one hook, not of two registrations. A fault of the
   // check itself is judged by git and the record alone (`faultVerdict`) and never touches a start the check already passed on, whatever usage pacing then does.

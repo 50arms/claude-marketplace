@@ -166,15 +166,50 @@ describe('no fault leaves a card session unable to edit or to start a sub-agent'
     await startSession($, d, 'desktop')
     d.world.dashboardDown = true
     await forceRefresh($, d)
-    expect((await edit($)).deny).toContain('EnterWorktree')
-    expect((await spawn($)).deny).toContain('EnterWorktree')
+    // repeating the step is no way out
+    for (const step of [edit, spawn, edit, spawn]) {
+      expect((await step($)).deny).toContain('EnterWorktree')
+      await nextMessage(d)
+    }
     expect(app.entered).toEqual([])
-    await nextMessage(d)
     await enter($)
-    expect((await edit($)).deny).toBeUndefined()
-    expect((await spawn($)).deny).toBeUndefined()
+    for (const step of [edit, spawn, edit]) {
+      expect((await step($)).deny).toBeUndefined()
+      await nextMessage(d)
+    }
     expect(makeRuns(d)).toEqual([])
+    expect(toldOf(d)).toEqual([])
   })
+
+  // what each session cannot do by itself is shown by the app's own refusal, and by nothing else
+  for (const [what, origin, isDown] of [
+    ["the repo's own shared checkout in an outage", 'git@github.com:Acme/App.git', true],
+    ["another repo's folder in an outage", 'git@github.com:Acme/Other.git', true],
+    ['a folder whose origin names no GitHub repo', '/srv/git/app.git', false],
+  ] as const) {
+    test(`${what}: refused until the app has refused the session's own move into the card's worktree; then it goes on and is told once`, async ($, on) => {
+      const { d, app } = build(on)
+      app.origin = origin
+      app.refusesEnter = 'Cannot enter worktree: the app refuses'
+      await startSession($, d, 'desktop')
+      d.world.dashboardDown = isDown
+      expect((await edit($)).deny).toContain('EnterWorktree')
+      // a mistyped path and another card's worktree prove nothing about this card's
+      for (const path of [`${WORKTREE}7`, `${REPO}/.claude/worktrees/XY-9`]) {
+        await nextMessage(d)
+        expect((await enter($, path)).isError).toBe(true)
+        expect((await edit($)).deny).toContain('EnterWorktree')
+      }
+      await nextMessage(d)
+      expect((await enter($)).isError).toBe(true)
+      for (const step of [edit, spawn, edit]) {
+        expect((await step($)).deny).toBeUndefined()
+        await nextMessage(d)
+      }
+      expect(toldOf(d)).toHaveLength(1)
+      expect(app.entered).toEqual([])
+    })
+  }
 
   test('a repo known to declare no command stays untouched through an outage, however long', async ($, on) => {
     const { d } = build(on)
@@ -189,35 +224,17 @@ describe('no fault leaves a card session unable to edit or to start a sub-agent'
     expect(toldOf(d)).toEqual([])
   })
 
-  test("a session in another repo's folder, whose card's repo cannot be read: the app refuses its way out, and its next step goes on and it is told", async ($, on) => {
+  test("a folder proven to be another repo's checkout is never refused, only told", async ($, on) => {
     const { d, app } = build(on)
     app.origin = 'git@github.com:Acme/Other.git'
-    app.refusesEnter = 'Cannot enter worktree: not a registered worktree of this repository'
     await startSession($, d, 'desktop')
-    d.world.dashboardDown = true
-    await edit($)
-    await nextMessage(d)
-    expect((await enter($)).isError).toBe(true)
-    expect((await edit($)).deny).toBeUndefined()
+    for (const step of [edit, spawn, edit]) {
+      expect((await step($)).deny).toBeUndefined()
+      await nextMessage(d)
+    }
     expect(toldOf(d)).toHaveLength(1)
-    await nextMessage(d)
-    expect((await spawn($)).deny).toBeUndefined()
-    expect(toldOf(d)).toHaveLength(1)
+    expect(makeRuns(d)).toEqual([])
   })
-
-  for (const [what, origin] of [["another repo's checkout", 'git@github.com:Acme/Other.git'], ['an origin that names no GitHub repo', '/srv/git/app.git']]) {
-    test(`a folder that is not shown to be the card's repo is never refused, only told: ${what}`, async ($, on) => {
-      const { d, app } = build(on)
-      app.origin = origin
-      await startSession($, d, 'desktop')
-      for (const step of [edit, spawn, edit]) {
-        expect((await step($)).deny).toBeUndefined()
-        await nextMessage(d)
-      }
-      expect(toldOf(d)).toHaveLength(1)
-      expect(makeRuns(d)).toEqual([])
-    })
-  }
 
   test('a move the app accepts but does not show is refused once and then goes on, and the session is told', async ($, on) => {
     const { d, app } = build(on)
@@ -231,15 +248,18 @@ describe('no fault leaves a card session unable to edit or to start a sub-agent'
     expect(toldOf(d)).toHaveLength(1)
   })
 
-  test("a fault in the check itself refuses once with the way out; when nothing can be written down the step goes on", async ($, on) => {
+  test("a fault in the check itself is refused with the way out, and the app's refusal of the session's own move ends it too", async ($, on) => {
     const { d, app } = build(on)
     app.moveShows = false
     await startSession($, d, 'desktop')
     // the check's own write of the move fails
     d.refuseNextWrite('cardWorktree')
     expect((await edit($)).deny).toContain('EnterWorktree')
-    await nextMessage(d)
     app.refusesEnter = 'refused by the app'
+    await nextMessage(d)
+    expect((await edit($)).deny).toContain('EnterWorktree')
+    await enter($)
+    await nextMessage(d)
     expect((await edit($)).deny).toBeUndefined()
   })
 })

@@ -39,8 +39,8 @@ export const cardArgv = (template: readonly string[], card: string): string[] =>
 
 // What the session holds and where it works on it, in `$.state` so a module reload keeps it. `card`: the card 50 Arms last answered the session holds, so a load that could not read it changes nothing (no record: it
 // answered none). `job`: the worktree a fix job's connect prepared. `stays`: the folder the check goes on in for this card, the one the plugin moved the session into or the one it settled on after a failure. `last`: what the
-// check's last decision did, until a step finds the session in the right place.
-export type CardWorktree = { card: string; job: string | null; stays: string | null; last: 'refused' | 'moved' | null }
+// check's last decision did, until a step finds the session in the right place; `shut`: it refused, and the app then refused the session its way out.
+export type CardWorktree = { card: string; job: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null }
 
 // Where the session stands, from ONE git call: `git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel --abbrev-ref HEAD`. The first two differ in a linked worktree and are equal in a
 // main checkout. The branch is `HEAD` while it is detached (a rebase, a checkout of a commit): then there is none. Git that cannot answer (no checkout, no git, a repo with no commit) is `unknown`, never a guess.
@@ -56,7 +56,7 @@ export function standingOf(run: { exitCode: number; stdout: string; stderr: stri
   return gitDir === common ? { kind: 'main', top } : { kind: 'linked', top, branch: head === 'HEAD' ? null : head }
 }
 
-// The same folder as text: paths differ in slashes and case on Windows. Two texts this cannot match cost one more decision, never a refusal for ever (guard.ts, rows 4 and 9).
+// The same folder as text: paths differ in slashes and case on Windows. Two texts this cannot match cost one more decision, never a refusal for ever (guard.ts, row 4).
 const plain = (path: string) => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
 export const sameFolder = (a: string, b: string): boolean => plain(a) === plain(b)
 
@@ -81,7 +81,7 @@ export const isRefusable = (standing: Standing, card: string): boolean => standi
 export function refusedText(card: string, standing: Standing, cause: string): string {
   const other = otherCardOf(standing, card)
   const where = other === null ? 'a shared checkout' : `the worktree of ${other}`
-  return `This step is refused: ${cause}, and this session, which holds ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions and call EnterWorktree with its path; every step then goes through. Only if the worktree cannot be made, or that call is refused, repeat this step: it then goes on where the session stands.`
+  return `This step is refused: ${cause}, and this session, which holds ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions and call EnterWorktree with its path; every step then goes through. None of that needs 50 Arms. If the app refuses that call, repeat this step.`
 }
 
 // Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.

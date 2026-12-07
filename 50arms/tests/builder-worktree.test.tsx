@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // the registrations, the app's moves and the leave, is builder-worktree-session.test.tsx.
 import { describe, expect } from 'claude-code/testing'
 
-import { faultVerdict, isCheckedStart, worktreeCheck, type CheckEnv } from '../hooks/builder/guard'
+import { faultVerdict, isCheckedStart, noteRefusedEntry, worktreeCheck, type CheckEnv } from '../hooks/builder/guard'
 import { cardArgv, cardFormOf, cardRowOf, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
 import { test } from './plan-kit'
 
@@ -117,7 +117,7 @@ describe('the decision table', () => {
     return (await worktreeCheck(env, step)).go
   }
   const UNREADABLE: Partial<CheckEnv> = { worktree: async () => { throw new Error('503 from 50 Arms') } }
-  const COMMAND_FAILS: Partial<CheckEnv> = { worktree: async () =>({ error: 'the worktree command exited 2', isCardsRepo: true }) }
+  const COMMAND_FAILS: Partial<CheckEnv> = { worktree: async () =>({ error: 'the worktree command exited 2', isOtherRepo: false }) }
   const MOVE_REFUSED: Partial<CheckEnv> = { enter: async () => ({ error: 'the app refused' }) }
 
   test('no card held: the step goes on, and git is not even asked', async () => {
@@ -153,10 +153,15 @@ describe('the decision table', () => {
 
   for (const [what, standing] of [['a main checkout', MAIN], ["another card's branch", linked('card/XY-9', 'XY-9')]] as const) {
     for (const [cause, failure] of [['50 Arms cannot be read', UNREADABLE], ['the command fails', COMMAND_FAILS], ['the app refuses the move', MOVE_REFUSED]] as const) {
-      test(`${cause} on ${what}: refused once; the same failure again goes on, the session is told once, and nothing is tried after that`, async () => {
+      test(`${cause} on ${what}: refused however often it is repeated, until the app refuses the session's own move into the card's worktree; then on, told once, and nothing is tried again`, async () => {
         const { env, seen } = world(failure, standing)
+        // before any refusal, the app's answer to the session says nothing about the way out
+        await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
+        for (const step of ['edit', 'start', 'edit'] as const) expect(await goes(env, step)).toBe(false)
+        for (const noProof of [unknownStanding('no such folder'), linked('card/XY-9', 'XY-9'), MAIN]) await noteRefusedEntry(env, noProof)
         expect(await goes(env)).toBe(false)
         expect(seen.told).toEqual([])
+        await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
         expect(await goes(env, 'start')).toBe(true)
         env.worktree = async () => { throw new Error('tried again') }
         expect(await goes(env)).toBe(true)
@@ -170,7 +175,10 @@ describe('the decision table', () => {
     const { env, seen } = world(UNREADABLE)
     expect(await goes(env)).toBe(false)
     for (const settles of [false, true]) {
-      if (settles) expect(await goes(env)).toBe(true)
+      if (settles) {
+        await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
+        expect(await goes(env)).toBe(true)
+      }
       seen.standing = linked('card/AB-7', 'AB-7')
       expect(await goes(env)).toBe(true)
       seen.standing = MAIN
@@ -178,10 +186,10 @@ describe('the decision table', () => {
     }
   })
 
-  test('a failure where nothing is refused goes on at once: a worktree of no other card, a folder not shown to be the card\'s repo, and git that cannot answer. Each is told once', async () => {
+  test('a failure where nothing is refused goes on at once: a worktree of no other card, a folder proven to be another repo\'s, and git that cannot answer. Each is told once', async () => {
     const places: [Partial<CheckEnv>, Standing][] = [
       [COMMAND_FAILS, linked('feature/x', 'x')],
-      [{ worktree: async () => ({ error: "this session's folder is acme/other", isCardsRepo: false }) }, MAIN],
+      [{ worktree: async () => ({ error: "this session's folder is acme/other", isOtherRepo: true }) }, MAIN],
       [{}, unknownStanding('git is not installed')],
     ]
     for (const [over, standing] of places) {
@@ -201,20 +209,17 @@ describe('the decision table', () => {
     expect(seen.commands).toBe(1)
   })
 
-  test('the calls of one message share ONE decision, together or one after the other: one command, one move, every edit among them refused, and one refusal for all', async () => {
+  test('the calls of one message share ONE decision, together or one after the other: one command, one move, and every edit among them refused, since its path was chosen before the move', async () => {
     const moved = world()
     const out = await Promise.all((['start', 'edit', 'start', 'edit'] as const).map(step => worktreeCheck(moved.env, step)))
     expect(out.map(v => v.go)).toEqual([true, false, true, false])
     expect((await worktreeCheck(moved.env, 'edit')).go).toBe(false)
     expect([moved.seen.commands, moved.seen.entered.length]).toEqual([1, 1])
-    const refused = world(UNREADABLE)
-    expect((await worktreeCheck(refused.env, 'edit')).go).toBe(false)
-    expect((await worktreeCheck(refused.env, 'edit')).go).toBe(false)
-    expect(await goes(refused.env)).toBe(true)
+    expect(await goes(moved.env)).toBe(true)
   })
 
   test('a step stopped while its command runs holds up nobody: a call that waited on it decides for itself, and the stopped one does nothing more, whatever its command then answers', async () => {
-    for (const late of [{ path: WORKTREE }, { error: 'the worktree command was killed', isCardsRepo: true }]) {
+    for (const late of [{ path: WORKTREE }, { error: 'the worktree command was killed', isOtherRepo: false }]) {
       const { env, seen } = world()
       let finish = () => {}
       const begun = new Promise<void>(begin => {
@@ -241,17 +246,17 @@ describe('the decision table', () => {
     expect(seen.entered).toEqual([])
   })
 
-  test('a fault in the check itself is judged like any failed move: refused once in a main checkout, then on; never in the right place or a settled folder', async () => {
+  test('a fault in the check itself is judged like any failed move, by the same record: refused in a main checkout until the way out is shown shut; never in the right place or a settled folder', async () => {
     const { env, seen } = world()
-    expect((await faultVerdict(env, 'timeout')).go).toBe(false)
-    expect((await faultVerdict(env, 'timeout')).go).toBe(true)
-    expect((await faultVerdict(env, 'timeout')).go).toBe(true)
+    for (let i = 0; i < 3; i++) expect((await faultVerdict(env, 'timeout')).go).toBe(false)
+    await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
+    for (let i = 0; i < 2; i++) expect((await faultVerdict(env, 'timeout')).go).toBe(true)
     expect(seen.told).toHaveLength(1)
     expect((await faultVerdict(world({}, linked('card/AB-7', 'AB-7')).env, 'timeout')).go).toBe(true)
     expect((await faultVerdict(world({}, MAIN, null).env, 'timeout')).go).toBe(true)
   })
 
-  test('what cannot be read or written down never refuses: a refusal that could not be remembered would be given for ever', async () => {
+  test('what cannot be read or written down never refuses: a refusal that could not be remembered would have no end', async () => {
     const broken = async () => { throw new Error('the state is broken') }
     const writes = world({ ...UNREADABLE, remember: broken })
     expect(await goes(writes.env)).toBe(true)
