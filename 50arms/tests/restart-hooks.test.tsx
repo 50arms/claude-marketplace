@@ -252,6 +252,30 @@ describe('the restart onto a new version', () => {
     expect(d.toasts.some((t: string) => t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
   })
 
+  // the relay's wait is answered `stopped` once an event wakes it (the real dashboard ends the listener at the take-over)
+  const stopListener = async (d: any, atStop: () => void = () => {}) => {
+    d.relay.server.script.push(() => {
+      atStop()
+      return { value: { content: [{ type: 'text', text: JSON.stringify({ stopped: { reason: 'listener_ended', detail: 'the dashboard ended this listener', fix: 'call session_connect again to mint a new listener ticket for this session' } }) }], isError: false } }
+    })
+    d.relay.push({ cursor: 'wake-1', text: 'wake' })
+    await d.clock.settle()
+  }
+  const stoppedLines = (d: any) => d.relay.told.filter((t: string) => t.includes('events stopped'))
+
+  test('a listener the dashboard ended at the fork's take-over tells the session nothing: its own key has ended, so it is never told to connect again', async ($, on) => {
+    const d = await forked($, on)
+    await stopListener(d, () => void (d.world.signedOut = 'superseded'))
+    expect(stoppedLines(d)).toEqual([])
+  })
+
+  test('a listener that ends while a restart waits for its fork, with this session's key still answering, is told as any lost listener is', async ($, on) => {
+    const d = await forked($, on)
+    await stopListener(d)
+    expect(stoppedLines(d)).toHaveLength(1)
+    expect(stoppedLines(d)[0]).toContain('call session_connect again to mint a new listener ticket')
+  })
+
   test('a detach the app did not carry out (the fork still nests under this session) fails the detach step and archives nothing, since the fork would be archived with this session', async ($, on) => {
     const d = await forked($, on)
     d.world.appRecord.declined.detach_session = 'Not moved: placed by the user.'
