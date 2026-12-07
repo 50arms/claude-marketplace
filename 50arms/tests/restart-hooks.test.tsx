@@ -12,7 +12,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath, waitingPath } from '../hooks/restart/handshake'
+import { ASK_ENTRY_IDLE_MS, FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath, waitingPath } from '../hooks/restart/handshake'
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
@@ -302,6 +302,43 @@ describe('the restart onto a new version', () => {
     const d = await reloadedAt($, on, waitingRun({ askedAt: null }))
     await d.clock.settle()
     expect(asks(d)).toHaveLength(1)
+  })
+
+  // CP-241: session af476ae3 stayed at `quiet` for hours; the one state that explains it is an ask the engine never answered the submit of
+  test("the agent saying ready counts the ask as entered though the engine never answered its submit: the fork starts when its turn ends", async ($, on) => {
+    const d = await behindLater($, on)
+    const hold = d.relay.holdPrompts()
+    await callDashboard($, d)
+    expect(hold.held()).toBe(1)
+    await sayReady($, d)
+    await endTurn($, d)
+    expect(d.world.appStart.calls).toHaveLength(1)
+    hold.release()
+  })
+
+  test('an ask never counted as entered waits as long as a turn or work runs; an idle session is asked again, and the run fails at quiet once its asks are spent: no wait is silent for ever', async ($, on) => {
+    const d = await behindLater($, on)
+    const hold = d.relay.holdPrompts()
+    await callDashboard($, d)
+    expect(hold.held()).toBe(1)
+    await $.turn.start({ prompt: 'a message', turnId: 't2' } as any)
+    await d.clock.advance(6 * 60 * 60 * 1000)
+    expect(hold.held()).toBe(1)
+    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
+    await endTurn($, d)
+    expect(hold.held()).toBe(1)
+    for (let asked = 2; asked <= MAX_RESTART_ASKS; asked++) {
+      await d.clock.advance(ASK_ENTRY_IDLE_MS + QUIET_CHECK_MS)
+      expect(hold.held()).toBe(asked)
+      expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
+    }
+    await d.clock.advance(ASK_ENTRY_IDLE_MS + QUIET_CHECK_MS)
+    expect(hold.held()).toBe(MAX_RESTART_ASKS)
+    expect(progress(d).at(-1)).toMatchObject({ step: 'quiet' })
+    expect(progress(d).at(-1).failed).toContain('never entered the session')
+    expect(d.toasts.some((t: string) => t.includes('"quiet"') && t.includes('restart it by hand'))).toBe(true)
+    expect(d.world.appStart.calls).toHaveLength(0)
+    hold.release()
   })
 
   test('a turn that starts after the agent said it is ready only delays the fork: it starts once that turn ends and nothing runs', async ($, on) => {

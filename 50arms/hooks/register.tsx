@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, PendingEve
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, sessionEvent } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, NO_WAIT, PREDECESSOR_REPORTS, QUIET_CHECK_MS, READY_SUB_AGENT_REFUSED, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, SESSION_SELF_PATH, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveReasonOf, askedOutText, archiveRefusalText, backgroundWorkOf, inFlightOf, readyAnswer, waitingOn, waitingPath, waitingRecordText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, runningSubAgentsOf, startedSessionIdOf, startsRestart, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
+import { APP_SIDEBAR_SERVER, APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, askEntryStep, unheardOutText, MAX_RESTART_ASKS, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, NO_WAIT, PREDECESSOR_REPORTS, QUIET_CHECK_MS, READY_SUB_AGENT_REFUSED, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, SESSION_SELF_PATH, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, archiveReasonOf, askedOutText, archiveRefusalText, backgroundWorkOf, inFlightOf, readyAnswer, waitingOn, waitingPath, waitingRecordText, archiveRefusedPath, archiveRefusedToast, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseArchiveRefusal, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, runningSubAgentsOf, startedSessionIdOf, startsRestart, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, InFlightTask, OutdatedSignal, ReadySaid, RestartRecord, RestartRun, RestartStep, RestartWait, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, namedSlots, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, startsNewContext } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1006,6 +1006,11 @@ async function onRestartReady($: any, e: any) {
   if (e.agentId !== undefined) return { deny: READY_SUB_AGENT_REFUSED }
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop')) return { result: readyAnswer('none', []) }
+  // the agent answering the ask proves the ask entered the session, whether or not the engine's submit answer ever came (CP-241: session af476ae3 stayed at `quiet`)
+  if (run.askedAt === null) {
+    const heardAt = await $.clock.now()
+    await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' || cur.askedAt !== null ? cur : { ...cur, askedAt: heardAt }))
+  }
   let said: ReadySaid = 'noted'
   await update($, restartWait, cur => {
     said = cur.ready ? 'again' : 'noted'
@@ -1029,6 +1034,7 @@ async function runUpdateStep($: any): Promise<UpdateOutcome> {
 
 function armRestartQuiet($: any): void {
   stopRestartTicker()
+  askIdleSince = null
   restartTicker = $.clock.every(QUIET_CHECK_MS, () => detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($))))
 }
 
@@ -1049,7 +1055,7 @@ async function checkRestartQuiet($: any, afterTurnEnd = false): Promise<void> {
   const run = await read($, restartRun)
   if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop')) return
   const wait = await read($, restartWait)
-  if (run.askedAt === null) return noteWaiting($, run, wait, 'the ask has not yet entered the session (it waits behind the running turn)')
+  if (run.askedAt === null) return waitForAskEntry($, run, wait)
   const activity = await activityOf($, run, wait)
   await noteWaiting($, run, wait, waitingOn(activity, wait.asks))
   const where = quietStep(activity, wait.asks)
@@ -1066,6 +1072,28 @@ async function checkRestartQuiet($: any, afterTurnEnd = false): Promise<void> {
   } finally {
     forkStarting = false
   }
+}
+
+// When the session was first seen idle with nothing running while its ask was not yet counted as entered; null while a turn or work runs (the ask may be queued behind it, for as
+// long as that takes) and after each delivery of the ask. A module variable: a reload starts the window again, and resumeRestart delivers the ask again then.
+let askIdleSince: number | null = null
+
+// The ask is not yet counted as entered (`askedAt` null: the engine's submit answer, which says when it entered, has not come). Behind a running turn or running work that is
+// expected and waited for. An idle session takes a prompt at once, so the ask is not on its way: it is told again, and a run out of asks fails at `quiet`, never waits in silence
+// (CP-241: session af476ae3 stayed at `quiet` for hours with no ask counted as entered). The agent saying ready also counts the ask as entered (onRestartReady).
+async function waitForAskEntry($: any, run: RestartRun, wait: RestartWait): Promise<void> {
+  const activity = await activityOf($, run, wait)
+  const now = await $.clock.now()
+  // from here no await until the window is updated: two looks at once never both ask
+  const idle = !activity.turnRunning && activity.subAgents.length === 0 && activity.shells.length === 0
+  askIdleSince = idle ? (askIdleSince ?? now) : null
+  const where = askEntryStep(askIdleSince === null ? null : now - askIdleSince, wait.asks)
+  if (where === 'ask_again') askIdleSince = null
+  await noteWaiting($, run, wait, idle ? `the ask has not yet entered the session, which is idle (asked ${wait.asks} of ${MAX_RESTART_ASKS} times)` : `the ask has not yet entered the session: ${waitingOn(activity, wait.asks)}`)
+  if (where === 'asked_out') return failRestart($, unheardOutText(wait.asks))
+  if (where !== 'ask_again') return
+  await update($, restartWait, cur => ({ ...cur, asks: cur.asks + 1 }))
+  detach($, '50 Arms restart', guardRestart($, redeliverAsk($)))
 }
 
 // What the session is doing now, for the quiet point: its turn, the sub-agents the engine's own list shows running, and the background work the plugin saw start or the last
