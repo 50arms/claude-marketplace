@@ -162,6 +162,11 @@ async function fetchPacing(env: PacingEnv, ms: number): Promise<void> {
       return
     }
     lastReadAt = at
+    // signed out: outside pacing, as for a claim; the session start's sign-in invitation is what tells the person
+    if (isSignedOut(r)) {
+      cache = null
+      return
+    }
     // a call auto mode refused (errText: the sentence and fix) or that never reached the server says why, never `answered 0`
     if (!r.ok) return failRead(env, r.status === 0 ? errText(r) : `the pacing line read answered ${r.status}`)
     const parsed = parsePacing(r.body)

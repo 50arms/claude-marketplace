@@ -66,6 +66,9 @@ import {
   BLOCKED_LINE,
   SERVER,
   SERVER_POLL_MS,
+  SIGN_IN_TOOLS_WAIT_MS,
+  SIGNED_OUT_MARK,
+  serverToolName,
   toolName,
   NOTE_MARKER,
   TOAST_ERROR_MAX,
@@ -463,7 +466,10 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   try {
     res = await $.mcp.call(server, '50arms_api', { method, path, ...extra, background: true })
   } catch (err: any) {
-    return failedCall(err)
+    const failed = failedCall(err)
+    // the server is connected and lists tools, but not this one: a session with no key (its server lists only the bootstrap tools), which is signed out, never a server that is absent
+    if (failed.unreachable === true && (await serverListsWithout($, server, '50arms_api'))) return { ok: false, status: 0, body: { error: SIGNED_OUT_MARK } }
+    return failed
   }
   const outcome = await wholeAnswer($, toolOutcome(res), extra.reply_to_file === true)
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
@@ -471,6 +477,41 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
   await settleUnsettled($, outcome)
   return outcome
+}
+
+// The engine words a tool a connected server lacks the same as a server that is not connected ("no connected MCP tool"). The session's tool list tells them apart: the server's
+// tools listed without `tool` is a server that is there and serves no such tool (a session with no key: the server lists only `session_connect` and `restart_notice`); none of the
+// server's tools listed (not connected yet, or gone), or a list that cannot be read (not bound), is none.
+async function serverListsWithout($: any, server: string, tool: string): Promise<boolean> {
+  let names: string[]
+  try {
+    names = (await $.tool.list()).map((t: any) => t.name)
+  } catch {
+    return false
+  }
+  const own = names.filter(name => name.startsWith(serverToolName(server, '')))
+  return own.length > 0 && !own.includes(serverToolName(server, tool))
+}
+
+// A sign-in that just stored the key: the app updates the session's tool list a little after it, and a read while the list is still the bootstrap one would find a signed-in session
+// signed out. Waits (at most SIGN_IN_TOOLS_WAIT_MS) until the server's list shows the dashboard tool; a list that already does, or that cannot say, waits for nothing.
+async function untilSignedInTools($: any): Promise<void> {
+  const until = (await $.clock.now()) + SIGN_IN_TOOLS_WAIT_MS
+  while (await serverListsWithout($, SERVER, '50arms_api')) {
+    const left = until - (await $.clock.now())
+    if (left <= 0) return
+    try {
+      await $.clock.sleep(Math.min(SERVER_POLL_MS, left))
+    } catch {
+      return
+    }
+  }
+}
+
+// the plan refresh that follows a sign-in
+async function refreshAfterSignIn($: any): Promise<void> {
+  await untilSignedInTools($)
+  await refresh($, true)
 }
 
 // A 50arms_api answer comes as `reply_file` with no body when the call asked for a file (`reply_to_file`) or the answer was over the MCP's 40,000-character inline limit: its body is read from that file and checked against
@@ -1823,7 +1864,7 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
         const target = typeof (watch.args as any).target === 'string' ? (watch.args as any).target : null
         if (!watch.byPress) await tell(shown, signInApprovedNote(shownRequest().code, target))
         else if (watch.wasSignedOut) await tell(shown, signInNote(target, step.kind === 'done'))
-        await refresh($, true)
+        await refreshAfterSignIn($)
         return
       }
     } finally {
@@ -3489,7 +3530,7 @@ async function afterCardConnect($: any, e: any, next: any) {
   const ran = await next(e)
   if (!answerOf(ran).ok) return ran
   if (e.disconnect !== true) await reportActivityOnConnect($)
-  detach($, 'Plan refresh', refresh($, true))
+  detach($, 'Plan refresh', refreshAfterSignIn($))
   return ran
 }
 
@@ -3521,7 +3562,7 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
   if (modelConnected !== null) await reportActivityOnConnect($)
   if (modelConnected !== null) await update($, modelPlan, () => modelConnected)
   else if (leaving && answer.ok) await update($, modelPlan, () => null)
-  detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)))
+  detach($, 'Plan refresh', (answer.ok || signedInAnswer(ran) ? refreshAfterSignIn($) : refresh($, true)).then(() => reportUsageNow($)))
   return ran
 }
 
