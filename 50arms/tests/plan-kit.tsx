@@ -652,6 +652,8 @@ export function dashboard(
     momentDelayMs: 0,
     // a one-shot hold of the next role read, one made at a moment too: its answer is made as the call arrives (`reached` is then called) and is on its way until `until` resolves
     roleHold: null as null | { reached: () => void; until: Promise<void> },
+    // the same for the next `session_connect` the plugin makes itself: it connects nothing until `until` resolves
+    connectHold: null as null | { reached: () => void; until: Promise<void> },
     // DX-8226: the stand-in MCP answers a `reply_to_file` call inline instead of with the file form (a broken MCP), or names a sha256 that is not the file's
     inlineReplies: false,
     // the paths the stand-in MCP answered with the file form, in order; and whether the machine refuses the plugin's write of an over-cap text's carrier file
@@ -957,6 +959,8 @@ export function dashboard(
   const delivered: { text: string }[] = []
   // DX-5093: every prompt the plugin submitted, marked or not (`delivered` holds only the plan-event ones)
   const submitted: string[] = []
+  // what every prompt the session took carried beside its text, the plugin's own prompts too (a test sees no answer of those)
+  const promptContexts: string[] = []
   // every prompt submit the plugin made, refused ones too, with the fake-clock time it was made at (a retry is one of these; the outbox tests count them)
   const attempts: { at: number; text: string }[] = []
   const told: string[] = []
@@ -994,6 +998,7 @@ export function dashboard(
     if (deliveryFlags.submitRejects !== undefined) throw new Error(deliveryFlags.submitRejects)
     if (deliveryFlags.submitDrops !== undefined) return { drop: deliveryFlags.submitDrops } as any
     submitted.push(e.text)
+    promptContexts.push(...((e.context ?? []) as string[]))
     if (e.text.startsWith(RELAY_MARKER)) delivered.push({ text: e.text })
     // core answers the context it was given beside the text
     return { text: e.text, context: e.context } as any
@@ -1586,6 +1591,12 @@ export function dashboard(
         })
       }
       if (e.tool === 'session_connect') {
+        const connectHold = world.connectHold
+        if (connectHold !== null) {
+          world.connectHold = null
+          connectHold.reached()
+          await connectHold.until
+        }
         // a THROWN call (argument validation, an outdated MCP): the one error-result path
         if (options.connectThrows) return { deny: 'session_connect: the MCP server is outdated' }
         // refusals are `ok: false` envelopes (handleConnect / lockPlanForConnect / planArchivedError)
@@ -1947,6 +1958,7 @@ export function dashboard(
     server,
     delivered,
     submitted,
+    promptContexts,
     attempts,
     // the plan_events_wait calls the plugin made
     calls: server.calls,

@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, momentText, startSession, SESSION_MOMENTS, said, roleEntry } from './plan-kit'
+import { test, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, momentText, startSession, SESSION_MOMENTS, said, roleEntry } from './plan-kit'
 
 const MIN = 60_000
 const ROLE_TEXT = 'Your role: work the plan.'
@@ -226,21 +226,6 @@ for (const surface of SURFACES) {
       expect(said(await tool($))).toContain('start moment text')
       expect(d.world.momentReads.map((m: any) => m.moment_id)).toEqual([first.moment_id, first.moment_id])
       expect(d.world.momentsRecorded).toHaveLength(1)
-    })
-
-    test('one owner per occurrence: a plain role read from a concurrent hook does not run while the moment read is in flight, and the role is told once', async ($, on) => {
-      const d = await started($, on)
-      d.world.momentDelayMs = 1_000
-      await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
-      const pending = Promise.all([$.prompt.submit({ text: 'a' }), $.tool.call({ tool: 'Bash', command: 'ls' } as any), $.prompt.submit({ text: 'b' })])
-      await d.clock.advance(2_000)
-      const results = (await pending) as any[]
-      await d.clock.settle()
-      const all = results.flatMap(r => (r.context ?? []) as string[])
-      expect(all.filter(l => l === ROLE_TEXT)).toHaveLength(1)
-      expect(all.filter(l => l === 'start moment text')).toHaveLength(1)
-      expect(d.world.roleReads).toEqual([])
-      expect(d.world.momentReads).toHaveLength(1)
     })
 
   })

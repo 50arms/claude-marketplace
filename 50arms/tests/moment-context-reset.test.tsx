@@ -13,11 +13,12 @@ const bash = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: '
 const read = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Read', path: '/work/a.ts' } as any)) as any).context ?? []) as string[]
 const count = (lines: string[], text: string) => lines.filter(l => l.includes(text)).length
 
-// the ways the main conversation starts again: a compaction, a clear, and a compaction by clear (the plugin's own /clear for a session that still held work)
+// the ways the main conversation starts again: a compaction, a clear, a compaction by clear (the plugin's own /clear for a session that still held work) and the ready loop's own clear, which reads as a fresh session's start
 const AGAIN = [
   ['a compaction', { source: 'compact' }, 'compaction'],
   ['a clear', { source: 'clear' }, 'clear'],
-  ['a compaction by clear', { source: 'clear', compactionClear: true }, 'clear'],
+  ['a compaction by clear', { source: 'clear', ranBy: 'compaction' }, 'clear'],
+  ["the ready loop's own clear", { source: 'clear', ranBy: 'ready loop' }, 'start'],
 ] as const
 
 for (const surface of SURFACES) {
@@ -34,11 +35,12 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       return d
     }
-    // the engine's own start of the conversation the moment is made for; a compaction by clear is the plugin's own start state (`compactionClear`)
-    async function begin($: any, d: any, start: Record<string, unknown>) {
-      const { compactionClear, ...source } = start
-      if (compactionClear === true) d.seedState('pendingStart', { sessionId: 'sess-own', source: 'clear', transcriptPath: '/work/main.jsonl', predecessorId: null, momentId: 'kept-by-clear', compactionClear: true })
-      return firstPrompt($, source.source as string)
+    // the engine's own start of the conversation the moment is made for, with what the plugin noted before it ran the /clear itself. A turn runs, so the next prompt carries the start (an idle session is sent a resume prompt)
+    async function begin($: any, d: any, start: { source: string; ranBy?: 'compaction' | 'ready loop' }) {
+      if (start.ranBy === 'compaction') d.seedState('compactionClear', ['PLAN-23'])
+      if (start.ranBy === 'ready loop') d.seedState('readyLoop', { phase: 'resetting', rejoining: false, told: null, agentName: null, agentBlockTold: null })
+      await $.turn.start({ prompt: 'go', turnId: 't1' } as any)
+      return firstPrompt($, start.source)
     }
 
     for (const [label, start, moment] of AGAIN) {
