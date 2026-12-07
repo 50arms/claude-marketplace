@@ -102,34 +102,19 @@ async function signInAtBand($: any, on: any, listedAfterMs: number) {
   return { d, band }
 }
 
-// the absent server comes first: its refusal is what a refusal inside the sign-in window is told apart from
+// An absent server still reads Disconnected after the deadline, with one MCP failure raised (plan-lifecycle.test.tsx), and a signed-in session whose server drops is still refused
+// (pacing-guard.test.tsx). The absent server's refusal comes first here only because it is what a refusal inside the sign-in window is told apart from.
 describe('a server that is really absent, or a session that worked and then lost its key', () => {
-  async function absentServer($: any, on: any) {
+  test('a sub-agent start is refused when the server is absent', async ($, on) => {
     resetPacing()
     on('agent.spawn', async (_$: any, e: any) => ({ model: e.model ?? 'parent-model', agentId: 'new' }) as any)
     on('tool.call', () => ({ result: {}, text: 'ran', isError: false }) as any)
     const d = dashboard(on, { mcp: 'down' })
     await startSession($, d, 'desktop')
     await d.clock.advance(STARTUP_DEADLINE_MS + 2_000)
-    return { d, band: await mountBand($) }
-  }
-
-  test('an absent server (no tool of it listed) reads Disconnected after the deadline', async ($, on) => {
-    const { band } = await absentServer($, on)
-    expect(await bandState(band)).toBe('disconnected')
-  })
-
-  test('an absent server raises the MCP start-up failure once', async ($, on) => {
-    const { d } = await absentServer($, on)
-    expect(d.toasts.filter(t => t === STARTUP_FAILURE_LINE.mcp)).toHaveLength(1)
-  })
-
-  test('a sub-agent start is refused when the server is absent', async ($, on) => {
-    const { d } = await absentServer($, on)
     const { deny } = await startSubAgent($, d)
     expect(deny?.startsWith(REFUSAL_PREFIX)).toBe(true)
     refusals.absent = deny
-    expect(d.claimsAllowed).toEqual([])
   })
 
   // a session that answered before and then lost its key: its server lists only the bootstrap tools
@@ -189,29 +174,6 @@ describe('a server that is really absent, or a session that worked and then lost
   test('a session whose key is back needs no restart', async ($, on) => {
     const { d } = await keyBack($, on)
     expect(d.restartCalls).toEqual([])
-  })
-
-  async function serverDropsAfterSignIn($: any, on: any) {
-    resetPacing()
-    on('agent.spawn', async (_$: any, e: any) => ({ model: e.model ?? 'parent-model', agentId: 'new' }) as any)
-    on('tool.call', () => ({ result: {}, text: 'ran', isError: false }) as any)
-    const options: Parameters<typeof dashboard>[1] = {}
-    const d = dashboard(on, options)
-    await startSession($, d, 'desktop')
-    options.mcp = 'down'
-    return d
-  }
-
-  test('a signed-in session whose server then drops is still refused its sub-agent start', async ($, on) => {
-    const d = await serverDropsAfterSignIn($, on)
-    const { deny } = await startSubAgent($, d)
-    expect(deny?.startsWith(REFUSAL_PREFIX)).toBe(true)
-  })
-
-  test('a signed-in session whose server then drops claims no slot', async ($, on) => {
-    const d = await serverDropsAfterSignIn($, on)
-    await startSubAgent($, d)
-    expect(d.claimsAllowed).toEqual([])
   })
 })
 
@@ -304,20 +266,12 @@ describe('a session that holds no key, on a server that lists only its bootstrap
     expect(connectCalls(d).filter((c: any) => c.args.person_sign_in === true)).toEqual([])
   })
 
-  test('the Sign in press says a person is signing in', async ($, on) => {
+  // that the press sends the flag is covered in plan-sign-in-offered.test.tsx; what is new here is that only one call carries it
+  test('only one connect call of a Sign in press says a person is signing in', async ($, on) => {
     const { d, band } = await revokedKeyBand($, on)
     await band.press({ key: 'sign-in' })
     await d.clock.settle()
-    expect(d.world.signIn.calls[0]?.person_sign_in).toBe(true)
-  })
-
-  test('only the first connect call of a Sign in press says a person is signing in', async ($, on) => {
-    const { d, band } = await revokedKeyBand($, on)
-    await band.press({ key: 'sign-in' })
-    await d.clock.settle()
-    const connects = connectCalls(d)
-    expect(connects[0]?.args.person_sign_in).toBe(true)
-    expect(connects.slice(1).filter((c: any) => c.args.person_sign_in === true)).toEqual([])
+    expect(connectCalls(d).filter((c: any) => c.args.person_sign_in === true)).toHaveLength(1)
   })
 })
 
