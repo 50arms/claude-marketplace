@@ -426,9 +426,9 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const all = [...moved, ...prompted, ...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($))]
         expect(told(all, 'Compacted.')).toHaveLength(1)
+        expect(d.world.roleReads).toHaveLength(fails ? 0 : 1)
         expect(told(all, 'ROLE').join('') === (carried ? '' : role)).toBe(true)
         expect(told(all, 'PARTA').join('') === part).toBe(true)
-        expect(d.world.roleReads).toHaveLength(fails ? 0 : 1)
       })
       }
 

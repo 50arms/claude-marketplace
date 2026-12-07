@@ -30,12 +30,15 @@ export function takeStart(cur: Behavior, id: string): Behavior {
   const start = cur.pendingStart
   if (start === null) return cur
   const moment = startMoment(start)
-  return { ...cur, pendingStart: null, telling: [...cur.telling, { id, at: moment === null ? null : { moment, momentId: start.momentId }, start, marked: null }] }
+  return { ...cur, pendingStart: null, telling: [...cur.telling, { id, at: moment === null ? null : { moment, momentId: start.momentId }, start, holds: null, marked: null }] }
 }
 export function takeOwedMoment(cur: Behavior, id: string): Behavior {
   const [at, ...rest] = cur.owedMoments
-  return at === undefined ? cur : { ...cur, owedMoments: rest, telling: [...cur.telling, { id, at, start: null, marked: null }] }
+  return at === undefined ? cur : { ...cur, owedMoments: rest, telling: [...cur.telling, { id, at, start: null, holds: null, marked: null }] }
 }
+
+// A connect changed what the session holds: the tries under way learn it, so none claims a role its read may have answered for what the session held before.
+export const heldNow = (cur: Behavior, key: string): Behavior => (cur.telling.length === 0 ? cur : { ...cur, telling: cur.telling.map(t => ({ ...t, holds: key })) })
 
 // A moment occurrence owed once. A new one waits behind those owed; `front`: one that was owed before goes back before the later ones.
 export const oweMoment = (owed: MomentAt[], at: MomentAt, front = false): MomentAt[] => (owed.some(o => o.momentId === at.momentId) ? owed : front ? [at, ...owed] : [...owed, at])

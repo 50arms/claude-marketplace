@@ -138,13 +138,13 @@ for (const surface of SURFACES) {
 
       test('during a moment loses neither its texts nor the role it had counted told: the next hook tells them, under the same occurrence', async ($, on) => {
         const marked = { claim: { key: 'plan:23', role: true, parts: true }, emptied: false, before: {}, after: {}, reports: [] }
-        const d = await started($, on, holds({ id: 'dead', at: AT, start: null, marked }, { roleTold: 'plan:23', partsTold: 'plan:23' }))
+        const d = await started($, on, holds({ id: 'dead', at: AT, start: null, holds: null, marked },{ roleTold: 'plan:23', partsTold: 'plan:23' }))
         expect(seen(await next($), 'compaction')).toEqual(ONCE)
         expect(d.world.momentReads.map((m: any) => m.moment_id)).toEqual([AT.momentId])
       })
 
       test('during the resume prompt of an idle compaction sends that prompt after all', async ($, on) => {
-        const d = await started($, on, holds({ id: 'dead', at: AT, start: COMPACTED, marked: null }))
+        const d = await started($, on, holds({ id: 'dead', at: AT, start: COMPACTED, holds: null, marked: null }))
         expect(seen(d.relay.submitted, 'compaction').text).toBe(1)
         expect(seen([...d.relay.promptContexts, ...(await next($))], 'compaction')).toEqual({ ...ONCE, text: 0 })
       })

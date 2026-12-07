@@ -15,7 +15,7 @@ import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { NO_BEHAVIOR, claimed, momentOpen, owe, settleOwed, startArrived, startStateOfEarlierRelease, startWaits, takeOwedMoment, takeStart, triesDelivered, triesPutBack, tryOwed, unclaimed, unclaimedRole } from './bundle/state'
+import { NO_BEHAVIOR, claimed, heldNow, momentOpen, owe, settleOwed, startArrived, startStateOfEarlierRelease, startWaits, takeOwedMoment, takeStart, triesDelivered, triesPutBack, tryOwed, unclaimed, unclaimedRole } from './bundle/state'
 import type { Behavior, EarlierBehavior, EarlierPendingStart, MomentTry, OwedTaking, RoleClaim } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
 import { announcedBy, endedWithParent, finishedAgentLabel, isRecordWrite, spawnedAfter } from './context/record'
@@ -3802,9 +3802,12 @@ async function settleMoments($: any): Promise<Behavior> {
   }
   const cur = await read($, behavior)
   if (!cur.telling.some(hookEnded)) return cur
-  await update($, behavior, now => triesPutBack(now, hookEnded))
-  return read($, behavior)
+  return update($, behavior, now => triesPutBack(now, hookEnded))
 }
+
+// The try as it stands now, or null when it is over. A hook's `read` answers every time what stood as the hook began (and its own writes), whatever another hook wrote since; `update` writes on the newest value, or again when it missed it, and answers what it
+// wrote. So a question about what others did meanwhile is asked inside an `update`, never of a `read`.
+const tryNow = async ($: any, { id }: MomentTry): Promise<MomentTry | null> => ((await update($, behavior, cur => cur)) as Behavior).telling.find(t => t.id === id) ?? null
 
 async function rewriteEarlierStartState($: any): Promise<void> {
   const pending = await read($, earlierPendingStart)
@@ -3986,10 +3989,8 @@ async function roleKeyNow($: any): Promise<string> {
 }
 
 // the card among what the session holds, for a text told once per card
-async function cardNow($: any): Promise<string | null> {
-  const key = await roleKeyNow($)
-  return key.startsWith('card:') ? key.slice('card:'.length) : null
-}
+const cardOfKey = (key: string): string | null => (key.startsWith('card:') ? key.slice('card:'.length) : null)
+const cardNow = async ($: any): Promise<string | null> => cardOfKey(await roleKeyNow($))
 
 // `asked`: what was noted when the answer naming this key was asked for; one noted since is newer, and stands
 async function noteRoleKey($: any, key: string, asked?: { token: string } | null): Promise<void> {
@@ -4004,7 +4005,9 @@ async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any):
   const answer = answerOf(ran)
   if (!answer.ok) return
   const named = e.disconnect === true ? (target === null ? null : 'none') : target?.kind === 'card' ? `card:${connectedCardOf(answer) ?? target.ref}` : target?.kind === 'plan' ? `plan:${connectedPlanOf(answer)?.id ?? target.id}` : null
-  if (named !== null) await noteRoleKey($, named)
+  if (named === null) return
+  await noteRoleKey($, named)
+  await update($, behavior, cur => heldNow(cur, named))
 }
 
 async function roleEntries($: any, budget: Budget): Promise<Item[]> {
@@ -4583,7 +4586,7 @@ async function sessionContext($: any, taken: MomentTry, budget: Budget): Promise
   }
   if (server === 'not-yet') return toldTexts([...((await fault(await unreachable())) ?? []), ...clear])
   const reads = async (): Promise<StartReads> => {
-    const asked = { held: await read($, connectHeld), view: roleKeyOf(await read($, view)) }
+    const heldBefore = await read($, connectHeld)
     const plan = await sessionPlan($)
     if (plan.kind === 'failed' || plan.kind === 'unreachable') {
       const failure: Failure = plan.kind === 'failed' ? { reason: 'fetch_failed', detail: `the session could not be read (${plan.reason.slice(0, CALL_ERROR_MAX)})`, values: {} } : await unreachable()
@@ -4598,9 +4601,9 @@ async function sessionContext($: any, taken: MomentTry, budget: Budget): Promise
     // a key that works asks for the start texts now, so none are owed to a sign-in
     await update($, mantraOwed, () => false)
     // the deadline passed meanwhile, or the conversation was replaced: the moment is another hook's to tell
-    if (!(await read($, behavior)).telling.some(t => t.id === taken.id)) return { lines: [], role: [], askRestart: false }
-    // the role is claimed under what the row just read says the session holds, which the stored view says only once a load has landed. What changed while the row was read (a connect, a load) is newer than it
-    if (roleKeyOf(await read($, view)) === asked.view) await noteRoleKey($, plan.roleKey, asked.held)
+    if ((await tryNow($, taken)) === null) return { lines: [], role: [], askRestart: false }
+    // the role is claimed under what the row just read says the session holds, which the stored view says only once a load has landed. A connect made while the row was read is newer than it
+    await noteRoleKey($, plan.roleKey, heldBefore)
     // the moment's texts, read with the role, its bundle wait within what is left of the deadline; a session on no plan also asks the restart notice, if it replaced one that was on a plan
     const outcome = await tellMoment($, taken, at, budget, CONTEXT_DEADLINE_MS)
     return { lines: groupsOf(outcome), ...(outcome.kind === 'texts' ? { role: outcome.role, tryId: taken.id } : { role: [] }), askRestart: outcome.kind !== 'gone' && plan.kind === 'not-connected' && askRestart }
@@ -6571,21 +6574,23 @@ async function tellMoment($: any, taken: MomentTry, at: MomentAt, budget: Budget
     }
     const bundle = ensured.bundle
     const event = MOMENT_EVENTS[at.moment]
-    const asked = await roleKeyNow($)
+    const asking = await tryNow($, taken)
+    if (asking === null) return { kind: 'gone' }
+    const key = asking.holds ?? (await roleKeyNow($))
     const answer = await readMoment($, at, budget)
     const slots = await slotsOf($, event, slotNames(answer.texts.map(t => t.text)), {}, budget.deadlineAt)
     const bindSlots = answer.role === null && answer.parts.length === 0 ? {} : await slotsOf($, BIND_EVENT, namedSlots(bundle, BIND_EVENT), {}, budget.deadlineAt)
-    const card = await cardNow($)
+    const card = cardOfKey(key)
     const deliveredAt = new Date(await $.clock.now()).toISOString()
-    // a session that moved to another plan or card while this was read may have been answered the role of either: it is left to be read for what the session holds now
-    const key = (await roleKeyNow($)) === asked ? asked : null
     let decision: Decision | null = null
     await update($, behavior, cur => {
       decision = null
-      if (!cur.telling.some(t => t.id === taken.id)) return cur
+      const mine = cur.telling.find(t => t.id === taken.id)
+      if (mine === undefined) return cur
       const before = cur.told[MAIN_KEY] ?? {}
       const list = cur.emptied ? {} : before
-      const claim = key === null ? null : unclaimedRole(cur, key, true)
+      // a session that moved to another plan or card while this was read may have been answered the role of either: it is left to be read for what the session holds now
+      const claim = (mine.holds ?? key) === key ? unclaimedRole(cur, key, true) : null
       const own = claim === null ? [] : ownTexts(answer, claim)
       decision = own.length === 0 ? { deliveries: [], told: list } : decide(bundle, { event: BIND_EVENT, matchers: {}, slots: bindSlots, card, mechanisms: null }, list, [], own)
       // only the role is reported: the read recorded the moment's texts

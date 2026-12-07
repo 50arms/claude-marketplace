@@ -158,8 +158,8 @@ export type RoleClaim = { key: string; role: boolean; parts: boolean }
 
 // One hook's try at telling a moment, kept from the write that takes the occurrence until the hook's last write. `start`: the waiting start it was taken from, null for one taken from the owed moments: an undelivered one goes back there. `at`: the occurrence
 // (null for a fork's start, which reads at no moment). `marked`: what telling it changed in this value, so it can be taken back (the role's marks, the told list before and after, whether the list was still to be emptied), and the role's delivery
-// reports, queued once the hook delivers; null until it was told.
-export type MomentTry = { id: string; at: MomentAt | null; start: PendingStart; marked: { claim: RoleClaim | null; emptied: boolean; before: Told; after: Told; reports: Item[] } | null }
+// reports, queued once the hook delivers; null until it was told. `holds`: the role key of the newest connect since it was taken, null when there was none: the hook's own reads of the state do not see what another hook wrote meanwhile.
+export type MomentTry = { id: string; at: MomentAt | null; start: PendingStart; holds: string | null; marked: { claim: RoleClaim | null; emptied: boolean; before: Told; after: Told; reports: Item[] } | null }
 
 // what the reports remember between events: what this session reported opening and still owes a close. `agents`: by activity id
 // (`agent-<id>`), each running sub-agent whose start was posted, with the time (epoch ms) of its last post (the start or a liveness
