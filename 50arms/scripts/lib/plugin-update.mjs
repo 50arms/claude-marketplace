@@ -10,7 +10,7 @@
 // (`claude plugin update <plugin>@<marketplace> --scope <scope>`, run in the project folder for a project scope). Run from any other
 // folder (a plugin folder named to Claude Code, which hot-reloads it) there is nothing installed to update: the step is skipped and
 // says so. The `claude` that runs is the one running this session: the program of process `CLAUDE_PID`. The engine puts `CLAUDE_PID` (its own
-// pid) in every environment `$.process.hookEnv` answers, and `CLAUDE_CODE_EXECPATH` in none (CP-238, measured on 2.1.335), so the path is
+// pid) in every environment `$.process.hookEnv` answers, and `CLAUDE_CODE_EXECPATH` in none (measured on 2.1.335), so the path is
 // asked of the operating system (`executableOfPid`), never guessed from an install folder.
 //
 // The outcome is one record, the first step of the restart's progress: `{step: "update", ok, detail, installed}`. It never throws:
