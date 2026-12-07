@@ -263,13 +263,13 @@ describe('the restart onto a new version', () => {
   }
   const stoppedLines = (d: any) => d.relay.told.filter((t: string) => t.includes('events stopped'))
 
-  test('a listener the dashboard ended at the fork's take-over tells the session nothing: its own key has ended, so it is never told to connect again', async ($, on) => {
+  test('a listener the dashboard ended at the take-over by the fork tells the session nothing: its own key has ended, so it is never told to connect again', async ($, on) => {
     const d = await forked($, on)
     await stopListener(d, () => void (d.world.signedOut = 'superseded'))
     expect(stoppedLines(d)).toEqual([])
   })
 
-  test('a listener that ends while a restart waits for its fork, with this session's key still answering, is told as any lost listener is', async ($, on) => {
+  test('a listener that ends while a restart waits for its fork, with the key of this session still answering, is told as any lost listener is', async ($, on) => {
     const d = await forked($, on)
     await stopListener(d)
     expect(stoppedLines(d)).toHaveLength(1)
