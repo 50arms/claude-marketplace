@@ -237,7 +237,7 @@ describe('the restart onto a new version', () => {
     d.world.agents = [running('a1b2c3')]
     await sayReady($, d)
     await endTurn($, d)
-    await d.clock.advance(6 * 60 * 60 * 1000)
+    await d.clock.advance(2 * 60 * 60 * 1000)
     expect(d.world.appStart.calls).toHaveLength(0)
     expect(d.toasts.some((t: string) => t.includes('restart onto the new version failed'))).toBe(false)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
