@@ -269,6 +269,8 @@ export type Behavior = {
   floorLoud: boolean
   // the role the main conversation was last told (`session.bind`): `plan:<id>`, `card:<id>` or `none`; null before it was told one and after each compaction or clear of it
   roleTold: string | null
+  // the same key for the card's policy parts: told with the role, or alone when a connect reply carried the role and left the parts out; null before they were told and after each compaction or clear
+  partsTold: string | null
 }
 
 // a sub-agent that finished and whose finish the main session has not been told yet: its id (the `sub_agent_id` slot of the bundle's `subagent.stop` texts) and the label the `Finished:` line names it by

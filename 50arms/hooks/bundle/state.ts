@@ -9,7 +9,7 @@ import type { Behavior, MomentAt, PendingStart, SessionMoment } from '../../type
 export type { Behavior }
 
 
-export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, owedMoments: [], queue: EMPTY_QUEUE, floorLoud: false, roleTold: null }
+export const NO_BEHAVIOR: Behavior = { held: null, told: {}, holds: NO_HOLDS, owed: {}, owedMoments: [], queue: EMPTY_QUEUE, floorLoud: false, roleTold: null, partsTold: null }
 
 // A moment occurrence owed once: an occurrence already owed (the same id) stays where it is. A new one waits behind those owed; `front`: an occurrence whose retry failed goes back to the front, before the later ones.
 export const oweMoment = (owed: MomentAt[], at: MomentAt, front = false): MomentAt[] => (owed.some(o => o.momentId === at.momentId) ? owed : front ? [at, ...owed] : [...owed, at])

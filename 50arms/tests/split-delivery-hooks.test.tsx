@@ -4,6 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // as the role told, and a text no delivery can carry is told once and reported, never held. The kit's stand-in dashboard is `plan-kit.tsx`.
 import { describe, expect } from 'claude-code/testing'
 
+import { NO_BEHAVIOR } from '../hooks/bundle/state'
 import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, deliveredReports, firstPrompt, momentText, startSession } from './plan-kit'
 
 const ROLE = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
@@ -12,7 +13,9 @@ const BOUND = (d: any, cap: number | undefined = 10_000) => (d.world.bundle.even
 const lines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-23', title: 'Tendai: PLAN-23 a plan' } as any
 // the MCP's connect reply: the envelope with the role beside `body` (DX-8589 connectReplyWithRole)
-const envelope = (role: unknown, planId = 23, naming?: { status: string; title: string }) => JSON.stringify({ ok: true, status: 200, body: { session: { planId, planName: 'A plan' }, ...(naming === undefined ? {} : { naming }) }, ...(role === undefined ? {} : { role }) })
+const envelope = (role: unknown, planId = 23, naming?: { status: string; title: string }, cardPoliciesError?: string) => JSON.stringify({ ok: true, status: 200, body: { session: { planId, planName: 'A plan' }, ...(naming === undefined ? {} : { naming }) }, ...(role === undefined ? {} : { role }), ...(cardPoliciesError === undefined ? {} : { card_policies_error: cardPoliciesError }) })
+// a policy part (DX-8624): a computed text in the role's shape
+const PART = (text: string) => ({ ...ROLE(text), key: 'card_policies' })
 // the dashboard's naming block for a session whose stored title does not name the plan yet: every first connect or move of a desktop session (danxbot session-connect-texts.ts)
 const NEEDED = { status: 'needed', title: 'Tendai: PLAN-24 another plan' }
 const isRole = (c: string) => c.startsWith('ROLE')
@@ -23,7 +26,7 @@ for (const surface of SURFACES) {
   describe(`split delivery on ${surface}`, () => {
     // what the model's own connect answers: set by a test before its call
     let connectReply = envelope(undefined)
-    async function started($: any, on: any) {
+    async function started($: any, on: any, heldBehavior?: unknown) {
       connectReply = envelope(undefined)
       on('classic.SessionStart', () => ({}) as any)
       on('classic.SubagentStart', () => ({}) as any)
@@ -37,6 +40,7 @@ for (const surface of SURFACES) {
       })
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       d = dashboard(on)
+      if (heldBehavior !== undefined) d.seedState('behavior', heldBehavior)
       await startSession($, d, surface)
       return d
     }
@@ -209,22 +213,199 @@ for (const surface of SURFACES) {
       expect(d.world.roleReads).toHaveLength(1)
     })
 
-    test('a role alone over 132,000 is told once as a line saying so and reported to the person: the session keeps working and nothing is held', async ($, on) => {
+    test('a role alone over 132,000 is split and told over consecutive hooks, whole and in order: nothing is dropped and no "keep working" line is told (CP-230)', async ($, on) => {
       const d = await started($, on)
       BOUND(d, 99_000)
-      d.world.role = ROLE(lines('ROLE', 1_500))
-      const first = await firstPrompt($, 'startup')
-      const said = first.context.filter(c => c.includes('more than the 132000'))
-      expect(said).toHaveLength(1)
-      expect(said[0]).toContain('Tell the person')
-      expect(first.context.some(c => c.startsWith('ROLE'))).toBe(false)
-      expect(d.toasts.filter(t => t.includes('was not delivered'))).toHaveLength(1)
-      expect(first.context.join('\n')).not.toMatch(/are loading/)
-      expect(((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).deny).toBeUndefined()
-      const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
-      expect(next.some(c => c.includes('more than the 132000'))).toBe(false)
-      expect(d.world.momentReads).toHaveLength(1)
-      expect(d.world.roleReads).toEqual([])
+      const role = lines('ROLE', 1_500)
+      d.world.role = ROLE(role)
+      const told: string[] = ((await firstPrompt($, 'startup')).context ?? []) as string[]
+      for (let i = 0; i < 5 && told.join('').length < role.length; i++) told.push(...(((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]))
+      expect(told.filter(c => c.length > 1000).join('')).toContain(role)
+      expect(told.join(String.fromCharCode(10))).not.toMatch(/not delivered|keep working/)
+      expect(d.toasts.filter(t => t.includes('was not delivered'))).toHaveLength(0)
+    })
+
+
+    // DX-8624 (CP-199): the card's Behavior Policies block reaches the session as texts of its own beside the role
+    describe('the card policy parts', () => {
+      const told = (c: string[], label: string) => c.filter(x => x.startsWith(label))
+      const sum = (c: string[]) => c.reduce((n, x) => n + [...x].length, 0)
+      const isTold = (c: string) => /^(ROLE|PART)/.test(c)
+
+      test('a role body with parts tells the role and every part whole, each as its own text, once', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        const parts = [lines('PARTA', 40), lines('PARTB', 40)]
+        d.world.role = ROLE('ROLE alone.')
+        d.world.cardPolicies = parts.map(PART)
+        const first = await firstPrompt($, 'startup')
+        expect(told(first.context, 'ROLE')).toEqual(['ROLE alone.'])
+        expect(told(first.context, 'PARTA')).toEqual([parts[0]])
+        expect(told(first.context, 'PARTB')).toEqual([parts[1]])
+        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+        expect(next.some(isTold)).toBe(false)
+        // the start's moment read carried both: no plain role read beside it
+        expect(d.world.momentReads).toHaveLength(1)
+        expect(d.world.roleReads).toEqual([])
+      })
+
+      test('the role and the parts that together pass 132,000 are told over several hooks, in order and whole', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        const role = lines('ROLE', 800)
+        const parts = [lines('PARTA', 700), lines('PARTB', 700)]
+        d.world.role = ROLE(role)
+        d.world.cardPolicies = parts.map(PART)
+        const first = await firstPrompt($, 'startup')
+        const hooks = [first.context, ((await $.prompt.submit({ text: 'one' })).context ?? []) as string[], ((await $.prompt.submit({ text: 'two' })).context ?? []) as string[]]
+        expect(hooks.every(c => sum(c) <= 132_000)).toBe(true)
+        const all = hooks.flat()
+        const at = (label: string) => all.findIndex(c => c.startsWith(label))
+        expect(at('ROLE')).toBeLessThan(at('PARTA'))
+        expect(at('PARTA')).toBeLessThan(at('PARTB'))
+        expect(told(all, 'ROLE').join('')).toBe(role)
+        expect(told(all, 'PARTA').join('')).toBe(parts[0])
+        expect(told(all, 'PARTB').join('')).toBe(parts[1])
+        expect(d.world.momentReads).toHaveLength(1)
+        expect(d.world.roleReads).toEqual([])
+      })
+
+      test('a connect reply that carried the role and the parts whole tells nothing again and fetches nothing', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)), card_policies: [PART(lines('PARTA', 20))] })
+        const connected = (await $.tool.call(CONNECT)) as any
+        expect(((connected.context ?? []) as string[]).some(isTold)).toBe(false)
+        await d.clock.settle()
+        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+        expect(next.some(isTold)).toBe(false)
+        expect(d.world.roleReads).toEqual([])
+      })
+
+      test('a reply that carried the role whole and `card_policies_error` has the next hook tell the parts alone, never the role again', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) }, 23, undefined, 'the reply would pass 199000 characters')
+        const connected = (await $.tool.call(CONNECT)) as any
+        await d.clock.settle()
+        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+        const all = [...((connected.context ?? []) as string[]), ...next]
+        expect(told(all, 'PARTA')).toEqual(['PARTA from the role route.'])
+        expect(told(all, 'ROLE')).toEqual([])
+        expect(d.world.roleReads).toHaveLength(1)
+        const later = ((await $.prompt.submit({ text: 'later' })).context ?? []) as string[]
+        expect(later.some(isTold)).toBe(false)
+      })
+
+      test('a reply with a part cut short counts the role told and has the next hook tell the parts', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)), card_policies: [{ ...PART('PARTA cut'), chars: 5_000 }] })
+        const connected = (await $.tool.call(CONNECT)) as any
+        await d.clock.settle()
+        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+        const all = [...((connected.context ?? []) as string[]), ...next]
+        expect(told(all, 'PARTA')).toEqual(['PARTA from the role route.'])
+        expect(told(all, 'ROLE')).toEqual([])
+      })
+
+      test('a reply that carried the role and no parts key (a dashboard that serves none yet): the role alone, and no later hook tells or fetches parts', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) })
+        await $.tool.call(CONNECT)
+        await d.clock.settle()
+        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+        expect(next.some(isTold)).toBe(false)
+        expect(d.world.roleReads).toEqual([])
+      })
+
+      test('a reply that carried `role_error` has the next hook tell the role and the parts', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        connectReply = JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23, planName: 'A plan' } }, role_error: 'the role does not fit' })
+        const connected = (await $.tool.call(CONNECT)) as any
+        await d.clock.settle()
+        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+        const all = [...((connected.context ?? []) as string[]), ...next]
+        expect(told(all, 'ROLE')).toEqual(['ROLE from the role route.'])
+        expect(told(all, 'PARTA')).toEqual(['PARTA from the role route.'])
+      })
+
+      test('a compaction tells the role and every part again, once', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE alone.')
+        d.world.cardPolicies = [PART('PARTA alone.')]
+        await firstPrompt($, 'startup')
+        const compacted = await firstPrompt($, 'compact')
+        expect(told(compacted.context, 'ROLE')).toEqual(['ROLE alone.'])
+        expect(told(compacted.context, 'PARTA')).toEqual(['PARTA alone.'])
+        const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
+        expect(next.some(isTold)).toBe(false)
+        expect(d.world.momentReads.map((r: any) => r.moment)).toEqual(['start', 'compaction'])
+        expect(d.world.roleReads).toEqual([])
+      })
+
+      // CP-199 / CP-236: the parts are claimed with the role before the moment read, and a read that fails gives both back
+      test('a compaction whose moment read fails tells the role and every part once its retry answers, once', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE alone.')
+        d.world.cardPolicies = [PART('PARTA alone.')]
+        await firstPrompt($, 'startup')
+        d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
+        const failed = await firstPrompt($, 'compact')
+        expect(failed.context.some(isTold)).toBe(false)
+        d.world.momentOverride = undefined
+        await d.clock.advance(60_000)
+        const all = [...(await toolContext($)), ...(await toolContext($))]
+        expect(told(all, 'ROLE')).toEqual(['ROLE alone.'])
+        expect(told(all, 'PARTA')).toEqual(['PARTA alone.'])
+        expect(d.world.roleReads).toEqual([])
+      })
+
+      test('a start after a connect reply that told the role and left the parts out tells the parts alone, from its moment read', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE from the role route.')
+        d.world.cardPolicies = [PART('PARTA from the role route.')]
+        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) }, 23, undefined, 'the reply would pass 199000 characters')
+        const connected = (await $.tool.call(CONNECT)) as any
+        const resumed = await firstPrompt($, 'resume')
+        const all = [...((connected.context ?? []) as string[]), ...resumed.context]
+        expect(told(all, 'PARTA')).toEqual(['PARTA from the role route.'])
+        expect(told(all, 'ROLE')).toEqual([])
+      })
+
+      // CP-199: a hot reload keeps $.state, so a running session's stored state was written by the release before this one and has no `partsTold`
+      test('a session whose stored state predates the parts is not told its role again: one role read, and only the parts it answers', async ($, on) => {
+        const { partsTold: _absent, ...older } = NO_BEHAVIOR
+        const d = await started($, on, { ...older, roleTold: 'plan:23' })
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE alone.')
+        const first = ((await $.prompt.submit({ text: 'one' })).context ?? []) as string[]
+        const next = ((await $.prompt.submit({ text: 'two' })).context ?? []) as string[]
+        expect([...first, ...next].some(isTold)).toBe(false)
+        expect(d.world.roleReads).toHaveLength(1)
+      })
+
+      test('a body without the key tells the role alone', async ($, on) => {
+        const d = await started($, on)
+        BOUND(d, 99_000)
+        d.world.role = ROLE('ROLE alone.')
+        const first = await firstPrompt($, 'startup')
+        expect(told(first.context, 'ROLE')).toEqual(['ROLE alone.'])
+        expect(first.context.some(c => c.startsWith('PART'))).toBe(false)
+      })
     })
 
     // CP-197 code-architecture round 2: the dashboard answers `naming: needed` on every first connect or move of a desktop session, and the plugin then makes its own `session_connect` to the same target with the title

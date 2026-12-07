@@ -42,7 +42,7 @@ const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').
 export const SURFACES = ['terminal', 'desktop'] as const
 // CP-67: the plugin's skills (one folder each under 50arms/skills). The test runtime refuses `node:fs` in a kit file ("a hooks module imports its own files by relative path and claude-code, nothing else"), so this list cannot be read from the folder and is kept by hand. The engine refuses a command named
 // after one: `$.command.register: "/<name>" refused: it is the plugin's /50arms:<name>` (claude.exe 2.1.309), and the kit refuses it the same way.
-export const PLUGIN_SKILLS = ['ready-all', 'fix-agent-behavior', 'issue-workflow', 'plan-workflow', 'prepare-for-compaction']
+export const PLUGIN_SKILLS = ['ready-all']
 
 const text = (value: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false })
 // DX-4317: the dashboard origin the fixture answers (`dashboard_url`): deliberately not the production
@@ -621,6 +621,8 @@ export function dashboard(
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
     role: null as unknown,
+    // DX-8624: the card's policy parts the role read answers as `card_policies` (undefined: a dashboard that does not serve the key yet)
+    cardPolicies: undefined as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-236: the role read made at a moment (`moment`, `moment_id` in its query) answers `{computed: role, moment_texts}`. `momentTexts` are the texts a test made up for a moment (a moment it does not set answers the kit's default: the
@@ -1085,19 +1087,21 @@ export function dashboard(
     const refs = (moment === 'compaction' || moment === 'clear') && world.openRefs !== null ? [world.openRefs] : []
     return [...texts, ...endpoints, ...refs]
   }
+  // what every read of the role route answers: the role and, from a dashboard that serves them, the card's policy parts
+  const roleBody = () => ({ computed: world.role, ...(world.cardPolicies === undefined ? {} : { card_policies: world.cardPolicies }) })
   // the role route's override answers every read of the route, one made at a moment too; `momentOverride` answers only those
   function momentAnswer(query: any) {
     if (world.momentOverride !== undefined) return reply(world.momentOverride.body ?? { error: 'moment boom' }, world.momentOverride.status)
     if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
     if (!world.momentsRecorded.some(r => r.moment_id === query.moment_id)) world.momentsRecorded.push({ moment: query.moment, moment_id: query.moment_id })
-    return reply({ computed: world.role, moment_texts: world.momentTexts[query.moment] ?? defaultMomentTexts(query.moment) })
+    return reply({ ...roleBody(), moment_texts: world.momentTexts[query.moment] ?? defaultMomentTexts(query.moment) })
   }
   function roleAnswer(a: any) {
     const query = a.query ?? {}
     if (query.moment !== undefined) return momentAnswer(query)
     world.roleReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
     if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
-    return reply({ computed: world.role })
+    return reply(roleBody())
   }
   const isRequestedEndpointsRead =(a: any) => a.method === 'GET' && a.path === '/api/behavior-events/requested-endpoints'
   const isOpenRefsRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/open-refs'

@@ -26,8 +26,8 @@ import type { PacingEnv } from './pacing-line'
 // without a claim are 50 Arms' own answer that it sees no account to cap (no usage report, no verdict, pacing off) and a signed-out session:
 // 50 Arms counts none of its agents. A dashboard MCP server that never connected is refused like any failed claim.
 //
-// These are the prefixes the plan-workflow skill quotes (`Usage pacing:` on a refused spawn): a change to the refusal text must update
-// 50arms/skills/plan-workflow/SKILL.md in the same change.
+// These are the prefixes the plan policy text quotes (`Usage pacing:` on a refused spawn): a change to the refusal text must update
+// that policy text in the 50 Arms app in the same change.
 
 export type SpawnDecision = { kind: 'allow' } | { kind: 'downgrade'; model: 'haiku' }
 
@@ -50,7 +50,7 @@ export function isTight(budget: number | null, running: number, reserved: number
   return budget !== null && budget - running - reserved <= TIGHT_FREE_SLOTS
 }
 
-// What the plan-workflow skill quotes (see the header): the refusal the model reads starts with this.
+// What the plan policy text quotes (see the header): the refusal the model reads starts with this.
 export const REFUSAL_PREFIX = 'Usage pacing:'
 
 // How long 50 Arms holds a slot for a queued ticket once it is ready; the refusal's ready-ticket wording names it.

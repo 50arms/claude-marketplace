@@ -38,8 +38,8 @@ export function connectedCardOf(outcome: ToolOutcome): string | null {
 // that is not an envelope is a failure here, never a success.
 // `replyFile` and `replySha256`: the MCP sent 50arms_api's answer as a file (the call asked for one with `reply_to_file`, or the answer was over the MCP's 40,000-character inline limit: `{ok, status, reply_file: {path, sha256, ...}}` and no `body`); `body` is then undefined until a reader reads that file and checks it against the sha256.
 // `appVersion`: the dashboard's app version, which the MCP copies from the `X-50Arms-Version` response header into the envelope's `app_version`; absent when the answer has none or a value that is no `major.minor.patch`.
-// `role`: the session's role a connect reply carries beside its `body` (`connectReplyWithRole`), as the reply gave it; absent when the reply has none.
-export type ToolOutcome = { ok: boolean; status: number; body: any; replyFile?: string; replySha256?: string; appVersion?: string; role?: unknown }
+// `role`: the session's role a connect reply carries beside its `body` (`connectReplyWithRole`), as the reply gave it; absent when the reply has none. `cardPoliciesError`: the reply's line saying why it left the card's policy parts out of `role`; absent when it did not.
+export type ToolOutcome = { ok: boolean; status: number; body: any; replyFile?: string; replySha256?: string; appVersion?: string; role?: unknown; cardPoliciesError?: unknown }
 
 // An MCP tool result's envelope: api() and the band's session_connect calls use it.
 export function toolOutcome(r: any): ToolOutcome {
@@ -78,7 +78,7 @@ export function textOutcome(text: string, isError: boolean): ToolOutcome {
     const sha = typeof parsed.reply_file.sha256 === 'string' ? { replySha256: parsed.reply_file.sha256 } : {}
     return { ok: parsed.ok, status, body: undefined, replyFile: parsed.reply_file.path, ...sha, ...version }
   }
-  return { ok: parsed.ok, status, body: parsed.body, ...version, ...(parsed.role === undefined ? {} : { role: parsed.role }) }
+  return { ok: parsed.ok, status, body: parsed.body, ...version, ...(parsed.role === undefined ? {} : { role: parsed.role }), ...(parsed.card_policies_error === undefined ? {} : { cardPoliciesError: parsed.card_policies_error }) }
 }
 
 // What a refusal says: the server's own message (or error), and for plan_mismatch which plan the
