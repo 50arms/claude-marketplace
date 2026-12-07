@@ -190,10 +190,10 @@ describe("executableOfPid", () => {
       const child = new EventEmitter();
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
-      setImmediate(() => (child.stdout.emit("data", "C:\claude-code\claude.exe\r\n"), child.emit("close", 0, null)));
+      setImmediate(() => (child.stdout.emit("data", "C:\\claude-code\\claude.exe\r\n"), child.emit("close", 0, null)));
       return child;
     };
-    assert.equal(await executableOfPid(77, { platform: "win32", spawnFn }), "C:\claude-code\claude.exe");
+    assert.equal(await executableOfPid(77, { platform: "win32", spawnFn }), "C:\\claude-code\\claude.exe");
     assert.deepEqual(calls, [["powershell.exe", "(Get-Process -Id 77).Path"]]);
   });
 
