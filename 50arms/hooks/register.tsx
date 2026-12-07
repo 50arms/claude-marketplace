@@ -3816,7 +3816,7 @@ async function takePendingStart($: any): Promise<PendingStart> {
   return taken
 }
 
-// The starts taken and not told yet. CP-182: the hook that took a start tells the role with it (its moment's read answers the role), but makes other reads before that read claims the role, so until it ends no other hook
+// The starts taken and not told yet. The hook that took a start tells the role with it (its moment's read answers the role), but makes other reads before that read claims the role, so until it ends no other hook
 // tells the role by its own read (`noticeStartEntries`). A module variable: a reload ends the hooks it counts.
 let startsBeingTold = 0
 async function tellingStart<T>(taken: PendingStart, tell: () => Promise<T>): Promise<T> {

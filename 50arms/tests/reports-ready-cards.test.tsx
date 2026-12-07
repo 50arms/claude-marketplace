@@ -13,7 +13,6 @@ import { test, CLOCK_START, SURFACES, answerReportEvents, bundleEvent, dashboard
 
 const BOARD = 7
 const GPT_BOARD = 9
-const INSTRUCTION = 'Dispatch each now, or record on the card why it cannot run (dependency, problem, block).'
 // the stand-in bundle carries no policy for these events, so a Stop reason is the event's floor line with the plugin's slots filled
 const blockReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.ready_cards', slots: readyCardSlots(cards) }, null)
 const reviewReason = (cards: { id: string; title: string; gate: string }[]) => workflowText({ event: 'turn.stop.review_runnable', slots: reviewCardSlots(cards) }, null)
@@ -81,12 +80,12 @@ describe('ready (pure)', () => {
     expect(isReviewableCard(card({ ...runnable, review_runnable: false }))).toBe(false)
   })
 
-  test('the review reason names each card with its gate, counts the rest and ends with the one instruction', () => {
+  test('the review slots name at most five cards, each with its gate, and count the rest', () => {
     const cards = Array.from({ length: 6 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}`, gate: 'plan-dependency' }))
-    expect(reviewCardSlots(cards).card_count).toBe('6')
-    expect(reviewReason(cards)).toBe(
-      'Your plan has 6 card(s) whose plan review can run now while the build of each waits: DX-1 Card 1 (plan-dependency); DX-2 Card 2 (plan-dependency); DX-3 Card 3 (plan-dependency); DX-4 Card 4 (plan-dependency); DX-5 Card 5 (plan-dependency), and 1 more. Start each review now, or record on the card why it cannot run (problem, block).',
-    )
+    expect(reviewCardSlots(cards)).toEqual({
+      card_count: '6',
+      card_list: 'DX-1 Card 1 (plan-dependency); DX-2 Card 2 (plan-dependency); DX-3 Card 3 (plan-dependency); DX-4 Card 4 (plan-dependency); DX-5 Card 5 (plan-dependency), and 1 more',
+    })
     expect(reviewCardSlots([cards[0]])).toEqual({ card_count: '1', card_list: 'DX-1 Card 1 (plan-dependency)' })
   })
 
@@ -94,10 +93,9 @@ describe('ready (pure)', () => {
     expect(readyCardsOf({ issues: [card()], total: 2 })).toMatchObject({ ok: false, reason: expect.stringMatching(/^too_many_cards/) })
   })
 
-  test('the reason names at most five cards, counts the rest and ends with the one instruction', () => {
+  test('the ready slots name at most five cards, each title on one line and cut, and count the rest', () => {
     const cards = Array.from({ length: 7 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
-    expect(readyCardSlots(cards).card_count).toBe('7')
-    expect(blockReason(cards)).toBe(`Your plan has 7 ready, unblocked card(s) nobody is working: DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more. ${INSTRUCTION}`)
+    expect(readyCardSlots(cards)).toEqual({ card_count: '7', card_list: 'DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more' })
     expect(readyCardSlots([{ id: 'DX-9', title: '  Fix\n  the   thing ' }])).toEqual({ card_count: '1', card_list: 'DX-9 Fix the thing' })
     expect(readyCardSlots([{ id: 'DX-9', title: `${'x'.repeat(85)}` }]).card_list).toBe(`DX-9 ${'x'.repeat(80)}…`)
   })

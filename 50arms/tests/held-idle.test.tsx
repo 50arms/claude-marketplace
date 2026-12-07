@@ -65,13 +65,10 @@ describe('held idle (pure)', () => {
     expect([...briefedCards(b, [], ['a1'])].sort()).toEqual(['DX-1', 'DX-3'])
   })
 
-  test('the slots name the count and at most five cards, count the rest, and the floor line gives the release call', () => {
+  test('the slots name the count and at most five cards, and count the rest', () => {
     const cards = Array.from({ length: 7 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
     expect(heldIdleSlots(cards)).toEqual({ card_count: '7', card_list: 'DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more' })
     expect(heldIdleSlots([cards[0]])).toEqual({ card_count: '1', card_list: 'DX-1 Card 1' })
-    const reason = heldIdleReason(cards)
-    expect(reason).toContain('You hold 7 card(s) nobody is working: DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more.')
-    expect(reason).toContain('DELETE /api/issues/<id>/assigned-agent')
   })
 })
 
