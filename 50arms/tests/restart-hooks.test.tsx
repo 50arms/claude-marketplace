@@ -747,6 +747,48 @@ describe('the restart onto a new version', () => {
     expect(failedToast(d)).toBe(false)
   })
 
+  test("a held ask let in during a long turn is sent once, however many retry intervals pass; a Stop while it is queued holds it again", async ($, on) => {
+    const d = await behindLater($, on)
+    d.relay.dropPrompts(HELD)
+    await callDashboard($, d)
+    await d.clock.advance(ASK_HELD_RETRY_MS + QUIET_CHECK_MS)
+    // the person's message starts a turn, and a prompt sent now queues behind it: its submit does not settle until it enters
+    d.relay.acceptPrompts()
+    const hold = d.relay.holdPrompts()
+    await $.turn.start({ prompt: 'a message', turnId: 't2' } as any)
+    for (let waited = 0; waited < ASK_HELD_RETRY_MS * 8; waited += QUIET_CHECK_MS) await d.clock.advance(QUIET_CHECK_MS)
+    expect(hold.held()).toBe(1)
+    expect(failedToast(d)).toBe(false)
+    // the person stops again while the copy is queued: it is dropped as held, owed again, and tried once more when the next message lets it in
+    d.relay.dropPrompts(HELD)
+    hold.release()
+    await d.clock.settle()
+    d.relay.acceptPrompts()
+    const again = d.relay.holdPrompts()
+    for (let waited = 0; waited < ASK_HELD_RETRY_MS * 3; waited += QUIET_CHECK_MS) await d.clock.advance(QUIET_CHECK_MS)
+    expect(again.held()).toBe(1)
+    expect(failedToast(d)).toBe(false)
+    again.release()
+  })
+
+  test('a run whose ask never counted as entered, with work still listed and the agent idle, is reminded and never failed', async ($, on) => {
+    on('classic.Stop', () => ({}) as any)
+    const d = await behindLater($, on)
+    const hold = d.relay.holdPrompts()
+    await callDashboard($, d)
+    expect(hold.held()).toBe(1)
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'dev1', type: 'shell', status: 'running', description: 'npm run dev' }] } as any)
+    await d.clock.advance(QUIET_CHECK_MS * 2)
+    expect(hold.held()).toBe(1)
+    for (let waited = 0; waited < REMIND_IDLE_MS + QUIET_CHECK_MS * 2; waited += QUIET_CHECK_MS) await d.clock.advance(QUIET_CHECK_MS)
+    expect(hold.held()).toBe(2)
+    expect(failedToast(d)).toBe(false)
+    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
+    hold.release()
+  })
+
   test("a turn the person stopped is no answer to the ask: it asks nothing again, the next turn that ends is the answer awaited", async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
