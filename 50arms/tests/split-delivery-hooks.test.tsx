@@ -416,16 +416,17 @@ for (const surface of SURFACES) {
         const compacted = firstPrompt($, 'compact')
         await read.reached
         d.world.roleOverride = undefined
-        const moved = (((await connectTo($, 24)) as any).context ?? []) as string[]
-        expect(told(moved, 'ROLE').join('')).toBe(role)
-        expect(told(moved, 'PARTA')).toEqual([])
+        // too long for the connect's own result: the next hook, the prompt whose moment read fails, carries the role, and the part waits for the one after it
+        expect(((((await connectTo($, 24)) as any).context ?? []) as string[]).some(isTold)).toBe(false)
         read.release()
-        expect((await compacted).context.some(isTold)).toBe(false)
+        const prompted = (await compacted).context
+        expect(told(prompted, 'ROLE').join('') === role).toBe(true)
+        expect(told(prompted, 'PARTA')).toHaveLength(0)
         await d.clock.settle()
         const later = [...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($)), ...(await toolContext($))]
         expect(told(later, 'Compacted.')).toHaveLength(1)
-        expect(told(later, 'ROLE')).toEqual([])
-        expect(told(later, 'PARTA').join('')).toBe(part)
+        expect(told(later, 'ROLE')).toHaveLength(0)
+        expect(told(later, 'PARTA').join('') === part).toBe(true)
       })
 
       test('a start after a connect reply that told the role and left the parts out tells the parts alone, from its moment read', async ($, on) => {
