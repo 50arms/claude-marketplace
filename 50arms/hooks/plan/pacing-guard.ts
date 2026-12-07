@@ -70,8 +70,8 @@ export function denyReason(v: PacingVerdict | null, why: 'level' | 'budget' | 'r
   if (ticket === null) return `${head} ${PACED_STOP}`
   const queue =
     ticket.state === 'ready'
-      ? `Your ticket ${ticket.id} is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.`
-      : `Your spawn is queued as ticket ${ticket.id}, place ${ticket.place} in the queue for this account. 50 Arms messages this session when the ticket is ready, ` +
+      ? 'Your place in the queue is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.'
+      : `Your spawn is queued at place ${ticket.place} in the queue for this account. 50 Arms messages this session when its place is ready, ` +
         `and holds the slot for it for ${TICKET_HOLD_MINUTES} minutes once it is ready.`
   return `${head} ${queue} ${PACED_STOP}`
 }

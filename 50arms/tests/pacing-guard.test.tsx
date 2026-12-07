@@ -64,15 +64,16 @@ describe('decideSpawn (the decision table)', () => {
 
   // DX-8451 (DEC-3533 v4, DEC-3538 v2): a refusal that queued the session names its ticket, its place, the ready message and the 10-minute hold; no refusal
   // tells the session to wait for a pacing message that says slots are free, or to retry
-  test('a queued refusal names its ticket, place, the ready message and the 10-minute hold, and never a pacing-message wait or a retry', () => {
+  test('a queued refusal names its place, the ready message and the 10-minute hold, never the ticket number, a pacing-message wait or a retry', () => {
     const waiting = { id: 'tkt-9', place: 2, state: 'waiting' as const }
     for (const reason of [
       denyReason(v({ level: 'over_pace', budget: 0 }), 'level', waiting),
       denyReason(v({ budget: 3, subAgents: 3 }), 'budget', waiting),
       denyReason(v({ budget: 3, subAgents: 2, reservedAgents: 1 }), 'reserved', waiting),
     ]) {
-      expect(reason).toContain('ticket tkt-9, place 2')
-      expect(reason).toContain('messages this session when the ticket is ready')
+      expect(reason).toContain('queued at place 2 in the queue')
+      expect(reason).not.toContain('tkt-9')
+      expect(reason).toContain('messages this session when its place is ready')
       expect(reason).toContain('10 minutes')
       expect(reason).toContain(PACED_STOP)
       expect(reason).not.toMatch(/retry/i)
@@ -82,9 +83,10 @@ describe('decideSpawn (the decision table)', () => {
     }
   })
 
-  test('a refusal of a ready ticket names the ticket and that 50 Arms returns it to the queue, with no figures', () => {
+  test('a refusal of a ready ticket says the place is ready, without its number, and that 50 Arms returns it to the queue, with no figures', () => {
     const reason = denyReason(null, 'reserved', { id: 'tkt-3', place: 0, state: 'ready' })
-    expect(reason).toContain('ticket tkt-3 is ready')
+    expect(reason).toContain('Your place in the queue is ready')
+    expect(reason).not.toContain('tkt-3')
     expect(reason).toContain('messages this session when it is ready again')
     expect(reason).not.toContain('level')
   })
@@ -1020,14 +1022,16 @@ describe('failures of the guard itself', () => {
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     const started = async () => ({ model: 'm', agentId: 'a' }) as any
     const r = await spawnGuard(env(queued))(e, started)
-    expect(r.deny).toContain('ticket tkt-7, place 1')
+    expect(r.deny).toContain('queued at place 1 in the queue')
+    expect(r.deny).not.toContain('tkt-7')
     expect(r.deny).not.toMatch(/retry/i)
     const old = await spawnGuard(env({ ...queued, ticket: undefined }))(e, started)
     expect(old.deny).toMatch(/^Usage pacing: 3 sub-agent\(s\) already run/)
     expect(old.deny).not.toContain('ticket')
     // 50 Arms sends the ticket id as a JSON number (its database BIGINT), not text: the spawn is refused with the ticket named, never as an unclaimable spawn
     const numeric = await spawnGuard(env({ ...queued, ticket: { id: 150, place: 1, state: 'waiting' } }))(e, started)
-    expect(numeric.deny).toContain('ticket 150, place 1')
+    expect(numeric.deny).toContain('queued at place 1 in the queue')
+    expect(numeric.deny).not.toContain('150')
     expect(numeric.deny).not.toContain('malformed')
   })
 
