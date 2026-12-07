@@ -147,7 +147,7 @@ describe('a card session in its repo\'s main checkout', () => {
     const { d, app } = build(on)
     d.world.cwd = WORKTREE
     await startSession($, d, 'desktop')
-    expect((await edit($)).deny).toContain(`cd "${REPO}"`)
+    expect((await edit($)).deny).toContain('is the current working directory')
     expect((await enter($)).isError).toBe(true)
     await nextMessage(d)
     expect((await edit($)).deny).toContain(`cd "${REPO}"`)
@@ -264,7 +264,7 @@ describe('no fault leaves a card session unable to edit or to start a sub-agent'
     await startSession($, d, 'desktop')
     await enter($, OTHER_WORKTREE)
     app.refusesEnter = 'Cannot enter worktree: /wt/AB-7 is not under /work/repo/.claude/worktrees. Switching from this session is limited to worktrees managed by Claude Code (created under .claude/worktrees/ of this repository).'
-    expect((await edit($)).deny).toContain('ExitWorktree')
+    expect((await edit($)).deny).toContain('Switching from this session is limited')
     await enter($)
     await nextMessage(d)
     expect((await edit($)).deny).toContain('ExitWorktree')
