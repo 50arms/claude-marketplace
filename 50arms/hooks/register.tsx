@@ -103,8 +103,8 @@ import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERV
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
-import { faultVerdict, isCheckedStart, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
-import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, isRightPlace, leaveFailedText, repoOfBoard, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
+import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -476,6 +476,8 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   if (outcome.ok) dashboardAnswered = true
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
   await settleUnsettled($, outcome)
+  // whichever call hears it first: a key a person revoked, one that lapsed and one the session's fork took over all end the session's hold in 50 Arms
+  if (outcomeRevokedBy(outcome) !== null || keyEndedOf(outcome) === 'ended') await noteCard($, null)
   return outcome
 }
 
@@ -1679,6 +1681,7 @@ function revoke($: any, hold: BandHold): Promise<void> {
     await abortSignInWatch($)
     // the band goes to no work at once, then reads the truth (a revoked key reads "access revoked" and offers Sign in)
     await update($, view, cur => ({ ...leftView(cur), agent: null }))
+    await noteCard($, null)
     detach($, 'Plan update', tellModel($, revokeNote({ ended: true })).then(() => refresh($, true)))
   })
 }
@@ -3072,6 +3075,8 @@ async function onSessionEnd($: any, e: any, next: any) {
     await update($, connectHeld, () => null)
     await update($, transcript, () => null)
     await update($, runningAgents, () => [])
+    // nor what the worktree check decided and told it: the card and its worktree are kept, and the next step is judged by where git then shows the session
+    await noteOwnMove(checkEnv($, next.signal))
     // last, so what this hook wrote is carried with the rest (the new conversation's start refreshes the view, restoreCarried)
     await carryAcrossConversation($)
   }
@@ -5179,7 +5184,7 @@ async function ownAgentTypes($: any): Promise<{ type: string; model: string | nu
 }
 
 // What the repo of the held card declares, read once a minute and not at every edit. The card names its board (`board_id`) and its type, the board its repo (`repo_name`: two reads that need only the permission to view
-// cards), and the repo's row its card-form worktree command; a Job card wants none. While 50 Arms cannot be read, what it last answered for this card stands, and is asked again a minute later.
+// cards), and the repo's row its card-form worktree command; a Job card wants none. While 50 Arms cannot be read, only the answer that none is wanted stands, and is asked again a minute later: a command is never run from an old answer.
 const CARD_FORM_TTL_MS = 60_000
 let cardForm: { card: string; at: number; form: CardForm } | null = null
 
@@ -5198,7 +5203,7 @@ async function readCardForm($: any, card: string): Promise<CardForm> {
     const repo = isJob ? null : repoOfBoard(await get(`/api/boards/${boardId}`), boardId)
     form = repo === null ? { kind: 'none' } : cardFormOf(repo, await get(`/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true, worktree_card_command: true } } }))
   } catch (err) {
-    if (kept === null) throw err
+    if (kept?.kind !== 'none') throw err
     form = kept
   }
   cardForm = { card, at: now, form }
@@ -5258,14 +5263,19 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
   }
 }
 
-// The session's own EnterWorktree, passed on as it is: what the app answers is read, and a refusal of the card's real worktree is the one thing that ends a refusal of the check without the move. A call a person stopped, and one
-// the engine never ran (`InputValidationError`: the tool was not loaded, or its arguments are wrong), is no answer of the app. The app takes a relative path from the shell's folder.
-async function onEnterWorktree($: any, e: any, next: any): Promise<any> {
+// The session's own EnterWorktree and ExitWorktree, passed on as they are: what the app answers is read. An accepted one ends what the check remembered of its last decision, and a refused entry into the card's worktree is the one
+// thing that ends a refusal of the check without a move. A call a person stopped is no answer of the app (by the app's code a plain No to its question stops the turn too; a No with words comes back as a refusal). The app
+// takes a relative path, and judges the whole call, from the shell's folder.
+async function onOwnMove($: any, e: any, next: any): Promise<any> {
   const r = await next(e)
-  if (e.agentId !== undefined || raisedByPlugin(next.origin) || next.signal.aborted || typeof e.path !== 'string') return r
-  if ((r.deny === undefined && r.isError !== true) || String(r.deny ?? r.text).includes('InputValidationError')) return r
-  const path = /^([A-Za-z]:|[\\/])/.test(e.path) ? e.path : `${await $.session.cwd()}/${e.path}`
-  await noteRefusedEntry(checkEnv($, next.signal), await sessionStanding($, path))
+  if (e.agentId !== undefined || raisedByPlugin(next.origin)) return r
+  const env = checkEnv($, next.signal)
+  if (r.deny === undefined && r.isError !== true) await noteOwnMove(env)
+  else if (e.tool === 'EnterWorktree' && typeof e.path === 'string' && !next.signal.aborted) {
+    const shell = await $.session.cwd()
+    const at = /^([A-Za-z]:|[\\/])/.test(e.path) ? e.path : `${shell}/${e.path}`
+    await noteRefusedEntry(env, { at: await sessionStanding($, at), shell: await sessionStanding($, shell), text: String(r.deny ?? r.text) })
+  }
   return r
 }
 
@@ -5275,14 +5285,14 @@ async function afterCheckFault($: any, e: any, next: any): Promise<any> {
   return verdict.go ? next(e) : { deny: verdict.deny }
 }
 
-// The card the session holds, as 50 Arms just answered it (null: none, or the ready loop clears a finished job). One update changes the record, so of two callers one sees the old card go and leaves its worktree, when the
+// The card the session holds, as 50 Arms just answered it (null: none, its key has ended, or the ready loop clears a finished job). One update changes the record, so of two callers one sees the old card go and leaves its worktree, when the
 // session stands in it, with the engine's own ExitWorktree and `keep`. A leave that fails is told with the one call to make, and nothing waits for it. The worktree itself is never removed: the repo's cleanup does that.
 async function noteCard($: any, card: string | null): Promise<void> {
   const before: { record: CardWorktree | null } = { record: null }
   await update($, cardWorktree, cur => {
     before.record = cur
     if ((cur?.card ?? null) === card) return cur
-    return card === null ? null : { card, job: null, stays: null, last: null }
+    return card === null ? null : heldCard(card)
   })
   const left = before.record
   if (left === null || left.card === card) return
@@ -7028,7 +7038,7 @@ export const register: Register = (on, options) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
     return afterCheckFault($, e, next)
   })
-  on('tool.call', { tool: 'EnterWorktree' }, onEnterWorktree)
+  on('tool.call', { tool: /^(Enter|Exit)Worktree$/ }, onOwnMove)
   // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a
   // minute), and a start the check refuses never holds a slot. The engine refuses a second agent.spawn registration without a matcher, so the order is the order of the steps of this one hook, not of two registrations. A fault of the
   // check itself is judged by git and the record alone (`faultVerdict`) and never touches a start the check already passed on, whatever usage pacing then does.

@@ -3,8 +3,8 @@ import "./run-tests-with-npm-test.generated"
 // the registrations, the app's moves and the leave, is builder-worktree-session.test.tsx.
 import { describe, expect } from 'claude-code/testing'
 
-import { faultVerdict, isCheckedStart, noteRefusedEntry, worktreeCheck, type CheckEnv } from '../hooks/builder/guard'
-import { cardArgv, cardFormOf, cardRowOf, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
+import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from '../hooks/builder/guard'
+import { cardArgv, cardFormOf, cardRowOf, heldCard, isCardsWorktree, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
 import { test } from './plan-kit'
 
 // the test engine has the timer; the plugin typings do not name it
@@ -18,7 +18,7 @@ const DECLARED = { kind: 'declared' as const, repo: 'app', template: COMMAND, re
 
 const MAIN: Standing = { kind: 'main', top: '/work/repo' }
 const linked = (branch: string | null, folder: string): Standing => ({ kind: 'linked', branch, top: `/work/repo/.claude/worktrees/${folder}` })
-const HELD: CardWorktree = { card: CARD, job: null, stays: null, last: null }
+const HELD: CardWorktree = heldCard(CARD)
 
 describe('where git says the session stands', () => {
   const git = (gitDir: string, common: string, top: string, head: string) => standingOf({ exitCode: 0, stdout: [gitDir, common, top, head].join('\n') + '\n', stderr: '' })
@@ -34,14 +34,15 @@ describe('where git says the session stands', () => {
     expect(standingOf({ exitCode: 0, stdout: 'only\ntwo\n', stderr: '' }).kind).toBe('unknown')
   })
 
-  test("the right place is a worktree on the card's branch or named after it, and a fix job's or a settled folder whatever branch is there", () => {
-    expect(isRightPlace(linked('card/AB-7', 'x'), HELD)).toBe(true)
-    expect(isRightPlace(linked(null, 'ab-7'), HELD)).toBe(true)
-    expect(isRightPlace(linked(null, 'elsewhere'), HELD)).toBe(false)
-    expect(isRightPlace(linked('card/XY-9', 'landing-fix'), { ...HELD, job: JOB_WORKTREE })).toBe(true)
-    expect(isRightPlace(linked('card/XY-9', 'elsewhere'), { ...HELD, stays: '/work/repo/.claude/worktrees/elsewhere' })).toBe(true)
-    expect(isRightPlace(MAIN, HELD)).toBe(false)
-    expect(isRightPlace(MAIN, { ...HELD, stays: WORKTREE })).toBe(false)
+  test("the card's worktree is one on its branch or named after it, and a fix job's or the one the repo's command named, whatever branch is there; a settled folder is right too, but is not the card's", () => {
+    expect(isCardsWorktree(linked('card/AB-7', 'x'), HELD)).toBe(true)
+    expect(isCardsWorktree(linked(null, 'ab-7'), HELD)).toBe(true)
+    expect(isCardsWorktree(linked(null, 'elsewhere'), HELD)).toBe(false)
+    expect(isCardsWorktree(MAIN, { ...HELD, tree: WORKTREE })).toBe(false)
+    expect(isCardsWorktree(linked('card/XY-9', 'landing-fix'), { ...HELD, job: JOB_WORKTREE })).toBe(true)
+    expect(isCardsWorktree(linked('card/XY-9', 'elsewhere'), { ...HELD, tree: '/work/repo/.claude/worktrees/elsewhere' })).toBe(true)
+    const settled = { ...HELD, stays: '/work/repo' }
+    expect([isCardsWorktree(MAIN, settled), isRightPlace(MAIN, settled), isRightPlace(MAIN, HELD)]).toEqual([false, true, false])
   })
 
   test("one folder is the same in git's spelling and in Windows'", () => {
@@ -116,6 +117,8 @@ describe('the decision table', () => {
     nextMessage()
     return (await worktreeCheck(env, step)).go
   }
+  // the app refuses the session's own EnterWorktree into `at`, asked from the session's own folder unless a test says otherwise
+  const appRefuses = async (env: CheckEnv, at: Standing, over: { shell?: Standing; text?: string } = {}) => noteRefusedEntry(env, { at, shell: over.shell ?? (await env.standing()), text: over.text ?? 'Cannot enter worktree' })
   const UNREADABLE: Partial<CheckEnv> = { worktree: async () => { throw new Error('503 from 50 Arms') } }
   const COMMAND_FAILS: Partial<CheckEnv> = { worktree: async () =>({ error: 'the worktree command exited 2', isOtherRepo: false }) }
   const MOVE_REFUSED: Partial<CheckEnv> = { enter: async () => ({ error: 'the app refused' }) }
@@ -156,12 +159,12 @@ describe('the decision table', () => {
       test(`${cause} on ${what}: refused however often it is repeated, until the app refuses the session's own move into the card's worktree; then on, told once, and nothing is tried again`, async () => {
         const { env, seen } = world(failure, standing)
         // before any refusal, the app's answer to the session says nothing about the way out
-        await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
+        await appRefuses(env, linked('card/AB-7', 'AB-7'))
         for (const step of ['edit', 'start', 'edit'] as const) expect(await goes(env, step)).toBe(false)
-        for (const noProof of [unknownStanding('no such folder'), linked('card/XY-9', 'XY-9'), MAIN]) await noteRefusedEntry(env, noProof)
+        for (const noProof of [unknownStanding('no such folder'), linked('card/XY-9', 'XY-9'), MAIN]) await appRefuses(env, noProof)
         expect(await goes(env)).toBe(false)
         expect(seen.told).toEqual([])
-        await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
+        await appRefuses(env, linked('card/AB-7', 'AB-7'))
         expect(await goes(env, 'start')).toBe(true)
         env.worktree = async () => { throw new Error('tried again') }
         expect(await goes(env)).toBe(true)
@@ -176,7 +179,7 @@ describe('the decision table', () => {
     expect(await goes(env)).toBe(false)
     for (const settles of [false, true]) {
       if (settles) {
-        await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
+        await appRefuses(env, linked('card/AB-7', 'AB-7'))
         expect(await goes(env)).toBe(true)
       }
       seen.standing = linked('card/AB-7', 'AB-7')
@@ -184,6 +187,28 @@ describe('the decision table', () => {
       seen.standing = MAIN
       expect(await goes(env)).toBe(false)
     }
+  })
+
+  test('a refusal the app gives for another reason than the worktree itself is no proof: a shell in another folder than the session, or input the tool never ran on', async () => {
+    const { env } = world(MOVE_REFUSED)
+    const at = linked('card/AB-7', 'AB-7')
+    expect(await goes(env)).toBe(false)
+    for (const over of [{ shell: at }, { shell: unknownStanding('not a git repository') }, { text: 'InputValidationError: path' }]) await appRefuses(env, at, over)
+    expect(await goes(env)).toBe(false)
+  })
+
+  test("a worktree the repo calls by a name of its own counts once the repo's command named it, and no other then does; before that, any worktree on no other card's branch may be it", async () => {
+    const own = linked('z-12', 'z-12-fix')
+    const named = world({ ...MOVE_REFUSED, worktree: async () => ({ path: own.top }) })
+    expect(await goes(named.env)).toBe(false)
+    await appRefuses(named.env, linked('feature/x', 'x'))
+    expect(await goes(named.env)).toBe(false)
+    await appRefuses(named.env, own)
+    expect(await goes(named.env)).toBe(true)
+    const unnamed = world(UNREADABLE)
+    expect(await goes(unnamed.env)).toBe(false)
+    await appRefuses(unnamed.env, own)
+    expect(await goes(unnamed.env)).toBe(true)
   })
 
   test('a failure where nothing is refused goes on at once: a worktree of no other card, a folder proven to be another repo\'s, and git that cannot answer. Each is told once', async () => {
@@ -218,6 +243,19 @@ describe('the decision table', () => {
     expect(await goes(moved.env)).toBe(true)
   })
 
+  test("the session's own move ends what the decision before it found, the one a message's calls share and a settled folder included: the next step is judged afresh", async () => {
+    const { env, seen } = world()
+    expect((await worktreeCheck(env, 'start')).go).toBe(true)
+    seen.standing = MAIN
+    await noteOwnMove(env)
+    expect((await worktreeCheck(env, 'start')).go).toBe(true)
+    expect(seen.entered).toEqual([WORKTREE, WORKTREE])
+    const settled = world(COMMAND_FAILS, MAIN, { ...HELD, stays: MAIN.top })
+    expect(await goes(settled.env)).toBe(true)
+    await noteOwnMove(settled.env)
+    expect(await goes(settled.env)).toBe(false)
+  })
+
   test('a step stopped while its command runs holds up nobody: a call that waited on it decides for itself, and the stopped one does nothing more, whatever its command then answers', async () => {
     for (const late of [{ path: WORKTREE }, { error: 'the worktree command was killed', isOtherRepo: false }]) {
       const { env, seen } = world()
@@ -249,7 +287,7 @@ describe('the decision table', () => {
   test('a fault in the check itself is judged like any failed move, by the same record: refused in a main checkout until the way out is shown shut; never in the right place or a settled folder', async () => {
     const { env, seen } = world()
     for (let i = 0; i < 3; i++) expect((await faultVerdict(env, 'timeout')).go).toBe(false)
-    await noteRefusedEntry(env, linked('card/AB-7', 'AB-7'))
+    await appRefuses(env, linked('card/AB-7', 'AB-7'))
     for (let i = 0; i < 2; i++) expect((await faultVerdict(env, 'timeout')).go).toBe(true)
     expect(seen.told).toHaveLength(1)
     expect((await faultVerdict(world({}, linked('card/AB-7', 'AB-7')).env, 'timeout')).go).toBe(true)

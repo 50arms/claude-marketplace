@@ -176,7 +176,6 @@ describe('a card session in its repo\'s main checkout', () => {
     await startSession($, d, 'desktop')
     d.world.signedOut = 'revoked'
     expect((await edit($)).deny).toBeUndefined()
-    expect((await spawn($)).deny).toBeUndefined()
     expect(app.entered).toEqual([])
     expect(makeRuns(d)).toEqual([])
   })

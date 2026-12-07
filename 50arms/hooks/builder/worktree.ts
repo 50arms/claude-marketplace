@@ -38,9 +38,11 @@ export function cardFormOf(repo: string, row: unknown): CardForm {
 export const cardArgv = (template: readonly string[], card: string): string[] => template.map(arg => arg.replaceAll('{card}', card))
 
 // What the session holds and where it works on it, in `$.state` so a module reload keeps it. `card`: the card 50 Arms last answered the session holds, so a load that could not read it changes nothing (no record: it
-// answered none). `job`: the worktree a fix job's connect prepared. `stays`: the folder the check goes on in for this card, the one the plugin moved the session into or the one it settled on after a failure. `last`: what the
-// check's last decision did, until a step finds the session in the right place; `shut`: it refused, and the app then refused the session its way out.
-export type CardWorktree = { card: string; job: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null }
+// answered none, or that the session's key has ended). `job`: the worktree a fix job's connect prepared. `tree`: the card's worktree by its path, as the repo's command gave it or a step found the session in it. `stays`: another
+// folder the check settled on after a failure. `last`: what the check's last decision did, until a step finds the session in the card's worktree or the session moves itself; `shut`: it refused, and the app then refused the
+// session its way out.
+export type CardWorktree = { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null }
+export const heldCard = (card: string): CardWorktree => ({ card, job: null, tree: null, stays: null, last: null })
 
 // Where the session stands, from ONE git call: `git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel --abbrev-ref HEAD`. The first two differ in a linked worktree and are equal in a
 // main checkout. The branch is `HEAD` while it is detached (a rebase, a checkout of a commit): then there is none. Git that cannot answer (no checkout, no git, a repo with no commit) is `unknown`, never a guess.
@@ -69,19 +71,26 @@ export const otherCardOf = (standing: Standing, card: string): string | null => 
   return m !== null && m[1] !== card ? m[1] : null
 }
 
-// Where the session may work on its card: a worktree on the card's branch or named after the card, and, whatever branch is checked out there, a fix job's own worktree and the folder the check goes on in.
-export const isRightPlace = (standing: Standing, { card, job, stays }: CardWorktree): boolean =>
-  [job, stays].some(folder => folder !== null && sameFolder(folder, standing.top)) || (standing.kind === 'linked' && (standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase()))
+const isFolder = (standing: Standing, folder: string | null): boolean => folder !== null && sameFolder(folder, standing.top)
+
+// THE question of the check: is this folder the card's worktree? A worktree on the card's branch or named after the card, and, whatever it is called and whatever branch is checked out there, a fix job's own and the path the repo's
+// command gave.
+export const isCardsWorktree = (standing: Standing, { card, job, tree }: CardWorktree): boolean =>
+  isFolder(standing, job) || isFolder(standing, tree) || (standing.kind === 'linked' && (standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase()))
+
+// Where the session may work on its card: there, or in the folder the check settled on.
+export const isRightPlace = (standing: Standing, record: CardWorktree): boolean => isCardsWorktree(standing, record) || isFolder(standing, record.stays)
 
 // The only places a step is ever refused for a worktree: a repo's main checkout and another card's branch. From both the app lets the session enter a worktree of the same repo.
 export const isRefusable = (standing: Standing, card: string): boolean => standing.kind === 'main' || otherCardOf(standing, card) !== null
 
-// The refusal of a failed move: the cause, then the way out, which needs nothing from 50 Arms.
+// The refusal of a failed move: the cause, then the way out, which needs nothing from 50 Arms. The `cd` is part of it: the app refuses EnterWorktree into the folder the shell is in.
 // Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.
 export function refusedText(card: string, standing: Standing, cause: string): string {
   const other = otherCardOf(standing, card)
   const where = other === null ? 'a shared checkout' : `the worktree of ${other}`
-  return `This step is refused: ${cause}, and this session, which holds ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions and call EnterWorktree with its path; every step then goes through. None of that needs 50 Arms. If the app refuses that call, repeat this step.`
+  const leaveFirst = other === null ? '' : ' If the app answers that switching is limited, call ExitWorktree with action keep first.'
+  return `This step is refused: ${cause}, and this session, which holds ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions, go back to this session's own folder with \`cd "${standing.top}"\` (the app refuses to enter the folder the shell is in), then call EnterWorktree with the worktree's path; every step then goes through.${leaveFirst} None of that needs 50 Arms. If the app still refuses that call, repeat this step.`
 }
 
 // Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.
