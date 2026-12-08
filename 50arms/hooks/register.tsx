@@ -944,7 +944,7 @@ async function appSelf($: any): Promise<any> {
   return appSession($, 'self')
 }
 
-// CP-249: the permission mode in the app's record of a session, or null when it names none
+// CP-249: the permission mode in the app's record of a session, or null when it names none: the one reader, for the restart and the move
 const permissionModeOf = (record: any): string | null => (typeof record?.permissionMode === 'string' ? record.permissionMode : null)
 
 // The desktop app's record of a session (`get_session`: its `isArchived`, and for a session another started its `parentSessionId` and `detached`), parsed;
@@ -956,8 +956,9 @@ async function appSession($: any, sessionId: string): Promise<any> {
 // The first steps: the permission-mode gate, the update step, and the one ask to the model; the quiet check takes it from there.
 async function runRestart($: any): Promise<void> {
   const self = await appSelf($)
-  if (!permitsRestart(self?.permissionMode)) {
-    await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' ? cur : notAutomatic(cur, self?.permissionMode)))
+  const mode = permissionModeOf(self)
+  if (!permitsRestart(mode)) {
+    await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' ? cur : notAutomatic(cur, mode)))
     return
   }
   const appSessionId = typeof self?.sessionId === 'string' ? self.sessionId : null
@@ -3146,8 +3147,8 @@ async function ensureReadyLoop($: any): Promise<void> {
   await update($, readyLoop, () => joiningLoop())
   startReadyTicker($)
   detach($, 'Ready list', syncReady($))
-  // CP-249 (DEC-5448 v2): a session that joins the ready list builds the machine's list of repos it may move into, so the file the dashboard shows is current before any card of another repo is offered
-  detach($, 'Listing the repos this session may move into', generateSessionRepos($))
+  // CP-249 (DEC-5448 v2): a session that joins the ready list writes the machine's list of repos it may move into, so the file the dashboard shows is current before any card of another repo is offered
+  detach($, 'Listing the repos this session may move into', writeSessionRepos($))
 }
 
 // Out of the loop, for the reason `told` (null: nothing to say). `stopped`: a person's Stop or a held bundle, which only the person's next message ends. Nothing is sent to the dashboard: a session leaves the list by its disconnect, its sign-out,
@@ -3387,9 +3388,9 @@ async function noteConversationStart($: any, source: unknown): Promise<void> {
 }
 
 // CP-249 (DEC-5448 v2): the repos this machine lets a session move into, built from what is there (ready/session-repos.ts): the folders the Claude config file trusts by their own entry, each one that is the main checkout of a
-// GitHub repo. The list is written to the machine's file as the plugin's output, for the dashboard to show; nothing reads it back. A folder that is gone, or is no checkout, is left out, never a failure; a trust record that cannot
-// be read fails loud.
-async function generateSessionRepos($: any): Promise<SessionRepo[]> {
+// GitHub repo. A folder that is gone, or is no checkout, is left out, never a failure; a trust record that cannot be read fails loud. Building writes nothing: the move judgement uses the built list only.
+type SessionReposBuilt = { at: number; repos: SessionRepo[]; trustFile: string }
+async function buildSessionRepos($: any): Promise<SessionReposBuilt> {
   const home = await homeDir($)
   if (home === null) throw new Error('no home directory')
   const trustFile = trustFilePath(home, await $.env.get('CLAUDE_CONFIG_DIR'))
@@ -3401,19 +3402,32 @@ async function generateSessionRepos($: any): Promise<SessionRepo[]> {
     const repo = await folderRepo($, folder)
     if ('origin' in repo) checked.push({ remote: repo.origin, folder })
   }
-  const repos = sessionReposOf(checked)
-  await $.fs.write(sessionReposPath(home), sessionReposText(repos, new Date(await $.clock.now()).toISOString(), trustFile))
-  sessionReposKept = { at: await $.clock.now(), repos }
-  return repos
+  sessionReposKept = { at: await $.clock.now(), repos: sessionReposOf(checked), trustFile }
+  return sessionReposKept
 }
 
 // The list as last built, for at most SESSION_REPOS_KEEP_MS: one card's judgements (its connect, its look and the look's second read) build it once. Only a cache: a reload builds it again.
 const SESSION_REPOS_KEEP_MS = 60_000
-let sessionReposKept: { at: number; repos: SessionRepo[] } | null = null
+let sessionReposKept: SessionReposBuilt | null = null
 async function sessionRepos($: any): Promise<SessionRepo[]> {
   const kept = sessionReposKept
   if (kept !== null && (await $.clock.now()) - kept.at < SESSION_REPOS_KEEP_MS) return kept.repos
-  return generateSessionRepos($)
+  return (await buildSessionRepos($)).repos
+}
+
+// CP-249: the machine's file, for the dashboard to show (nothing here reads it back). A step of its own, run detached at a ready join: a failed write is a toast and never fails a move. The engine's `$.fs` has no rename, so the
+// file is written whole in one call, and only when the list differs from the one this process last wrote (or the file is gone), so a session joining again rewrites nothing.
+let sessionReposWritten: string | null = null
+async function writeSessionRepos($: any): Promise<void> {
+  const home = await homeDir($)
+  if (home === null) throw new Error('no home directory')
+  const path = sessionReposPath(home)
+  await sessionRepos($)
+  const built = sessionReposKept!
+  const key = JSON.stringify(built.repos)
+  if (sessionReposWritten === key && (await $.fs.exists(path))) return
+  await $.fs.write(path, sessionReposText(built.repos, new Date(await $.clock.now()).toISOString(), built.trustFile))
+  sessionReposWritten = key
 }
 
 // What the move is judged on, and the judgement: the ONE judgement of a queue card, the model's connect (withRepoMove) and the look (moveToCardsRepo) alike. null: a Job card, which is never moved. `holds` is what the session

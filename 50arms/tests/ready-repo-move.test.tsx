@@ -299,6 +299,20 @@ describe('a ready session takes a card of another repo', () => {
     expect(typeof written.generated_at).toBe('string')
   })
 
+  test('a write of the list file that the machine refuses is a toast, and the move is judged on the built list and still goes through', async ($, on) => {
+    const { d, app } = await ready($, on, {
+      before: (d: any) => {
+        d.world.fsWriteDeniedFor = SESSION_REPOS_FILE
+      },
+    })
+    expect(d.toasts.some((t: string) => t.includes('Listing the repos this session may move into failed'))).toBe(true)
+    expect(d.world.files[sessionReposPath(HOME_DIR)]).toBeUndefined()
+    handCard(d)
+    await connect($)
+    await turnEnds($, d)
+    expect(app.moves).toEqual([PLUGINS])
+  })
+
   test("a repo with no checkout in a folder the person trusted gives the card back naming the list, and the session never moves", async ($, on) => {
     const { d, app } = await ready($, on, { trusted: [APP] })
     handCard(d)

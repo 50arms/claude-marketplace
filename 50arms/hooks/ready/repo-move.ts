@@ -6,7 +6,7 @@
 // start hooks do not run again after a move, so the clear is the start of the new repo's conversation.
 
 import { sameFolder } from '../builder/worktree'
-import { AUTOMATIC_MODES } from '../restart/handshake'
+import { permitsRestart } from '../restart/handshake'
 import { SESSION_REPOS_FILE, checkoutsOf, type SessionRepo } from './session-repos'
 
 // The app's tool that moves a running session into another folder. The user approves the exact folder, unless their permission mode asks no one.
@@ -74,7 +74,7 @@ export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
   if (refused !== undefined) return { kind: 'give-back', reason: `an earlier move of this session into ${f.repo} was refused (${refused})` }
   if (f.conversation) return { kind: 'give-back', reason: PERSON_TALKING_TEXT }
   if (f.holds !== null && !(f.holds.length === 1 && f.holds[0] === f.card)) return { kind: 'give-back', reason: `this session holds ${f.holds.length === 0 ? 'nothing' : f.holds.join(' and ')}, not only ${f.card}, and a move clears what it holds` }
-  if (f.mode === null || !AUTOMATIC_MODES.includes(f.mode)) return { kind: 'give-back', reason: `this session's permission mode (${f.mode ?? 'not known'}) asks a person before the app moves it into another folder` }
+  if (!permitsRestart(f.mode)) return { kind: 'give-back', reason: `this session's permission mode (${f.mode ?? 'not known'}) asks a person before the app moves it into another folder` }
   const folders = f.repoRemote === null ? [] : checkoutsOf(f.folders, f.repoRemote)
   if (folders.length === 0) return { kind: 'give-back', reason: `this machine has no checkout of the repo ${f.repo}${f.repoRemote === null ? '' : ` (${f.repoRemote})`} in a folder the person trusted for Claude (${SESSION_REPOS_FILE})` }
   if (folders.length > 1) return { kind: 'give-back', reason: `this machine has ${folders.length} trusted checkouts of the repo ${f.repo} (${folders.join(', ')}), and the plugin does not choose between them` }
