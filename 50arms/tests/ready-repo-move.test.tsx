@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { compactionClearMarkKey } from '../hooks/compaction/control'
 import { READY_TICK_MS } from '../hooks/ready/loop'
-import { PERSON_CAME_TEXT, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath, settleVerdict } from '../hooks/ready/repo-move'
+import { PERSON_CAME_TEXT, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath, settleVerdict } from '../hooks/ready/repo-move'
 import type { RepoMove, RepoMoveFacts } from '../hooks/ready/repo-move'
 import { test, dashboard, startSession, HOME_DIR, SESSION_ID, CLOCK_START } from './plan-kit'
 
@@ -243,7 +243,7 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.clearRuns).toEqual([])
   })
 
-  test('a move back the app does not show is said plainly, never reported as done, and the next look asks again until the session stands in its first folder', async ($, on) => {
+  test('a move back the app does not show is said plainly, never reported as done, and it is asked once, and no look takes a card while the session still stands in the card's folder', async ($, on) => {
     const { d, app } = await ready($, on)
     app.shows = false
     handCard(d)
@@ -275,6 +275,88 @@ describe('a ready session takes a card of another repo', () => {
     expect(app.moves).toHaveLength(asked + 1)
     expect(d.world.root).toBe(APP)
     expect(d.clearRuns).toEqual([])
+  })
+
+  // the compaction control file of a session that asked for a clear: it starts a clear whenever no other clear holds the guard
+  const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${SESSION_ID}.json`
+  const askClear = (d: any) => {
+    const control = { floorTokens: 250_000, passAtTokens: 907_000, windowTokens: 1_000_000, releaseUntilMs: CLOCK_START + 3_600_000, releaseId: 'r1', agents: {}, valves: { 'claude-opus-4-8': 907_000 }, mode: 'clear' }
+    d.world.files[CONTROL_FILE] = JSON.stringify({ v: 1, sessionId: SESSION_ID, control, askedAt: null })
+  }
+
+  test('the clear guard is held through the refused clear's move back, so no compaction clear starts meanwhile, and is free once the move back is done', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.shows = false
+    handCard(d)
+    await connect($)
+    await $.turn.complete(TURN)
+    await d.clock.advance(2000)
+    // the move lands, a person speaks, and the app never shows the move back: the wait runs on while the guard is held
+    await $.prompt.submit({ text: 'wait', origin: { kind: 'composer' } } as any)
+    d.world.root = PLUGINS
+    await d.clock.advance(MOVE_POLL_MS * 2)
+    askClear(d)
+    await d.clock.advance(READY_TICK_MS)
+    expect(d.clearRuns).toEqual([])
+    await d.clock.advance(MOVE_WAIT_MS + 4000)
+    await d.clock.settle()
+    expect(givenBack(d)).toHaveLength(1)
+    // the guard is free now: the compaction's own clear runs
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(d.clearRuns.length).toBeGreaterThan(0)
+  })
+
+  test('a throw before the clear gives the guard back, so a later clear is not blocked for the rest of the process', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.shows = false
+    handCard(d)
+    await connect($)
+    await $.turn.complete(TURN)
+    await d.clock.advance(2000)
+    // the session's id cannot be read once: the step before the clear throws
+    let throwOnce = false
+    const id = d.world.sessionId
+    Object.defineProperty(d.world, 'sessionId', {
+      configurable: true,
+      get() {
+        if (throwOnce) {
+          throwOnce = false
+          throw new Error('the engine could not name the session')
+        }
+        return id
+      },
+      set() {},
+    })
+    throwOnce = true
+    d.world.root = PLUGINS
+    await d.clock.advance(MOVE_POLL_MS * 2)
+    await d.clock.settle()
+    expect(throwOnce).toBe(false)
+    askClear(d)
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(d.clearRuns.length).toBeGreaterThan(0)
+  })
+
+  test('while a move back is owed and not shown, a card is taken by no look, even one of the repo of the folder the session stands in', async ($, on) => {
+    const { d, app } = await ready($, on, { seed: (d: any) => d.seedState('repoMove', { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: true, backAsked: true, until: CLOCK_START + 3_600_000 }) })
+    d.world.cwd = PLUGINS
+    d.world.root = PLUGINS
+    // the queue hands the session another card of the plugins repo
+    handCard(d, OTHER_CARD)
+    await d.clock.advance(READY_TICK_MS * 3)
+    await d.clock.settle()
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toEqual([])
+    // the look took nothing: the loop did not go on to work
+    expect(d.stateWrites.filter((w: any) => w.key === 'readyLoop' && w.value?.phase === 'working')).toEqual([])
+    // the record is kept, even past its expiry, until the session stands elsewhere
+    await d.clock.advance(3_600_000 * 2)
+    await d.clock.settle()
+    expect(app.moves).toEqual([])
+    expect(d.stateWrites.filter((w: any) => w.key === 'repoMove' && w.value === null)).toEqual([])
   })
 
   test('a move the app accepted and lands after the plugin gave it up is found by a later look and moved back, not worked in', async ($, on) => {
