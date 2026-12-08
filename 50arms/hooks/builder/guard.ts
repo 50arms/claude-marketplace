@@ -15,7 +15,7 @@ import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, ref
 //  7. the move failed in a worktree that is not on another card's branch: goes on, told, settled;
 //  8. the move failed because the folder is proven to be another repo's, and the app refuses a worktree of another repo: goes on, told, settled;
 //  9. the move failed in a main checkout or on another card's branch, and since the refusal the app has refused the session's OWN EnterWorktree into the card's worktree, asked from the session's own folder
-//     (`noteRefusedEntry`): goes on, told, settled. A refusal that names another running session's worktree is no proof. Trade-off kept on purpose, so a repo with worktree names of its own is never locked: before the repo's
+//     (`noteRefusedEntry`): goes on, told, settled. A refusal that names another running session's worktree is no proof while the path is only guessed; for the path the command named it ends the refusal. Trade-off kept on purpose, so a repo with worktree names of its own is never locked: before the repo's
 //     command has named a path, a refusal entering any linked worktree on no other card's branch counts;
 // 10. every other failed move there, however often the step is repeated, 50 Arms being unreadable and a folder of unknown origin included: refused, with the cause and the way out.
 // Whatever the check throws, or running past its time, is a failed move like any other (`faultVerdict`).
@@ -84,8 +84,9 @@ export async function noteOwnMove(env: Pick<CheckEnv, 'record' | 'remember'>): P
 
 // What the app answers to a call the session can make good by itself: input the tool never ran on (it was not loaded, or its arguments are wrong), and a session that entered one worktree and may go straight only to one under
 // `.claude/worktrees`, until it has left the first (`refusedText` says so).
-// A worktree that belongs to another running Claude Code session says nothing of this session's own way out.
-const NO_PROOF = /InputValidationError|limited to worktrees managed by Claude Code|(?:belongs|held|owned)\b[^.\n]*\banother (?:running )?Claude Code session/i
+const NO_PROOF = /InputValidationError|limited to worktrees managed by Claude Code/
+// A worktree that belongs to another running Claude Code session: no proof when the worktree was only guessed to be the card's (the repo's command has named no path); the path the command named is the card's, so its refusal ends it.
+const OTHER_SESSION = /(?:belongs|held|owned)\b[^.\n]*\banother (?:running )?Claude Code session/i
 
 // The app refused the session's own EnterWorktree into the folder `at`, with `text`, while its shell stood in `shell`. After a refusal of the check that proves the way out shut, when both hold:
 // - `at` is the card's worktree. A mistyped path, a worktree not made yet or another card's proves nothing. Before the repo's command has ever named the path, a worktree on no other card's branch may be it: entered, row 7 would take it.
@@ -95,6 +96,7 @@ export async function noteRefusedEntry(env: Pick<CheckEnv, 'record' | 'remember'
   if (record?.last !== 'refused' || at.kind !== 'linked' || NO_PROOF.test(text)) return
   const mayBeCards = record.tree === null && record.job === null && otherCardOf(at, record.card) === null
   if (!mayBeCards && !isCardsWorktree(at, record)) return
+  if (mayBeCards && OTHER_SESSION.test(text)) return
   if (sameFolder(shell.top, (await env.standing()).top)) await env.remember(record.card, { last: 'shut' })
 }
 
