@@ -113,8 +113,8 @@ export function keyEndedOf(o: ToolOutcome): KeyEnded {
 
 // The agent gate. A session must hold a team agent before it reads a plan or a card, and two things say it holds none.
 // The MCP's own halt: once `session_connect` answered that no agent can be signed in as, every other dashboard call answers that block as an
-// error result (`{state, instruction, ...}` as JSON, status 0) until a `session_connect` holds one. And the dashboard's own 403 for a
-// session whose agent was released (the session ended and came back): the envelope's body is `{error, state, instruction}`.
+// error result (`{state, policies, ...}` as JSON, status 0) until a `session_connect` holds one. And the dashboard's own 403 for a
+// session whose agent was released (the session ended and came back): the envelope's body is `{error, state, policies}`.
 // The state when the outcome is either, else null.
 export type AgentBlock = 'agent_needed' | 'agent_limit_reached' | 'agent_not_held'
 const AGENT_BLOCKS: readonly string[] = ['agent_needed', 'agent_limit_reached', 'agent_not_held']
@@ -123,7 +123,8 @@ export function agentBlockOf(o: ToolOutcome): AgentBlock | null {
 }
 
 // The agent gate's refusal itself, with the server's `instruction` and the cap it names: the same answer `agentBlockOf` reads the state from.
-export type AgentRefusal = { state: AgentBlock; instruction: string; [field: string]: unknown }
+// CP-255: the words arrive as `policies[]` (`{key, text}`), never as an `instruction`, which a refusal need not carry
+export type AgentRefusal = { state: AgentBlock; [field: string]: unknown }
 export function agentRefusalOf(o: ToolOutcome): AgentRefusal | null {
   if (o.ok) return null
   let refusal: any
@@ -139,7 +140,7 @@ export function agentRefusalOf(o: ToolOutcome): AgentRefusal | null {
   } else {
     return null
   }
-  if (refusal === null || typeof refusal !== 'object' || typeof refusal.instruction !== 'string') return null
+  if (refusal === null || typeof refusal !== 'object' || typeof refusal.state !== 'string') return null
   return AGENT_BLOCKS.includes(refusal.state) ? (refusal as AgentRefusal) : null
 }
 
