@@ -7,7 +7,7 @@ import { compactionClearMarkKey } from '../hooks/compaction/control'
 import { READY_TICK_MS } from '../hooks/ready/loop'
 import { PERSON_CAME_TEXT, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath } from '../hooks/ready/repo-move'
 import type { RepoMoveFacts } from '../hooks/ready/repo-move'
-import { test, dashboard, startSession, HOME_DIR } from './plan-kit'
+import { test, dashboard, startSession, HOME_DIR, SESSION_ID } from './plan-kit'
 
 const CARD = 'PL-3'
 const OTHER_CARD = 'PL-4'
@@ -32,7 +32,7 @@ describe('the machine names the repos a session may move to, and the one judgeme
 
   test('a prompt is a person\'s unless the engine names a machine-made origin: a missing, unclassified or unknown origin fails closed', () => {
     for (const origin of [{ kind: 'composer' }, { kind: 'bridge' }, { kind: 'sdk' }, { kind: 'unclassified' }, { kind: 'auto-continuation' }, { kind: 'slack-ping' }, { kind: 'a-kind-from-a-newer-engine' }, {}, undefined, null]) expect(isPersonsPrompt(origin as any)).toBe(true)
-    for (const origin of [{ kind: 'task-notification' }, { kind: 'projects-relay' }, { kind: 'channel' }, { kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'scheduled-trigger' }, { kind: 'coordinator' }, { kind: 'observer' }]) expect(isPersonsPrompt(origin as any)).toBe(false)
+    for (const origin of [{ kind: 'task-notification' }, { kind: 'projects-relay' }, { kind: 'channel' }, { kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'scheduled-trigger' }, { kind: 'coordinator' }, { kind: 'observer' }, { kind: 'plugin', name: 'another' }]) expect(isPersonsPrompt(origin as any)).toBe(false)
   })
 
   test('a session moves only when it is proven to stand in another repo and nothing says no; every other no gives the card back with its reason', () => {
@@ -55,6 +55,7 @@ describe('a ready session takes a card of another repo', () => {
   async function ready($: any, on: any, over: { folders?: Record<string, string> | null; connected?: boolean } = {}) {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
+    on('classic.SessionStart', () => ({}) as any)
     const d = dashboard(on, { connected: over.connected ?? false })
     const app = { moves: [] as string[], refuses: null as string | null, shows: true }
     on('tool.call', { tool: CONNECT }, (_$: any, e: any) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: e.target }, card: { id: e.target, title: 'The whole card text' } } }) }) as any)
@@ -85,6 +86,9 @@ describe('a ready session takes a card of another repo', () => {
     if (folders !== null) d.world.files[repoFoldersPath(HOME_DIR)] = JSON.stringify(folders)
     d.setEnv(HOST_VAR, HOST)
     await startSession($, d, 'desktop')
+    // the conversation starts: no person has spoken in it (the plugin counts a conversation it did not see begin as a person's)
+    await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: SESSION_ID, transcript_path: '/work/main.jsonl' } as any)
+    await d.clock.settle()
     return { d, app }
   }
   // the server hands the session a card: it holds it, and the server's loop takes it as its job
@@ -222,6 +226,50 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.clearRuns).toEqual([])
   })
 
+  test('a move back the app does not show is said plainly, never reported as done, and the next look asks again until the session stands in its first folder', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.shows = false
+    handCard(d)
+    await connect($)
+    await $.turn.complete(TURN)
+    await d.clock.advance(2000)
+    // the move landed, then a person spoke, and the move back is not shown
+    d.world.root = PLUGINS
+    await $.prompt.submit({ text: 'stop', origin: { kind: 'composer' } } as any)
+    await d.clock.advance(MOVE_WAIT_MS + 4000)
+    await d.clock.settle()
+    expect(d.world.root).toBe(PLUGINS)
+    expect(d.toasts.some((t: string) => t.includes('could not be shown back') && t.includes(APP))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes(`asked to move back to ${APP}, where its conversation began`))).toBe(false)
+    expect(d.clearRuns).toEqual([])
+    // the app gets there later: the next look settles it
+    app.shows = true
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(d.world.root).toBe(APP)
+    expect(d.clearRuns).toEqual([])
+  })
+
+  test('a move the app accepted and lands after the plugin gave it up is found by a later look and moved back, not worked in', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.shows = false
+    handCard(d)
+    await connect($)
+    await $.turn.complete(TURN)
+    await d.clock.advance(MOVE_WAIT_MS + 2000)
+    await d.clock.settle()
+    expect(givenBack(d)).toHaveLength(1)
+    // the late move lands
+    app.shows = true
+    d.world.cwd = PLUGINS
+    d.world.root = PLUGINS
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(d.world.root).toBe(APP)
+    expect(app.moves.at(-1)).toBe(APP)
+    expect(d.clearRuns).toEqual([])
+  })
+
   test('a sub-agent still running holds the move, and nothing is given back or cleared meanwhile', async ($, on) => {
     const { d, app } = await ready($, on)
     handCard(d)
@@ -257,6 +305,7 @@ describe('a ready session takes a card of another repo', () => {
     await $.turn.complete(TURN)
     await d.clock.advance(2000)
     expect(app.moves).toEqual([PLUGINS])
+    app.shows = true
     await $.prompt.submit({ text: 'wait, what are you doing?', origin: { kind: 'composer' } } as any)
     d.world.cwd = PLUGINS
     d.world.root = PLUGINS
@@ -276,6 +325,7 @@ describe('a ready session takes a card of another repo', () => {
     await $.turn.complete(TURN)
     await d.clock.advance(2000)
     await $.turn.start({ prompt: 'go on', turnId: 't2' } as any)
+    app.shows = true
     d.world.root = PLUGINS
     await $.turn.complete(TURN)
     await d.clock.advance(2000)

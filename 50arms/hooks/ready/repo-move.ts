@@ -5,12 +5,29 @@
 // The app's own tool moves a session when the turn that asked ends, and the move leaves the old conversation (its instruction text and skills) in place: only a clear after it puts the new folder's context in force. Session
 // start hooks do not run again after a move, so the clear is the start of the new repo's conversation.
 
+import { sameFolder } from '../builder/worktree'
+
 // The app's tool that moves a running session into another folder. The user approves the exact folder, unless their permission mode asks no one.
 export const CHANGE_DIRECTORY_TOOL = 'mcp__ccd_directory__change_directory'
 
 // How long the plugin waits for the app to show the session in the new folder, and how often it looks. The app moves the session when the turn that asked ends, so the wait starts as the turn does.
 export const MOVE_WAIT_MS = 30_000
 export const MOVE_POLL_MS = 500
+
+// The move the plugin asked of the app and has not seen through: `origin` is the folder the conversation began in, `folder` the card's repo's. The app may land a move accepted long ago at the end of a later turn, so the record is
+// kept until `until` and each look compares where the session stands with it. `failed`: the plugin gave the move up (the card went back); a session found in `folder` then is moved back, never worked in.
+export type RepoMove = { card: string; repo: string; folder: string; origin: string; failed: boolean; until: number }
+export const REPO_MOVE_KEEP_MS = 10 * 60_000
+
+// What a look does about a recorded move, from where the session stands now. `clear`: a move that landed after the plugin stopped waiting for it, for the card the queue still holds and nobody spoke: it is cleared into the new repo as
+// the move meant. `back`: the session is in the card's folder and must not stay (the move was given up, or the card or the conversation changed): move it back and confirm it. `wait`: it stands in the folder the conversation began in,
+// or somewhere that is not this move's, so nothing is done yet. `drop`: the record has expired.
+export type SettleVerdict = 'clear' | 'back' | 'wait' | 'drop'
+export function settleVerdict(move: RepoMove, at: { now: number; root: string; queueJob: string | null; personSpoke: boolean }): SettleVerdict {
+  if (at.now > move.until) return 'drop'
+  if (!sameFolder(at.root, move.folder)) return 'wait'
+  return !move.failed && at.queueJob === move.card && !at.personSpoke ? 'clear' : 'back'
+}
 
 // The machine's statement of which repos its sessions may move to, and where each repo's main checkout is: `{"<repo name>": "<absolute folder>"}`, a file of the person's own. A folder is a fact of one machine, so it
 // lives on the machine and never in the dashboard. A repo not named here is never moved to; a missing file allows none.
@@ -40,7 +57,7 @@ export function repoFoldersOf(text: string | null): Record<string, string> {
 
 // The engine stamps a prompt with where it came from. A prompt is a person's unless the engine names its origin as one of these machine-made kinds: a notification, a schedule, another session or agent, a relay or a channel.
 // It fails closed: a missing, unclassified or unknown origin counts as a person, since a move clears the conversation and a wrong "nobody is talking" wipes a person's words.
-const MACHINE_ORIGINS: ReadonlySet<unknown> = new Set(['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer', 'observer-activity'])
+const MACHINE_ORIGINS: ReadonlySet<unknown> = new Set(['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer', 'observer-activity', 'plugin'])
 export const isPersonsPrompt = (origin: { kind?: unknown } | undefined | null): boolean => !MACHINE_ORIGINS.has(origin?.kind)
 
 // What the plugin knows when it decides. `folderIs`: whether the session's folder is proven to be the card's repo (`same`), proven to be another repo's (`other`), or neither (`unknown`: an origin or a remote that cannot
@@ -84,6 +101,8 @@ export const moveNotShownText = (folder: string): string => `the session did not
 export const clearFailedText = (why: string): string => `the move was made, but clearing the session afterwards failed: ${why}`
 export const PERSON_CAME_TEXT = 'a person began talking with this session while it moved, and a clear would wipe that conversation'
 export const TURN_CAME_TEXT = 'the session began another turn while it moved, so it was not cleared'
+export const notBackText = (origin: string, standing: string): string =>
+  `The session could not be shown back in ${origin}: it stands in ${standing}. Its conversation began in ${origin}, so its instructions and its folder disagree until it is moved back; the plugin asks again at its next look, and you can move it with the app's own folder change.`
 export const movedBackText = (folder: string): string => `The session was asked to move back to ${folder}, where its conversation began, so its folder and its instructions agree again.`
 export const REPO_MOVE_WAITS = 'This session moves into the repo of its card as soon as nothing runs in it: a sub-agent or a background task is still running.'
 export const repoMoveFailed = (what: string, why: string): string => `Moving into the card's repo: ${what} failed (${why}). The session stays where it is.`
