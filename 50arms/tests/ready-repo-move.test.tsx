@@ -89,7 +89,9 @@ describe('a ready session takes a card of another repo', () => {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SessionStart', () => ({}) as any)
-    const d = dashboard(on, { connected: over.connected ?? false })
+    // a /clear as the engine runs it ends the conversation first
+    on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }) as any)
+    const d = dashboard(on, { connected: over.connected ?? false, stateSteps: true })
     const app = { moves: [] as string[], refuses: null as string | null, shows: true }
     on('tool.call', { tool: CONNECT }, (_$: any, e: any) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: e.target }, card: { id: e.target, title: 'The whole card text' } } }) }) as any)
     on('tool.call', { tool: CHANGE_DIRECTORY_TOOL }, (_$: any, e: any) => {
@@ -357,6 +359,7 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.clearRuns.length).toBeGreaterThan(0)
   })
 
+  const sessionReads = (d: any) => d.api.filter((a: any) => a.method === 'GET' && a.path === '/api/plan-sessions/me').length
   const working = (d: any) => d.stateWrites.filter((w: any) => w.key === 'readyLoop' && w.value?.phase === 'working')
   // the dashboard took the card back: the session holds no job
   const takenBack = (d: any) => {
@@ -480,10 +483,10 @@ describe('a ready session takes a card of another repo', () => {
     handCard(d)
     await connect($)
     d.world.clearFails = 'the engine refused the clear'
-    // right after the failed clear, before its move back: the compaction's own check finds the control asking for a clear
+    // right after the failed clear, before its move back: a turn's end finds the control asking for a clear, and starts it unless a clear holds the guard
     d.beforeWriteWhere('compactionClear', (v: any) => v === null, async () => {
       askClear(d)
-      await d.clock.advance(5000)
+      await $.turn.complete(TURN)
     })
     let startedByTheMoveBack = -1
     d.beforeWriteWhere('repoMove', (v: any) => v?.failed === true, async () => {
@@ -492,7 +495,7 @@ describe('a ready session takes a card of another repo', () => {
     await turnEnds($, d)
     expect(app.moves).toEqual([PLUGINS, APP])
     expect(givenBack(d)).toHaveLength(1)
-    expect(d.toasts.some((t: string) => t.includes('the engine refused the clear'))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes(CARD) && t.includes('clearing the session afterwards failed'))).toBe(true)
     // only the repo move's own clear had started when its move back was done
     expect(startedByTheMoveBack).toBe(1)
     // the guard is free once the move back is done: the compaction's clear runs at its next check
@@ -506,16 +509,33 @@ describe('a ready session takes a card of another repo', () => {
     const { d, app } = await ready($, on)
     handCard(d)
     await connect($)
+    // the clear waits until the look has been held past its stale time, then fails
+    let release = () => {}
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+    await turnEnds($, d)
+    expect(app.moves).toEqual([PLUGINS])
+    await d.clock.advance(LOCK_STALE_MS + 1000)
     d.world.clearFails = 'the engine refused the clear'
-    // right after the failed clear, before its move back: the look has been held past its stale time, so the next tick takes over
+    // right after the failed clear, before its move back: a turn's end starts a look, which takes over the stale one (detached, so the step lets it run to its end, or to a working write)
     d.beforeWriteWhere('compactionClear', (v: any) => v === null, async () => {
-      await d.clock.advance(LOCK_STALE_MS + READY_TICK_MS)
+      const lookedBefore = sessionReads(d)
+      await $.turn.complete(TURN)
+      for (let i = 0; i < 40 && working(d).length === 0; i++) await new Promise(resolve => setTimeout(resolve, 0))
+      tookOver = sessionReads(d) > lookedBefore
     })
+    let tookOver = false
     let workedBeforeTheMoveBack = -1
+    let movedBack = () => {}
+    const moveBackDone = new Promise<void>(resolve => (movedBack = resolve))
     d.beforeWriteWhere('repoMove', (v: any) => v?.failed === true, async () => {
       workedBeforeTheMoveBack = working(d).length
+      movedBack()
     })
-    await turnEnds($, d)
+    release()
+    // the step lets real time pass, which the harness clock's settle does not wait for
+    await Promise.race([moveBackDone, new Promise(resolve => setTimeout(resolve, 3000))])
+    await d.clock.settle()
+    expect(tookOver).toBe(true)
     expect(workedBeforeTheMoveBack).toBe(0)
     expect(app.moves).toEqual([PLUGINS, APP])
     expect(givenBack(d)).toHaveLength(1)
