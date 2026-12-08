@@ -332,6 +332,28 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.clearRuns.length).toBeGreaterThan(0)
   })
 
+  test('a card of the own repo of the session is worked at a look while a compaction clear holds the guard, since its repo was judged already', async ($, on) => {
+    const { d } = await ready($, on)
+    handCard(d, 'AP-1')
+    await turnEnds($, d)
+    const before = working(d).length
+    expect(before).toBeGreaterThan(0)
+    // a compaction clear starts and holds the guard
+    let release = () => {}
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+    askClear(d)
+    await $.turn.start({ prompt: 'go', turnId: 't2' } as any)
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+    expect(d.world.clearsStarted).toBe(1)
+    // a look in that moment goes on to the card instead of ending on the held guard
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(working(d).length).toBeGreaterThan(before)
+    release()
+    await d.clock.settle()
+  })
+
   test('a throw before the clear gives the guard back, so a later clear is not blocked for the rest of the process', async ($, on) => {
     const { d, app } = await ready($, on)
     app.shows = false

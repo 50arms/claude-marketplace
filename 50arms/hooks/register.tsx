@@ -3522,10 +3522,10 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
 
 // The look's step for a job that is a card: true when it acted or is waiting to (the look ends), false when the session goes on as it is. Re-judged from the row, so a reload between the connect and this look loses nothing.
 async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<boolean> {
+  // the cache stands only while no move is recorded: a recorded move is judged every time (judgeCardRepo); it is read before the guard, so a card of the session's own repo is never delayed by a clear
+  if (repoJudgedFor === card && (await read($, repoMove)) === null) return false
   // CP-249: a clear (or a move under one) is running: the look ends, and the look after it judges the card
   if (clearInProgress) return true
-  // the cache stands only while no move is recorded: a recorded move is judged every time (judgeCardRepo)
-  if (repoJudgedFor === card && (await read($, repoMove)) === null) return false
   let judged: RepoMoveJudgement | null
   try {
     judged = await judgeCardRepo($, card, null)
