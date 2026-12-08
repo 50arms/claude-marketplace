@@ -28,6 +28,14 @@ export function changedPlugins(marketplace, paths) {
   return marketplace.plugins.filter((p) => paths.some((f) => f.startsWith(`${p.dir}/`)));
 }
 
+/** `text` with the one `"version": "<from>"` value replaced by `to`, every other byte as it was. A manifest that does not hold exactly one such value is an error, never a guess. */
+export function withVersion(text, from, to, where) {
+  const pattern = new RegExp(String.raw`("version"\s*:\s*")` + from.replaceAll(".", String.raw`\.`) + '(")', "g");
+  const found = text.match(pattern)?.length ?? 0;
+  if (found !== 1) throw new Error(`${where} holds ${found} "version": "${from}" values, so the one to raise cannot be told`);
+  return text.replace(pattern, `$1${to}$2`);
+}
+
 /** Raises each changed plugin's manifest; returns `[{plugin, from, to}]` for what it raised. Throws on a tree that is not clean. */
 export function bump(root, size, base) {
   if (!RELEASE_SIZES.includes(size)) throw new Error(`the release size must be one of ${RELEASE_SIZES.join(", ")} (got ${JSON.stringify(size)}); run it as make bump RELEASE_SIZE=<size>`);
@@ -51,9 +59,7 @@ export function bump(root, size, base) {
       continue;
     }
     const next = raise(current, size);
-    const manifestJson = JSON.parse(text);
-    manifestJson.version = next;
-    fs.writeFileSync(file, `${JSON.stringify(manifestJson, null, 2)}\n`);
+    fs.writeFileSync(file, withVersion(text, current, next, manifest));
     raised.push({ plugin: plugin.name, from: current, to: next });
   }
   return raised;

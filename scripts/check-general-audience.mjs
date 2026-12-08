@@ -32,6 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readMarketplace } from "./lib/marketplace.mjs";
 
 /** Top-level directories of a plugin that are never shipped to a user: its tests and installed dependencies. */
 const EXCLUDED_TOP_DIRS = new Set(["tests", "node_modules"]);
@@ -239,8 +240,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   let plugins = process.argv.slice(2);
   if (plugins.length === 0) {
-    const marketplace = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin", "marketplace.json"), "utf8"));
-    plugins = marketplace.plugins.map((p) => p.source.replace(/^\.\//, ""));
+    plugins = readMarketplace(repoRoot).plugins.map((p) => p.dir);
   }
   let failed = 0;
   for (const plugin of plugins) {

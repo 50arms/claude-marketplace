@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { carriedVersions, deliver, DeliveryFailure, installedPlugins, mainWorktreeOf } from "../deliver.mjs";
+import { carriedVersions, deliver, DeliveryFailure, gitBash, installedPlugins, mainWorktreeOf } from "../deliver.mjs";
 
 function git(dir, ...args) {
   const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
@@ -162,4 +162,16 @@ test("step 5 leaves a main worktree that is already ahead of the landed commit a
   const newer = git(w.preview, "rev-parse", "HEAD");
   await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
   assert.equal(git(w.preview, "rev-parse", "HEAD"), newer);
+});
+
+test("step 5 fails loudly when no worktree has main checked out", async () => {
+  const w = world({ delivered: true });
+  git(w.preview, "checkout", "-q", "--detach");
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: no worktree .* has main checked out/);
+});
+
+test("gitBash: Git for Windows' bash by path on Windows, failing loudly naming where it looked; bash elsewhere", () => {
+  assert.equal(gitBash("linux", () => false), "bash");
+  assert.equal(gitBash("win32", (p) => p === "C:/Program Files (x86)/Git/bin/bash.exe"), "C:/Program Files (x86)/Git/bin/bash.exe");
+  assert.throws(() => gitBash("win32", () => false), (e) => e instanceof DeliveryFailure && /Git for Windows' bash\.exe was not found \(looked in C:\/Program Files\/Git/.test(e.message));
 });

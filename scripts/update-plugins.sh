@@ -41,10 +41,14 @@
 #
 # USAGE
 # -----
-#   ./scripts/update-plugins.sh [--dry-run] [--quiet]
+#   ./scripts/update-plugins.sh [--dry-run] [--quiet] [--wait]
 #
 #   --dry-run          Report what would be updated; run no update, pull no clone.
 #   --quiet            Suppress per-row progress; print only summary and errors.
+#   --wait             Wait (up to 10 minutes) for another run's lock, then run: the
+#                      delivery uses it so a sweep already running never makes the
+#                      delivery report a run that did not happen. Without it, a
+#                      locked run is skipped (exit 0), as the SessionStart sweep wants.
 #   --throttle <secs>  Exit 0 immediately if a run finished less than <secs>
 #                      ago. For the SessionStart hook, so opening ten sessions
 #                      an hour does not mean ten full update sweeps.
@@ -76,6 +80,8 @@ LOCK_FILE="$PLUGINS_DIR/.plugin-update.lock"
 DRY_RUN=0
 QUIET=0
 THROTTLE=0
+WAIT=0
+LOCK_WAIT_SECS=600
 
 # Kept for the lock re-exec below, which needs the original argv after the
 # parse loop below has shifted it away.
@@ -85,6 +91,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)  DRY_RUN=1 ;;
     --quiet)    QUIET=1 ;;
+    --wait)     WAIT=1 ;;
     --throttle) shift; THROTTLE="${1:-0}" ;;
     -h|--help)  sed -n '2,60p' "$0"; exit 0 ;;
     *) echo -e "${RED}Unknown option: ${1}${NC}" >&2; exit 1 ;;
@@ -164,10 +171,18 @@ if [ "$DRY_RUN" -eq 0 ]; then
   if [ -z "${PLUGIN_UPDATE_LOCKED:-}" ] && command -v flock >/dev/null 2>&1; then
     export PLUGIN_UPDATE_LOCKED=1
     set +e
-    flock --nonblock -E 75 "$LOCK_FILE" "$0" "${ORIG_ARGS[@]}"
+    if [ "$WAIT" -eq 1 ]; then
+      flock -E 75 --timeout "$LOCK_WAIT_SECS" "$LOCK_FILE" "$0" "${ORIG_ARGS[@]}"
+    else
+      flock --nonblock -E 75 "$LOCK_FILE" "$0" "${ORIG_ARGS[@]}"
+    fi
     rc=$?
     set -e
     if [ "$rc" -eq 75 ]; then
+      if [ "$WAIT" -eq 1 ]; then
+        err "Another plugin update held the lock for more than ${LOCK_WAIT_SECS}s: this run did not happen."
+        exit 1
+      fi
       log "=== $(date -Is) update-plugins.sh SKIPPED (lock held by another run) ==="
       dim "Another plugin update is already running — skipping."
       exit 0

@@ -86,7 +86,7 @@ test("the test check runs the scope's files, the whole suite for all, and nothin
   assert.equal(testArgsFor({ kind: "none" }), null);
 });
 
-test("landing.json: the declared checks the card names, each a script this repo holds, the test check alone marked as running tests", () => {
+test("landing.json: the declared checks the card names, each run as the Makefile target of its name, the test check alone marked as running tests", () => {
   const file = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".danxbot", "config", "landing.json"), "utf8"));
   assert.deepEqual(Object.keys(file), ["checks"]);
   assert.deepEqual(
@@ -95,8 +95,8 @@ test("landing.json: the declared checks the card names, each a script this repo 
   );
   for (const check of file.checks) {
     assert.deepEqual(Object.keys(check).sort(), ["command", "name", "tests"]);
-    assert.equal(check.command[0], "node");
-    assert.ok(fs.existsSync(path.join(REPO_ROOT, check.command[1])), `${check.name}: ${check.command[1]} exists`);
+    // the command lives only in the Makefile: the check runs `make <its name>`
+    assert.deepEqual(check.command, ["make", check.name]);
     assert.equal(check.tests, check.name === "tests");
   }
 });

@@ -1,20 +1,16 @@
-// CP-16: which tests a publish runs. A publish runs the affected tests for what changed since the last publish, never the
-// whole suite by default. CLI: `node scripts/lib/publish-scope.mjs <repoRoot> <plugin ...>` prints
+// CP-16: which tests a batch runs. The landing runner's test check (scripts/check-affected-tests.mjs) runs the affected tests for what the batch
+// changed, never the whole suite by default. `publishScope(changed, repo)` answers one of
 //   all                 the change is broad: run the whole suite
 //   none                no test is affected: run no suite
 //   files <a> <b> ...   run exactly these test files
-// then, on stderr, the reason.
-import { execFileSync } from "node:child_process";
+// with the reason.
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 /** A walked directory is at least this deep (`plugin/folder`): a whole plugin or the repo root is too coarse to count as read. */
 const MIN_WALKED_DEPTH = 2;
 /** More changed code files than this is a broad change. */
 export const MAX_NARROW_CODE_FILES = 5;
-/** The most `git` output read at once: a checkout lists far fewer paths than this. */
-const GIT_OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
 const TEST_DIRS = ["50arms/tests", "scripts/tests"];
 const TEST_FILE = /\.test\.(mjs|tsx)$/;
 const PROSE = /\.(md|txt)$/;
@@ -114,34 +110,3 @@ export function readRepo(root) {
   for (const [file, text] of tests) if (WALKS_A_DIRECTORY.test(text)) walks.set(file, walkedDirectories(root, file, text));
   return { tests, walks };
 }
-
-function git(root, ...args) {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: GIT_OUTPUT_MAX_BYTES });
-}
-
-/** The last publish of a plugin is its newest bump commit, `<plugin> v<x.y.z>`; null when it has none. */
-function lastPublish(root, plugin) {
-  const sha = git(root, "log", "-1", "--format=%H", "-E", `--grep=^${plugin} v[0-9]+\.[0-9]+\.[0-9]+$`).trim();
-  return sha === "" ? null : sha;
-}
-
-function main() {
-  const root = path.resolve(process.argv[2] ?? ".");
-  const plugins = process.argv.slice(3);
-  const changed = new Set();
-  for (const plugin of plugins) {
-    const base = lastPublish(root, plugin);
-    if (base === null) {
-      console.error(`all: ${plugin} has no earlier publish to compare with`);
-      console.log("all");
-      return;
-    }
-    for (const f of git(root, "diff", "--name-only", base).split("\n")) if (f) changed.add(f);
-  }
-  for (const f of git(root, "ls-files", "--others", "--exclude-standard").split("\n")) if (f) changed.add(f);
-  const scope = publishScope([...changed], readRepo(root));
-  console.error(`${scope.kind}: ${scope.reason}`);
-  console.log(scope.kind === "files" ? `files ${scope.files.join(" ")}` : scope.kind);
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

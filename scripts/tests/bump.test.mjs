@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { bump, changedPlugins } from "../bump.mjs";
+import { bump, changedPlugins, withVersion } from "../bump.mjs";
 import { raise } from "../lib/marketplace.mjs";
 
 const BUMP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bump.mjs");
@@ -135,4 +135,24 @@ test("the command line: the size is the first argument, the last line names what
   const bad = spawnSync(process.execPath, [path.join(dir, "scripts", "bump.mjs"), ""], { cwd: dir, encoding: "utf8" });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /release size/);
+});
+
+test("withVersion changes only the version value: indentation, key order, line endings and a missing final newline stay", () => {
+  const text = '{\r\n\t"name": "p",\r\n\t"version" : "1.2.3",\r\n\t"keywords": ["a",   "b"]}';
+  assert.equal(withVersion(text, "1.2.3", "1.2.4", "m"), text.replace("1.2.3", "1.2.4"));
+  assert.throws(() => withVersion('{"version": "1.2.3", "x": {"version": "1.2.3"}}', "1.2.3", "1.2.4", "m"), /2 "version"/);
+  assert.throws(() => withVersion('{"name": "p"}', "1.2.3", "1.2.4", "m"), /0 "version"/);
+});
+
+test("a manifest with its own formatting is raised byte for byte except the version", () => {
+  const dir = scratch();
+  const file = path.join(dir, "a", ".claude-plugin", "plugin.json");
+  const odd = '{"name":"p",  "version":"1.2.3",\n "description": "d"}';
+  fs.writeFileSync(file, odd);
+  git(dir, "commit", "-qam", "odd format");
+  git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+  fs.writeFileSync(path.join(dir, "a", "file.txt"), "two\n");
+  git(dir, "commit", "-qam", "change a");
+  bump(dir, "patch");
+  assert.equal(fs.readFileSync(file, "utf8"), odd.replace("1.2.3", "1.2.4"));
 });

@@ -24,14 +24,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readMarketplace } from "./lib/marketplace.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const JSON_MODE = process.argv.includes("--json");
 
 function loadMarketplacePlugins() {
-  const mpPath = path.join(REPO_ROOT, ".claude-plugin", "marketplace.json");
-  const mp = JSON.parse(fs.readFileSync(mpPath, "utf8"));
-  return mp.plugins.map((p) => p.source.replace(/^\.\//, ""));
+  return readMarketplace(REPO_ROOT).plugins.map((p) => p.dir);
 }
 
 function loadHooksJson(pluginDir) {

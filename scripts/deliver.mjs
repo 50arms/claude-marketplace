@@ -57,11 +57,24 @@ export function installedPlugins(installedFile, marketplace, names) {
   return names.filter((name) => (rows[`${name}@${marketplace}`] ?? []).length > 0);
 }
 
-/** Step 3's own work: the machine's update script, with the CLI it should drive named for it. */
+const GIT_BASH_PATHS = ["C:/Program Files/Git/bin/bash.exe", "C:/Program Files (x86)/Git/bin/bash.exe"];
+
+/**
+ * The bash that runs the update script. On Windows a bare `bash` can resolve to WSL's `System32ash.exe`, which reads a Windows script path wrongly, so Git for Windows' own
+ * bash is named by path; none found is a failure naming where it was looked for.
+ */
+export function gitBash(platform = process.platform, exists = fs.existsSync) {
+  if (platform !== "win32") return "bash";
+  const found = GIT_BASH_PATHS.find((p) => exists(p));
+  if (found === undefined) throw new DeliveryFailure("3 (records)", `Git for Windows' bash.exe was not found (looked in ${GIT_BASH_PATHS.join(", ")}), and the update script needs it`);
+  return found;
+}
+
+/** Step 3's own work: the machine's update script, with the CLI it should drive named for it. `--wait`: a sweep already running is waited for, never taken for this run's work. */
 function updateRecords(root, env, cli) {
   const withCli = { ...env };
   if (path.isAbsolute(cli) && fs.existsSync(cli)) withCli.CLAUDE_CODE_EXECPATH = cli;
-  return sh(root, "bash", [path.join(SCRIPTS, "update-plugins.sh")], { env: withCli });
+  return sh(root, gitBash(), [path.join(SCRIPTS, "update-plugins.sh"), "--wait"], { env: withCli });
 }
 
 /** Delivers the commit `root` stands on. `steps.updateRecords` is the tests' seam for the machine's update script. */
@@ -110,10 +123,7 @@ export function deliver(root, env, steps = { updateRecords }) {
   const listed = gitIn(root, "worktree", "list", "--porcelain");
   if (!listed.ok) throw new DeliveryFailure("5 (preview)", `the worktrees cannot be listed: ${listed.out || listed.error}`);
   const preview = mainWorktreeOf(listed.out);
-  if (preview === null) {
-    log("no worktree has main checked out: nothing to fast-forward");
-    return;
-  }
+  if (preview === null) throw new DeliveryFailure("5 (preview)", `no worktree of ${root} has main checked out, so the live plugin folder was not moved to ${landed.slice(0, 10)}; check main out in the preview worktree and deliver again`);
   if (gitIn(preview, "merge-base", "--is-ancestor", landed, "HEAD").ok) {
     log(`main worktree ${preview} already holds ${landed.slice(0, 10)}`);
     return;
