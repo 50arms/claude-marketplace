@@ -1,6 +1,6 @@
 /**
  * DX-5648 - the ONE way this repo's tests run: Linux, inside a container started from Dockerfile.test. `npm test` and
- * scripts/publish.sh both come through here; a test file run anywhere else refuses before any test runs
+ * the landing runner's test check both come through here; a test file run anywhere else refuses before any test runs
  * (50arms/tests/designated-test-container.mjs).
  *
  *   npm test                                       the whole suite: the node suites, then `claude plugin test 50arms`

@@ -111,7 +111,7 @@ log() { printf '%s\n' "$*" >> "$LOG_FILE"; }
 # nothing is actually updated.
 #
 # DX-3057 — a session spawned by the Claude Code desktop app (the normal way
-# this script gets run, via `scripts/publish.sh` from inside a session) does
+# this script gets run, via `scripts/deliver.mjs` from the landing runner) does
 # NOT put `claude` on PATH for its Bash/PowerShell tool shells. Confirmed on
 # this machine: `command -v claude` and `where claude` both fail, `claude
 # --version` is "command not found" — in a shell that has

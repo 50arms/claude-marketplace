@@ -1,5 +1,5 @@
 // CP-16: which tests a publish runs. A publish runs the affected tests for what changed since the last publish, never the
-// whole suite by default. CLI (used by scripts/publish.sh): `node scripts/lib/publish-scope.mjs <repoRoot> <plugin ...>` prints
+// whole suite by default. CLI: `node scripts/lib/publish-scope.mjs <repoRoot> <plugin ...>` prints
 //   all                 the change is broad: run the whole suite
 //   none                no test is affected: run no suite
 //   files <a> <b> ...   run exactly these test files

@@ -6,7 +6,7 @@
 // and the strings its scripts print. None of it may name something only its author's own setup
 // has: a personal GitHub account or marketplace name, a shell alias, the author's domain or other
 // products, an internal card/plan id, or a path in the author's own repo. This scan fails the
-// publish (scripts/publish.sh runs it before any bump) when any shipped file does.
+// release (the landing check `make general-audience` runs it on every batch) when any shipped file does.
 //
 // WHAT IS SCANNED. Every file the plugin ships (`listPluginFiles`: tests and node_modules are not
 // shipped, so test files that hold the banned tokens as matcher proof are exempt by construction),

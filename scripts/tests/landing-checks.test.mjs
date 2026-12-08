@@ -112,3 +112,37 @@ test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anyt
   assert.equal(exitFor("c", new CheckFailure("npm ci failed")), 1);
   assert.throws(() => exitFor("c", new Error("bug")), /bug/);
 });
+
+// CP-194 (agent note 85157): a requested change checked in place judges a head against a held head that is not its ancestor, so changedFiles compares the two trees, not a merge base.
+test("changedFiles compares two trees: a base that is not an ancestor of the head names what differs between them", async () => {
+  const { changedFiles } = await import("../lib/landing-check.mjs");
+  const git = (dir, ...args) => {
+    const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const dir = tmp();
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "t@example.com");
+  git(dir, "config", "user.name", "t");
+  fs.writeFileSync(path.join(dir, "shared.txt"), "one\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "root");
+  const root = git(dir, "rev-parse", "HEAD");
+  // two siblings of the root: neither is an ancestor of the other
+  git(dir, "switch", "-q", "-c", "left");
+  fs.writeFileSync(path.join(dir, "left.txt"), "l\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "left");
+  const left = git(dir, "rev-parse", "HEAD");
+  git(dir, "switch", "-q", "-c", "right", root);
+  fs.writeFileSync(path.join(dir, "right.txt"), "r\n");
+  fs.writeFileSync(path.join(dir, "shared.txt"), "two\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "right");
+  const right = git(dir, "rev-parse", "HEAD");
+  assert.notEqual(spawnSync("git", ["merge-base", "--is-ancestor", left, right], { cwd: dir }).status, 0);
+  // the files present in `right` and different from `left`'s tree: added or modified there; `left.txt` (only in the base) is no file of the head
+  assert.deepEqual(changedFiles(dir, left, right).sort(), ["right.txt", "shared.txt"]);
+  assert.deepEqual(changedFiles(dir, right, left), ["left.txt", "shared.txt"].sort());
+});

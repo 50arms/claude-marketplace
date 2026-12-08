@@ -1,5 +1,5 @@
 // DX-5648: the one definition of "a plugin whose hooks/hooks.json declares a non-empty modules array" (native function hooks).
-// Used by scripts/publish.sh, scripts/test-container-entry.sh and scripts/tests/designated-test-container.test.mjs.
+// Used by scripts/test-container-entry.sh and scripts/tests/designated-test-container.test.mjs.
 // CLI: `node scripts/lib/plugins-with-modules.mjs [repoRoot]` prints one plugin directory per line.
 import fs from "node:fs";
 import path from "node:path";

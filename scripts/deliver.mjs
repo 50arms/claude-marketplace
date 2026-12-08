@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+// The delivery command (`make deliver LANDED_BRANCH=main`), a command step of the repo's landing profile that runs after the merge, from a checkout of the landed commit
+// (the landing runner's own, off the landing path). It brings THIS machine onto the commit the batch landed, in five steps; each one fails the command with its own message
+// and nothing after it runs. It bumps, commits, pushes and tests nothing: the version rode in the landed batch, and the landing checks judged it.
+//   1. read      the landed commit (HEAD of this checkout) and the marketplace's plugins with the versions that commit carries
+//   2. marketplace  refresh this machine's marketplace clone (`<claude dir>/plugins/marketplaces/<name>`) to origin's main and prove it holds the landed commit
+//   3. records   update this machine's installed plugin records (scripts/update-plugins.sh: every project's row of every installed plugin)
+//   4. verify    prove every installed plugin of the marketplace is recorded at the version the landed commit carries, and its newest cached version is that one
+//   5. preview   fast-forward the worktree that has `main` checked out (the operator's live plugin folder) to the landed commit
+// It runs again safely on a commit it already delivered: every step reads where the machine stands and does only what is missing.
+// Claude CLI: CLAUDE_BIN, else `claude` on PATH, else the desktop app's own (the runner's shell has none on PATH): the same lookup as the hooks-module landing check.
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { claudeCommand } from "./check-hooks-modules.mjs";
+import { manifestPath, readMarketplace, versionOf } from "./lib/marketplace.mjs";
+
+const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
+
+/** A delivery step that failed: its message names the step and what to do. */
+export class DeliveryFailure extends Error {
+  constructor(step, message) {
+    super(`delivery step ${step} failed: ${message}`);
+  }
+}
+
+function sh(cwd, command, args, options = {}) {
+  const r = spawnSync(command, args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...options });
+  return { ok: !r.error && r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim(), error: r.error?.message };
+}
+
+const gitIn = (cwd, ...args) => sh(cwd, "git", args);
+
+/** The worktree directory with `refs/heads/main` checked out, from `git worktree list --porcelain`; null when none has. */
+export function mainWorktreeOf(porcelain) {
+  for (const block of porcelain.split(/\r?\n\r?\n/)) {
+    const lines = block.split(/\r?\n/);
+    if (lines.includes("branch refs/heads/main")) return lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length) ?? null;
+  }
+  return null;
+}
+
+/** The marketplace's plugins with the version the checkout's manifests carry. */
+export function carriedVersions(root) {
+  const marketplace = readMarketplace(root);
+  return {
+    marketplace: marketplace.name,
+    plugins: marketplace.plugins.map((p) => ({ name: p.name, version: versionOf(fs.readFileSync(path.join(root, manifestPath(p.dir)), "utf8"), manifestPath(p.dir)) })),
+  };
+}
+
+/** The installed plugins of the marketplace: those with at least one row in the installed-records file. */
+export function installedPlugins(installedFile, marketplace, names) {
+  const rows = JSON.parse(fs.readFileSync(installedFile, "utf8")).plugins ?? {};
+  return names.filter((name) => (rows[`${name}@${marketplace}`] ?? []).length > 0);
+}
+
+/** Step 3's own work: the machine's update script, with the CLI it should drive named for it. */
+function updateRecords(root, env, cli) {
+  const withCli = { ...env };
+  if (path.isAbsolute(cli) && fs.existsSync(cli)) withCli.CLAUDE_CODE_EXECPATH = cli;
+  return sh(root, "bash", [path.join(SCRIPTS, "update-plugins.sh")], { env: withCli });
+}
+
+/** Delivers the commit `root` stands on. `steps.updateRecords` is the tests' seam for the machine's update script. */
+export function deliver(root, env, steps = { updateRecords }) {
+  const log = (m) => console.log(m);
+  // 1
+  const head = gitIn(root, "rev-parse", "HEAD");
+  if (!head.ok) throw new DeliveryFailure("1 (read)", `the landed commit cannot be read in ${root}: ${head.out || head.error}`);
+  const landed = head.out;
+  let carried;
+  try {
+    carried = carriedVersions(root);
+  } catch (e) {
+    throw new DeliveryFailure("1 (read)", `the plugins at ${landed.slice(0, 10)} cannot be read: ${e.message}`);
+  }
+  log(`delivering ${landed.slice(0, 10)}: ${carried.plugins.map((p) => `${p.name} ${p.version}`).join(", ")}`);
+  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  // 2
+  const clone = path.join(claudeDir, "plugins", "marketplaces", carried.marketplace);
+  if (!fs.existsSync(path.join(clone, ".git"))) throw new DeliveryFailure("2 (marketplace)", `this machine has no marketplace clone at ${clone}, so no session here can load the new version; add the marketplace (claude plugin marketplace add) and run the delivery again`);
+  const pulled = gitIn(clone, "pull", "--ff-only");
+  if (!pulled.ok) throw new DeliveryFailure("2 (marketplace)", `${clone} could not be fast-forwarded (git pull --ff-only): ${pulled.out || pulled.error}`);
+  if (!gitIn(clone, "merge-base", "--is-ancestor", landed, "HEAD").ok) throw new DeliveryFailure("2 (marketplace)", `${clone} was fast-forwarded but does not hold the landed commit ${landed.slice(0, 10)}: origin's main does not carry it yet`);
+  log(`marketplace clone ${clone} holds ${landed.slice(0, 10)}`);
+  // 3
+  const cli = claudeCommand(env);
+  const updated = steps.updateRecords(root, env, cli);
+  if (!updated.ok) throw new DeliveryFailure("3 (records)", `scripts/update-plugins.sh failed: ${updated.out || updated.error}`);
+  log("installed plugin records updated");
+  // 4
+  const installedFile = path.join(claudeDir, "plugins", "installed_plugins.json");
+  let installed;
+  try {
+    installed = installedPlugins(installedFile, carried.marketplace, carried.plugins.map((p) => p.name));
+  } catch (e) {
+    throw new DeliveryFailure("4 (verify)", `${installedFile} cannot be read: ${e.message}`);
+  }
+  if (installed.length === 0) throw new DeliveryFailure("4 (verify)", `none of ${carried.plugins.map((p) => p.name).join(", ")} is installed from ${carried.marketplace} on this machine (${installedFile}), so nothing here runs the delivered version`);
+  for (const name of installed) {
+    const expected = carried.plugins.find((p) => p.name === name).version;
+    const checked = sh(root, process.execPath, [path.join(SCRIPTS, "verify-delivery.mjs"), installedFile, path.join(claudeDir, "plugins", "cache", carried.marketplace), carried.marketplace, name, expected]);
+    if (!checked.ok) throw new DeliveryFailure("4 (verify)", `${name} is not running v${expected} on this machine:\n${checked.out}\nRun scripts/update-plugins.sh and deliver again.`);
+    log(`${name} v${expected} verified in every install row`);
+  }
+  // 5
+  const listed = gitIn(root, "worktree", "list", "--porcelain");
+  if (!listed.ok) throw new DeliveryFailure("5 (preview)", `the worktrees cannot be listed: ${listed.out || listed.error}`);
+  const preview = mainWorktreeOf(listed.out);
+  if (preview === null) {
+    log("no worktree has main checked out: nothing to fast-forward");
+    return;
+  }
+  if (gitIn(preview, "merge-base", "--is-ancestor", landed, "HEAD").ok) {
+    log(`main worktree ${preview} already holds ${landed.slice(0, 10)}`);
+    return;
+  }
+  const merged = gitIn(preview, "merge", "--ff-only", landed);
+  if (!merged.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${landed.slice(0, 10)}: ${merged.out || merged.error}`);
+  log(`main worktree ${preview} fast-forwarded to ${landed.slice(0, 10)}`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const branch = process.argv[2];
+    if (branch !== "main") throw new Error(`the landed branch must be main, the one the marketplace loads (got ${JSON.stringify(branch ?? "")}); run it as make deliver LANDED_BRANCH=main`);
+    deliver(path.resolve(SCRIPTS, ".."), process.env);
+    console.log("delivered");
+  } catch (e) {
+    console.error(`deliver: ${e.message}`);
+    process.exitCode = 1;
+  }
+}
