@@ -3368,9 +3368,16 @@ async function reportAfter($: any, token: LookToken, releaseId: string, agentNam
 let repoJudgedFor: string | null = null
 
 // A conversation's start. A /clear and a startup open one no person has spoken in; a /resume may open one a person did. The atoms are written after a /clear's carried values are back (restoreCarried).
+// CP-249: a conversation that opens while the session stands in the card folder of a recorded move is that folder's conversation, so the record ends here and is not carried past this start (a person's /clear there included).
 async function noteConversationStart($: any, source: unknown): Promise<void> {
-  if (source === 'clear' || source === 'startup') await update($, personSpoke, () => false)
-  else if (source === 'resume') await update($, personSpoke, () => true)
+  if (source === 'resume') {
+    await update($, personSpoke, () => true)
+    return
+  }
+  if (source !== 'clear' && source !== 'startup') return
+  await update($, personSpoke, () => false)
+  const move = await read($, repoMove)
+  if (move !== null && sameFolder(String(await $.session.root()), move.folder)) await update($, repoMove, () => null)
 }
 
 // The machine's list of repos its sessions may move to, with each repo's folder: the person's own file, absent meaning none
@@ -3381,13 +3388,16 @@ async function readRepoFolders($: any): Promise<Record<string, string>> {
   return repoFoldersOf((await $.fs.exists(path)) ? String(await $.fs.read(path)) : null)
 }
 
-// What the move is judged on, and the judgement. null: a Job card, which is never moved. `holds` is what the session holds as the look reads it, null for the connect's own answer, which has not refreshed the view yet.
-// A read that fails throws: the session then stays where it is, as it always did, and says why.
+// What the move is judged on, and the judgement: the ONE judgement of a queue card, the model's connect (withRepoMove) and the look (moveToCardsRepo) alike. null: a Job card, which is never moved. `holds` is what the session
+// holds as the look reads it, null for the connect's own answer, which has not refreshed the view yet. A read that fails throws: the session then stays where it is, as it always did, and says why.
+// CP-249: the move record (`repoMove`) is read here, so while the session stands in a recorded move's card folder no path works a card there (judgeRepoMove).
 async function judgeCardRepo($: any, card: string, holds: readonly string[] | null): Promise<RepoMoveJudgement | null> {
   const repo = await readCardRepo($, card)
   if (repo === null) return null
+  const root = String(await $.session.root())
+  const move = await read($, repoMove)
   // the same question the fix job's worktree command asks: null is the repo's own checkout, `other` is proof of another repo's, anything else is a doubt
-  const notItsRepo = await folderRepoError($, repo, (await sessionStanding($)).top || String(await $.session.root()))
+  const notItsRepo = await folderRepoError($, repo, (await sessionStanding($)).top || root)
   const folderIs = notItsRepo === null ? 'same' : notItsRepo.other ? 'other' : 'unknown'
   return judgeRepoMove({
     card,
@@ -3397,6 +3407,7 @@ async function judgeCardRepo($: any, card: string, holds: readonly string[] | nu
     refused: new Map(Object.entries(await read($, repoMoveRefused))),
     conversation: await read($, personSpoke),
     holds,
+    standing: move !== null && sameFolder(root, move.folder) ? move : null,
   })
 }
 
@@ -3464,34 +3475,24 @@ async function whyNotCleared($: any, token: LookToken): Promise<string | null> {
   return (await sessionIsIdleForClear($)) ? null : BUSY_TEXT
 }
 
-// What follows a move the session stands in: the new repo has its own worktree for the card, so nothing the old folder decided is kept, and the clear is the compaction clear's. The caller holds `clearInProgress`, and it stays held
-// through the whole of this: a refused clear (`whyNotCleared`) keeps it until the move back has finished, so no compaction or look starts another move meanwhile; it is given back here on any throw before the clear and once a failed
-// clear's move back is done, and by clearForCompaction when the clear ran. A clear that reported a failure but ran (the session's id changed) is a clear that happened. Any other failure puts the move back like the others.
+// What follows a move the session stands in: the new repo has its own worktree for the card, so nothing the old folder decided is kept, and the clear is the compaction clear's. CP-249: it runs wholly under `clearInProgress`, which
+// its caller took and frees in its own finally once this has returned or thrown, so a refused clear's move back and a failed clear's move back run under the same hold as the clear, and no compaction or look starts a clear or a
+// move meanwhile. Nothing here takes or frees the guard. A clear that reported a failure but ran (the session's id changed) is a clear that happened. Any other failure puts the move back like the others.
 async function clearIntoRepo($: any, token: LookToken, move: RepoMove): Promise<void> {
-  // true once clearForCompaction owns the guard
-  let handedOver = false
+  await update($, cardWorktree, cur => (cur?.card === move.card ? heldCard(move.card) : cur))
+  // written off before the clear: a late look must not clear the new conversation again
+  await update($, repoMove, () => null)
+  const idBefore = String(await $.session.id())
+  const why = await whyNotCleared($, token)
+  if (why !== null) {
+    await moveFailed($, move.card, move.repo, why, { move, remember: false })
+    return
+  }
   try {
-    await update($, cardWorktree, cur => (cur?.card === move.card ? heldCard(move.card) : cur))
-    // written off before the clear: a late look must not clear the new conversation again
-    await update($, repoMove, () => null)
-    const idBefore = String(await $.session.id())
-    const why = await whyNotCleared($, token)
-    if (why !== null) {
-      await moveFailed($, move.card, move.repo, why, { move, remember: false })
-      return
-    }
-    handedOver = true
-    try {
-      await clearForCompaction($, 'repo-move', [move.card])
-    } catch (err: any) {
-      if (String(await $.session.id()) !== idBefore) return
-      // clearForCompaction gave the guard back: it is taken again for the move back
-      clearInProgress = true
-      handedOver = false
-      await moveFailed($, move.card, move.repo, clearFailedText(errMessage(err)), { move, remember: false })
-    }
-  } finally {
-    if (!handedOver) clearInProgress = false
+    await clearForCompaction($, 'repo-move', [move.card])
+  } catch (err: any) {
+    if (String(await $.session.id()) !== idBefore) return
+    await moveFailed($, move.card, move.repo, clearFailedText(errMessage(err)), { move, remember: false })
   }
 }
 
@@ -3521,7 +3522,10 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
 
 // The look's step for a job that is a card: true when it acted or is waiting to (the look ends), false when the session goes on as it is. Re-judged from the row, so a reload between the connect and this look loses nothing.
 async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<boolean> {
-  if (repoJudgedFor === card || clearInProgress) return false
+  // CP-249: a clear (or a move under one) is running: the look ends, and the look after it judges the card
+  if (clearInProgress) return true
+  // the cache stands only while no move is recorded: a recorded move is judged every time (judgeCardRepo)
+  if (repoJudgedFor === card && (await read($, repoMove)) === null) return false
   let judged: RepoMoveJudgement | null
   try {
     judged = await judgeCardRepo($, card, null)
@@ -3553,9 +3557,8 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
     return true
   }
   if (clearInProgress) return true
+  // CP-249: the guard's one owner for this move: taken here, freed only by this finally, after the move, the clear and any move back have ended
   clearInProgress = true
-  // clearForCompaction gives the guard back itself
-  let handedOver = false
   try {
     // the folder the conversation began in is kept before the app is asked, so a look after a reload or a late move knows where the session belongs
     const move: RepoMove = { card, repo: judged.repo, folder: judged.folder, origin: String(await $.session.root()), failed: false, backAsked: false, until: (await $.clock.now()) + REPO_MOVE_KEEP_MS }
@@ -3570,26 +3573,27 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
       return true
     }
     // The app moves a session when a turn ends, so the wait may have run through a person's turn: whether it may be cleared is asked as the last step before the clear (`clearIntoRepo`), which sends the card back otherwise
-    handedOver = true
     await clearIntoRepo($, token, move)
     // the clear's own turn count is the look's from here
     token.turns = readyTurns
     return true
   } finally {
-    if (!handedOver) clearInProgress = false
+    clearInProgress = false
   }
 }
 
 // The look's step for a move the plugin asked of the app and has not seen through (`repoMove`, kept in $.state): true when it acted. The app may land a move accepted long ago, at the end of a later turn, and a reload may come between
 // the move and its clear, so where the session stands is compared with the record at every look. A move that landed for the card the queue still holds, with nobody having spoken, is cleared into as it was meant; any other session found
-// in the card's folder is moved back and confirmed, and told plainly when it did not get there (it is asked once, and no look takes a card while the session still stands there).
+// in the card's folder is moved back and confirmed, and told plainly when it did not get there (it is asked once). CP-249: a queue card is never worked while the session stands in the card's folder: the one judgement of a card
+// (judgeCardRepo, on the look's and the model's connect alike) gives it back with the reason, and the record ends when a conversation starts there (noteConversationStart).
 async function settleRepoMove($: any, token: LookToken, server: ServerLoop | null): Promise<boolean> {
   const move = await read($, repoMove)
-  if (move === null || clearInProgress) return false
+  if (move === null) return false
+  // a clear (or the move under way) is running: the look ends, and the look after it settles the record
+  if (clearInProgress) return true
   const root = String(await $.session.root())
-  // a move back that was asked and not shown is owed while the session stands in the card's folder: it is asked once (the person was told, and a second change of folder each look would put a prompt to them every minute), and
-  // no card is taken meanwhile, because a card of that folder's repo would be worked under the conversation of the first repo. The record stays until the session stands elsewhere, however old.
-  if (move.backAsked && sameFolder(root, move.folder)) return true
+  // a move back that was asked and not shown is asked once: the person was told, and a second change of folder each look would put a prompt to them every minute. The look goes on, and the card judgement gives the queue's card back
+  if (move.backAsked && sameFolder(root, move.folder)) return false
   const verdict = settleVerdict(move, {
     now: await $.clock.now(),
     root,
@@ -3607,15 +3611,14 @@ async function settleRepoMove($: any, token: LookToken, server: ServerLoop | nul
   }
   if (!(await sessionIsIdleForClear($))) return true
   if (clearInProgress) return true
+  // CP-249: the guard's one owner for this settling: taken here, freed only by this finally, after the clear or the move back has ended
   clearInProgress = true
-  let handedOver = false
   try {
     if (verdict === 'clear') {
       // what the session holds is read once the view is current: only the card itself may be cleared into
       await refresh($, true)
       const holds = await heldTargets($)
       if (holds.length === 1 && holds[0] === move.card) {
-        handedOver = true
         await clearIntoRepo($, token, move)
         // the clear's own turn count is the look's from here
         token.turns = readyTurns
@@ -3631,7 +3634,7 @@ async function settleRepoMove($: any, token: LookToken, server: ServerLoop | nul
     }
     return true
   } finally {
-    if (!handedOver) clearInProgress = false
+    clearInProgress = false
   }
 }
 
@@ -6199,7 +6202,8 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     detach($, 'Compaction', $.command.run({ command: 'compact' }))
     return
   }
-  // the guard is taken before the release is spent: the spend awaits, and a ready-loop clear deciding meanwhile must find it held
+  // the guard is taken before the release is spent: the spend awaits, and a ready-loop clear deciding meanwhile must find it held. CP-249: this is its one owner: it is freed here when nothing is spent, else by the clear's
+  // own finally below, once the clear and its bookkeeping have ended
   if (clearInProgress) return
   clearInProgress = true
   let spent: string | null = null
@@ -6209,7 +6213,18 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     if (spent === null) clearInProgress = false
   }
   if (spent === null) return
-  detach($, 'Compaction clear', clearForCompaction($, spent, await heldTargets($)))
+  const releaseId = spent
+  detach(
+    $,
+    'Compaction clear',
+    (async () => {
+      try {
+        await clearForCompaction($, releaseId, await heldTargets($))
+      } finally {
+        clearInProgress = false
+      }
+    })(),
+  )
 }
 
 // the turn ended after the model left its plan or card: clear the session when nothing runs (no sub-agent, no background command), as the ready loop's own clear needs. The break is spent here
@@ -6292,7 +6307,8 @@ function outcomeFacts(ran: any, outcome: { ok: boolean; status: number }): Recor
 
 const sessionIsIdleForClear = async ($: any): Promise<boolean> => (await readyIsIdle($)) && (await read($, readyShells)).length === 0
 
-// the plugin's own clear for a compaction, run with `clearInProgress` already taken by startReadyCompaction and given back here. The start of the conversation it opens must resume, so a mark is made first: in $.state
+// the plugin's own clear for a compaction. CP-249: it runs under `clearInProgress`, which its caller took (startReadyCompaction, clearCommandOnce, a repo move) and frees in the caller's own finally once this has ended and whatever
+// the caller runs after it under the same hold (a failed repo move's move back) has ended; nothing here takes or frees it. The start of the conversation it opens must resume, so a mark is made first: in $.state
 // (the clear's own start, in this process) and in $.store (a clear that ends the process: the new process's first start takes it, takeCompactionClearMark). A failure is one line to the person (detach), and the
 // dashboard re-asks once the release has expired.
 async function clearForCompaction($: any, releaseId: string, holds: string[]): Promise<void> {
@@ -6305,7 +6321,6 @@ async function clearForCompaction($: any, releaseId: string, holds: string[]): P
     const { failure } = await clearCommand($)
     if (failure !== null) throw new Error(failure)
   } finally {
-    clearInProgress = false
     // a clear that did not happen raised no start to take the marks; one that did has them taken already
     await update($, compactionClear, () => null)
     if (host !== null) await storeOp($, { op: 'delete', key: compactionClearMarkKey(host) })

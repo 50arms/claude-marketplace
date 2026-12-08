@@ -4,6 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { compactionClearMarkKey } from '../hooks/compaction/control'
+import { LOCK_STALE_MS } from '../hooks/plan/config'
 import { READY_TICK_MS } from '../hooks/ready/loop'
 import { PERSON_CAME_TEXT, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath, settleVerdict } from '../hooks/ready/repo-move'
 import type { RepoMove, RepoMoveFacts } from '../hooks/ready/repo-move'
@@ -20,7 +21,7 @@ const HOST = 'local_move-test'
 const AGENT = { id: 6, name: 'Tendai', avatar_url: null }
 const TURN = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'completed' }
 
-const facts = (over: Partial<RepoMoveFacts> = {}): RepoMoveFacts => ({ card: CARD, repo: 'plugins', folderIs: 'other', folders: { plugins: PLUGINS }, refused: new Map(), conversation: false, holds: [CARD], ...over })
+const facts = (over: Partial<RepoMoveFacts> = {}): RepoMoveFacts => ({ card: CARD, repo: 'plugins', folderIs: 'other', folders: { plugins: PLUGINS }, refused: new Map(), conversation: false, holds: [CARD], standing: null, ...over })
 
 describe('the machine names the repos a session may move to, and the one judgement of a move', () => {
   test('the file is an object of repo names and absolute folders; no file allows none; anything else is a failure that names it, never an empty list', () => {
@@ -35,11 +36,14 @@ describe('the machine names the repos a session may move to, and the one judgeme
     for (const origin of [{ kind: 'task-notification' }, { kind: 'projects-relay' }, { kind: 'channel' }, { kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'scheduled-trigger' }, { kind: 'coordinator' }, { kind: 'observer' }, { kind: 'plugin', name: 'another' }]) expect(isPersonsPrompt(origin as any)).toBe(false)
   })
 
-  test('a recorded move is settled by where the session stands: dropped when it expires, waited on while the session is elsewhere, cleared when it landed late for the queue\'s card, moved back in every other case', () => {
+  test('a recorded move is settled by where the session stands: dropped when it expires while the session is elsewhere, waited on while it is elsewhere, cleared when it landed late for the queue\'s card, moved back in every other case, and never expired while the session stands in the card folder', () => {
     const move: RepoMove = { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: false, backAsked: false, until: 1000 }
     const at = (over: Partial<Parameters<typeof settleVerdict>[1]> = {}) => ({ now: 500, root: PLUGINS, queueJob: CARD as string | null, personSpoke: false, ...over })
-    expect(settleVerdict(move, at({ now: 1001 }))).toBe('drop')
     expect(settleVerdict(move, at({ now: 1001, root: APP }))).toBe('drop')
+    expect(settleVerdict(move, at({ now: 1001, root: '/work/elsewhere' }))).toBe('drop')
+    // the folder and the conversation disagree for as long as the session stands in the card folder, however old the record
+    expect(settleVerdict(move, at({ now: 1001 }))).toBe('clear')
+    expect(settleVerdict({ ...move, failed: true }, at({ now: 1001 }))).toBe('back')
     expect(settleVerdict(move, at({ root: APP }))).toBe('wait')
     expect(settleVerdict(move, at({ root: '/work/plugins/.claude/worktrees/x' }))).toBe('wait')
     expect(settleVerdict(move, at())).toBe('clear')
@@ -63,6 +67,19 @@ describe('the machine names the repos a session may move to, and the one judgeme
     expect(judgeRepoMove(facts({ holds: [OTHER_CARD] }))).toMatchObject({ kind: 'give-back' })
     // the connect's own answer has not refreshed what the session holds: that is not read yet, and is no refusal
     expect(judgeRepoMove(facts({ holds: null }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
+  })
+
+  test("a session standing in the card folder of a recorded move works no card there: every other card, of any repo, goes back with the reason; the record's own card, while the move is not given up, is the move under way", () => {
+    const move: RepoMove = { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: true, backAsked: true, until: 1000 }
+    const owed = { kind: 'give-back', reason: expect.stringContaining(`stands in ${PLUGINS}, where it was moved for ${CARD}, while its conversation began in ${APP}`) }
+    // a card of the folder's own repo (proven the same) and a card of a third repo alike
+    expect(judgeRepoMove(facts({ card: OTHER_CARD, folderIs: 'same', standing: move }))).toMatchObject(owed)
+    expect(judgeRepoMove(facts({ card: 'DC-1', repo: 'docs', folders: { docs: '/work/docs' }, standing: move }))).toMatchObject(owed)
+    // the record's own card once the move was given up
+    expect(judgeRepoMove(facts({ folderIs: 'same', standing: move }))).toMatchObject(owed)
+    // the record's own card while the move is under way: the look clears into it, unless a person spoke
+    expect(judgeRepoMove(facts({ folderIs: 'same', standing: { ...move, failed: false, backAsked: false } }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
+    expect(judgeRepoMove(facts({ folderIs: 'same', conversation: true, standing: { ...move, failed: false, backAsked: false } }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('person is talking') })
   })
 })
 
@@ -101,11 +118,12 @@ describe('a ready session takes a card of another repo', () => {
     const folders = over.folders === undefined ? { plugins: PLUGINS } : over.folders
     if (folders !== null) d.world.files[repoFoldersPath(HOME_DIR)] = JSON.stringify(folders)
     d.setEnv(HOST_VAR, HOST)
-    over.seed?.(d)
     await startSession($, d, 'desktop')
-    // the conversation starts: no person has spoken in it (the plugin counts a conversation it did not see begin as a person's)
+    // the conversation starts in the app's folder: no person has spoken in it (the plugin counts a conversation it did not see begin as a person's)
     await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: SESSION_ID, transcript_path: '/work/main.jsonl' } as any)
     await d.clock.settle()
+    // what the state holds when the hooks module reloads mid-conversation (a reload sees no start)
+    over.seed?.(d)
     return { d, app }
   }
   // the server hands the session a card: it holds it, and the server's loop takes it as its job
@@ -285,15 +303,6 @@ describe('a ready session takes a card of another repo', () => {
     d.world.files[CONTROL_FILE] = JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, control, askedAt: null })
   }
 
-  test('PROBE the compaction clear runs on its own', async ($, on) => {
-    const { d } = await ready($, on)
-    askClear(d)
-    await $.turn.start({ prompt: 'go', turnId: 't2' } as any)
-    await $.turn.complete(TURN)
-    await d.clock.settle()
-    expect(d.clearRuns.length).toBeGreaterThan(0)
-  })
-
   test('the clear guard is held through the refused clear move back, so no compaction clear starts meanwhile, and is free once the move back is done', async ($, on) => {
     const { d, app } = await ready($, on)
     app.shows = false
@@ -348,7 +357,24 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.clearRuns.length).toBeGreaterThan(0)
   })
 
-  test('while a move back is owed and not shown, a card is taken by no look, even one of the repo of the folder the session stands in', async ($, on) => {
+  const working = (d: any) => d.stateWrites.filter((w: any) => w.key === 'readyLoop' && w.value?.phase === 'working')
+  // the dashboard took the card back: the session holds no job
+  const takenBack = (d: any) => {
+    d.world.readyLoop = { repo: 'app', job: null, ended: false }
+    d.world.card = null
+  }
+  // a third repo the machine names: its card is neither the folder's repo nor the conversation's
+  const DOCS = '/work/docs'
+  const DOCS_CARD = 'DC-1'
+  const withDocs = (d: any) => {
+    d.world.boards[7] = { repo_name: 'docs' }
+    d.world.cardBoards[DOCS_CARD] = 7
+    d.world.repos.push({ name: 'docs', github_remote: { owner: 'acme', repo: 'docs' } })
+    d.world.files[repoFoldersPath(HOME_DIR)] = JSON.stringify({ plugins: PLUGINS, docs: DOCS })
+  }
+  const owedToast = (d: any, card: string) => d.toasts.some((t: string) => t.includes(card) && t.includes('given back') && t.includes(`where it was moved for ${CARD}`))
+
+  test('while a move back is owed and not shown, the look gives the queue card back with the reason, even one of the repo of the folder the session stands in, and the record outlives its expiry while the session stands there', async ($, on) => {
     // the queue hands the session another card of the plugins repo
     const { d, app } = await ready($, on, {
       seed: (d: any) => {
@@ -356,18 +382,144 @@ describe('a ready session takes a card of another repo', () => {
         handCard(d, OTHER_CARD)
       },
     })
-    await d.clock.advance(READY_TICK_MS * 3)
+    await d.clock.advance(READY_TICK_MS)
     await d.clock.settle()
+    expect(givenBack(d)).toHaveLength(1)
+    expect(givenBack(d)[0].query).toEqual({ target: OTHER_CARD })
+    expect(owedToast(d, OTHER_CARD)).toBe(true)
     expect(app.moves).toEqual([])
     expect(d.clearRuns).toEqual([])
-    expect(givenBack(d)).toEqual([])
-    // the look took nothing: the loop did not go on to work
-    expect(d.stateWrites.filter((w: any) => w.key === 'readyLoop' && w.value?.phase === 'working')).toEqual([])
-    // the record is kept, even past its expiry, until the session stands elsewhere
+    // never worked in the wrong folder
+    expect(working(d)).toEqual([])
+    // the record is kept, even past its expiry, while the session stands in the card folder
+    takenBack(d)
     await d.clock.advance(3_600_000 * 2)
     await d.clock.settle()
     expect(app.moves).toEqual([])
     expect(d.stateWrites.filter((w: any) => w.key === 'repoMove' && w.value === null)).toEqual([])
+  })
+
+  test("while a move back is owed, the model's own connect to a queue card of the folder's repo is answered with the card given back and its reason, never with the card", async ($, on) => {
+    const { d, app } = await ready($, on, {
+      seed: (d: any) => {
+        landed({ failed: true, backAsked: true })(d)
+        handCard(d, OTHER_CARD)
+      },
+    })
+    const answer = await connect($, OTHER_CARD)
+    expect(answer.text).not.toContain('The whole card text')
+    expect(textOf(answer).body.leftCard).toEqual({ id: OTHER_CARD })
+    expect(textOf(answer).body.message).toContain(`where it was moved for ${CARD}`)
+    expect(givenBack(d)).toHaveLength(1)
+    takenBack(d)
+    await turnEnds($, d)
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    expect(working(d)).toEqual([])
+  })
+
+  test("while a move back is owed, the model's own connect to a queue card of a third repo is given back with the reason, never answered as a move the look would then hold unworked", async ($, on) => {
+    const { d, app } = await ready($, on, {
+      seed: (d: any) => {
+        withDocs(d)
+        landed({ failed: true, backAsked: true })(d)
+        handCard(d, DOCS_CARD)
+      },
+    })
+    const answer = await connect($, DOCS_CARD)
+    expect(textOf(answer).body.repoMove).toBeUndefined()
+    expect(textOf(answer).body.leftCard).toEqual({ id: DOCS_CARD })
+    expect(textOf(answer).body.message).toContain(`where it was moved for ${CARD}`)
+    expect(givenBack(d)).toHaveLength(1)
+    takenBack(d)
+    await turnEnds($, d)
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toHaveLength(1)
+  })
+
+  test("a person's /clear in the card folder ends the record: the new conversation is that folder's, it is not carried across, and the next queue card of that repo is worked there", async ($, on) => {
+    const { d, app } = await ready($, on, { seed: landed({ failed: true, backAsked: true }) })
+    takenBack(d)
+    await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+    d.wipeState()
+    d.world.sessionId = 'cleared-by-the-person'
+    await $.classic.SessionStart({ source: 'clear', cwd: PLUGINS, session_id: d.world.sessionId, transcript_path: '/work/cleared.jsonl' } as any)
+    await d.clock.settle()
+    expect(d.stateWrites.filter((w: any) => w.key === 'repoMove').at(-1)?.value).toBeNull()
+    // a queue card of the plugins repo is now the folder's own: worked where the session stands, nothing given back, nothing moved
+    handCard(d, OTHER_CARD)
+    expect(textOf(await connect($, OTHER_CARD)).body.card.title).toBe('The whole card text')
+    await turnEnds($, d)
+    expect(givenBack(d)).toEqual([])
+    expect(app.moves).toEqual([])
+    expect(working(d).length).toBeGreaterThan(0)
+  })
+
+  test('a /clear while the session stands in the folder its conversation began in keeps the record (a late landing is still found)', async ($, on) => {
+    const { d } = await ready($, on, {
+      seed: (d: any) => {
+        landed({ failed: true })(d)
+        d.world.cwd = APP
+        d.world.root = APP
+      },
+    })
+    takenBack(d)
+    await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+    d.wipeState()
+    d.world.sessionId = 'cleared-in-app'
+    await $.classic.SessionStart({ source: 'clear', cwd: APP, session_id: d.world.sessionId, transcript_path: '/work/cleared.jsonl' } as any)
+    await d.clock.settle()
+    expect(d.stateWrites.filter((w: any) => w.key === 'repoMove').at(-1)?.value).toMatchObject({ card: CARD, folder: PLUGINS, failed: true })
+  })
+
+  test('a clear that fails keeps the guard through its move back: a compaction asking for its clear in that very moment starts none until the move back is done, and its clear runs after', async ($, on) => {
+    const { d, app } = await ready($, on)
+    handCard(d)
+    await connect($)
+    d.world.clearFails = 'the engine refused the clear'
+    // right after the failed clear, before its move back: the compaction's own check finds the control asking for a clear
+    d.beforeWriteWhere('compactionClear', (v: any) => v === null, async () => {
+      askClear(d)
+      await d.clock.advance(5000)
+    })
+    let startedByTheMoveBack = -1
+    d.beforeWriteWhere('repoMove', (v: any) => v?.failed === true, async () => {
+      startedByTheMoveBack = d.world.clearsStarted
+    })
+    await turnEnds($, d)
+    expect(app.moves).toEqual([PLUGINS, APP])
+    expect(givenBack(d)).toHaveLength(1)
+    expect(d.toasts.some((t: string) => t.includes('the engine refused the clear'))).toBe(true)
+    // only the repo move's own clear had started when its move back was done
+    expect(startedByTheMoveBack).toBe(1)
+    // the guard is free once the move back is done: the compaction's clear runs at its next check
+    d.world.clearFails = undefined
+    await d.clock.advance(5000)
+    await d.clock.settle()
+    expect(d.clearRuns).toHaveLength(1)
+  })
+
+  test('a clear that fails keeps the guard through its move back: a look that takes over in that very moment judges nothing and works nothing', async ($, on) => {
+    const { d, app } = await ready($, on)
+    handCard(d)
+    await connect($)
+    d.world.clearFails = 'the engine refused the clear'
+    // right after the failed clear, before its move back: the look has been held past its stale time, so the next tick takes over
+    d.beforeWriteWhere('compactionClear', (v: any) => v === null, async () => {
+      await d.clock.advance(LOCK_STALE_MS + READY_TICK_MS)
+    })
+    let workedBeforeTheMoveBack = -1
+    d.beforeWriteWhere('repoMove', (v: any) => v?.failed === true, async () => {
+      workedBeforeTheMoveBack = working(d).length
+    })
+    await turnEnds($, d)
+    expect(workedBeforeTheMoveBack).toBe(0)
+    expect(app.moves).toEqual([PLUGINS, APP])
+    expect(givenBack(d)).toHaveLength(1)
+    expect(d.world.clearsStarted).toBe(1)
   })
 
   test('a move the app accepted and lands after the plugin gave it up is found by a later look and moved back, not worked in', async ($, on) => {
@@ -426,12 +578,20 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.world.root).toBe(APP)
   })
 
-  test('a recorded move that expired is dropped and nothing is asked of the app', async ($, on) => {
-    const { d, app } = await ready($, on, { seed: landed({ failed: true, until: CLOCK_START - 1 }) })
+  test('a recorded move that expired while the session stands outside the card folder is dropped and nothing is asked of the app', async ($, on) => {
+    const { d, app } = await ready($, on, {
+      seed: (d: any) => {
+        landed({ failed: true, until: CLOCK_START - 1 })(d)
+        d.world.cwd = APP
+        d.world.root = APP
+        takenBack(d)
+      },
+    })
     await d.clock.advance(READY_TICK_MS)
     await d.clock.settle()
     expect(app.moves).toEqual([])
     expect(d.clearRuns).toEqual([])
+    expect(d.stateWrites.filter((w: any) => w.key === 'repoMove').at(-1)?.value).toBeNull()
   })
 
   test('a clear that reported a failure but ran (the session id changed) is a clear: the card stays, nothing is moved back', async ($, on) => {

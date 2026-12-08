@@ -14,19 +14,20 @@ export const CHANGE_DIRECTORY_TOOL = 'mcp__ccd_directory__change_directory'
 export const MOVE_WAIT_MS = 30_000
 export const MOVE_POLL_MS = 500
 
-// The move the plugin asked of the app and has not seen through: `origin` is the folder the conversation began in, `folder` the card's repo's. The app may land a move accepted long ago at the end of a later turn, so the record is
-// kept until `until` and each look compares where the session stands with it. `failed`: the plugin gave the move up (the card went back); a session found in `folder` then is moved back, never worked in.
-// `backAsked`: the move back was asked and not shown, and the person was told; no look asks again (each ask is a change of folder the app may put to the person) until the session has stood in `origin` again.
+// The move the plugin asked of the app and has not seen through: `origin` is the folder the conversation began in, `folder` the card's repo's. The app may land a move accepted long ago at the end of a later turn, so each look
+// compares where the session stands with the record. `failed`: the plugin gave the move up (the card went back); a session found in `folder` then is moved back, never worked in. `backAsked`: the move back was asked and not
+// shown, and the person was told; no look asks again (each ask is a change of folder the app may put to the person) until the session has stood in `origin` again.
+// CP-249: the record ends in exactly three ways: the plugin's own clear into `folder` (clearIntoRepo), a conversation that starts while the session stands in `folder` (from then on the conversation is that folder's), or `until`
+// passing while the session stands anywhere else. While the session stands in `folder` it never expires, because its folder and its conversation disagree for as long as it stands there.
 export type RepoMove = { card: string; repo: string; folder: string; origin: string; failed: boolean; backAsked: boolean; until: number }
 export const REPO_MOVE_KEEP_MS = 10 * 60_000
 
 // What a look does about a recorded move, from where the session stands now. `clear`: a move that landed after the plugin stopped waiting for it, for the card the queue still holds and nobody spoke: it is cleared into the new repo as
 // the move meant. `back`: the session is in the card's folder and must not stay (the move was given up, or the card or the conversation changed): move it back and confirm it. `wait`: it stands in the folder the conversation began in,
-// or somewhere that is not this move's, so nothing is done yet. `drop`: the record has expired.
+// or somewhere that is not this move's, so nothing is done yet. `drop`: the record has expired while the session stands outside the card's folder.
 export type SettleVerdict = 'clear' | 'back' | 'wait' | 'drop'
 export function settleVerdict(move: RepoMove, at: { now: number; root: string; queueJob: string | null; personSpoke: boolean }): SettleVerdict {
-  if (at.now > move.until) return 'drop'
-  if (!sameFolder(at.root, move.folder)) return 'wait'
+  if (!sameFolder(at.root, move.folder)) return at.now > move.until ? 'drop' : 'wait'
   return !move.failed && at.queueJob === move.card && !at.personSpoke ? 'clear' : 'back'
 }
 
@@ -72,22 +73,35 @@ export type RepoMoveFacts = {
   refused: ReadonlyMap<string, string>
   conversation: boolean
   holds: readonly string[] | null
+  // CP-249: the recorded move (`repoMove`) when the session stands in that move's card folder now, else null. Such a session's folder and conversation disagree.
+  standing: RepoMove | null
 }
 
 export type RepoMoveJudgement = { kind: 'stay' } | { kind: 'move'; repo: string; folder: string } | { kind: 'give-back'; reason: string }
 
 // THE question: does the session stay where it is, move to the card's repo, or give the card back? A session moves only when it is proven to stand in another repo, the machine names the card's repo, nobody is talking
 // with it, and it holds nothing but this card. Any doubt about where it stands leaves it where it is, as before. Every other no gives the card back with the reason, so the card is never held by a session that cannot work it.
+// CP-249: a session that stands in the card folder of a recorded move is judged by the record first, whatever repo that folder is. The folder is not its conversation's, so it works no card there: the record's own card, while the
+// move is not given up, is the move under way (the look clears into it); every other card goes back with the reason.
 export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
+  if (f.standing !== null) {
+    if (f.standing.failed || f.standing.card !== f.card) return { kind: 'give-back', reason: moveBackOwedText(f.standing) }
+    if (f.conversation) return { kind: 'give-back', reason: PERSON_TALKING_TEXT }
+    return { kind: 'move', repo: f.standing.repo, folder: f.standing.folder }
+  }
   if (f.folderIs !== 'other') return { kind: 'stay' }
   const refused = f.refused.get(f.repo)
   if (refused !== undefined) return { kind: 'give-back', reason: `an earlier move of this session into ${f.repo} was refused (${refused})` }
-  if (f.conversation) return { kind: 'give-back', reason: 'a person is talking with this session, and a move clears the conversation' }
+  if (f.conversation) return { kind: 'give-back', reason: PERSON_TALKING_TEXT }
   if (f.holds !== null && !(f.holds.length === 1 && f.holds[0] === f.card)) return { kind: 'give-back', reason: `this session holds ${f.holds.length === 0 ? 'nothing' : f.holds.join(' and ')}, not only ${f.card}, and a move clears what it holds` }
   const folder = f.folders[f.repo]
   if (folder === undefined) return { kind: 'give-back', reason: `this machine does not name a folder for the repo ${f.repo} (${REPO_FOLDERS_FILE})` }
   return { kind: 'move', repo: f.repo, folder }
 }
+
+const PERSON_TALKING_TEXT = 'a person is talking with this session, and a move clears the conversation'
+const moveBackOwedText = (move: RepoMove): string =>
+  `this session stands in ${move.folder}, where it was moved for ${move.card}, while its conversation began in ${move.origin}, so it takes no other card until it is moved back or a conversation starts there`
 
 // The connect's answer once the move is decided: it holds the card and says no more of it, so nothing of the card is read under the old repo's instructions. The words are the plugin's own and name the one thing to do.
 export function movingText(card: string, repo: string, folder: string): string {
