@@ -7,7 +7,7 @@ import { compactionClearMarkKey } from '../hooks/compaction/control'
 import { READY_TICK_MS } from '../hooks/ready/loop'
 import { PERSON_CAME_TEXT, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath, settleVerdict } from '../hooks/ready/repo-move'
 import type { RepoMove, RepoMoveFacts } from '../hooks/ready/repo-move'
-import { test, dashboard, startSession, HOME_DIR, SESSION_ID, CLOCK_START } from './plan-kit'
+import { test, dashboard, startSession, HOME_DIR, OWN_SESSION, SESSION_ID, CLOCK_START } from './plan-kit'
 
 const CARD = 'PL-3'
 const OTHER_CARD = 'PL-4'
@@ -278,11 +278,21 @@ describe('a ready session takes a card of another repo', () => {
   })
 
   // the compaction control file of a session that asked for a clear: it starts a clear whenever no other clear holds the guard
-  const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${SESSION_ID}.json`
+  const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
   const askClear = (d: any) => {
     const control = { floorTokens: 250_000, passAtTokens: 907_000, windowTokens: 1_000_000, releaseUntilMs: CLOCK_START + 3_600_000, releaseId: 'r1', agents: {}, valves: { 'claude-opus-4-8': 907_000 }, mode: 'clear' }
-    d.world.files[CONTROL_FILE] = JSON.stringify({ v: 1, sessionId: SESSION_ID, control, askedAt: null })
+    d.world.context = { tokens: 120_000, window: 1_000_000 }
+    d.world.files[CONTROL_FILE] = JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, control, askedAt: null })
   }
+
+  test('PROBE the compaction clear runs on its own', async ($, on) => {
+    const { d } = await ready($, on)
+    askClear(d)
+    await $.turn.start({ prompt: 'go', turnId: 't2' } as any)
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+    expect(d.clearRuns.length).toBeGreaterThan(0)
+  })
 
   test('the clear guard is held through the refused clear move back, so no compaction clear starts meanwhile, and is free once the move back is done', async ($, on) => {
     const { d, app } = await ready($, on)
@@ -296,13 +306,17 @@ describe('a ready session takes a card of another repo', () => {
     d.world.root = PLUGINS
     await d.clock.advance(MOVE_POLL_MS * 2)
     askClear(d)
-    await d.clock.advance(READY_TICK_MS)
+    await $.turn.start({ prompt: 'go', turnId: 't2' } as any)
+    await $.turn.complete(TURN)
+    // the move back is still waited for (shorter than its wait)
+    await d.clock.advance(MOVE_POLL_MS * 4)
     expect(d.clearRuns).toEqual([])
     await d.clock.advance(MOVE_WAIT_MS + 4000)
     await d.clock.settle()
     expect(givenBack(d)).toHaveLength(1)
-    // the guard is free now: the compaction's own clear runs
-    await d.clock.advance(READY_TICK_MS)
+    // the guard is free now: the compaction's own clear runs at the next turn's end
+    await $.turn.start({ prompt: 'go', turnId: 't3' } as any)
+    await $.turn.complete(TURN)
     await d.clock.settle()
     expect(d.clearRuns.length).toBeGreaterThan(0)
   })
@@ -314,37 +328,34 @@ describe('a ready session takes a card of another repo', () => {
     await connect($)
     await $.turn.complete(TURN)
     await d.clock.advance(2000)
-    // the session's id cannot be read once: the step before the clear throws
-    let throwOnce = false
+    // the session's id cannot be turned into text while the move lands: the step before the clear throws
+    let poisoned = false
     const id = d.world.sessionId
     Object.defineProperty(d.world, 'sessionId', {
       configurable: true,
-      get() {
-        if (throwOnce) {
-          throwOnce = false
-          throw new Error('the engine could not name the session')
-        }
-        return id
-      },
+      get: () => (poisoned ? { toString: () => { throw new Error('the engine could not name the session') } } : id),
       set() {},
     })
-    throwOnce = true
+    poisoned = true
     d.world.root = PLUGINS
     await d.clock.advance(MOVE_POLL_MS * 2)
     await d.clock.settle()
-    expect(throwOnce).toBe(false)
+    poisoned = false
     askClear(d)
-    await d.clock.advance(READY_TICK_MS)
+    await $.turn.start({ prompt: 'go', turnId: 't2' } as any)
+    await $.turn.complete(TURN)
     await d.clock.settle()
     expect(d.clearRuns.length).toBeGreaterThan(0)
   })
 
   test('while a move back is owed and not shown, a card is taken by no look, even one of the repo of the folder the session stands in', async ($, on) => {
-    const { d, app } = await ready($, on, { seed: (d: any) => d.seedState('repoMove', { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: true, backAsked: true, until: CLOCK_START + 3_600_000 }) })
-    d.world.cwd = PLUGINS
-    d.world.root = PLUGINS
     // the queue hands the session another card of the plugins repo
-    handCard(d, OTHER_CARD)
+    const { d, app } = await ready($, on, {
+      seed: (d: any) => {
+        landed({ failed: true, backAsked: true })(d)
+        handCard(d, OTHER_CARD)
+      },
+    })
     await d.clock.advance(READY_TICK_MS * 3)
     await d.clock.settle()
     expect(app.moves).toEqual([])
