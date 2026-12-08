@@ -37,11 +37,11 @@ export function withVersion(text, from, to, where) {
 }
 
 /** Raises each changed plugin's manifest; returns `[{plugin, from, to}]` for what it raised. Throws on a tree that is not clean. */
-export function bump(root, size, base) {
+export function bump(root, size) {
   if (!RELEASE_SIZES.includes(size)) throw new Error(`the release size must be one of ${RELEASE_SIZES.join(", ")} (got ${JSON.stringify(size)}); run it as make bump RELEASE_SIZE=<size>`);
   const dirty = git(root, "status", "--porcelain").split("\n").filter(Boolean);
   if (dirty.length > 0) throw new Error(`the tree is not clean, so what the bump changes could not be told from what was already changed:\n${dirty.join("\n")}`);
-  const baseRev = base ?? git(root, "merge-base", "origin/main", "HEAD").trim();
+  const baseRev = git(root, "merge-base", "origin/main", "HEAD").trim();
   const marketplace = readMarketplace(root);
   const raised = [];
   for (const plugin of changedPlugins(marketplace, changedPaths(root, baseRev))) {
@@ -67,8 +67,8 @@ export function bump(root, size, base) {
 
 function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const [size, baseFlag, base] = process.argv.slice(2);
-  const raised = bump(root, size, baseFlag === "--base" ? base : undefined);
+  const size = process.argv[2];
+  const raised = bump(root, size);
   if (raised.length === 0) console.log(`no plugin's directory changed in this batch: nothing was raised`);
   else console.log(raised.map((r) => `${r.plugin} ${r.from} -> ${r.to}`).join(", ") + ` (${size} release)`);
 }
