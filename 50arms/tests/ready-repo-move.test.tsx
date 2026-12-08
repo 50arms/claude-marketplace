@@ -6,7 +6,8 @@ import { describe, expect } from 'claude-code/testing'
 import { compactionClearMarkKey } from '../hooks/compaction/control'
 import { LOCK_STALE_MS } from '../hooks/plan/config'
 import { READY_TICK_MS } from '../hooks/ready/loop'
-import { PERSON_CAME_TEXT, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath, settleVerdict } from '../hooks/ready/repo-move'
+import { PERSON_CAME_TEXT, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, settleVerdict } from '../hooks/ready/repo-move'
+import { SESSION_REPOS_FILE, sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath } from '../hooks/ready/session-repos'
 import type { RepoMove, RepoMoveFacts } from '../hooks/ready/repo-move'
 import { test, dashboard, startSession, HOME_DIR, OWN_SESSION, SESSION_ID, CLOCK_START } from './plan-kit'
 
@@ -14,21 +15,75 @@ const CARD = 'PL-3'
 const OTHER_CARD = 'PL-4'
 const APP = '/work/app'
 const PLUGINS = '/work/plugins'
-const ORIGINS: Record<string, string> = { [APP]: 'git@github.com:acme/app.git', [PLUGINS]: 'git@github.com:acme/plugins.git' }
+const DOCS = '/work/docs'
+const ORIGINS: Record<string, string> = { [APP]: 'git@github.com:acme/app.git', [PLUGINS]: 'git@github.com:acme/plugins.git', [DOCS]: 'git@github.com:acme/docs.git' }
+const TRUST_FILE = `${HOME_DIR}/.claude.json`
+// a checkout with no origin remote
+const LOCAL_ONLY = '/work/local-only'
 const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
 const HOST_VAR = 'CLAUDE_CODE_HOST_SESSION_ID'
 const HOST = 'local_move-test'
 const AGENT = { id: 6, name: 'Tendai', avatar_url: null }
 const TURN = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'completed' }
 
-const facts = (over: Partial<RepoMoveFacts> = {}): RepoMoveFacts => ({ card: CARD, repo: 'plugins', folderIs: 'other', folders: { plugins: PLUGINS }, refused: new Map(), conversation: false, holds: [CARD], standing: null, ...over })
+const facts = (over: Partial<RepoMoveFacts> = {}): RepoMoveFacts => ({
+  card: CARD,
+  repo: 'plugins',
+  folderIs: 'other',
+  repoRemote: 'acme/plugins',
+  folders: [{ remote: 'acme/plugins', folder: PLUGINS }],
+  mode: 'bypassPermissions',
+  refused: new Map(),
+  conversation: false,
+  holds: [CARD],
+  standing: null,
+  ...over,
+})
 
 describe('the machine names the repos a session may move to, and the one judgement of a move', () => {
-  test('the file is an object of repo names and absolute folders; no file allows none; anything else is a failure that names it, never an empty list', () => {
-    expect(repoFoldersOf(null)).toEqual({})
-    expect(repoFoldersOf(JSON.stringify({ plugins: PLUGINS, win: 'C:\\work\\win' }))).toEqual({ plugins: PLUGINS, win: 'C:\\work\\win' })
-    for (const text of ['{', '[]', 'null', '"x"', JSON.stringify({ plugins: 'relative/dir' }), JSON.stringify({ plugins: 7 }), JSON.stringify({ '': PLUGINS })]) expect(() => repoFoldersOf(text)).toThrow(`bad_config: ${REPO_FOLDERS_FILE}`)
-    expect(repoFoldersPath(HOME_DIR)).toBe(`${HOME_DIR}/.config/danxbot/${REPO_FOLDERS_FILE}`)
+  test("the repos a session may move into come from the folders the Claude config file trusts by their own entry: either spelling of a Windows folder counts, another host's key, a share and an untrusted folder never do; no file trusts nothing; a file that is not the record fails loud", () => {
+    const record = (projects: unknown) => JSON.stringify({ numStartups: 3, projects })
+    expect(trustedFoldersOf(null, TRUST_FILE)).toEqual([])
+    expect(trustedFoldersOf(JSON.stringify({ numStartups: 1 }), TRUST_FILE)).toEqual([])
+    expect(
+      trustedFoldersOf(
+        record({
+          [PLUGINS]: { hasTrustDialogAccepted: true },
+          [APP]: { hasTrustDialogAccepted: false },
+          'C:\\work\\win': { hasTrustDialogAccepted: true },
+          'C:/work/win': { hasTrustDialogAccepted: false },
+          'C:/work/forward': { hasTrustDialogAccepted: true },
+          'C:\\work\\forward': { hasTrustDialogAccepted: true },
+          'wsl:ubuntu:/home/u/app': { hasTrustDialogAccepted: true },
+          'ssh:host:/srv/app': { hasTrustDialogAccepted: true },
+          '\\\\server\\share': { hasTrustDialogAccepted: true },
+          '/work/unanswered': {},
+        }),
+        TRUST_FILE,
+      ),
+    ).toEqual([PLUGINS, 'C:\\work\\win', 'C:/work/forward'])
+    // the app's own file may begin with a byte-order mark
+    expect(trustedFoldersOf(`\uFEFF${record({ [DOCS]: { hasTrustDialogAccepted: true } })}`, TRUST_FILE)).toEqual([DOCS])
+    for (const text of ['{', '[]', 'null', '"x"', record([]), record(7)]) expect(() => trustedFoldersOf(text, TRUST_FILE)).toThrow(`bad_config: ${TRUST_FILE}`)
+    expect(trustFilePath(HOME_DIR, undefined)).toBe(TRUST_FILE)
+    expect(trustFilePath(HOME_DIR, '')).toBe(TRUST_FILE)
+    expect(trustFilePath(HOME_DIR, '/cfg')).toBe('/cfg/.claude.json')
+  })
+
+  test('the generated list holds one entry per checkout folder, sorted, in the documented shape', () => {
+    const repos = sessionReposOf([
+      { remote: 'acme/plugins', folder: PLUGINS },
+      { remote: 'Acme/App', folder: APP },
+      { remote: 'acme/plugins', folder: 'C:\\Work\\Plugins' },
+      { remote: 'acme/plugins', folder: 'c:/work/plugins' },
+    ])
+    expect(repos).toEqual([
+      { remote: 'Acme/App', folder: APP },
+      { remote: 'acme/plugins', folder: '/work/plugins' },
+      { remote: 'acme/plugins', folder: 'C:\\Work\\Plugins' },
+    ])
+    expect(JSON.parse(sessionReposText(repos, '2026-12-08T00:00:00.000Z', TRUST_FILE))).toEqual({ schema: 1, generated_at: '2026-12-08T00:00:00.000Z', trust_file: TRUST_FILE, repos })
+    expect(sessionReposPath(HOME_DIR)).toBe(`${HOME_DIR}/.config/danxbot/${SESSION_REPOS_FILE}`)
   })
 
   test('a prompt is a person\'s unless the engine names a machine-made origin: a missing, unclassified or unknown origin fails closed', () => {
@@ -62,7 +117,18 @@ describe('the machine names the repos a session may move to, and the one judgeme
     expect(judgeRepoMove(facts({ folderIs: 'unknown', conversation: true }))).toEqual({ kind: 'stay' })
     expect(judgeRepoMove(facts({ conversation: true }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('person is talking') })
     expect(judgeRepoMove(facts({ refused: new Map([['plugins', 'the app said no']]) }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('the app said no') })
-    expect(judgeRepoMove(facts({ folders: {} }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining(REPO_FOLDERS_FILE) })
+    // no trusted checkout of the card's repo, or several: the card goes back, naming the list
+    expect(judgeRepoMove(facts({ folders: [] }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining(SESSION_REPOS_FILE) })
+    expect(judgeRepoMove(facts({ folders: [{ remote: 'acme/app', folder: APP }] }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('acme/plugins') })
+    expect(judgeRepoMove(facts({ folders: [{ remote: 'acme/plugins', folder: PLUGINS }, { remote: 'acme/plugins', folder: '/elsewhere/plugins' }] }))).toMatchObject({
+      kind: 'give-back',
+      reason: expect.stringContaining('2 trusted checkouts'),
+    })
+    // the remote is matched whatever its case
+    expect(judgeRepoMove(facts({ repoRemote: 'Acme/Plugins' }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
+    // only a permission mode that asks no person lets the app move the session
+    expect(judgeRepoMove(facts({ mode: 'auto' }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
+    for (const mode of ['default', 'acceptEdits', 'plan', null]) expect(judgeRepoMove(facts({ mode }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('permission mode') })
     expect(judgeRepoMove(facts({ holds: [CARD, 'PLAN-23'] }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('PLAN-23') })
     expect(judgeRepoMove(facts({ holds: [OTHER_CARD] }))).toMatchObject({ kind: 'give-back' })
     // the connect's own answer has not refreshed what the session holds: that is not read yet, and is no refusal
@@ -74,7 +140,7 @@ describe('the machine names the repos a session may move to, and the one judgeme
     const owed = { kind: 'give-back', reason: expect.stringContaining(`stands in ${PLUGINS}, where it was moved for ${CARD}, while its conversation began in ${APP}`) }
     // a card of the folder's own repo (proven the same) and a card of a third repo alike
     expect(judgeRepoMove(facts({ card: OTHER_CARD, folderIs: 'same', standing: move }))).toMatchObject(owed)
-    expect(judgeRepoMove(facts({ card: 'DC-1', repo: 'docs', folders: { docs: '/work/docs' }, standing: move }))).toMatchObject(owed)
+    expect(judgeRepoMove(facts({ card: 'DC-1', repo: 'docs', repoRemote: 'acme/docs', folders: [{ remote: 'acme/docs', folder: DOCS }], standing: move }))).toMatchObject(owed)
     // the record's own card once the move was given up
     expect(judgeRepoMove(facts({ folderIs: 'same', standing: move }))).toMatchObject(owed)
     // the record's own card while the move is under way: the look clears into it, unless a person spoke
@@ -85,7 +151,12 @@ describe('the machine names the repos a session may move to, and the one judgeme
 
 describe('a ready session takes a card of another repo', () => {
   // The session is signed in with its team agent in the checkout of `app`; the dashboard hands it a card of the `plugins` board, and the app's own tool moves it when asked
-  async function ready($: any, on: any, over: { folders?: Record<string, string> | null; connected?: boolean; seed?: (d: any) => void } = {}) {
+  // CP-249 (DEC-5448 v2): the folders the person trusted for Claude, as the Claude config file records them, each with a file on the fixture's disk so the folder exists
+  const trust = (d: any, folders: readonly string[]) => {
+    d.world.files[TRUST_FILE] = JSON.stringify({ projects: Object.fromEntries(folders.map(f => [f, { hasTrustDialogAccepted: true }])) })
+    for (const folder of folders) d.world.files[`${folder}/.claude/settings.json`] = '{}'
+  }
+  async function ready($: any, on: any, over: { trusted?: readonly string[]; before?: (d: any) => void; connected?: boolean; seed?: (d: any) => void } = {}) {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SessionStart', () => ({}) as any)
@@ -114,11 +185,12 @@ describe('a ready session takes a card of another repo', () => {
       { name: 'app', github_remote: { owner: 'acme', repo: 'app' } },
     ]
     d.world.processes['git'] = (argv: string[], cwd = '') => {
-      const folder = [APP, PLUGINS].find(f => cwd === f || cwd.startsWith(`${f}/`)) ?? APP
-      return argv[1] === 'rev-parse' ? { stdout: `${folder}/.git\n${folder}/.git\n${folder}\nmain\n` } : { stdout: `${ORIGINS[folder]}\n` }
+      const folder = [...Object.keys(ORIGINS), LOCAL_ONLY].find(f => cwd === f || cwd.startsWith(`${f}/`)) ?? APP
+      if (argv[1] === 'rev-parse') return { stdout: `${folder}/.git\n${folder}/.git\n${folder}\nmain\n` }
+      return ORIGINS[folder] === undefined ? { exitCode: 2, stdout: '', stderr: "error: No such remote 'origin'" } : { stdout: `${ORIGINS[folder]}\n` }
     }
-    const folders = over.folders === undefined ? { plugins: PLUGINS } : over.folders
-    if (folders !== null) d.world.files[repoFoldersPath(HOME_DIR)] = JSON.stringify(folders)
+    trust(d, over.trusted ?? [APP, PLUGINS])
+    over.before?.(d)
     d.setEnv(HOST_VAR, HOST)
     await startSession($, d, 'desktop')
     // the conversation starts in the app's folder: no person has spoken in it (the plugin counts a conversation it did not see begin as a person's)
@@ -211,14 +283,43 @@ describe('a ready session takes a card of another repo', () => {
     expect(app.moves).toEqual([PLUGINS])
   })
 
-  test('a repo this machine names no folder for gives the card back with the file that would name it', async ($, on) => {
-    const { d, app } = await ready($, on, { folders: null })
+  test('a session that joins the ready list writes the list of trusted checkouts on the machine: a trusted folder that is gone, a worktree, a subfolder or one with no GitHub origin is left out', async ($, on) => {
+    const LINKED = `${PLUGINS}/.claude/worktrees/x`
+    const SUB = `${APP}/packages/ui`
+    const GONE = '/work/gone'
+    const { d } = await ready($, on, {
+      trusted: [APP, PLUGINS, LINKED, SUB, LOCAL_ONLY, GONE],
+      before: (d: any) => {
+        delete d.world.files[`${GONE}/.claude/settings.json`]
+      },
+    })
+    // the list was written from the trust record as the session joined
+    const written = JSON.parse(d.world.files[sessionReposPath(HOME_DIR)])
+    expect(written).toMatchObject({ schema: 1, trust_file: TRUST_FILE, repos: [{ remote: 'acme/app', folder: APP }, { remote: 'acme/plugins', folder: PLUGINS }] })
+    expect(typeof written.generated_at).toBe('string')
+  })
+
+  test("a repo with no checkout in a folder the person trusted gives the card back naming the list, and the session never moves", async ($, on) => {
+    const { d, app } = await ready($, on, { trusted: [APP] })
     handCard(d)
     const answer = await connect($)
-    expect(textOf(answer).body.message).toContain(REPO_FOLDERS_FILE)
+    expect(textOf(answer).body.message).toContain(SESSION_REPOS_FILE)
+    expect(textOf(answer).body.message).toContain('acme/plugins')
     expect(givenBack(d)).toHaveLength(1)
     await turnEnds($, d)
     expect(app.moves).toEqual([])
+  })
+
+  test("a session whose permission mode asks a person gives the card back with its mode, and the app is never asked to move it", async ($, on) => {
+    const { d, app } = await ready($, on)
+    d.world.appRecord.permissionMode = 'default'
+    handCard(d)
+    const answer = await connect($)
+    expect(textOf(answer).body.message).toContain('permission mode (default)')
+    expect(givenBack(d)).toHaveLength(1)
+    await turnEnds($, d)
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
   })
 
   test('a session that holds a plan as well is not moved: the card goes back at the look, with the reason', async ($, on) => {
@@ -388,14 +489,13 @@ describe('a ready session takes a card of another repo', () => {
     d.world.readyLoop = { repo: 'app', job: null, ended: false }
     d.world.card = null
   }
-  // a third repo the machine names: its card is neither the folder's repo nor the conversation's
-  const DOCS = '/work/docs'
+  // a third repo the machine has a trusted checkout of: its card is neither the folder's repo nor the conversation's
   const DOCS_CARD = 'DC-1'
   const withDocs = (d: any) => {
     d.world.boards[7] = { repo_name: 'docs' }
     d.world.cardBoards[DOCS_CARD] = 7
     d.world.repos.push({ name: 'docs', github_remote: { owner: 'acme', repo: 'docs' } })
-    d.world.files[repoFoldersPath(HOME_DIR)] = JSON.stringify({ plugins: PLUGINS, docs: DOCS })
+    trust(d, [APP, PLUGINS, DOCS])
   }
   const owedToast = (d: any, card: string) => d.toasts.some((t: string) => t.includes(card) && t.includes('given back') && t.includes(`where it was moved for ${CARD}`))
 

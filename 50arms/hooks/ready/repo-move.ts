@@ -1,11 +1,13 @@
 // A ready session that takes a card of another repo moves into that repo's folder and clears, so the card is read, and worked, under that repo's own instructions, hooks, skills, MCP servers and permissions, and
-// nothing of the repo the session was opened in is still in force. The pure part is here: which repos this machine lets a session move to, the one question "stay, move or give the card back", and the words. Every
+// nothing of the repo the session was opened in is still in force. The pure part is here: the one question "stay, move or give the card back", and the words; which repos this machine lets a session move into is session-repos.ts. Every
 // `$` call (the reads, the app's move, the clear) is in the hooks module.
 //
 // The app's own tool moves a session when the turn that asked ends, and the move leaves the old conversation (its instruction text and skills) in place: only a clear after it puts the new folder's context in force. Session
 // start hooks do not run again after a move, so the clear is the start of the new repo's conversation.
 
 import { sameFolder } from '../builder/worktree'
+import { AUTOMATIC_MODES } from '../restart/handshake'
+import { SESSION_REPOS_FILE, checkoutsOf, type SessionRepo } from './session-repos'
 
 // The app's tool that moves a running session into another folder. The user approves the exact folder, unless their permission mode asks no one.
 export const CHANGE_DIRECTORY_TOOL = 'mcp__ccd_directory__change_directory'
@@ -31,32 +33,6 @@ export function settleVerdict(move: RepoMove, at: { now: number; root: string; q
   return !move.failed && at.queueJob === move.card && !at.personSpoke ? 'clear' : 'back'
 }
 
-// The machine's statement of which repos its sessions may move to, and where each repo's main checkout is: `{"<repo name>": "<absolute folder>"}`, a file of the person's own. A folder is a fact of one machine, so it
-// lives on the machine and never in the dashboard. A repo not named here is never moved to; a missing file allows none.
-export const REPO_FOLDERS_FILE = 'session-repos.json'
-export const repoFoldersPath = (home: string): string => `${home}/.config/danxbot/${REPO_FOLDERS_FILE}`
-
-const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
-
-// The repos and folders the file names. No file (null) is an empty list; a file that is not that object is a failure that names the file, never an empty list.
-export function repoFoldersOf(text: string | null): Record<string, string> {
-  if (text === null) return {}
-  const bad = (why: string) => new Error(`bad_config: ${REPO_FOLDERS_FILE} ${why}`)
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    throw bad('is not JSON')
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw bad('is not an object of repo names and folders')
-  const folders: Record<string, string> = {}
-  for (const [repo, folder] of Object.entries(parsed)) {
-    if (repo === '' || typeof folder !== 'string' || !isAbsolute(folder)) throw bad(`names no absolute folder for the repo ${JSON.stringify(repo)}`)
-    folders[repo] = folder
-  }
-  return folders
-}
-
 // The engine stamps a prompt with where it came from. A prompt is a person's unless the engine names its origin as one of these machine-made kinds: a notification, a schedule, another session or agent, a relay or a channel.
 // It fails closed: a missing, unclassified or unknown origin counts as a person, since a move clears the conversation and a wrong "nobody is talking" wipes a person's words.
 const MACHINE_ORIGINS: ReadonlySet<unknown> = new Set(['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer', 'observer-activity', 'plugin'])
@@ -68,7 +44,11 @@ export type RepoMoveFacts = {
   card: string
   repo: string
   folderIs: 'same' | 'other' | 'unknown'
-  folders: Readonly<Record<string, string>>
+  // CP-249 (DEC-5448 v2): the card repo's GitHub `owner/repo`, and the repos this machine's trust record lets a session move into (session-repos.ts), both read only for a session proven to stand in another repo
+  repoRemote: string | null
+  folders: readonly SessionRepo[]
+  // the session's permission mode as the desktop app reports it (null when that is not read): only a mode that asks no person lets the plugin's own move go through
+  mode: string | null
   // repos an earlier move was refused for, with the reason
   refused: ReadonlyMap<string, string>
   conversation: boolean
@@ -79,8 +59,8 @@ export type RepoMoveFacts = {
 
 export type RepoMoveJudgement = { kind: 'stay' } | { kind: 'move'; repo: string; folder: string } | { kind: 'give-back'; reason: string }
 
-// THE question: does the session stay where it is, move to the card's repo, or give the card back? A session moves only when it is proven to stand in another repo, the machine names the card's repo, nobody is talking
-// with it, and it holds nothing but this card. Any doubt about where it stands leaves it where it is, as before. Every other no gives the card back with the reason, so the card is never held by a session that cannot work it.
+// THE question: does the session stay where it is, move to the card's repo, or give the card back? A session moves only when it is proven to stand in another repo, nobody is talking with it, it holds nothing but this card, its
+// permission mode asks no person, and the machine has exactly one trusted checkout of the card's repo. Any doubt about where it stands leaves it where it is, as before. Every other no gives the card back with the reason, so the card is never held by a session that cannot work it.
 // CP-249: a session that stands in the card folder of a recorded move is judged by the record first, whatever repo that folder is. The folder is not its conversation's, so it works no card there: the record's own card, while the
 // move is not given up, is the move under way (the look clears into it); every other card goes back with the reason.
 export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
@@ -94,9 +74,11 @@ export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
   if (refused !== undefined) return { kind: 'give-back', reason: `an earlier move of this session into ${f.repo} was refused (${refused})` }
   if (f.conversation) return { kind: 'give-back', reason: PERSON_TALKING_TEXT }
   if (f.holds !== null && !(f.holds.length === 1 && f.holds[0] === f.card)) return { kind: 'give-back', reason: `this session holds ${f.holds.length === 0 ? 'nothing' : f.holds.join(' and ')}, not only ${f.card}, and a move clears what it holds` }
-  const folder = f.folders[f.repo]
-  if (folder === undefined) return { kind: 'give-back', reason: `this machine does not name a folder for the repo ${f.repo} (${REPO_FOLDERS_FILE})` }
-  return { kind: 'move', repo: f.repo, folder }
+  if (f.mode === null || !AUTOMATIC_MODES.includes(f.mode)) return { kind: 'give-back', reason: `this session's permission mode (${f.mode ?? 'not known'}) asks a person before the app moves it into another folder` }
+  const folders = f.repoRemote === null ? [] : checkoutsOf(f.folders, f.repoRemote)
+  if (folders.length === 0) return { kind: 'give-back', reason: `this machine has no checkout of the repo ${f.repo}${f.repoRemote === null ? '' : ` (${f.repoRemote})`} in a folder the person trusted for Claude (${SESSION_REPOS_FILE})` }
+  if (folders.length > 1) return { kind: 'give-back', reason: `this machine has ${folders.length} trusted checkouts of the repo ${f.repo} (${folders.join(', ')}), and the plugin does not choose between them` }
+  return { kind: 'move', repo: f.repo, folder: folders[0]! }
 }
 
 const PERSON_TALKING_TEXT = 'a person is talking with this session, and a move clears the conversation'

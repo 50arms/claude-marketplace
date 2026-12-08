@@ -37,7 +37,8 @@ import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
-import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME_TEXT, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME_TEXT, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, movedBackText, moveRefusedText, movingText, notBackText, repoFoldersOf, repoFoldersPath, repoMoveFailed, settleVerdict } from './ready/repo-move'
+import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME_TEXT, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME_TEXT, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, movedBackText, moveRefusedText, movingText, notBackText, repoMoveFailed, settleVerdict } from './ready/repo-move'
+import { sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath, type SessionRepo } from './ready/session-repos'
 import type { RepoMove, RepoMoveJudgement } from './ready/repo-move'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, settle } from './plan/permission'
@@ -942,6 +943,9 @@ async function restartHoldsSignIn($: any): Promise<boolean> {
 async function appSelf($: any): Promise<any> {
   return appSession($, 'self')
 }
+
+// CP-249: the permission mode in the app's record of a session, or null when it names none
+const permissionModeOf = (record: any): string | null => (typeof record?.permissionMode === 'string' ? record.permissionMode : null)
 
 // The desktop app's record of a session (`get_session`: its `isArchived`, and for a session another started its `parentSessionId` and `detached`), parsed;
 // it throws when the app refuses it.
@@ -3142,6 +3146,8 @@ async function ensureReadyLoop($: any): Promise<void> {
   await update($, readyLoop, () => joiningLoop())
   startReadyTicker($)
   detach($, 'Ready list', syncReady($))
+  // CP-249 (DEC-5448 v2): a session that joins the ready list builds the machine's list of repos it may move into, so the file the dashboard shows is current before any card of another repo is offered
+  detach($, 'Listing the repos this session may move into', generateSessionRepos($))
 }
 
 // Out of the loop, for the reason `told` (null: nothing to say). `stopped`: a person's Stop or a held bundle, which only the person's next message ends. Nothing is sent to the dashboard: a session leaves the list by its disconnect, its sign-out,
@@ -3380,12 +3386,34 @@ async function noteConversationStart($: any, source: unknown): Promise<void> {
   if (move !== null && sameFolder(String(await $.session.root()), move.folder)) await update($, repoMove, () => null)
 }
 
-// The machine's list of repos its sessions may move to, with each repo's folder: the person's own file, absent meaning none
-async function readRepoFolders($: any): Promise<Record<string, string>> {
+// CP-249 (DEC-5448 v2): the repos this machine lets a session move into, built from what is there (ready/session-repos.ts): the folders the Claude config file trusts by their own entry, each one that is the main checkout of a
+// GitHub repo. The list is written to the machine's file as the plugin's output, for the dashboard to show; nothing reads it back. A folder that is gone, or is no checkout, is left out, never a failure; a trust record that cannot
+// be read fails loud.
+async function generateSessionRepos($: any): Promise<SessionRepo[]> {
   const home = await homeDir($)
   if (home === null) throw new Error('no home directory')
-  const path = repoFoldersPath(home)
-  return repoFoldersOf((await $.fs.exists(path)) ? String(await $.fs.read(path)) : null)
+  const trustFile = trustFilePath(home, await $.env.get('CLAUDE_CONFIG_DIR'))
+  const checked: SessionRepo[] = []
+  for (const folder of trustedFoldersOf((await $.fs.exists(trustFile)) ? String(await $.fs.read(trustFile)) : null, trustFile)) {
+    if (!(await $.fs.exists(folder))) continue
+    const standing = await sessionStanding($, folder)
+    if (standing.kind !== 'main' || !sameFolder(standing.top, folder)) continue
+    const repo = await folderRepo($, folder)
+    if ('origin' in repo) checked.push({ remote: repo.origin, folder })
+  }
+  const repos = sessionReposOf(checked)
+  await $.fs.write(sessionReposPath(home), sessionReposText(repos, new Date(await $.clock.now()).toISOString(), trustFile))
+  sessionReposKept = { at: await $.clock.now(), repos }
+  return repos
+}
+
+// The list as last built, for at most SESSION_REPOS_KEEP_MS: one card's judgements (its connect, its look and the look's second read) build it once. Only a cache: a reload builds it again.
+const SESSION_REPOS_KEEP_MS = 60_000
+let sessionReposKept: { at: number; repos: SessionRepo[] } | null = null
+async function sessionRepos($: any): Promise<SessionRepo[]> {
+  const kept = sessionReposKept
+  if (kept !== null && (await $.clock.now()) - kept.at < SESSION_REPOS_KEEP_MS) return kept.repos
+  return generateSessionRepos($)
 }
 
 // What the move is judged on, and the judgement: the ONE judgement of a queue card, the model's connect (withRepoMove) and the look (moveToCardsRepo) alike. null: a Job card, which is never moved. `holds` is what the session
@@ -3397,13 +3425,18 @@ async function judgeCardRepo($: any, card: string, holds: readonly string[] | nu
   const root = String(await $.session.root())
   const move = await read($, repoMove)
   // the same question the fix job's worktree command asks: null is the repo's own checkout, `other` is proof of another repo's, anything else is a doubt
-  const notItsRepo = await folderRepoError($, repo, (await sessionStanding($)).top || root)
+  const remote = await readRepoRemote($, repo)
+  const notItsRepo = await folderRepoError($, repo, (await sessionStanding($)).top || root, remote)
   const folderIs = notItsRepo === null ? 'same' : notItsRepo.other ? 'other' : 'unknown'
+  // CP-249 (DEC-5448 v2): only a session proven to stand in another repo checks where it may move, and how it is let move
+  const other = folderIs === 'other'
   return judgeRepoMove({
     card,
     repo,
     folderIs,
-    folders: folderIs === 'other' ? await readRepoFolders($) : {},
+    repoRemote: 'remote' in remote ? remote.remote : null,
+    folders: other ? await sessionRepos($) : [],
+    mode: other ? permissionModeOf(await appSelf($)) : null,
     refused: new Map(Object.entries(await read($, repoMoveRefused))),
     conversation: await read($, personSpoke),
     holds,
@@ -3995,6 +4028,15 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   return line(gave.ok ? worktreeFailedLine(card, error) : giveBackFailedLine(card, error, errText(gave)))
 }
 
+// The GitHub `owner/repo` the team's row of `repo` registers (null when it registers none), or why the row could not be read
+type RepoRemote = { remote: string | null } | { error: string }
+async function readRepoRemote($: any, repo: string): Promise<RepoRemote> {
+  const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } })
+  if (!row.ok) return { error: `the repo ${repo} could not be read (${errText(row)})` }
+  const remote = row.body?.github_remote
+  return { remote: typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null }
+}
+
 // The GitHub repo the checkout `top` was cloned from, or why that is not known
 async function folderRepo($: any, top: string): Promise<FolderRepo> {
   try {
@@ -4008,13 +4050,13 @@ async function folderRepo($: any, top: string): Promise<FolderRepo> {
 
 // Whether the checkout `top` is the one of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
 // `other`: the folder is proven another repo's checkout (the hook gives the job back); any other reason is a doubt the model is told.
-async function folderRepoError($: any, repo: string | null, top: string): Promise<{ error: string; other: boolean } | null> {
+// `remote`: the repo row's remote when the caller has read it already (readRepoRemote), so one judgement reads the row once.
+async function folderRepoError($: any, repo: string | null, top: string, remote?: RepoRemote): Promise<{ error: string; other: boolean } | null> {
   if (repo === null) return { error: folderIsRepoError(null, { error: 'no repo' }, null)!, other: false }
   const folder = await folderRepo($, top)
-  const row = await api($, 'GET', `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } })
-  if (!row.ok) return { error: `the repo ${repo} could not be read (${errText(row)})`, other: false }
-  const remote = row.body?.github_remote
-  const repoRemote = typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null
+  const read = remote ?? (await readRepoRemote($, repo))
+  if ('error' in read) return { error: read.error, other: false }
+  const repoRemote = read.remote
   const reason = folderIsRepoError(repo, folder, repoRemote)
   return reason === null ? null : { error: reason, other: folderIsOtherRepo(folder, repoRemote) }
 }
