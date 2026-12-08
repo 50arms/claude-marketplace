@@ -123,7 +123,7 @@ export function agentBlockOf(o: ToolOutcome): AgentBlock | null {
 }
 
 // The agent gate's refusal itself, with the server's `instruction` and the cap it names: the same answer `agentBlockOf` reads the state from.
-// CP-255: the words arrive as `policies[]` (`{key, text}`), never as an `instruction`, which a refusal need not carry
+// The words arrive as `policies[]` (`{key, text}`), never as an `instruction`, which a refusal need not carry
 export type AgentRefusal = { state: AgentBlock; [field: string]: unknown }
 export function agentRefusalOf(o: ToolOutcome): AgentRefusal | null {
   if (o.ok) return null
