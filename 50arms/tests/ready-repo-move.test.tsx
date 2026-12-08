@@ -284,7 +284,7 @@ describe('a ready session takes a card of another repo', () => {
     d.world.files[CONTROL_FILE] = JSON.stringify({ v: 1, sessionId: SESSION_ID, control, askedAt: null })
   }
 
-  test('the clear guard is held through the refused clear's move back, so no compaction clear starts meanwhile, and is free once the move back is done', async ($, on) => {
+  test('the clear guard is held through the refused clear move back, so no compaction clear starts meanwhile, and is free once the move back is done', async ($, on) => {
     const { d, app } = await ready($, on)
     app.shows = false
     handCard(d)
