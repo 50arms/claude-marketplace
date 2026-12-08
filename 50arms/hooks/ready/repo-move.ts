@@ -1,0 +1,90 @@
+// A ready session that takes a card of another repo moves into that repo's folder and clears, so the card is read, and worked, under that repo's own instructions, hooks, skills, MCP servers and permissions, and
+// nothing of the repo the session was opened in is still in force. The pure part is here: which repos this machine lets a session move to, the one question "stay, move or give the card back", and the words. Every
+// `$` call (the reads, the app's move, the clear) is in the hooks module.
+//
+// The app's own tool moves a session when the turn that asked ends, and the move leaves the old conversation (its instruction text and skills) in place: only a clear after it puts the new folder's context in force. Session
+// start hooks do not run again after a move, so the clear is the start of the new repo's conversation.
+
+import { sameFolder } from '../builder/worktree'
+
+// The app's tool that moves a running session into another folder. The user approves the exact folder, unless their permission mode asks no one.
+export const CHANGE_DIRECTORY_TOOL = 'mcp__ccd_directory__change_directory'
+
+// How long the plugin waits for the app to show the session in the new folder, and how often it looks. The app moves the session when the turn that asked ends, so the wait starts as the turn does.
+export const MOVE_WAIT_MS = 30_000
+export const MOVE_POLL_MS = 500
+
+// The machine's statement of which repos its sessions may move to, and where each repo's main checkout is: `{"<repo name>": "<absolute folder>"}`, a file of the person's own. A folder is a fact of one machine, so it
+// lives on the machine and never in the dashboard. A repo not named here is never moved to; a missing file allows none.
+export const REPO_FOLDERS_FILE = 'session-repos.json'
+export const repoFoldersPath = (home: string): string => `${home}/.config/danxbot/${REPO_FOLDERS_FILE}`
+
+const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+
+// The repos and folders the file names. No file (null) is an empty list; a file that is not that object is a failure that names the file, never an empty list.
+export function repoFoldersOf(text: string | null): Record<string, string> {
+  if (text === null) return {}
+  const bad = (why: string) => new Error(`bad_config: ${REPO_FOLDERS_FILE} ${why}`)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw bad('is not JSON')
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw bad('is not an object of repo names and folders')
+  const folders: Record<string, string> = {}
+  for (const [repo, folder] of Object.entries(parsed)) {
+    if (repo === '' || typeof folder !== 'string' || !isAbsolute(folder)) throw bad(`names no absolute folder for the repo ${JSON.stringify(repo)}`)
+    folders[repo] = folder
+  }
+  return folders
+}
+
+// The engine stamps a prompt with where it came from. Only the person's own gesture, at the prompt or through the remote bridge, is a conversation with a person; a relay's message, a notification, a schedule or
+// another session is not.
+export const isPersonsPrompt = (origin: { kind?: unknown } | undefined | null): boolean => origin?.kind === 'composer' || origin?.kind === 'bridge'
+
+// What the plugin knows when it decides. `folderIs`: whether the session's folder is proven to be the card's repo (`same`), proven to be another repo's (`other`), or neither (`unknown`: an origin or a remote that cannot
+// be read); only a proof of `other` ever moves a session. `holds`: what the session holds now as `session_connect` names it, null while that is not read yet (the card's own connect answer).
+export type RepoMoveFacts = {
+  card: string
+  repo: string
+  folderIs: 'same' | 'other' | 'unknown'
+  folders: Readonly<Record<string, string>>
+  // repos an earlier move was refused for, with the reason
+  refused: ReadonlyMap<string, string>
+  conversation: boolean
+  holds: readonly string[] | null
+}
+
+export type RepoMoveJudgement = { kind: 'stay' } | { kind: 'move'; repo: string; folder: string } | { kind: 'give-back'; reason: string }
+
+// THE question: does the session stay where it is, move to the card's repo, or give the card back? A session moves only when it is proven to stand in another repo, the machine names the card's repo, nobody is talking
+// with it, and it holds nothing but this card. Any doubt about where it stands leaves it where it is, as before. Every other no gives the card back with the reason, so the card is never held by a session that cannot work it.
+export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
+  if (f.folderIs !== 'other') return { kind: 'stay' }
+  const refused = f.refused.get(f.repo)
+  if (refused !== undefined) return { kind: 'give-back', reason: `an earlier move of this session into ${f.repo} was refused (${refused})` }
+  if (f.conversation) return { kind: 'give-back', reason: 'a person is talking with this session, and a move clears the conversation' }
+  if (f.holds !== null && !(f.holds.length === 1 && f.holds[0] === f.card)) return { kind: 'give-back', reason: `this session holds ${f.holds.length === 0 ? 'nothing' : f.holds.join(' and ')}, not only ${f.card}, and a move clears what it holds` }
+  const folder = f.folders[f.repo]
+  if (folder === undefined) return { kind: 'give-back', reason: `this machine does not name a folder for the repo ${f.repo} (${REPO_FOLDERS_FILE})` }
+  return { kind: 'move', repo: f.repo, folder }
+}
+
+// Whether the session's root is the folder it was sent to
+export const arrivedAt = (root: string, folder: string): boolean => sameFolder(root, folder)
+
+// The connect's answer once the move is decided: it holds the card and says no more of it, so nothing of the card is read under the old repo's instructions. The words are the plugin's own and name the one thing to do.
+export function movingText(card: string, repo: string, folder: string): string {
+  return `${card} is a card of the repo ${repo}, and this session stands in another repo. This session now holds ${card}. The plugin moves it into ${folder} and clears it as soon as this turn ends, and the new conversation opens under ${repo}'s own instructions and tells you ${card} there. Read and do nothing of ${card} here: end this turn now with no other call.`
+}
+
+// The words a card handed back is told in, to the person and the model
+export const gaveBackText = (card: string, reason: string): string => `${card} was given back to the queue: ${reason}.`
+export const gaveBackFailedText = (card: string, reason: string, why: string): string => `${card} should be given back to the queue (${reason}), but giving it back failed: ${why}. Call session_connect with target ${card} and disconnect true.`
+export const moveRefusedText = (repo: string, why: string): string => `The app did not move this session into the ${repo} folder: ${why}`
+export const moveNotShownText = (folder: string): string => `the session did not show in ${folder} within ${MOVE_WAIT_MS / 1000} seconds of the move`
+export const clearFailedText = (why: string): string => `the move was made, but clearing the session afterwards failed: ${why}`
+export const REPO_MOVE_WAITS = 'This session moves into the repo of its card as soon as nothing runs in it: a sub-agent or a background task is still running.'
+export const repoMoveFailed = (what: string, why: string): string => `Moving into the card's repo: ${what} failed (${why}). The session stays where it is.`

@@ -37,6 +37,8 @@ import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
+import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_MOVE_WAITS, arrivedAt, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, moveRefusedText, movingText, repoFoldersOf, repoFoldersPath, repoMoveFailed } from './ready/repo-move'
+import type { RepoMoveJudgement } from './ready/repo-move'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, settle } from './plan/permission'
 import type { Telling } from './plan/permission'
@@ -3268,6 +3270,8 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
   // the release was run, and the report that it ran is still owed (it failed, or a Stop cut it off): it is made again, with no second /clear
   if (releaseId !== null) return reportAfter($, token, releaseId, session.agent.name, again)
   if (server?.job != null) {
+    // a card of another repo is worked there: the session moves into that repo and clears first
+    if (holds && server.ended !== true && server.job.kind === 'card' && (await moveToCardsRepo($, token, server.job.id))) return
     // on the job, or past it and waiting for 50 Arms to ask for and release the clear: the model wraps up in turns of its own, and nothing here acts until the release
     await update($, readyLoop, cur => (cur === null ? null : { ...cur, phase: 'working' }))
     // a claim can hand another agent, and a model carrying on with a job would go on signing as the old one. Not on a job about to clear. Detached: a prompt's promise is not known to settle when it merges into a queued turn
@@ -3276,6 +3280,7 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
     await update($, readyLoop, cur => (cur === null ? null : { ...cur, agentName: session.agent.name }))
     return
   }
+  repoJudgedFor = null
   // no job: the session waits on the list the dashboard put it on (its sign-in, or the report of its clear). A session with no mark is told why by its sign-in's answer, and a lost mark comes back with the claim a look makes for a session that lost its agent
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, agentName: session.agent.name }))
   if (typeof session.ready?.repo === 'string') await becameWaiting($, session.ready.repo, session.agent.name, false)
@@ -3334,6 +3339,174 @@ async function reportAfter($: any, token: LookToken, releaseId: string, agentNam
   // the release no longer stands: no ask stands now, the job reopened, or the session left the loop. Nothing is owed
   if (r.status === 409 && CLEARED_NOT_OWED.has(r.body?.error)) return
   await tellReadyOnce($, readyFailed('reporting that the clear ran', errText(r)))
+}
+
+// ---- a ready session moves into the repo of the card it takes (ready/repo-move.ts has the rules and the words) ------------------------------------------------------------------------------------------
+//
+// The dashboard hands a ready session a card, and the model takes it with its own `session_connect`. When the card's repo is another repo than the one the session's folder is the checkout of (proven by the folder's origin against
+// the repo's GitHub remote, never guessed), the connect's answer says only that the session moves, so nothing of the card is read under the old repo's instructions. At the turn's end, the look (`moveToCardsRepo`) moves the session with
+// the app's own tool, waits until the session stands in the folder, and clears it by the compaction clear's path: the new conversation holds the card again, is told its start texts and works under the new repo's own
+// instructions, hooks, skills, MCP servers and permissions. Session start hooks do not run again after a move, so the clear is what puts them in force.
+// What no step does: move a session that is in a conversation with a person, holds more than the card, has a sub-agent or a background task running, or is refused by the app; each of those gives the card back with the reason.
+
+// a person's message was sent in this conversation: a move clears it, so a session in talk with a person never moves. A module variable: a /clear starts a conversation with none, and a /resume one that may hold some.
+let personSpoke = false
+// the card whose repo was found to be the session's own: judged once, until the session holds no job
+let repoJudgedFor: string | null = null
+// the repos a move was refused for (the app refused it, or never showed the session there), with why, so no later card of that repo is taken here again. For the life of this process.
+const repoMoveRefused = new Map<string, string>()
+
+// A conversation's start. A /clear and a startup open one no person has spoken in; a /resume may open one a person did.
+function noteConversationStart(source: unknown): void {
+  if (source === 'clear' || source === 'startup') personSpoke = false
+  else if (source === 'resume') personSpoke = true
+}
+
+// The machine's list of repos its sessions may move to, with each repo's folder: the person's own file, absent meaning none
+async function readRepoFolders($: any): Promise<Record<string, string>> {
+  const home = await homeDir($)
+  if (home === null) throw new Error('no home directory')
+  const path = repoFoldersPath(home)
+  return repoFoldersOf((await $.fs.exists(path)) ? String(await $.fs.read(path)) : null)
+}
+
+// What the move is judged on, and the judgement. null: a Job card, which is never moved. `holds` is what the session holds as the look reads it, null for the connect's own answer, which has not refreshed the view yet.
+// A read that fails throws: the session then stays where it is, as it always did, and says why.
+async function judgeCardRepo($: any, card: string, holds: readonly string[] | null): Promise<RepoMoveJudgement | null> {
+  const get = async (path: string, extra?: object): Promise<any> => {
+    const r = await api($, 'GET', path, extra)
+    if (!r.ok) throw new Error(`50 Arms could not be read for ${card}'s repo: ${errText(r)}`)
+    return r.body
+  }
+  const { boardId, isJob } = cardRowOf(await get(`/api/issues/${card}`, { query: { fields: { board_id: true } } }), card)
+  if (isJob) return null
+  const repo = repoOfBoard(await get(`/api/boards/${boardId}`), boardId)
+  const remote = (await get(`/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } }))?.github_remote
+  const repoRemote = typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null
+  const folder = await folderRepo($, (await sessionStanding($)).top || String(await $.session.root()))
+  const folderIs = folderIsOtherRepo(folder, repoRemote) ? 'other' : folderIsRepoError(repo, folder, repoRemote) === null ? 'same' : 'unknown'
+  return judgeRepoMove({ card, repo, folderIs, folders: folderIs === 'other' ? await readRepoFolders($) : {}, refused: repoMoveRefused, conversation: personSpoke, holds })
+}
+
+// The card goes back to the queue (the session's own leave of it, the same call a failed worktree makes), and the text that says so
+async function giveCardBack($: any, card: string, reason: string): Promise<string> {
+  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: card } })
+  detach($, 'Plan refresh', refresh($, true))
+  await noteCard($, null)
+  return gave.ok ? gaveBackText(card, reason) : gaveBackFailedText(card, reason, errText(gave))
+}
+
+// A move that failed after the card was taken: no later card of that repo is taken here, the card goes back, and the person and the model are told
+async function moveFailed($: any, card: string, repo: string, why: string): Promise<void> {
+  repoMoveRefused.set(repo, why)
+  const told = await giveCardBack($, card, why)
+  $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
+  await tellModel($, told)
+}
+
+// The model's own connect to a card, in a session on the ready list: the answer of a card to be worked in another repo says that the session moves and holds back the card, and the answer of a card that cannot be moved
+// for says it was given back. Any other answer passes as it is. A card of the session's own repo is judged once.
+async function withRepoMove($: any, ran: any, card: string): Promise<any> {
+  if ((await read($, readyLoop)) === null) return ran
+  let judged: RepoMoveJudgement | null
+  try {
+    judged = await judgeCardRepo($, card, null)
+  } catch (err: any) {
+    $.ui.toast(repoMoveFailed('reading the card\'s repo', errMessage(err)).slice(0, FAILURE_TOAST_MAX))
+    return ran
+  }
+  if (judged === null || judged.kind === 'stay') {
+    repoJudgedFor = card
+    return ran
+  }
+  const answer = (body: object) => ({ ...ran, text: JSON.stringify({ ok: true, status: 200, body }, null, 2), context: [] })
+  if (judged.kind === 'move') return answer({ session: { cardId: card }, repoMove: movingText(card, judged.repo, judged.folder) })
+  const told = await giveCardBack($, card, judged.reason)
+  $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
+  return answer({ leftCard: { id: card }, message: told })
+}
+
+// The app's own tool, through the plugin's tool call: null when it accepted the move, else why not. The session moves when the turn that is ending ends.
+async function changeDirectory($: any, path: string): Promise<string | null> {
+  try {
+    const out = await $.tool.call({ tool: CHANGE_DIRECTORY_TOOL, path })
+    return out.deny !== undefined || out.isError === true ? String(out.deny ?? out.text ?? 'the app refused') : null
+  } catch (err: any) {
+    return errMessage(err)
+  }
+}
+
+// The look's step for a job that is a card: true when it acted or is waiting to (the look ends), false when the session goes on as it is. Re-judged from the row, so a reload between the connect and this look loses nothing.
+async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<boolean> {
+  if (repoJudgedFor === card || clearInProgress) return false
+  let judged: RepoMoveJudgement | null
+  try {
+    judged = await judgeCardRepo($, card, null)
+    await lookGoesOn($, token)
+    if (judged?.kind === 'move') {
+      // what the session holds is read once the view is current, and the move is judged again on it
+      await refresh($, true)
+      judged = await judgeCardRepo($, card, await heldTargets($))
+      await lookGoesOn($, token)
+    }
+  } catch (err: any) {
+    if (err instanceof LookTakenOver) throw err
+    await tellReadyOnce($, readyFailed("reading the card's repo", errMessage(err)))
+    return false
+  }
+  if (judged === null || judged.kind === 'stay') {
+    repoJudgedFor = card
+    return false
+  }
+  if (judged.kind === 'give-back') {
+    const told = await giveCardBack($, card, judged.reason)
+    $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
+    await tellModel($, told)
+    return true
+  }
+  // a move clears the session, which needs nothing running in it: the next look tries again
+  if (!(await sessionIsIdleForClear($))) {
+    await tellReadyOnce($, REPO_MOVE_WAITS)
+    return true
+  }
+  if (clearInProgress) return true
+  clearInProgress = true
+  // clearForCompaction gives the guard back itself
+  let handedOver = false
+  try {
+    const refused = await changeDirectory($, judged.folder)
+    if (refused !== null) {
+      await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, refused))
+      return true
+    }
+    const deadline = (await $.clock.now()) + MOVE_WAIT_MS
+    while (!arrivedAt(String(await $.session.root()), judged.folder)) {
+      if ((await $.clock.now()) >= deadline) {
+        await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, moveNotShownText(judged.folder)))
+        return true
+      }
+      await $.clock.sleep(MOVE_POLL_MS)
+    }
+    // a turn or a task that began while the move was made stops the clear, and the card goes back instead of staying in a conversation of the other repo
+    if (!(await sessionIsIdleForClear($))) {
+      await moveFailed($, card, judged.repo, 'the session became busy after it moved, so it could not be cleared')
+      return true
+    }
+    // the new repo has its own worktree for the card: nothing the old folder decided is kept
+    await update($, cardWorktree, cur => (cur?.card === card ? heldCard(card) : cur))
+    handedOver = true
+    try {
+      await clearForCompaction($, 'repo-move', [card])
+    } catch (err: any) {
+      await moveFailed($, card, judged.repo, clearFailedText(errMessage(err)))
+      return true
+    }
+    // the clear's own turn count is the look's from here
+    token.turns = readyTurns
+    return true
+  } finally {
+    if (!handedOver) clearInProgress = false
+  }
 }
 
 // the 409 codes of `POST /api/plan-sessions/me/cleared` that say the release is not owed any more
@@ -3590,6 +3763,8 @@ async function onSessionConnect($: any, e: any, next: any) {
   if (named !== null) ran = withNamedNote(ran, named)
   // a fix Job card's connect answers its job: the worktree is made before the model is told the answer
   if (!raisedByPlugin(next.origin) && e.disconnect !== true && target?.kind === 'card') ran = await withJobWorktree($, ran, { connect: e.target })
+  // a ready session that takes a card of another repo is told nothing of the card here: it moves first (moveToCardsRepo), so the card is read under its own repo's instructions
+  if (!raisedByPlugin(next.origin) && e.disconnect !== true && target?.kind === 'card' && answerOf(ran).ok) ran = await withRepoMove($, ran, connectedCardOf(answerOf(ran)) ?? target.ref)
   // the model's own connect answered signed in, so the session holds a key: the sign-in it waited on is over, and its link and code leave the band with this answer
   // (any answer the sign-in watch reads as signed in: a connect's `{ok: true}` envelope, or the bare `signed_in` / `agent_held` state of a plan-less one)
   if (!raisedByPlugin(next.origin) && signedInAnswer(ran) && (await read($, signInRequest)) !== null) await abortSignInWatch($)
@@ -4280,6 +4455,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   if (held !== null) return { drop: held }
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts after this hook returns, because its own calls to the model (a refusal it must tell) are refused from inside a prompt.submit hook
   readyStopped = false
+  if (isPersonsPrompt(e.origin)) personSpoke = true
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
   const budget = await hookBudget($, next.signal)
   // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
@@ -4764,6 +4940,7 @@ async function takeAgentBriefing($: any, agentId: string, budget: Budget): Promi
 async function onClassicSessionStart($: any, e: any, next: any) {
   // first, so every read below (the ended session, the start's own `loopReset`) sees what the ended conversation held
   await restoreCarried($, e.source)
+  noteConversationStart(e.source)
   const below = await onTitle($, e, next)
   const path = typeof e.transcript_path === 'string' ? e.transcript_path : null
   // the ended session is consumed by this start only: a later clear that saw no end must not be asked about this one's

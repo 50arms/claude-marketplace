@@ -1,0 +1,261 @@
+import "./run-tests-with-npm-test.generated"
+// CP-249: a ready session that takes a card of another repo moves into that repo's folder and clears, so the card is worked under that repo's own instructions. The model's connect is answered without the card, the look at the
+// turn's end moves the session with the app's own tool, waits until it stands there and clears it by the compaction clear's path; a session that cannot move gives the card back with the reason.
+import { describe, expect } from 'claude-code/testing'
+
+import { compactionClearMarkKey } from '../hooks/compaction/control'
+import { READY_TICK_MS } from '../hooks/ready/loop'
+import { MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, arrivedAt, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath } from '../hooks/ready/repo-move'
+import type { RepoMoveFacts } from '../hooks/ready/repo-move'
+import { test, dashboard, startSession, HOME_DIR } from './plan-kit'
+
+const CARD = 'PL-3'
+const OTHER_CARD = 'PL-4'
+const APP = '/work/app'
+const PLUGINS = '/work/plugins'
+const ORIGINS: Record<string, string> = { [APP]: 'git@github.com:acme/app.git', [PLUGINS]: 'git@github.com:acme/plugins.git' }
+const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
+const HOST_VAR = 'CLAUDE_CODE_HOST_SESSION_ID'
+const HOST = 'local_move-test'
+const AGENT = { id: 6, name: 'Tendai', avatar_url: null }
+const TURN = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'completed' }
+
+const facts = (over: Partial<RepoMoveFacts> = {}): RepoMoveFacts => ({ card: CARD, repo: 'plugins', folderIs: 'other', folders: { plugins: PLUGINS }, refused: new Map(), conversation: false, holds: [CARD], ...over })
+
+describe('the machine names the repos a session may move to, and the one judgement of a move', () => {
+  test('the file is an object of repo names and absolute folders; no file allows none; anything else is a failure that names it, never an empty list', () => {
+    expect(repoFoldersOf(null)).toEqual({})
+    expect(repoFoldersOf(JSON.stringify({ plugins: PLUGINS, win: 'C:\\work\\win' }))).toEqual({ plugins: PLUGINS, win: 'C:\\work\\win' })
+    for (const text of ['{', '[]', 'null', '"x"', JSON.stringify({ plugins: 'relative/dir' }), JSON.stringify({ plugins: 7 }), JSON.stringify({ '': PLUGINS })]) expect(() => repoFoldersOf(text)).toThrow(`bad_config: ${REPO_FOLDERS_FILE}`)
+    expect(repoFoldersPath(HOME_DIR)).toBe(`${HOME_DIR}/.config/danxbot/${REPO_FOLDERS_FILE}`)
+  })
+
+  test("only the person's own gesture is a conversation with a person", () => {
+    expect(isPersonsPrompt({ kind: 'composer' })).toBe(true)
+    expect(isPersonsPrompt({ kind: 'bridge' })).toBe(true)
+    for (const origin of [undefined, null, {}, { kind: 'task-notification' }, { kind: 'projects-relay' }, { kind: 'channel' }, { kind: 'peer' }, { kind: 'scheduled-trigger' }]) expect(isPersonsPrompt(origin as any)).toBe(false)
+  })
+
+  test('a session moves only when it is proven to stand in another repo and nothing says no; every other no gives the card back with its reason', () => {
+    expect(judgeRepoMove(facts())).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
+    // where it stands is not proven to be another repo's: it stays, as it always did
+    expect(judgeRepoMove(facts({ folderIs: 'same' }))).toEqual({ kind: 'stay' })
+    expect(judgeRepoMove(facts({ folderIs: 'unknown', conversation: true }))).toEqual({ kind: 'stay' })
+    expect(judgeRepoMove(facts({ conversation: true }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('person is talking') })
+    expect(judgeRepoMove(facts({ refused: new Map([['plugins', 'the app said no']]) }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('the app said no') })
+    expect(judgeRepoMove(facts({ folders: {} }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining(REPO_FOLDERS_FILE) })
+    expect(judgeRepoMove(facts({ holds: [CARD, 'PLAN-23'] }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('PLAN-23') })
+    expect(judgeRepoMove(facts({ holds: [OTHER_CARD] }))).toMatchObject({ kind: 'give-back' })
+    // the connect's own answer has not refreshed what the session holds: that is not read yet, and is no refusal
+    expect(judgeRepoMove(facts({ holds: null }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
+  })
+
+  test('the session has arrived when its root is the folder, whatever the slashes and the case', () => {
+    expect(arrivedAt('C:\\Work\\Plugins\\', 'c:/work/plugins')).toBe(true)
+    expect(arrivedAt(APP, PLUGINS)).toBe(false)
+  })
+})
+
+describe('a ready session takes a card of another repo', () => {
+  // The session is signed in with its team agent in the checkout of `app`; the dashboard hands it a card of the `plugins` board, and the app's own tool moves it when asked
+  async function ready($: any, on: any, over: { folders?: Record<string, string> | null; connected?: boolean } = {}) {
+    on('turn.complete', () => ({ text: 'done' }) as any)
+    on('classic.SubagentStart', () => ({}) as any)
+    const d = dashboard(on, { connected: over.connected ?? false })
+    const app = { moves: [] as string[], refuses: null as string | null, shows: true }
+    on('tool.call', { tool: CONNECT }, (_$: any, e: any) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: e.target }, card: { id: e.target, title: 'The whole card text' } } }) }) as any)
+    on('tool.call', { tool: CHANGE_DIRECTORY_TOOL }, (_$: any, e: any) => {
+      if (app.refuses !== null) return { result: undefined, text: app.refuses, isError: true } as any
+      app.moves.push(e.path)
+      if (app.shows) {
+        d.world.cwd = e.path
+        d.world.root = e.path
+      }
+      return { result: {}, text: `Moving the session to ${e.path}` } as any
+    })
+    d.world.agent = AGENT
+    d.world.readyMark = 'app'
+    d.world.cwd = APP
+    d.world.root = APP
+    d.world.boards = { 9: { repo_name: 'plugins' }, 8: { repo_name: 'app' } }
+    d.world.cardBoards = { [CARD]: 9, [OTHER_CARD]: 9, 'AP-1': 8 }
+    d.world.repos = [
+      { name: 'plugins', github_remote: { owner: 'acme', repo: 'plugins' } },
+      { name: 'app', github_remote: { owner: 'acme', repo: 'app' } },
+    ]
+    d.world.processes['git'] = (argv: string[], cwd = '') => {
+      const folder = [APP, PLUGINS].find(f => cwd === f || cwd.startsWith(`${f}/`)) ?? APP
+      return argv[1] === 'rev-parse' ? { stdout: `${folder}/.git\n${folder}/.git\n${folder}\nmain\n` } : { stdout: `${ORIGINS[folder]}\n` }
+    }
+    const folders = over.folders === undefined ? { plugins: PLUGINS } : over.folders
+    if (folders !== null) d.world.files[repoFoldersPath(HOME_DIR)] = JSON.stringify(folders)
+    d.setEnv(HOST_VAR, HOST)
+    await startSession($, d, 'desktop')
+    return { d, app }
+  }
+  // the server hands the session a card: it holds it, and the server's loop takes it as its job
+  const handCard = (d: any, card = CARD) => {
+    d.world.readyMark = null
+    d.world.card = { id: card, title: 'The card' }
+    d.world.cards.push({ id: card, title: 'The card', problems: [] } as any)
+    d.world.cardStatus[card] = 'In Progress'
+    d.world.readyLoop = { repo: 'app', job: { kind: 'card', id: card }, ended: false }
+  }
+  const connect = ($: any, card = CARD) => $.tool.call({ tool: CONNECT, target: card } as any)
+  const turnEnds = async ($: any, d: any) => {
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+  }
+  const givenBack = (d: any) => d.api.filter((a: any) => a.method === 'DELETE' && a.path === '/api/plan-sessions/me/connect')
+  const textOf = (r: any) => JSON.parse(r.text)
+
+  test('the connect is answered without the card, nothing moves while the turn runs, and the look at its end moves the session, waits until it stands there and clears it holding the card', async ($, on) => {
+    const { d, app } = await ready($, on)
+    let release = () => {}
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+    handCard(d)
+    const answer = await connect($)
+    const body = textOf(answer).body
+    expect(body.repoMove).toContain(PLUGINS)
+    expect(body.repoMove).toContain('plugins')
+    // none of the card is read under the old repo's instructions
+    expect(answer.text).not.toContain('The whole card text')
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    await turnEnds($, d)
+    expect(app.moves).toEqual([PLUGINS])
+    // the clear is the compaction clear's: the new conversation is briefed and reconnected to the card, so the mark names it
+    expect(d.stored.get(compactionClearMarkKey(HOST))).toMatchObject({ holds: [CARD] })
+    release()
+    await d.clock.settle()
+    expect(d.clearRuns).toHaveLength(1)
+    expect(givenBack(d)).toEqual([])
+  })
+
+  test("a card of the repo the session stands in is judged once and answered as it always was: no move, no clear", async ($, on) => {
+    const { d, app } = await ready($, on)
+    handCard(d, 'AP-1')
+    const answer = await connect($, 'AP-1')
+    expect(textOf(answer).body.card.title).toBe('The whole card text')
+    await turnEnds($, d)
+    await d.clock.advance(60_000)
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toEqual([])
+  })
+
+  test('a Job card is never moved for', async ($, on) => {
+    const { d, app } = await ready($, on)
+    d.world.cardTypes[CARD] = 'Job'
+    handCard(d)
+    expect(textOf(await connect($)).body.card.title).toBe('The whole card text')
+    await turnEnds($, d)
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+  })
+
+  test('a session a person has talked in gives the card back at once, with the reason, and never moves', async ($, on) => {
+    const { d, app } = await ready($, on)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any)
+    handCard(d)
+    const answer = await connect($)
+    expect(textOf(answer).body.message).toContain('person is talking')
+    expect(givenBack(d)).toHaveLength(1)
+    expect(givenBack(d)[0].query).toEqual({ target: CARD })
+    await turnEnds($, d)
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+  })
+
+  test("a relay's message is no conversation: the session still moves", async ($, on) => {
+    const { d, app } = await ready($, on)
+    await $.prompt.submit({ text: 'Connect to PL-3', origin: { kind: 'projects-relay' } } as any)
+    handCard(d)
+    await connect($)
+    await turnEnds($, d)
+    expect(app.moves).toEqual([PLUGINS])
+  })
+
+  test('a repo this machine names no folder for gives the card back with the file that would name it', async ($, on) => {
+    const { d, app } = await ready($, on, { folders: null })
+    handCard(d)
+    const answer = await connect($)
+    expect(textOf(answer).body.message).toContain(REPO_FOLDERS_FILE)
+    expect(givenBack(d)).toHaveLength(1)
+    await turnEnds($, d)
+    expect(app.moves).toEqual([])
+  })
+
+  test('a session that holds a plan as well is not moved: the card goes back at the look, with the reason', async ($, on) => {
+    const { d, app } = await ready($, on, { connected: true })
+    handCard(d)
+    expect(textOf(await connect($)).body.repoMove).toBeDefined()
+    await turnEnds($, d)
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toHaveLength(1)
+    expect(d.toasts.some((t: string) => t.includes(CARD) && t.includes('given back'))).toBe(true)
+  })
+
+  test('the app refusing the move gives the card back with its words, and no later card of that repo is taken here', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.refuses = 'the folder is outside the trusted workspace'
+    handCard(d)
+    await connect($)
+    await turnEnds($, d)
+    expect(givenBack(d)).toHaveLength(1)
+    expect(d.toasts.some((t: string) => t.includes('the folder is outside the trusted workspace'))).toBe(true)
+    expect(d.clearRuns).toEqual([])
+    // the next card of the same repo is given back at its connect, with no move asked of the app
+    handCard(d, OTHER_CARD)
+    const again = await connect($, OTHER_CARD)
+    expect(textOf(again).body.message).toContain('refused')
+    expect(givenBack(d)).toHaveLength(2)
+    expect(app.moves).toEqual([])
+  })
+
+  test('a session the app never shows in the folder gives the card back once the wait is over, and clears nothing', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.shows = false
+    handCard(d)
+    await connect($)
+    await $.turn.complete(TURN)
+    await d.clock.advance(MOVE_WAIT_MS + 2000)
+    await d.clock.settle()
+    expect(app.moves).toEqual([PLUGINS])
+    expect(givenBack(d)).toHaveLength(1)
+    expect(d.clearRuns).toEqual([])
+  })
+
+  test('a sub-agent still running holds the move, and nothing is given back or cleared meanwhile', async ($, on) => {
+    const { d, app } = await ready($, on)
+    handCard(d)
+    await connect($)
+    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+    await turnEnds($, d)
+    await d.clock.advance(READY_TICK_MS)
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toEqual([])
+  })
+
+  test('a background task still running holds the move and says so once; the move is made when it has ended', async ($, on) => {
+    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+    on('classic.Stop', () => ({}) as any)
+    const { d, app } = await ready($, on)
+    await $.tool.call({ tool: 'Bash', command: 'sleep 100', run_in_background: true, description: 'sleep' } as any)
+    handCard(d)
+    await connect($)
+    await turnEnds($, d)
+    await d.clock.advance(READY_TICK_MS)
+    expect(app.moves).toEqual([])
+    expect(givenBack(d)).toEqual([])
+    expect(d.toasts.filter((t: string) => t === REPO_MOVE_WAITS)).toHaveLength(1)
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'bg1', status: 'running', type: 'shell' }] } as any)
+    await d.clock.advance(READY_TICK_MS)
+    expect(app.moves).toEqual([])
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
+    await d.clock.advance(READY_TICK_MS)
+    expect(app.moves).toEqual([PLUGINS])
+  })
+})
