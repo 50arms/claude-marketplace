@@ -160,7 +160,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
     fi
   fi
 
-  # Take the update lock, a directory made atomically with `mkdir` (Git for Windows' bash has no
+  # CP-194: take the update lock, a directory made atomically with `mkdir` (Git for Windows' bash has no
   # `flock`) that records its holder's pid and is freed when this run ends. A holder whose pid is
   # gone, or a directory that never got a pid and is over a minute old, holds nothing and is taken
   # over. Without --wait a held lock means the work is already happening, so this run exits 0;

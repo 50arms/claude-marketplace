@@ -125,7 +125,7 @@ test("the command line: the size is the first argument, the last line names what
   // the script reads its own repo root, so run a copy of it placed inside the scratch repo
   fs.mkdirSync(path.join(dir, "scripts", "lib"), { recursive: true });
   fs.copyFileSync(BUMP, path.join(dir, "scripts", "bump.mjs"));
-  fs.copyFileSync(path.join(path.dirname(BUMP), "lib", "marketplace.mjs"), path.join(dir, "scripts", "lib", "marketplace.mjs"));
+  for (const lib of ["marketplace.mjs", "landing-check.mjs"]) fs.copyFileSync(path.join(path.dirname(BUMP), "lib", lib), path.join(dir, "scripts", "lib", lib));
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "carry the script");
   const ok = spawnSync(process.execPath, [path.join(dir, "scripts", "bump.mjs"), "patch"], { cwd: dir, encoding: "utf8" });

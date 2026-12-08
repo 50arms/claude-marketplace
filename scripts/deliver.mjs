@@ -9,12 +9,12 @@
 //   5. preview   fast-forward the worktree that has `main` checked out (the operator's live plugin folder) to the landed commit
 // It runs again safely on a commit it already delivered: every step reads where the machine stands and does only what is missing.
 // Claude CLI: CLAUDE_BIN, else `claude` on PATH, else the desktop app's own (the runner's shell has none on PATH): the same lookup as the hooks-module landing check.
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeCommand } from "./check-hooks-modules.mjs";
+import { capture } from "./lib/landing-check.mjs";
 import { manifestPath, readMarketplace, versionOf } from "./lib/marketplace.mjs";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
@@ -26,12 +26,7 @@ export class DeliveryFailure extends Error {
   }
 }
 
-function sh(cwd, command, args, options = {}) {
-  const r = spawnSync(command, args, { cwd, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...options });
-  return { ok: !r.error && r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim(), error: r.error?.message };
-}
-
-const gitIn = (cwd, ...args) => sh(cwd, "git", args);
+const gitIn = (cwd, ...args) => capture(cwd, "git", args);
 
 /** The worktree directory with `refs/heads/main` checked out, from `git worktree list --porcelain`; null when none has. */
 export function mainWorktreeOf(porcelain) {
@@ -57,6 +52,7 @@ export function installedPlugins(installedFile, marketplace, names) {
   return names.filter((name) => (rows[`${name}@${marketplace}`] ?? []).length > 0);
 }
 
+// CP-194: the landing runner starts this command from Git Bash, but a bash named bare can resolve to WSL's, so Git for Windows' own is named by path.
 const GIT_BASH_PATHS = ["C:/Program Files/Git/bin/bash.exe", "C:/Program Files (x86)/Git/bin/bash.exe"];
 
 /**
@@ -70,41 +66,49 @@ export function gitBash(platform = process.platform, exists = fs.existsSync) {
   return found;
 }
 
+// CP-194: the SessionStart sweep takes the same lock; without --wait a held lock makes the script skip with exit 0, which would pass for a delivery that did not happen.
 /** Step 3's own work: the machine's update script, with the CLI it should drive named for it. `--wait`: a sweep already running is waited for, never taken for this run's work. */
 function updateRecords(root, env, cli) {
   const withCli = { ...env };
   if (path.isAbsolute(cli) && fs.existsSync(cli)) withCli.CLAUDE_CODE_EXECPATH = cli;
-  return sh(root, gitBash(), [path.join(SCRIPTS, "update-plugins.sh"), "--wait"], { env: withCli });
+  return capture(root, gitBash(), [path.join(SCRIPTS, "update-plugins.sh"), "--wait"], { env: withCli });
 }
 
-/** Delivers the commit `root` stands on. `steps.updateRecords` is the tests' seam for the machine's update script. */
-export function deliver(root, env, steps = { updateRecords }) {
-  const log = (m) => console.log(m);
-  // 1
+const log = (message) => console.log(message);
+
+/** Step 1: the landed commit and the plugins' versions it carries. */
+function readLanded(root) {
   const head = gitIn(root, "rev-parse", "HEAD");
   if (!head.ok) throw new DeliveryFailure("1 (read)", `the landed commit cannot be read in ${root}: ${head.out || head.error}`);
-  const landed = head.out;
   let carried;
   try {
     carried = carriedVersions(root);
   } catch (e) {
-    throw new DeliveryFailure("1 (read)", `the plugins at ${landed.slice(0, 10)} cannot be read: ${e.message}`);
+    throw new DeliveryFailure("1 (read)", `the plugins at ${head.out.slice(0, 10)} cannot be read: ${e.message}`);
   }
-  log(`delivering ${landed.slice(0, 10)}: ${carried.plugins.map((p) => `${p.name} ${p.version}`).join(", ")}`);
-  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  // 2
-  const clone = path.join(claudeDir, "plugins", "marketplaces", carried.marketplace);
+  log(`delivering ${head.out.slice(0, 10)}: ${carried.plugins.map((p) => `${p.name} ${p.version}`).join(", ")}`);
+  return { landed: head.out, carried };
+}
+
+/** Step 2: this machine's marketplace clone holds the landed commit. */
+function refreshMarketplace(claudeDir, marketplace, landed) {
+  const clone = path.join(claudeDir, "plugins", "marketplaces", marketplace);
   if (!fs.existsSync(path.join(clone, ".git"))) throw new DeliveryFailure("2 (marketplace)", `this machine has no marketplace clone at ${clone}, so no session here can load the new version; add the marketplace (claude plugin marketplace add) and run the delivery again`);
   const pulled = gitIn(clone, "pull", "--ff-only");
   if (!pulled.ok) throw new DeliveryFailure("2 (marketplace)", `${clone} could not be fast-forwarded (git pull --ff-only): ${pulled.out || pulled.error}`);
   if (!gitIn(clone, "merge-base", "--is-ancestor", landed, "HEAD").ok) throw new DeliveryFailure("2 (marketplace)", `${clone} was fast-forwarded but does not hold the landed commit ${landed.slice(0, 10)}: origin's main does not carry it yet`);
   log(`marketplace clone ${clone} holds ${landed.slice(0, 10)}`);
-  // 3
-  const cli = claudeCommand(env);
-  const updated = steps.updateRecords(root, env, cli);
+}
+
+/** Step 3: the installed records are updated by the machine's update script. */
+function updateInstalledRecords(root, env, steps) {
+  const updated = steps.updateRecords(root, env, claudeCommand(env));
   if (!updated.ok) throw new DeliveryFailure("3 (records)", `scripts/update-plugins.sh failed: ${updated.out || updated.error}`);
   log("installed plugin records updated");
-  // 4
+}
+
+/** Step 4: every installed plugin of the marketplace runs the version the landed commit carries. */
+function verifyInstalled(root, claudeDir, carried) {
   const installedFile = path.join(claudeDir, "plugins", "installed_plugins.json");
   let installed;
   try {
@@ -115,14 +119,18 @@ export function deliver(root, env, steps = { updateRecords }) {
   if (installed.length === 0) throw new DeliveryFailure("4 (verify)", `none of ${carried.plugins.map((p) => p.name).join(", ")} is installed from ${carried.marketplace} on this machine (${installedFile}), so nothing here runs the delivered version`);
   for (const name of installed) {
     const expected = carried.plugins.find((p) => p.name === name).version;
-    const checked = sh(root, process.execPath, [path.join(SCRIPTS, "verify-delivery.mjs"), installedFile, path.join(claudeDir, "plugins", "cache", carried.marketplace), carried.marketplace, name, expected]);
+    const checked = capture(root, process.execPath, [path.join(SCRIPTS, "verify-delivery.mjs"), installedFile, path.join(claudeDir, "plugins", "cache", carried.marketplace), carried.marketplace, name, expected]);
     if (!checked.ok) throw new DeliveryFailure("4 (verify)", `${name} is not running v${expected} on this machine:\n${checked.out}\nRun scripts/update-plugins.sh and deliver again.`);
     log(`${name} v${expected} verified in every install row`);
   }
-  // 5
+}
+
+/** Step 5: the worktree that has main checked out (the live plugin folder) is on the landed commit. */
+function moveMainWorktree(root, landed) {
   const listed = gitIn(root, "worktree", "list", "--porcelain");
   if (!listed.ok) throw new DeliveryFailure("5 (preview)", `the worktrees cannot be listed: ${listed.out || listed.error}`);
   const preview = mainWorktreeOf(listed.out);
+  // CP-194: a delivery that moved nothing must not read as delivered, so no worktree on main is a failure.
   if (preview === null) throw new DeliveryFailure("5 (preview)", `no worktree of ${root} has main checked out, so the live plugin folder was not moved to ${landed.slice(0, 10)}; check main out in the preview worktree and deliver again`);
   if (gitIn(preview, "merge-base", "--is-ancestor", landed, "HEAD").ok) {
     log(`main worktree ${preview} already holds ${landed.slice(0, 10)}`);
@@ -131,6 +139,16 @@ export function deliver(root, env, steps = { updateRecords }) {
   const merged = gitIn(preview, "merge", "--ff-only", landed);
   if (!merged.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${landed.slice(0, 10)}: ${merged.out || merged.error}`);
   log(`main worktree ${preview} fast-forwarded to ${landed.slice(0, 10)}`);
+}
+
+/** Delivers the commit `root` stands on, step by step. `steps.updateRecords` is the tests' seam for the machine's update script. */
+export function deliver(root, env, steps = { updateRecords }) {
+  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  const { landed, carried } = readLanded(root);
+  refreshMarketplace(claudeDir, carried.marketplace, landed);
+  updateInstalledRecords(root, env, steps);
+  verifyInstalled(root, claudeDir, carried);
+  moveMainWorktree(root, landed);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

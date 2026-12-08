@@ -6,17 +6,11 @@
 // a plugin whose manifest version at HEAD is not the one at the merge base was raised by this batch and is left as it is, so running it again changes nothing.
 // It commits, pushes, tests and validates nothing: the landing checks judge the batch and the runner lands it.
 // Exit 0 done (nothing to bump included), 1 refused or failed, with the reason on stderr. The last line it prints names what was raised.
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { capture, git } from "./lib/landing-check.mjs";
 import { RELEASE_SIZES, manifestPath, raise, readMarketplace, versionOf } from "./lib/marketplace.mjs";
-
-function git(root, ...args) {
-  const r = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
-  if (r.error || r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.error?.message ?? r.stderr.trim()}`);
-  return r.stdout;
-}
 
 /** The repo-relative paths that changed between `base` and HEAD, deletions included: a plugin whose files were removed changed too. */
 export function changedPaths(root, base) {
@@ -31,6 +25,7 @@ export function changedPlugins(marketplace, paths) {
 /** `text` with the one `"version": "<from>"` value replaced by `to`, every other byte as it was. A manifest that does not hold exactly one such value is an error, never a guess. */
 export function withVersion(text, from, to, where) {
   const pattern = new RegExp(String.raw`("version"\s*:\s*")` + from.replaceAll(".", String.raw`\.`) + '(")', "g");
+  // CP-194: a manifest holding two such values cannot say which is the plugin's, and guessing would rewrite the wrong one.
   const found = text.match(pattern)?.length ?? 0;
   if (found !== 1) throw new Error(`${where} holds ${found} "version": "${from}" values, so the one to raise cannot be told`);
   return text.replace(pattern, `$1${to}$2`);
@@ -39,6 +34,7 @@ export function withVersion(text, from, to, where) {
 /** Raises each changed plugin's manifest; returns `[{plugin, from, to}]` for what it raised. Throws on a tree that is not clean. */
 export function bump(root, size) {
   if (!RELEASE_SIZES.includes(size)) throw new Error(`the release size must be one of ${RELEASE_SIZES.join(", ")} (got ${JSON.stringify(size)}); run it as make bump RELEASE_SIZE=<size>`);
+  // CP-194: the runner commits whatever the bump changed, so a tree that already differs would fold unrelated changes into the release commit.
   const dirty = git(root, "status", "--porcelain").split("\n").filter(Boolean);
   if (dirty.length > 0) throw new Error(`the tree is not clean, so what the bump changes could not be told from what was already changed:\n${dirty.join("\n")}`);
   const baseRev = git(root, "merge-base", "origin/main", "HEAD").trim();
@@ -49,11 +45,12 @@ export function bump(root, size) {
     const file = path.join(root, manifest);
     const text = fs.readFileSync(file, "utf8");
     const current = versionOf(text, manifest);
-    const baseText = spawnSync("git", ["show", `${baseRev}:${manifest}`], { cwd: root, encoding: "utf8", windowsHide: true });
-    if (baseText.status !== 0) {
+    const baseText = capture(root, "git", ["show", `${baseRev}:${manifest}`]);
+    if (!baseText.ok) {
       console.log(`${plugin.name}: new in this batch (no manifest at ${baseRev.slice(0, 10)}), its version ${current} stands`);
       continue;
     }
+    // CP-194: the runner may run the bump again on a batch it already released; a second raise would skip a version.
     if (versionOf(baseText.stdout, `${manifest} at ${baseRev.slice(0, 10)}`) !== current) {
       console.log(`${plugin.name}: already raised by this batch to ${current}`);
       continue;

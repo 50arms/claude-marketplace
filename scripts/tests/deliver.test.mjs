@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { carriedVersions, deliver, DeliveryFailure, gitBash, installedPlugins, mainWorktreeOf } from "../deliver.mjs";
 
 function git(dir, ...args) {
@@ -174,4 +175,24 @@ test("gitBash: Git for Windows' bash by path on Windows, failing loudly naming w
   assert.equal(gitBash("linux", () => false), "bash");
   assert.equal(gitBash("win32", (p) => p === "C:/Program Files (x86)/Git/bin/bash.exe"), "C:/Program Files (x86)/Git/bin/bash.exe");
   assert.throws(() => gitBash("win32", () => false), (e) => e instanceof DeliveryFailure && /Git for Windows' bash\.exe was not found \(looked in C:\/Program Files\/Git/.test(e.message));
+});
+
+test("step 4 fails when none of the marketplace's plugins is installed on this machine", async () => {
+  const w = world({ delivered: true });
+  fs.writeFileSync(path.join(w.config, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: {} }));
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 4 \(verify\) failed: none of a is installed from mk/);
+});
+
+test("step 1 fails when the checkout has no landed commit to read", async () => {
+  const w = world();
+  await assert.rejects(quiet(() => deliver(tmp("not-a-repo-"), w.env, { updateRecords: () => ok })), /delivery step 1 \(read\) failed/);
+});
+
+test("the command refuses a landed branch other than main and changes nothing", () => {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "deliver.mjs");
+  for (const args of [["feature"], []]) {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /landed branch must be main/);
+  }
 });

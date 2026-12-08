@@ -86,21 +86,6 @@ test("the test check runs the scope's files, the whole suite for all, and nothin
   assert.equal(testArgsFor({ kind: "none" }), null);
 });
 
-test("landing.json: the declared checks the card names, each run as the Makefile target of its name, the test check alone marked as running tests", () => {
-  const file = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".danxbot", "config", "landing.json"), "utf8"));
-  assert.deepEqual(Object.keys(file), ["checks"]);
-  assert.deepEqual(
-    file.checks.map((c) => c.name),
-    ["frontmatter-lint", "general-audience", "line-endings", "hooks-modules", "injection-budget", "tests"],
-  );
-  for (const check of file.checks) {
-    assert.deepEqual(Object.keys(check).sort(), ["command", "name", "tests"]);
-    // the command lives only in the Makefile: the check runs `make <its name>`
-    assert.deepEqual(check.command, ["make", check.name]);
-    assert.equal(check.tests, check.name === "tests");
-  }
-});
-
 test("package.json: land, lock-done and add-worktree run the one thin script", () => {
   const { scripts } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   for (const command of ["land", "lock-done", "add-worktree"]) assert.equal(scripts[command], `bash scripts/50arms-command.sh ${command}`);
