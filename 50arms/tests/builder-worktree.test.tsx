@@ -194,7 +194,7 @@ describe('the decision table', () => {
     const { env } = world(MOVE_REFUSED)
     const at = linked('card/AB-7', 'AB-7')
     expect(await goes(env)).toBe(false)
-    for (const over of [{ shell: at }, { shell: unknownStanding('not a git repository') }, { text: 'InputValidationError: path' }, { text: 'Cannot enter: this worktree belongs to another running Claude Code session' }]) await appRefuses(env, at, over)
+    for (const over of [{ shell: at }, { shell: unknownStanding('not a git repository') }, { text: 'InputValidationError: path' }]) await appRefuses(env, at, over)
     expect(await goes(env)).toBe(false)
   })
 
@@ -207,6 +207,8 @@ describe('the decision table', () => {
     await appRefuses(named.env, own)
     expect(await goes(named.env)).toBe(true)
     const unnamed = world(UNREADABLE)
+    expect(await goes(unnamed.env)).toBe(false)
+    await appRefuses(unnamed.env, own, { text: 'Cannot enter: this worktree belongs to another running Claude Code session' })
     expect(await goes(unnamed.env)).toBe(false)
     await appRefuses(unnamed.env, own)
     expect(await goes(unnamed.env)).toBe(true)
