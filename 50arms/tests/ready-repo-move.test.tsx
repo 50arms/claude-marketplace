@@ -243,7 +243,7 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.clearRuns).toEqual([])
   })
 
-  test('a move back the app does not show is said plainly, never reported as done, and it is asked once, and no look takes a card while the session still stands in the card's folder', async ($, on) => {
+  test('a move back the app does not show is said plainly, never reported as done, and it is asked once, and no look takes a card while the session still stands in the card folder', async ($, on) => {
     const { d, app } = await ready($, on)
     app.shows = false
     handCard(d)
