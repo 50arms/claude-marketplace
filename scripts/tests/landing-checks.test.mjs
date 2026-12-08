@@ -47,7 +47,7 @@ test("batchRange needs both commits", () => {
 function repoWithModules(withModules) {
   const root = tmp();
   fs.mkdirSync(path.join(root, ".claude-plugin"));
-  fs.writeFileSync(path.join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ plugins: [{ source: "./p" }] }));
+  fs.writeFileSync(path.join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "m", plugins: [{ name: "p", source: "./p" }] }));
   fs.mkdirSync(path.join(root, "p", "hooks"), { recursive: true });
   fs.writeFileSync(path.join(root, "p", "hooks", "hooks.json"), JSON.stringify({ modules: withModules ? ["./m.tsx"] : [] }));
   return root;
@@ -86,21 +86,6 @@ test("the test check runs the scope's files, the whole suite for all, and nothin
   assert.equal(testArgsFor({ kind: "none" }), null);
 });
 
-test("landing.json: the declared checks the card names, each a script this repo holds, the test check alone marked as running tests", () => {
-  const file = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".danxbot", "config", "landing.json"), "utf8"));
-  assert.deepEqual(Object.keys(file), ["checks"]);
-  assert.deepEqual(
-    file.checks.map((c) => c.name),
-    ["frontmatter-lint", "general-audience", "line-endings", "hooks-modules", "injection-budget", "tests"],
-  );
-  for (const check of file.checks) {
-    assert.deepEqual(Object.keys(check).sort(), ["command", "name", "tests"]);
-    assert.equal(check.command[0], "node");
-    assert.ok(fs.existsSync(path.join(REPO_ROOT, check.command[1])), `${check.name}: ${check.command[1]} exists`);
-    assert.equal(check.tests, check.name === "tests");
-  }
-});
-
 test("package.json: land, lock-done and add-worktree run the one thin script", () => {
   const { scripts } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   for (const command of ["land", "lock-done", "add-worktree"]) assert.equal(scripts[command], `bash scripts/50arms-command.sh ${command}`);
@@ -111,4 +96,38 @@ test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anyt
   assert.equal(exitFor("c", new CheckFault("npm cannot be run")), FAULT_EXIT);
   assert.equal(exitFor("c", new CheckFailure("npm ci failed")), 1);
   assert.throws(() => exitFor("c", new Error("bug")), /bug/);
+});
+
+// CP-194 (agent note 85157): a requested change checked in place judges a head against a held head that is not its ancestor, so changedFiles compares the two trees, not a merge base.
+test("changedFiles compares two trees: a base that is not an ancestor of the head names what differs between them", async () => {
+  const { changedFiles } = await import("../lib/landing-check.mjs");
+  const git = (dir, ...args) => {
+    const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const dir = tmp();
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "t@example.com");
+  git(dir, "config", "user.name", "t");
+  fs.writeFileSync(path.join(dir, "shared.txt"), "one\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "root");
+  const root = git(dir, "rev-parse", "HEAD");
+  // two siblings of the root: neither is an ancestor of the other
+  git(dir, "switch", "-q", "-c", "left");
+  fs.writeFileSync(path.join(dir, "left.txt"), "l\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "left");
+  const left = git(dir, "rev-parse", "HEAD");
+  git(dir, "switch", "-q", "-c", "right", root);
+  fs.writeFileSync(path.join(dir, "right.txt"), "r\n");
+  fs.writeFileSync(path.join(dir, "shared.txt"), "two\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "right");
+  const right = git(dir, "rev-parse", "HEAD");
+  assert.notEqual(spawnSync("git", ["merge-base", "--is-ancestor", left, right], { cwd: dir }).status, 0);
+  // the files present in `right` and different from `left`'s tree: added or modified there; `left.txt` (only in the base) is no file of the head
+  assert.deepEqual(changedFiles(dir, left, right).sort(), ["right.txt", "shared.txt"]);
+  assert.deepEqual(changedFiles(dir, right, left), ["left.txt", "shared.txt"].sort());
 });

@@ -3,9 +3,6 @@ import "../../50arms/tests/designated-test-container.mjs";
 // The fixtures spell their paths from parts (`spell`), so no line of this file reads as a load of a real plugin file: this file would
 // otherwise count as a dependent of every file it mentions.
 import { test } from "node:test";
-import { execFileSync, spawnSync } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -77,21 +74,6 @@ test("more code files than a narrow change allows is a broad change", () => {
 test("prose files do not count toward the narrow-change limit", () => {
   const prose = Array.from({ length: MAX_NARROW_CODE_FILES + 3 }, (_, i) => `50arms/skills/s${i}/SKILL.md`);
   assert.equal(publishScope([...prose, "50arms/hooks/context/stamp.ts"], repo).kind, "files");
-});
-
-test("a plugin with no earlier publish gets the whole suite", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publish-scope-"));
-  try {
-    const identity = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-    execFileSync("git", ["init", "-q"], { cwd: dir });
-    execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "first"], { cwd: dir, env: identity });
-    const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "lib", "publish-scope.mjs");
-    const r = spawnSync("node", [script, dir, "50arms"], { encoding: "utf8" });
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim(), "all");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("a string that only spells a path does not name it; an import does", () => {

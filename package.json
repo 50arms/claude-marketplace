@@ -1,11 +1,8 @@
 {
   "name": "50arms",
   "private": true,
-  "description": "Claude Code plugin set from 50 Arms. Distributed via GitHub marketplace (not npm). The `publish:*` scripts bump per-plugin .claude-plugin/plugin.json versions, commit, and push — version bumps are what trigger marketplace auto-update on every consumer.",
+  "description": "Claude Code plugin set from 50 Arms. Distributed via GitHub marketplace (not npm). Releases ride the landing runner: `make bump` raises the per-plugin .claude-plugin/plugin.json versions in the checked batch and `make deliver` brings this machine onto the landed commit; a version change is what triggers marketplace auto-update on every consumer.",
   "scripts": {
-    "publish:patch": "./scripts/publish.sh patch",
-    "publish:minor": "./scripts/publish.sh minor",
-    "publish:major": "./scripts/publish.sh major",
     "test": "node scripts/test-in-container.mjs",
     "land": "bash scripts/50arms-command.sh land",
     "lock-done": "bash scripts/50arms-command.sh lock-done",

@@ -1,6 +1,6 @@
 import "../../50arms/tests/designated-test-container.mjs";
 // scripts/tests/verify-delivery.test.mjs — post-delivery check for
-// scripts/publish.sh (DX-3057). Runs scripts/verify-delivery.mjs for real
+// the delivery command (DX-3057). Runs scripts/verify-delivery.mjs for real
 // via execFileSync against fs.mkdtempSync fixtures holding a fake
 // installed_plugins.json + a fake plugin cache tree — mirrors
 // check-injection-budget.test.mjs's style (real subprocess, real exit code,
