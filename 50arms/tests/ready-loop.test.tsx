@@ -262,14 +262,29 @@ describe('the ready-agent loop', () => {
     d.world.agent = null
     d.world.readyMark = null
     d.world.agentGate = 'agent_not_held'
-    d.world.agentClaim = { state: 'agent_needed', instruction: 'Ask a person.' }
+    d.world.agentClaim = { state: 'agent_needed' }
     await tick(d)
     await tick(d)
     expect(d.toasts.filter((t: string) => t.includes('no team agent exists'))).toHaveLength(1)
+    // CP-255: an answer with no policies is told in the plugin's own words for its state, once
+    expect(d.relay.submitted.filter((t: string) => t.includes('no team agent exists'))).toHaveLength(1)
     expect(d.calls.filter((c: any) => c.tool === 'session_connect')).toEqual([])
     d.world.agentClaim = null
     await tick(d)
     expect(d.world.agent).not.toBe(null)
+  })
+
+  test('CP-255: an agent_limit_reached answer with policies[] and no instruction is recognised and its policy texts reach the model, never an instruction', async ($, on) => {
+    const d = await started($, on)
+    d.world.agent = null
+    d.world.readyMark = null
+    d.world.agentGate = 'agent_not_held'
+    d.world.agentClaim = { state: 'agent_limit_reached', cap: 'member', limit: 1, held: 1, raised_by: 'a team owner', policies: [{ key: 'a', text: 'Wait for the limit.' }, { key: 'b', text: 'Tell the person.' }], instruction: 'OLD WORDS' }
+    await tick(d)
+    const told = d.relay.submitted.filter((t: string) => t.includes('Wait for the limit.'))
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain('Tell the person.')
+    expect(told[0]).not.toContain('OLD WORDS')
   })
 
   describe('the clear handshake at the end of a job (DEC-359, DEC-4961)', () => {

@@ -3200,7 +3200,9 @@ async function tellReadyOnce($: any, text: string): Promise<void> {
 // Detached: a prompt's promise is not known to settle when it merges into a queued turn.
 async function tellAgentRefusal($: any, refusal: Record<string, unknown>): Promise<void> {
   const state = String(refusal.state)
-  const instruction = typeof refusal.instruction === 'string' ? refusal.instruction : NO_AGENT[state]
+  // CP-255: the texts of the answer's `policies[]`; the plugin's own per-state words only when it carries none. `instruction` is never read
+  const texts = Array.isArray(refusal.policies) ? refusal.policies.map((p: any) => (typeof p?.text === 'string' ? p.text.trim() : '')).filter((t: string) => t !== '') : []
+  const instruction = texts.length > 0 ? texts.join(' ') : NO_AGENT[state] ?? state
   let first = false
   await update($, readyLoop, cur => {
     if (cur === null) return null
