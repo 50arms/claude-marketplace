@@ -37,7 +37,7 @@ import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
-import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_MOVE_WAITS, arrivedAt, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, moveRefusedText, movingText, repoFoldersOf, repoFoldersPath, repoMoveFailed } from './ready/repo-move'
+import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME_TEXT, REPO_MOVE_WAITS, TURN_CAME_TEXT, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, movedBackText, moveRefusedText, movingText, repoFoldersOf, repoFoldersPath, repoMoveFailed } from './ready/repo-move'
 import type { RepoMoveJudgement } from './ready/repo-move'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, settle } from './plan/permission'
@@ -106,7 +106,7 @@ import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
-import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -261,6 +261,10 @@ const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] a
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
 const cardWorktree = atom({ plugin: '50arms', key: 'cardWorktree' } as const, null as CardWorktree | null)
+// a prompt that is not machine-made (ready/repo-move.ts isPersonsPrompt) was sent in this conversation: a move clears it, so a session in talk with a person never moves. $.state, so a reload keeps it; a /clear and a startup reset it, a /resume sets it.
+const personSpoke = atom({ plugin: '50arms', key: 'personSpoke' } as const, false)
+// the repos a move was refused for (the app refused it, or never showed the session there), with why, so no later card of that repo is taken here again. $.state, so a reload keeps it.
+const repoMoveRefused = atom({ plugin: '50arms', key: 'repoMoveRefused' } as const, {} as Record<string, string>)
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
 // this session's restart onto a new version (restart/handshake.ts), once a release below the floor started one. $.state, so a reload mid-restart neither starts a second fork nor loses the one started.
@@ -334,6 +338,8 @@ async function carryAcrossConversation($: any): Promise<void> {
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
     cardWorktree: read($, cardWorktree),
+    personSpoke: read($, personSpoke),
+    repoMoveRefused: read($, repoMoveRefused),
     restartRun: read($, restartRun),
     forkWatch: read($, forkWatch),
     behavior: read($, behavior),
@@ -404,6 +410,8 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, cardWorktree, () => carried.cardWorktree),
+    update($, personSpoke, () => carried.personSpoke),
+    update($, repoMoveRefused, () => carried.repoMoveRefused),
     update($, restartRun, () => carried.restartRun),
     update($, forkWatch, () => carried.forkWatch),
     update($, behavior, () => carried.behavior),
@@ -3349,17 +3357,13 @@ async function reportAfter($: any, token: LookToken, releaseId: string, agentNam
 // instructions, hooks, skills, MCP servers and permissions. Session start hooks do not run again after a move, so the clear is what puts them in force.
 // What no step does: move a session that is in a conversation with a person, holds more than the card, has a sub-agent or a background task running, or is refused by the app; each of those gives the card back with the reason.
 
-// a person's message was sent in this conversation: a move clears it, so a session in talk with a person never moves. A module variable: a /clear starts a conversation with none, and a /resume one that may hold some.
-let personSpoke = false
-// the card whose repo was found to be the session's own: judged once, until the session holds no job
+// The card whose repo was found to be the session's own: judged once, until the session holds no job. Only a cache: a reload judges it again.
 let repoJudgedFor: string | null = null
-// the repos a move was refused for (the app refused it, or never showed the session there), with why, so no later card of that repo is taken here again. For the life of this process.
-const repoMoveRefused = new Map<string, string>()
 
-// A conversation's start. A /clear and a startup open one no person has spoken in; a /resume may open one a person did.
-function noteConversationStart(source: unknown): void {
-  if (source === 'clear' || source === 'startup') personSpoke = false
-  else if (source === 'resume') personSpoke = true
+// A conversation's start. A /clear and a startup open one no person has spoken in; a /resume may open one a person did. The atoms are written after a /clear's carried values are back (restoreCarried).
+async function noteConversationStart($: any, source: unknown): Promise<void> {
+  if (source === 'clear' || source === 'startup') await update($, personSpoke, () => false)
+  else if (source === 'resume') await update($, personSpoke, () => true)
 }
 
 // The machine's list of repos its sessions may move to, with each repo's folder: the person's own file, absent meaning none
@@ -3373,19 +3377,29 @@ async function readRepoFolders($: any): Promise<Record<string, string>> {
 // What the move is judged on, and the judgement. null: a Job card, which is never moved. `holds` is what the session holds as the look reads it, null for the connect's own answer, which has not refreshed the view yet.
 // A read that fails throws: the session then stays where it is, as it always did, and says why.
 async function judgeCardRepo($: any, card: string, holds: readonly string[] | null): Promise<RepoMoveJudgement | null> {
-  const get = async (path: string, extra?: object): Promise<any> => {
-    const r = await api($, 'GET', path, extra)
-    if (!r.ok) throw new Error(`50 Arms could not be read for ${card}'s repo: ${errText(r)}`)
-    return r.body
-  }
-  const { boardId, isJob } = cardRowOf(await get(`/api/issues/${card}`, { query: { fields: { board_id: true } } }), card)
-  if (isJob) return null
-  const repo = repoOfBoard(await get(`/api/boards/${boardId}`), boardId)
-  const remote = (await get(`/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true } } }))?.github_remote
-  const repoRemote = typeof remote?.owner === 'string' && typeof remote?.repo === 'string' ? `${remote.owner}/${remote.repo}` : null
-  const folder = await folderRepo($, (await sessionStanding($)).top || String(await $.session.root()))
-  const folderIs = folderIsOtherRepo(folder, repoRemote) ? 'other' : folderIsRepoError(repo, folder, repoRemote) === null ? 'same' : 'unknown'
-  return judgeRepoMove({ card, repo, folderIs, folders: folderIs === 'other' ? await readRepoFolders($) : {}, refused: repoMoveRefused, conversation: personSpoke, holds })
+  const repo = await readCardRepo($, card)
+  if (repo === null) return null
+  // the same question the fix job's worktree command asks: null is the repo's own checkout, `other` is proof of another repo's, anything else is a doubt
+  const notItsRepo = await folderRepoError($, repo, (await sessionStanding($)).top || String(await $.session.root()))
+  const folderIs = notItsRepo === null ? 'same' : notItsRepo.other ? 'other' : 'unknown'
+  return judgeRepoMove({
+    card,
+    repo,
+    folderIs,
+    folders: folderIs === 'other' ? await readRepoFolders($) : {},
+    refused: new Map(Object.entries(await read($, repoMoveRefused))),
+    conversation: await read($, personSpoke),
+    holds,
+  })
+}
+
+// Whether the card is the job the queue handed this session (the dashboard's `ready_loop.job`). A card the model or a person connected to on its own is never judged: it is worked where the session stands, as it always was.
+// A row that cannot be read throws, and the session then stays where it is.
+async function isQueueHanded($: any, card: string): Promise<boolean> {
+  const me = await api($, 'GET', '/api/plan-sessions/me')
+  if (!me.ok) throw new Error(`50 Arms could not read this session's ready loop: ${errText(me)}`)
+  const job = serverLoopOf(me.body, 'GET /api/plan-sessions/me')?.job
+  return job?.kind === 'card' && job.id === card
 }
 
 // The card goes back to the queue (the session's own leave of it, the same call a failed worktree makes), and the text that says so
@@ -3396,10 +3410,15 @@ async function giveCardBack($: any, card: string, reason: string): Promise<strin
   return gave.ok ? gaveBackText(card, reason) : gaveBackFailedText(card, reason, errText(gave))
 }
 
-// A move that failed after the card was taken: no later card of that repo is taken here, the card goes back, and the person and the model are told
-async function moveFailed($: any, card: string, repo: string, why: string): Promise<void> {
-  repoMoveRefused.set(repo, why)
-  const told = await giveCardBack($, card, why)
+// A move that failed after the card was taken: the card goes back, and the person and the model are told. `back`: the folder the session was in before the move, which it is asked to return to once the app has been asked to move it
+// (the folder and the conversation's instructions must agree, so a half-moved session is never left); null when the app never took the move. `remember`: no later card of that repo is taken here (the app refused the move or never showed it).
+async function moveFailed($: any, card: string, repo: string, why: string, how: { back: string | null; remember: boolean }): Promise<void> {
+  if (how.remember) await update($, repoMoveRefused, cur => ({ ...cur, [repo]: why }))
+  let told = await giveCardBack($, card, why)
+  if (how.back !== null) {
+    const refused = await moveSession($, { tool: CHANGE_DIRECTORY_TOOL, path: how.back })
+    told = `${told} ${refused === null ? movedBackText(how.back) : `The session could not be moved back to ${how.back} (${refused.error}); it stands where the move left it.`}`
+  }
   $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
   await tellModel($, told)
 }
@@ -3410,6 +3429,8 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
   if ((await read($, readyLoop)) === null) return ran
   let judged: RepoMoveJudgement | null
   try {
+    // a card connected on the session's own account is no job of the queue's: nothing is judged, nothing changes
+    if (!(await isQueueHanded($, card))) return ran
     judged = await judgeCardRepo($, card, null)
   } catch (err: any) {
     $.ui.toast(repoMoveFailed('reading the card\'s repo', errMessage(err)).slice(0, FAILURE_TOAST_MAX))
@@ -3424,16 +3445,6 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
   const told = await giveCardBack($, card, judged.reason)
   $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
   return answer({ leftCard: { id: card }, message: told })
-}
-
-// The app's own tool, through the plugin's tool call: null when it accepted the move, else why not. The session moves when the turn that is ending ends.
-async function changeDirectory($: any, path: string): Promise<string | null> {
-  try {
-    const out = await $.tool.call({ tool: CHANGE_DIRECTORY_TOOL, path })
-    return out.deny !== undefined || out.isError === true ? String(out.deny ?? out.text ?? 'the app refused') : null
-  } catch (err: any) {
-    return errMessage(err)
-  }
 }
 
 // The look's step for a job that is a card: true when it acted or is waiting to (the look ends), false when the session goes on as it is. Re-judged from the row, so a reload between the connect and this look loses nothing.
@@ -3474,22 +3485,35 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
   // clearForCompaction gives the guard back itself
   let handedOver = false
   try {
-    const refused = await changeDirectory($, judged.folder)
+    const origin = String(await $.session.root())
+    const refused = await moveSession($, { tool: CHANGE_DIRECTORY_TOOL, path: judged.folder })
     if (refused !== null) {
-      await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, refused))
+      await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, refused.error), { back: null, remember: true })
       return true
     }
     const deadline = (await $.clock.now()) + MOVE_WAIT_MS
-    while (!arrivedAt(String(await $.session.root()), judged.folder)) {
+    while (!sameFolder(String(await $.session.root()), judged.folder)) {
       if ((await $.clock.now()) >= deadline) {
-        await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, moveNotShownText(judged.folder)))
+        await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, moveNotShownText(judged.folder)), { back: origin, remember: true })
         return true
       }
       await $.clock.sleep(MOVE_POLL_MS)
     }
-    // a turn or a task that began while the move was made stops the clear, and the card goes back instead of staying in a conversation of the other repo
-    if (!(await sessionIsIdleForClear($))) {
-      await moveFailed($, card, judged.repo, 'the session became busy after it moved, so it could not be cleared')
+    // The app moves a session when a turn ends, so the wait may have run through a person's turn. The clear wipes the conversation, so it runs only when nobody spoke and no turn began since the look began (`lookGoesOn`), and nothing runs in
+    // the session; otherwise the card goes back and the session is asked to return to the folder its conversation began in.
+    let why: string | null = null
+    if (await read($, personSpoke)) why = PERSON_CAME_TEXT
+    else {
+      try {
+        await lookGoesOn($, token)
+      } catch (err: any) {
+        if (!(err instanceof LookTakenOver)) throw err
+        why = TURN_CAME_TEXT
+      }
+      if (why === null && !(await sessionIsIdleForClear($))) why = 'the session became busy after it moved, so it could not be cleared'
+    }
+    if (why !== null) {
+      await moveFailed($, card, judged.repo, why, { back: origin, remember: false })
       return true
     }
     // the new repo has its own worktree for the card: nothing the old folder decided is kept
@@ -3498,7 +3522,7 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
     try {
       await clearForCompaction($, 'repo-move', [card])
     } catch (err: any) {
-      await moveFailed($, card, judged.repo, clearFailedText(errMessage(err)))
+      await moveFailed($, card, judged.repo, clearFailedText(errMessage(err)), { back: origin, remember: false })
       return true
     }
     // the clear's own turn count is the look's from here
@@ -4455,7 +4479,8 @@ async function onPromptStamp($: any, e: any, next: any) {
   if (held !== null) return { drop: held }
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts after this hook returns, because its own calls to the model (a refusal it must tell) are refused from inside a prompt.submit hook
   readyStopped = false
-  if (isPersonsPrompt(e.origin)) personSpoke = true
+  // the plugin's own prompts (a relay's event, a briefing) are no person's, whatever origin the engine stamps them with
+  if (!raisedByPlugin(next.origin) && isPersonsPrompt(e.origin)) await update($, personSpoke, () => true)
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
   const budget = await hookBudget($, next.signal)
   // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
@@ -4940,7 +4965,7 @@ async function takeAgentBriefing($: any, agentId: string, budget: Budget): Promi
 async function onClassicSessionStart($: any, e: any, next: any) {
   // first, so every read below (the ended session, the start's own `loopReset`) sees what the ended conversation held
   await restoreCarried($, e.source)
-  noteConversationStart(e.source)
+  await noteConversationStart($, e.source)
   const below = await onTitle($, e, next)
   const path = typeof e.transcript_path === 'string' ? e.transcript_path : null
   // the ended session is consumed by this start only: a later clear that saw no end must not be asked about this one's
@@ -5365,20 +5390,27 @@ async function ownAgentTypes($: any): Promise<{ type: string; model: string | nu
 const CARD_FORM_TTL_MS = 60_000
 let cardForm: { card: string; at: number; form: CardForm } | null = null
 
+// A read of 50 Arms on a card's behalf: its body, or a failure that names the card
+async function readFor($: any, card: string, path: string, extra?: object): Promise<unknown> {
+  const r = await api($, 'GET', path, extra)
+  if (!r.ok) throw new Error(`50 Arms could not be read for ${card}'s repo: ${errText(r)}`)
+  return r.body
+}
+
+// The repo of a card: its board's `repo_name` (the card's `board_id`, then the board's row). null: a Job card, which has no card worktree and is never moved for. Throws when 50 Arms cannot be read.
+async function readCardRepo($: any, card: string): Promise<string | null> {
+  const { boardId, isJob } = cardRowOf(await readFor($, card, `/api/issues/${card}`, { query: { fields: { board_id: true } } }), card)
+  return isJob ? null : repoOfBoard(await readFor($, card, `/api/boards/${boardId}`), boardId)
+}
+
 async function readCardForm($: any, card: string): Promise<CardForm> {
   const now = await $.clock.now()
   const kept = cardForm?.card === card ? cardForm.form : null
   if (kept !== null && now - cardForm!.at < CARD_FORM_TTL_MS) return kept
-  const get = async (path: string, extra?: object): Promise<unknown> => {
-    const r = await api($, 'GET', path, extra)
-    if (!r.ok) throw new Error(`50 Arms could not be read for ${card}'s worktree command: ${errText(r)}`)
-    return r.body
-  }
   let form: CardForm
   try {
-    const { boardId, isJob } = cardRowOf(await get(`/api/issues/${card}`, { query: { fields: { board_id: true } } }), card)
-    const repo = isJob ? null : repoOfBoard(await get(`/api/boards/${boardId}`), boardId)
-    form = repo === null ? { kind: 'none' } : cardFormOf(repo, await get(`/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true, worktree_card_command: true } } }))
+    const repo = await readCardRepo($, card)
+    form = repo === null ? { kind: 'none' } : cardFormOf(repo, await readFor($, card, `/api/repos/${encodeURIComponent(repo)}`, { query: { fields: { github_remote: true, worktree_card_command: true } } }))
   } catch (err) {
     if (kept?.kind !== 'none') throw err
     form = kept
@@ -5398,7 +5430,7 @@ async function sessionStanding($: any, at?: string): Promise<Standing> {
 }
 
 // The engine's own EnterWorktree or ExitWorktree, through the plugin's tool call: null when the session was moved, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
-async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' }): Promise<{ error: string } | null> {
+async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' } | { tool: typeof CHANGE_DIRECTORY_TOOL; path: string }): Promise<{ error: string } | null> {
   try {
     const out = await $.tool.call(call)
     return out.deny !== undefined || out.isError === true ? { error: String(out.deny ?? out.text ?? 'the engine refused') } : null

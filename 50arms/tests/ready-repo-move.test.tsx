@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { compactionClearMarkKey } from '../hooks/compaction/control'
 import { READY_TICK_MS } from '../hooks/ready/loop'
-import { MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, arrivedAt, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath } from '../hooks/ready/repo-move'
+import { PERSON_CAME_TEXT, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath } from '../hooks/ready/repo-move'
 import type { RepoMoveFacts } from '../hooks/ready/repo-move'
 import { test, dashboard, startSession, HOME_DIR } from './plan-kit'
 
@@ -30,10 +30,9 @@ describe('the machine names the repos a session may move to, and the one judgeme
     expect(repoFoldersPath(HOME_DIR)).toBe(`${HOME_DIR}/.config/danxbot/${REPO_FOLDERS_FILE}`)
   })
 
-  test("only the person's own gesture is a conversation with a person", () => {
-    expect(isPersonsPrompt({ kind: 'composer' })).toBe(true)
-    expect(isPersonsPrompt({ kind: 'bridge' })).toBe(true)
-    for (const origin of [undefined, null, {}, { kind: 'task-notification' }, { kind: 'projects-relay' }, { kind: 'channel' }, { kind: 'peer' }, { kind: 'scheduled-trigger' }]) expect(isPersonsPrompt(origin as any)).toBe(false)
+  test('a prompt is a person\'s unless the engine names a machine-made origin: a missing, unclassified or unknown origin fails closed', () => {
+    for (const origin of [{ kind: 'composer' }, { kind: 'bridge' }, { kind: 'sdk' }, { kind: 'unclassified' }, { kind: 'auto-continuation' }, { kind: 'slack-ping' }, { kind: 'a-kind-from-a-newer-engine' }, {}, undefined, null]) expect(isPersonsPrompt(origin as any)).toBe(true)
+    for (const origin of [{ kind: 'task-notification' }, { kind: 'projects-relay' }, { kind: 'channel' }, { kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'scheduled-trigger' }, { kind: 'coordinator' }, { kind: 'observer' }]) expect(isPersonsPrompt(origin as any)).toBe(false)
   })
 
   test('a session moves only when it is proven to stand in another repo and nothing says no; every other no gives the card back with its reason', () => {
@@ -48,11 +47,6 @@ describe('the machine names the repos a session may move to, and the one judgeme
     expect(judgeRepoMove(facts({ holds: [OTHER_CARD] }))).toMatchObject({ kind: 'give-back' })
     // the connect's own answer has not refreshed what the session holds: that is not read yet, and is no refusal
     expect(judgeRepoMove(facts({ holds: null }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
-  })
-
-  test('the session has arrived when its root is the folder, whatever the slashes and the case', () => {
-    expect(arrivedAt('C:\\Work\\Plugins\\', 'c:/work/plugins')).toBe(true)
-    expect(arrivedAt(APP, PLUGINS)).toBe(false)
   })
 })
 
@@ -222,7 +216,8 @@ describe('a ready session takes a card of another repo', () => {
     await $.turn.complete(TURN)
     await d.clock.advance(MOVE_WAIT_MS + 2000)
     await d.clock.settle()
-    expect(app.moves).toEqual([PLUGINS])
+    // the app was asked to move it, and then to move it back, so a late move cannot leave it in the other folder
+    expect(app.moves).toEqual([PLUGINS, APP])
     expect(givenBack(d)).toHaveLength(1)
     expect(d.clearRuns).toEqual([])
   })
@@ -237,6 +232,64 @@ describe('a ready session takes a card of another repo', () => {
     expect(app.moves).toEqual([])
     expect(d.clearRuns).toEqual([])
     expect(givenBack(d)).toEqual([])
+  })
+
+  test("a card the model connected to on its own, not the job the queue handed the session, is never judged: it is worked where the session stands", async ($, on) => {
+    const { d, app } = await ready($, on)
+    // the queue handed no job (a person asked the session to work the card), then a job that is another card
+    d.world.card = { id: CARD, title: 'The card' }
+    d.world.cards.push({ id: CARD, title: 'The card', problems: [] } as any)
+    for (const loop of [null, { repo: 'app', job: { kind: 'card' as const, id: 'AP-1' }, ended: false }]) {
+      d.world.readyLoop = loop
+      expect(textOf(await connect($)).body.card.title).toBe('The whole card text')
+      await turnEnds($, d)
+    }
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toEqual([])
+  })
+
+  test('a person who speaks while the session is being moved keeps their conversation: no clear, the card goes back and the session is asked to return to its first folder', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.shows = false
+    handCard(d)
+    await connect($)
+    await $.turn.complete(TURN)
+    await d.clock.advance(2000)
+    expect(app.moves).toEqual([PLUGINS])
+    await $.prompt.submit({ text: 'wait, what are you doing?', origin: { kind: 'composer' } } as any)
+    d.world.cwd = PLUGINS
+    d.world.root = PLUGINS
+    await d.clock.advance(2000)
+    await d.clock.settle()
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toHaveLength(1)
+    expect(app.moves).toEqual([PLUGINS, APP])
+    expect(d.toasts.some((t: string) => t.includes(PERSON_CAME_TEXT) && t.includes(`move back to ${APP}`))).toBe(true)
+  })
+
+  test('a turn that begins while the session is being moved is not cleared either', async ($, on) => {
+    const { d, app } = await ready($, on)
+    app.shows = false
+    handCard(d)
+    await connect($)
+    await $.turn.complete(TURN)
+    await d.clock.advance(2000)
+    await $.turn.start({ prompt: 'go on', turnId: 't2' } as any)
+    d.world.root = PLUGINS
+    await $.turn.complete(TURN)
+    await d.clock.advance(2000)
+    await d.clock.settle()
+    expect(d.clearRuns).toEqual([])
+    expect(app.moves).toEqual([PLUGINS, APP])
+    expect(givenBack(d)).toHaveLength(1)
+  })
+
+  test("what a person said and the repos a move was refused for are kept in the plugin's state, so a reload of the hooks module does not forget them", async ($, on) => {
+    const { d } = await ready($, on)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any)
+    const kept = d.stateWrites.filter((w: any) => w.key === 'personSpoke' && w.value === true)
+    expect(kept.length).toBeGreaterThan(0)
   })
 
   test('a background task still running holds the move and says so once; the move is made when it has ended', async ($, on) => {
