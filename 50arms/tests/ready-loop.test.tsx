@@ -283,7 +283,8 @@ describe('the ready-agent loop', () => {
     await tick(d)
     const told = d.relay.submitted.filter((t: string) => t.includes('Wait for the limit.'))
     expect(told).toHaveLength(1)
-    expect(told[0]).toContain('Tell the person.')
+    // the policy texts are separated by a blank line, never run together on one line
+    expect(told[0]).toContain('Wait for the limit.\n\nTell the person.')
     expect(told[0]).not.toContain('OLD WORDS')
   })
 

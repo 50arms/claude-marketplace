@@ -3202,7 +3202,7 @@ async function tellAgentRefusal($: any, refusal: Record<string, unknown>): Promi
   const state = String(refusal.state)
   // CP-255: the texts of the answer's `policies[]`; the plugin's own per-state words only when it carries none. `instruction` is never read
   const texts = Array.isArray(refusal.policies) ? refusal.policies.map((p: any) => (typeof p?.text === 'string' ? p.text.trim() : '')).filter((t: string) => t !== '') : []
-  const instruction = texts.length > 0 ? texts.join(' ') : NO_AGENT[state] ?? state
+  const instruction = texts.length > 0 ? texts.join('\n\n') : NO_AGENT[state] ?? state
   let first = false
   await update($, readyLoop, cur => {
     if (cur === null) return null
