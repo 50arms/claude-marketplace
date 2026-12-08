@@ -60,7 +60,7 @@ export function installedPlugins(installedFile, marketplace, names) {
 const GIT_BASH_PATHS = ["C:/Program Files/Git/bin/bash.exe", "C:/Program Files (x86)/Git/bin/bash.exe"];
 
 /**
- * The bash that runs the update script. On Windows a bare `bash` can resolve to WSL's `System32ash.exe`, which reads a Windows script path wrongly, so Git for Windows' own
+ * The bash that runs the update script. On Windows a bare `bash` can resolve to WSL's `System32\bash.exe`, which reads a Windows script path wrongly, so Git for Windows' own
  * bash is named by path; none found is a failure naming where it was looked for.
  */
 export function gitBash(platform = process.platform, exists = fs.existsSync) {

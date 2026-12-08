@@ -83,10 +83,6 @@ THROTTLE=0
 WAIT=0
 LOCK_WAIT_SECS=600
 
-# Kept for the lock re-exec below, which needs the original argv after the
-# parse loop below has shifted it away.
-ORIG_ARGS=("$@")
-
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)  DRY_RUN=1 ;;
@@ -164,31 +160,39 @@ if [ "$DRY_RUN" -eq 0 ]; then
     fi
   fi
 
-  # Re-run under an exclusive lock. Non-blocking: a concurrent run means the
-  # work is already happening, so this invocation has nothing useful to add.
-  # -E 75 gives lock contention its own exit code, so it can't be confused
-  # with this script's own exit 1 (a row that failed to update).
-  if [ -z "${PLUGIN_UPDATE_LOCKED:-}" ] && command -v flock >/dev/null 2>&1; then
-    export PLUGIN_UPDATE_LOCKED=1
-    set +e
-    if [ "$WAIT" -eq 1 ]; then
-      flock -E 75 --timeout "$LOCK_WAIT_SECS" "$LOCK_FILE" "$0" "${ORIG_ARGS[@]}"
-    else
-      flock --nonblock -E 75 "$LOCK_FILE" "$0" "${ORIG_ARGS[@]}"
+  # Take the update lock, a directory made atomically with `mkdir` (Git for Windows' bash has no
+  # `flock`) that records its holder's pid and is freed when this run ends. A holder whose pid is
+  # gone, or a directory that never got a pid and is over a minute old, holds nothing and is taken
+  # over. Without --wait a held lock means the work is already happening, so this run exits 0;
+  # with --wait it waits for the holder up to LOCK_WAIT_SECS, then fails.
+  LOCK_DIR="${LOCK_FILE}.d"
+  release_lock() { rm -f "$LOCK_DIR/pid" 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null || true; }
+  lock_is_stale() {
+    local holder
+    holder="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ]; then ! kill -0 "$holder" 2>/dev/null; return; fi
+    [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +1 2>/dev/null)" ]
+  }
+  waited=0
+  until mkdir "$LOCK_DIR" 2>/dev/null; do
+    if lock_is_stale; then
+      rm -f "$LOCK_DIR/pid" 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null || true
+      continue
     fi
-    rc=$?
-    set -e
-    if [ "$rc" -eq 75 ]; then
-      if [ "$WAIT" -eq 1 ]; then
-        err "Another plugin update held the lock for more than ${LOCK_WAIT_SECS}s: this run did not happen."
-        exit 1
-      fi
+    if [ "$WAIT" -eq 0 ]; then
       log "=== $(date -Is) update-plugins.sh SKIPPED (lock held by another run) ==="
       dim "Another plugin update is already running — skipping."
       exit 0
     fi
-    exit "$rc"
-  fi
+    if [ "$waited" -ge "$LOCK_WAIT_SECS" ]; then
+      err "Another plugin update held the lock for more than ${LOCK_WAIT_SECS}s: this run did not happen."
+      exit 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  trap release_lock EXIT
+  echo "$$" > "$LOCK_DIR/pid"
 fi
 
 log "=== $(date -Is) update-plugins.sh (dry-run=${DRY_RUN}) ==="
