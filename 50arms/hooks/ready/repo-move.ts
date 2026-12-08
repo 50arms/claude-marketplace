@@ -16,7 +16,8 @@ export const MOVE_POLL_MS = 500
 
 // The move the plugin asked of the app and has not seen through: `origin` is the folder the conversation began in, `folder` the card's repo's. The app may land a move accepted long ago at the end of a later turn, so the record is
 // kept until `until` and each look compares where the session stands with it. `failed`: the plugin gave the move up (the card went back); a session found in `folder` then is moved back, never worked in.
-export type RepoMove = { card: string; repo: string; folder: string; origin: string; failed: boolean; until: number }
+// `backAsked`: the move back was asked and not shown, and the person was told; no look asks again (each ask is a change of folder the app may put to the person) until the session has stood in `origin` again.
+export type RepoMove = { card: string; repo: string; folder: string; origin: string; failed: boolean; backAsked: boolean; until: number }
 export const REPO_MOVE_KEEP_MS = 10 * 60_000
 
 // What a look does about a recorded move, from where the session stands now. `clear`: a move that landed after the plugin stopped waiting for it, for the card the queue still holds and nobody spoke: it is cleared into the new repo as
@@ -100,9 +101,10 @@ export const moveRefusedText = (repo: string, why: string): string => `The app d
 export const moveNotShownText = (folder: string): string => `the session did not show in ${folder} within ${MOVE_WAIT_MS / 1000} seconds of the move`
 export const clearFailedText = (why: string): string => `the move was made, but clearing the session afterwards failed: ${why}`
 export const PERSON_CAME_TEXT = 'a person began talking with this session while it moved, and a clear would wipe that conversation'
+export const BUSY_TEXT = 'the session became busy after it moved, so it could not be cleared'
 export const TURN_CAME_TEXT = 'the session began another turn while it moved, so it was not cleared'
 export const notBackText = (origin: string, standing: string): string =>
-  `The session could not be shown back in ${origin}: it stands in ${standing}. Its conversation began in ${origin}, so its instructions and its folder disagree until it is moved back; the plugin asks again at its next look, and you can move it with the app's own folder change.`
+  `The session could not be shown back in ${origin}: it stands in ${standing}. Its conversation began in ${origin}, so its instructions and its folder disagree until it is moved back. The plugin does not ask again: move it back with the app's own folder change.`
 export const movedBackText = (folder: string): string => `The session was asked to move back to ${folder}, where its conversation began, so its folder and its instructions agree again.`
 export const REPO_MOVE_WAITS = 'This session moves into the repo of its card as soon as nothing runs in it: a sub-agent or a background task is still running.'
 export const repoMoveFailed = (what: string, why: string): string => `Moving into the card's repo: ${what} failed (${why}). The session stays where it is.`

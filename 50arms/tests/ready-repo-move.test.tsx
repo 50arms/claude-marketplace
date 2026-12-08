@@ -5,9 +5,9 @@ import { describe, expect } from 'claude-code/testing'
 
 import { compactionClearMarkKey } from '../hooks/compaction/control'
 import { READY_TICK_MS } from '../hooks/ready/loop'
-import { PERSON_CAME_TEXT, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath } from '../hooks/ready/repo-move'
-import type { RepoMoveFacts } from '../hooks/ready/repo-move'
-import { test, dashboard, startSession, HOME_DIR, SESSION_ID } from './plan-kit'
+import { PERSON_CAME_TEXT, MOVE_WAIT_MS, REPO_FOLDERS_FILE, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, repoFoldersOf, repoFoldersPath, settleVerdict } from '../hooks/ready/repo-move'
+import type { RepoMove, RepoMoveFacts } from '../hooks/ready/repo-move'
+import { test, dashboard, startSession, HOME_DIR, SESSION_ID, CLOCK_START } from './plan-kit'
 
 const CARD = 'PL-3'
 const OTHER_CARD = 'PL-4'
@@ -35,6 +35,22 @@ describe('the machine names the repos a session may move to, and the one judgeme
     for (const origin of [{ kind: 'task-notification' }, { kind: 'projects-relay' }, { kind: 'channel' }, { kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'scheduled-trigger' }, { kind: 'coordinator' }, { kind: 'observer' }, { kind: 'plugin', name: 'another' }]) expect(isPersonsPrompt(origin as any)).toBe(false)
   })
 
+  test('a recorded move is settled by where the session stands: dropped when it expires, waited on while the session is elsewhere, cleared when it landed late for the queue\'s card, moved back in every other case', () => {
+    const move: RepoMove = { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: false, backAsked: false, until: 1000 }
+    const at = (over: Partial<Parameters<typeof settleVerdict>[1]> = {}) => ({ now: 500, root: PLUGINS, queueJob: CARD as string | null, personSpoke: false, ...over })
+    expect(settleVerdict(move, at({ now: 1001 }))).toBe('drop')
+    expect(settleVerdict(move, at({ now: 1001, root: APP }))).toBe('drop')
+    expect(settleVerdict(move, at({ root: APP }))).toBe('wait')
+    expect(settleVerdict(move, at({ root: '/work/plugins/.claude/worktrees/x' }))).toBe('wait')
+    expect(settleVerdict(move, at())).toBe('clear')
+    expect(settleVerdict(move, at({ root: 'C:\\Work\\Plugins\\' }))).toBe('wait')
+    expect(settleVerdict({ ...move, folder: 'c:/work/plugins' }, at({ root: 'C:\\Work\\Plugins\\' }))).toBe('clear')
+    expect(settleVerdict({ ...move, failed: true }, at())).toBe('back')
+    expect(settleVerdict(move, at({ queueJob: null }))).toBe('back')
+    expect(settleVerdict(move, at({ queueJob: OTHER_CARD }))).toBe('back')
+    expect(settleVerdict(move, at({ personSpoke: true }))).toBe('back')
+  })
+
   test('a session moves only when it is proven to stand in another repo and nothing says no; every other no gives the card back with its reason', () => {
     expect(judgeRepoMove(facts())).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
     // where it stands is not proven to be another repo's: it stays, as it always did
@@ -52,7 +68,7 @@ describe('the machine names the repos a session may move to, and the one judgeme
 
 describe('a ready session takes a card of another repo', () => {
   // The session is signed in with its team agent in the checkout of `app`; the dashboard hands it a card of the `plugins` board, and the app's own tool moves it when asked
-  async function ready($: any, on: any, over: { folders?: Record<string, string> | null; connected?: boolean } = {}) {
+  async function ready($: any, on: any, over: { folders?: Record<string, string> | null; connected?: boolean; seed?: (d: any) => void } = {}) {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SessionStart', () => ({}) as any)
@@ -85,6 +101,7 @@ describe('a ready session takes a card of another repo', () => {
     const folders = over.folders === undefined ? { plugins: PLUGINS } : over.folders
     if (folders !== null) d.world.files[repoFoldersPath(HOME_DIR)] = JSON.stringify(folders)
     d.setEnv(HOST_VAR, HOST)
+    over.seed?.(d)
     await startSession($, d, 'desktop')
     // the conversation starts: no person has spoken in it (the plugin counts a conversation it did not see begin as a person's)
     await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: SESSION_ID, transcript_path: '/work/main.jsonl' } as any)
@@ -242,10 +259,20 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.toasts.some((t: string) => t.includes('could not be shown back') && t.includes(APP))).toBe(true)
     expect(d.toasts.some((t: string) => t.includes(`asked to move back to ${APP}, where its conversation began`))).toBe(false)
     expect(d.clearRuns).toEqual([])
-    // the app gets there later: the next look settles it
+    // asked once: later looks put no second change of folder to the person
+    const asked = app.moves.length
     app.shows = true
+    await d.clock.advance(READY_TICK_MS * 3)
+    await d.clock.settle()
+    expect(app.moves).toHaveLength(asked)
+    expect(d.world.root).toBe(PLUGINS)
+    // the app gets there by itself (the person moved it): the session stands in its first folder again, and a later landing is asked back anew
+    d.world.root = APP
+    await d.clock.advance(READY_TICK_MS)
+    d.world.root = PLUGINS
     await d.clock.advance(READY_TICK_MS)
     await d.clock.settle()
+    expect(app.moves).toHaveLength(asked + 1)
     expect(d.world.root).toBe(APP)
     expect(d.clearRuns).toEqual([])
   })
@@ -268,6 +295,66 @@ describe('a ready session takes a card of another repo', () => {
     expect(d.world.root).toBe(APP)
     expect(app.moves.at(-1)).toBe(APP)
     expect(d.clearRuns).toEqual([])
+  })
+
+  // a record of a move the plugin asked for, as a reload mid-wait leaves it, with the session already standing in the card's folder and nobody having spoken
+  const landed = (over: Partial<RepoMove> = {}, spoke = false) => (d: any) => {
+    d.seedState('repoMove', { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: false, backAsked: false, until: CLOCK_START + 3_600_000, ...over })
+    d.seedState('personSpoke', spoke)
+    d.world.cwd = PLUGINS
+    d.world.root = PLUGINS
+    handCard(d)
+  }
+
+  test('a move that landed after the plugin stopped waiting for it (a reload mid-wait) is cleared into at the next look, for the card the queue still holds', async ($, on) => {
+    const { d, app } = await ready($, on, { seed: landed() })
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(d.clearRuns).toHaveLength(1)
+    expect(app.moves).toEqual([])
+    expect(givenBack(d)).toEqual([])
+  })
+
+  test('a person who speaks while that clear is being decided keeps their conversation: no clear, the card goes back and the session is moved back', async ($, on) => {
+    // the move lands, and the look reads what the session holds (the card read waits): the person's message comes in that very await, after the look read that nobody had spoken
+    const { d, app } = await ready($, on, { seed: (d: any) => d.seedState('repoMove', { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: false, backAsked: false, until: CLOCK_START + 3_600_000 }) })
+    d.world.cwd = PLUGINS
+    d.world.root = PLUGINS
+    handCard(d)
+    let release = () => {}
+    d.world.cardReadHold = new Promise<void>(resolve => (release = resolve))
+    await d.clock.advance(READY_TICK_MS)
+    await $.prompt.submit({ text: 'hold on', origin: { kind: 'composer' } } as any)
+    release()
+    await d.clock.settle()
+    expect(d.clearRuns).toEqual([])
+    expect(givenBack(d)).toHaveLength(1)
+    expect(app.moves).toEqual([APP])
+    expect(d.world.root).toBe(APP)
+  })
+
+  test('a recorded move that expired is dropped and nothing is asked of the app', async ($, on) => {
+    const { d, app } = await ready($, on, { seed: landed({ failed: true, until: CLOCK_START - 1 }) })
+    await d.clock.advance(READY_TICK_MS)
+    await d.clock.settle()
+    expect(app.moves).toEqual([])
+    expect(d.clearRuns).toEqual([])
+  })
+
+  test('a clear that reported a failure but ran (the session id changed) is a clear: the card stays, nothing is moved back', async ($, on) => {
+    const { d, app } = await ready($, on)
+    let release = () => {}
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+    handCard(d)
+    await connect($)
+    await turnEnds($, d)
+    expect(app.moves).toEqual([PLUGINS])
+    d.world.clearFails = 'the engine reported a failure'
+    d.world.sessionId = 'changed-by-the-clear'
+    release()
+    await d.clock.settle()
+    expect(givenBack(d)).toEqual([])
+    expect(app.moves).toEqual([PLUGINS])
   })
 
   test('a sub-agent still running holds the move, and nothing is given back or cleared meanwhile', async ($, on) => {
