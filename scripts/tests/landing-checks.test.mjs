@@ -47,7 +47,7 @@ test("batchRange needs both commits", () => {
 function repoWithModules(withModules) {
   const root = tmp();
   fs.mkdirSync(path.join(root, ".claude-plugin"));
-  fs.writeFileSync(path.join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ plugins: [{ source: "./p" }] }));
+  fs.writeFileSync(path.join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "m", plugins: [{ name: "p", source: "./p" }] }));
   fs.mkdirSync(path.join(root, "p", "hooks"), { recursive: true });
   fs.writeFileSync(path.join(root, "p", "hooks", "hooks.json"), JSON.stringify({ modules: withModules ? ["./m.tsx"] : [] }));
   return root;
