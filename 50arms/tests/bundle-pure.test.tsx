@@ -614,16 +614,16 @@ describe('the role read at a moment (CP-236)', () => {
 
   test('reads the role and the moment texts in their order, each of any kind the dashboard names, and a session with no role', () => {
     const texts = [text('moment_text', 'Mantra.'), text('plan_event_text', 'Plan text.'), text('requested_endpoints', 'Endpoints.'), text('open_refs', 'Refs.', 'plugin.context')]
-    expect(readMomentBody({ computed: ROLE, moment_texts: texts })).toEqual({ role: ROLE, parts: [], texts })
-    expect(readMomentBody({ computed: null, moment_texts: [] })).toEqual({ role: null, parts: [], texts: [] })
+    expect(readMomentBody({ computed: ROLE, card_policies: [], moment_texts: texts })).toEqual({ role: ROLE, parts: [], texts })
+    expect(readMomentBody({ computed: null, card_policies: [], moment_texts: [] })).toEqual({ role: null, parts: [], texts: [] })
     const part = text('card_policies', 'Part.')
     expect(readMomentBody({ computed: ROLE, card_policies: [part], moment_texts: texts })).toEqual({ role: ROLE, parts: [part], texts })
   })
 
   test('refuses an answer with no moment_texts list, a text it cannot read, and a role of another key', () => {
-    expect(() => readMomentBody({ computed: null })).toThrow(BundleShapeError)
-    expect(() => readMomentBody({ computed: null, moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
-    expect(() => readMomentBody({ computed: text('moment_text', 'x'), moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
+    expect(() => readMomentBody({ computed: null, card_policies: [] })).toThrow(BundleShapeError)
+    expect(() => readMomentBody({ computed: null, card_policies: [], moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
+    expect(() => readMomentBody({ computed: text('moment_text', 'x'), card_policies: [], moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
   })
 
   test('lists the slots texts name, each once, in the order of first use', () => {
