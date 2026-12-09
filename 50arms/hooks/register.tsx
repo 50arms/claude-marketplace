@@ -37,7 +37,7 @@ import { renderBand } from './plan/band'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
-import { asApproval, claimPath, permissionRequestOf, publicIdOf, settle } from './plan/permission'
+import { asApproval, claimPath, permissionRequestOf, publicIdOf, refusalPermissionRequestOf, settle } from './plan/permission'
 import type { Telling } from './plan/permission'
 import { linkRefs } from './plan/card-links'
 import { settleDetached } from './plan/detached'
@@ -147,7 +147,7 @@ const signInDueUntil = atom({ plugin: '50arms', key: 'signInDueUntil' } as const
 // the machine's registration while the person has not accepted it (its link and claim code, drawn by the band; `noted`: the model was told to send the person to it,
 // so it is woken once when the person accepts). The same answer on every session of the machine. Cleared when the machine is registered or the conversation ended.
 const machineRegistration = atom({ plugin: '50arms', key: 'machineRegistration' } as const, null as { url: string; code: string; noted: boolean } | null)
-// the model's `request_permission` requests not yet decided, oldest first; the band counts them.
+// the permission requests not yet decided, oldest first: the model's `request_permission` requests and those a refusal of its own `50arms_api` call opened; the band counts them.
 const permissionRequests = atom({ plugin: '50arms', key: 'permissionRequests' } as const, [] as PermissionRequest[])
 // the main session's transcript path (the classic events carry it).
 const transcript = atom({ plugin: '50arms', key: 'transcript' } as const, null as string | null)
@@ -3797,6 +3797,10 @@ async function onAckCall($: any, e: any, next: any) {
   const answer = answerOf(ran)
   await noteDashboardVersion($, answer.appVersion)
   await noteOutdated($, outdatedSignalOf(String(e.method ?? ''), String(e.path ?? ''), answer.status, answer.body))
+  // the model's own call refused for permissions a person could grant: the dashboard opened a permission request for it, which the band shows and the claim poll
+  // watches like one the model asked for, so the model is told the decision and the call it named (the plugin's own calls are not the model's to retry)
+  const opened = answer.ok || raisedByPlugin(next.origin) ? null : refusalPermissionRequestOf(answer.body)
+  const shown = opened === null ? null : await showPermissionRequest($, opened)
   // a manual pickup by a session holding nothing connects it, as session_connect does, so the dashboard gets its activity at once. Its answer carries the connect's whole answer, which can pass the
   // MCP's size limit, so only here is an answer sent as a file read whole; nothing else this hook reads needs the body
   let named: string | null = null
@@ -3809,7 +3813,8 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
-  const told = named === null ? ran : withNamedNote(ran, named)
+  const withName = named === null ? ran : withNamedNote(ran, named)
+  const told = shown === null ? withName : withPermissionNote(withName, shown)
   if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin)) return told
   return withJobWorktree($, told, { accepted: { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] } })
 }
