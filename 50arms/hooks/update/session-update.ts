@@ -1,0 +1,261 @@
+// The update of a desktop session onto a new version, in place. Pure: no `$`, no clock, no files. register.tsx gathers the facts, hands them here and does what comes back.
+//
+// Why. A session starts its platform MCP server once; after a release raises the floor the dashboard lists the session as behind ("Upgrade required") and refuses that
+// server's calls to a raised endpoint (426 `mcp_outdated`) until the session runs a newer one. The session is updated where it stands, never replaced by a copy:
+//   1. update: the newest plugin and platform MCP are installed in the background (scripts/update-for-restart.mjs); then `waiting` is reported, which is what makes 50 Arms
+//      tell the agent that an update is waiting, and the agent goes on working. Nobody is asked anything.
+//   2. At the agent's next compaction through 50 Arms (its ready), or the clear the agent or the ready list chose: step `server` replaces the session's server, then step
+//      `compact` runs the compaction or clear, and `done` follows once it came back. Whatever goes wrong, the compaction or clear still runs.
+// Every step is reported to the dashboard's progress route (the "Upgrade required" toast shows it). A session that waits for its next compaction shows as `waiting`, however
+// long that takes, never as failed.
+//
+// The server step: the new version is started once as a check (scripts/check-server-start.mjs); then the session's OWN server alone is ended with SIGKILL after the proof that it
+// descends from this session's engine (scripts/lib/own-server.mjs); Claude Code starts the server again by itself for the next call, through the fixed start entry
+// (plugin.json), whose start script runs the launcher of the plugin version the session runs (it finds that folder in the session's root file, below).
+//
+// The root file (`<CLAUDE_PLUGIN_DATA>/session-roots/<session id>`, one line `{root, writer}`) is how the start script finds the plugin folder the session runs: the hooks module
+// writes it at every load, whenever the session's id changes, and right before the server is ended; the start script skips a file whose writer (the engine's pid) has ended.
+
+import type { UpdateHold, UpdateRun, UpdateStep } from '../../types'
+
+export type { UpdateHold, UpdateRun, UpdateStep }
+
+// The steps in the order they run, named as the dashboard's progress route names them.
+export const UPDATE_STEPS: readonly UpdateStep[] = ['update', 'waiting', 'server', 'compact', 'done']
+
+export const PROGRESS_PATH = '/api/session-restart-progress'
+export const SESSION_SELF_PATH = '/api/plan-sessions/me'
+// the longest reason the progress route takes
+export const PROGRESS_FAILED_MAX = 300
+// a progress report that gets no answer holds up nothing: each has this limit
+export const REPORT_TIMEOUT_MS = 20_000
+// the install of the newest plugin and platform MCP
+export const UPDATE_TIMEOUT_MS = 600_000
+// the checks run by the scripts (each script also bounds itself)
+export const RELOAD_CHECK_TIMEOUT_MS = 30_000
+export const START_CHECK_TIMEOUT_MS = 90_000
+export const END_TIMEOUT_MS = 30_000
+// after the end: the first own call and the tool list are tried until this long has passed, every AFTER_END_POLL_MS
+export const AFTER_END_WAIT_MS = 60_000
+export const AFTER_END_POLL_MS = 2_000
+// how long a compaction may take to come back with a result before the step fails; a clear is judged at once
+export const COMPACT_RESULT_WAIT_MS = 900_000
+export const COMPACT_RESULT_POLL_MS = 1_000
+
+const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v)
+const STRICT_VERSION = /^(\d+)\.(\d+)\.(\d+)$/
+
+// a strict x.y.z compared as numbers, major first; a value that is no strict version throws (never read as older or newer)
+export function compareVersions(a: string, b: string): number {
+  const parse = (v: string) => {
+    const m = STRICT_VERSION.exec(v)
+    if (m === null) throw new Error(`"${v}" is not a strict x.y.z version`)
+    return [Number(m[1]), Number(m[2]), Number(m[3])]
+  }
+  const x = parse(a)
+  const y = parse(b)
+  for (let i = 0; i < 3; i++) {
+    const d = (x[i] as number) - (y[i] as number)
+    if (d !== 0) return d < 0 ? -1 : 1
+  }
+  return 0
+}
+
+// One client the dashboard lists as behind: the version the session's calls reported (null when they reported none) and the floor it must reach.
+export type BehindClient = { have: string | null; need: string }
+
+// The release the session must reach: which clients are behind and the floors they must reach, as its own row names them. `key` names it once per release:
+// the same floors again start nothing, a higher floor is a new release.
+export type OutdatedRelease = { key: string; mcp: BehindClient | null; plugin: BehindClient | null }
+
+// What a dashboard answer says about the session's versions: its own row read names the release (`release`), or a call was refused below an endpoint's floor
+// (`refused`). A refusal names only that one endpoint's floor, never the floors the session must reach, so it never names a release: it asks for a row read,
+// whose answer does. Null for any other answer.
+export type OutdatedSignal = { kind: 'release'; release: OutdatedRelease } | { kind: 'refused' }
+
+export function outdatedSignalOf(method: string, path: string, status: number, body: unknown): OutdatedSignal | null {
+  if (isOutdatedRefusal(status, body)) return { kind: 'refused' }
+  if (method.toUpperCase() !== 'GET' || path !== SESSION_SELF_PATH || status < 200 || status >= 300) return null
+  const release = releaseOfClientVersions(body)
+  return release === null ? null : { kind: 'release', release }
+}
+
+// The dashboard's "client below the floor" refusal of one call (426 `mcp_outdated`).
+export const isOutdatedRefusal = (status: number, body: unknown): boolean => status === 426 && isObject(body) && body.error === 'mcp_outdated'
+
+// The release a session's own row names as behind: `GET /api/plan-sessions/me` answers `clientVersions` (`{outdated, mcp: {version, required}, plugin:
+// {version, required}}`, the check the "Upgrade required" toast lists a session by, at the highest floors). Null when the row is not outdated, and when
+// `clientVersions` is missing or cannot be read (no verdict).
+export function releaseOfClientVersions(body: unknown): OutdatedRelease | null {
+  const cv = isObject(body) ? body.clientVersions : undefined
+  if (!isObject(cv) || cv.outdated !== true) return null
+  const mcp = belowFloorOf(cv.mcp)
+  const plugin = belowFloorOf(cv.plugin)
+  if (mcp === undefined || plugin === undefined || (mcp === null && plugin === null)) return null
+  const key = [mcp === null ? null : `mcp@${mcp.need}`, plugin === null ? null : `plugin@${plugin.need}`].filter(k => k !== null).join(' ')
+  return { key, mcp, plugin }
+}
+
+// One client of `clientVersions` (`{version, required}`): behind when it reported no version or one below its floor; not behind with no floor (`required`
+// null, as the plugin's is when no plugin floor exists) or at or above it; undefined when either value is no strict version.
+function belowFloorOf(raw: unknown): BehindClient | null | undefined {
+  if (!isObject(raw)) return undefined
+  if (raw.required === null) return null
+  if (typeof raw.required !== 'string' || !STRICT_VERSION.test(raw.required)) return undefined
+  if (raw.version !== null && (typeof raw.version !== 'string' || !STRICT_VERSION.test(raw.version))) return undefined
+  return raw.version === null || compareVersions(raw.version, raw.required) < 0 ? { have: raw.version, need: raw.required } : null
+}
+
+// Whether this release starts an update: on a desktop session only (a headless dispatch ends by itself and is never updated), once per release (a higher floor while the
+// session waits is a new release and starts again), never while an update of another release is installing.
+export function startsUpdate(run: UpdateRun | null, release: OutdatedRelease, desktopHosted: boolean): boolean {
+  if (!desktopHosted) return false
+  if (run === null) return true
+  return run.release !== release.key && !(run.step === 'update' && run.busy)
+}
+
+export function newRun(release: OutdatedRelease): UpdateRun {
+  return { release: release.key, step: 'update', failed: null, installed: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null }
+}
+
+// The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.
+export function progressBody(step: UpdateStep, failed: string | null, installed: UpdateRun['installed'] = null): { step: UpdateStep; failed?: string; installed?: NonNullable<UpdateRun['installed']> } {
+  if (failed !== null) return { step, failed: failed.slice(0, PROGRESS_FAILED_MAX) }
+  return step === 'waiting' && installed !== null ? { step, installed } : { step }
+}
+
+// How the route took one report: recorded; already the step the session's row holds (a 409 `restart_out_of_order` naming that very step as the last one, as a report
+// sent again after a reload is); or refused, with why.
+export type ProgressOutcome = { kind: 'recorded' } | { kind: 'already' } | { kind: 'refused' }
+
+export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: boolean, status: number, body: unknown): ProgressOutcome {
+  if (ok) return { kind: 'recorded' }
+  const last = status === 409 && isObject(body) && body.error === 'restart_out_of_order' && isObject(body.message_values) ? body.message_values.last : undefined
+  return failed === null && last === step ? { kind: 'already' } : { kind: 'refused' }
+}
+
+// What a ready does with the update, from the run and whether the session's own row still lists it as behind (`outdated`).
+//   'none'    nothing to update: no run, the update is done, the install still runs (the compaction or clear runs alone and the update waits for the next ready), a run
+//             whose session is no longer behind and whose compaction was not the failure, or a step cut off with no failure recorded yet.
+//   'install' the install failed: it starts again (detached); the compaction or clear runs alone and reports nothing.
+//   'server'  the install is done (`waiting`), or the server step failed before: the whole server step runs, then the compaction or clear.
+//   'compact' the server step passed and the compaction or clear failed: only that, reported `compact` again.
+export type ReadyAction = 'none' | 'install' | 'server' | 'compact'
+
+export function readyAction(run: UpdateRun | null, outdated: boolean): ReadyAction {
+  if (run === null || run.step === 'done' || run.busy) return 'none'
+  if (run.step === 'update') return run.failed !== null ? 'install' : 'none'
+  if (run.step === 'compact') return run.failed !== null ? 'compact' : 'none'
+  // waiting, or server (failed): only a session still listed as behind has a server to replace
+  if (!outdated) return 'none'
+  return run.step === 'waiting' || run.failed !== null ? 'server' : 'none'
+}
+
+// What the session's own row (`GET /api/plan-sessions/me`) says it holds: its team agent and its plan or card.
+export function holdOf(body: unknown): UpdateHold | null {
+  const session = isObject(body) ? body.session : undefined
+  if (!isObject(session)) return null
+  return {
+    agentId: isObject(session.agent) && typeof session.agent.id === 'number' ? session.agent.id : null,
+    planId: typeof session.plan_id === 'number' ? session.plan_id : null,
+    cardId: typeof session.card_id === 'string' ? session.card_id : null,
+  }
+}
+
+export const sameHold = (a: UpdateHold, b: UpdateHold): boolean => a.agentId === b.agentId && a.planId === b.planId && a.cardId === b.cardId
+
+// The first check after the end (item 101831): the new server answered the plugin's own call, and the row names the same agent and hold. That it is no longer outdated is
+// read too, but never counts as proof the server switched (the check server's own boot reads can satisfy it): only the tool list's version marker does (toolListCheck).
+export function rowCheck(before: UpdateHold | null, body: unknown): { ok: true; version: string | null } | { ok: false; reason: string } {
+  const now = holdOf(body)
+  if (now === null) return { ok: false, reason: 'the session row has no session' }
+  if (before !== null && !sameHold(before, now)) return { ok: false, reason: `the session's hold changed: it held ${describeHold(before)}, now ${describeHold(now)}` }
+  if (now.agentId === null) return { ok: false, reason: 'the session row names no team agent' }
+  const cv = isObject(body) ? body.clientVersions : undefined
+  if (isObject(cv) && cv.outdated === true) return { ok: false, reason: 'the dashboard still lists the session as behind' }
+  const version = isObject(cv) && isObject(cv.mcp) && typeof cv.mcp.version === 'string' && STRICT_VERSION.test(cv.mcp.version) ? cv.mcp.version : null
+  return { ok: true, version }
+}
+
+const describeHold = (h: UpdateHold): string => `agent ${h.agentId ?? 'none'}, ${h.planId !== null ? `plan ${h.planId}` : h.cardId !== null ? `card ${h.cardId}` : 'nothing'}`
+
+// The tool list's marker (item 101831): the description of `restart_notice` starts with exactly `@50arms/platform-mcp <version>. ` and names `version` (the one of the row),
+// so the announcement of the new server was taken. The plugin sees only the first 300 characters of a description.
+export const NOTICE_TOOL = 'restart_notice'
+export function toolListCheck(tools: unknown, version: string): { ok: true } | { ok: false; reason: string } {
+  const tool = Array.isArray(tools) ? tools.find(t => isObject(t) && typeof t.name === 'string' && (t.name === NOTICE_TOOL || t.name.endsWith(`__${NOTICE_TOOL}`))) : undefined
+  if (tool === undefined) return { ok: false, reason: `the session's tool list has no ${NOTICE_TOOL}` }
+  const description = typeof tool.description === 'string' ? tool.description : ''
+  const prefix = `@50arms/platform-mcp ${version}. `
+  return description.startsWith(prefix) ? { ok: true } : { ok: false, reason: `the description of ${NOTICE_TOOL} starts ${JSON.stringify(description.slice(0, 40))}, not ${JSON.stringify(prefix)}: the session's tool list is still the old server's` }
+}
+
+// A script's outcome, from its exit code and the one JSON line it prints last (`{ok: true, ...}` or `{ok: false, reason}`).
+// `pending`: the script says the step is not due yet (the desktop's plugin reload has not come), which is no failure.
+export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: boolean }
+
+export function scriptOutcomeOf(what: string, exitCode: number, stdout: string): ScriptOutcome {
+  const line = stdout.split(/\r?\n/).filter(l => l.trim() !== '').at(-1) ?? ''
+  let parsed: any
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    return { ok: false, reason: `${what} printed no outcome line (exit ${exitCode}): ${line.slice(0, 200) || 'no output'}` }
+  }
+  if (!isObject(parsed) || typeof parsed.ok !== 'boolean') return { ok: false, reason: `${what} printed an outcome with no ok (exit ${exitCode})` }
+  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, ...(parsed.pending === true ? { pending: true } : {}) }
+  if (exitCode !== 0) return { ok: false, reason: `${what} exited ${exitCode} after it printed ok` }
+  return { ok: true, data: parsed }
+}
+
+// The install step's outcome (`{step: "update", ok, detail, installed}`): what it installed, or the reason it failed.
+export function installOutcomeOf(exitCode: number, stdout: string): { ok: true; installed: NonNullable<UpdateRun['installed']> } | { ok: false; reason: string } {
+  const outcome = scriptOutcomeOf('the update step', exitCode, stdout)
+  if (!outcome.ok) return { ok: false, reason: outcome.reason }
+  const i = outcome.data.installed
+  const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
+  return { ok: true, installed: { platform_mcp: isObject(i) ? text(i.platform_mcp) : null, plugin: isObject(i) ? text(i.plugin) : null } }
+}
+
+// ---- the session's root file ----
+
+// A session id (or a desktop host id) is a plain file name segment: the rule the plugin's other per-session files use, and the start script's.
+export const isFileSegment = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id)
+
+export const rootFilePath = (dataDir: string, sessionId: string): string | null => (isFileSegment(sessionId) && dataDir !== '' ? `${dataDir.replace(/[\\/]+$/, '')}/session-roots/${sessionId}` : null)
+
+// One line of JSON, whole: the plugin folder the session runs and the engine pid that wrote it (the start script skips a file whose writer has ended).
+export const rootFileText = (root: string, writer: number): string => `${JSON.stringify({ root, writer })}\n`
+
+export function parseRootFile(text: string): { root: string; writer: number } | null {
+  try {
+    const v = JSON.parse(text)
+    return isObject(v) && typeof v.root === 'string' && v.root !== '' && Number.isInteger(v.writer) && v.writer > 0 ? { root: v.root, writer: v.writer } : null
+  } catch {
+    return null
+  }
+}
+
+// The session's pointer file, which names its server's pid (`CLAUDE_CODE_HOST_SESSION_ID` is the desktop's own id for the session)
+export function pointerPath(homeDir: string, hostId: string): string | null {
+  const home = homeDir.replace(/[\\/]+$/, '')
+  return isFileSegment(hostId) ? `${home}/.config/danxbot/session-hosts/${hostId}.json` : null
+}
+
+// The engine's pid, from the environment a hook is given (`CLAUDE_PID`)
+export const enginePidOf = (env: unknown): number | null => {
+  const raw = isObject(env) ? env.CLAUDE_PID : undefined
+  return typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : null
+}
+
+// ---- what the compaction step keeps across a clear that ends the process ----
+
+// `$.store`, under the desktop session's host id: what step `compact` needs, because a clear can end the session's process and take `$.state` with it. The new process's first
+// start reports `done` from it (or the failure) and deletes it. `until` is when it stops counting.
+export type UpdateMark = { release: string; at: number; until: number }
+export const UPDATE_MARK_TTL_MS = 600_000
+export const updateMarkKey = (hostId: string): string => `update-compact:${hostId}`
+
+export function updateMarkOf(raw: unknown): UpdateMark | null {
+  return isObject(raw) && typeof raw.release === 'string' && typeof raw.at === 'number' && typeof raw.until === 'number' ? { release: raw.release, at: raw.at, until: raw.until } : null
+}

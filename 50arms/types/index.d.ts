@@ -299,48 +299,27 @@ export type Behavior = {
 // a sub-agent that finished and whose finish the main session has not been told yet: its id (the `sub_agent_id` slot of the bundle's `subagent.stop` texts) and the label the `Finished:` line names it by
 export type FinishedAgent = { id: string; label: string }
 
-// The restart of a desktop session onto a new version (hooks/restart/handshake.ts): its steps, in order, as the dashboard's restart progress route names them.
-export type RestartStep = 'update' | 'quiet' | 'stop' | 'fork' | 'handover' | 'detach' | 'archive' | 'done'
+// The in-place update of a desktop session onto a new version (hooks/update/session-update.ts): its steps, in order, as the dashboard's progress route names them.
+export type UpdateStep = 'update' | 'waiting' | 'server' | 'compact' | 'done'
 
-// What the fork takes over, as the succession grant names it: the plan or card the session holds, or its ready place when it holds neither.
-export type RestartTarget = { plan_id: number } | { card_id: string } | { ready: true }
+// What the session held when its server's step began: its team agent and its plan or card, as its own row (`GET /api/plan-sessions/me`) names them. The check after the end compares the row with it.
+export type UpdateHold = { agentId: number | null; planId: number | null; cardId: string | null }
 
-// One restart: the release that started it (`release` names it once, by the floors the session must reach), the step reached, how it ended (`reason` when
-// it failed or was not automatic), when the ask to wrap up entered the session (`askedAt`: the quiet point must come within the stop deadline of it) and
-// whether a main turn ended after it (`askEnded`: only then can the session be at its quiet point), the session's own desktop session id (the restart record
-// is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
-// over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again). `undecidedUntil`: once a hand-off read proved
-// nothing about this session's key, the epoch ms until which it is read again. `unsettled`: a run that ended without knowing for sure whether the fork took
-// over: with nothing proven (`undecided`, holding the failure to report), or having archived its fork (`fork_archived`: a fork that connected in the moment
-// before its archive took over). The first of this session's dashboard answers that proves something settles it: one whose key has ended sets `takenOver`
-// and tells the person to archive this session; one that answers reports an undecided failure, and settles an archived fork as no take-over.
-export type RestartRun = {
+// One update: the release that started it (`release` names it once, by the floors the session must reach), the last step reached and the reason it failed (`failed`, null while it has not),
+// what the install got (`installed`), the platform MCP version the session must reach (`minimum`, from its row), whether a task of this module instance is working on the step now (`busy`: a
+// reload empties the task, never this flag, so a module that loads and finds it set knows the step was cut off), the hold read before the server's step (`before`), and, once the
+// compaction or clear was started, the engine's session id then (`idBefore`: a changed id proves a clear).
+export type UpdateRun = {
   release: string
-  step: RestartStep | null
-  outcome: 'running' | 'done' | 'failed' | 'not_automatic'
-  reason: string | null
-  askedAt: number | null
-  askEnded: boolean
-  appSessionId: string | null
-  grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
-  fork: { sessionId: string; deadline: number } | null
-  takenOver: boolean
-  undecidedUntil: number | null
-  unsettled: { kind: 'undecided'; reason: string } | { kind: 'fork_archived' } | null
-}
-
-// A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id and its own, what it must hold (the restart
-// record's agent and target), the last step its row holds (null until it judged its own row and reported handover), until when a row read that does not
-// answer is retried before the report beside the record says the read failed (`readUntil`) and whether it said so (`reportedUnread`), and the epoch ms by
-// which the current wait ends: its own row answering while `last` is null, then the predecessor's detach and archive.
-export type ForkWatch = {
-  parent: string
-  self: string
-  hold: { agent_id: number; agent_name: string; target: RestartTarget }
-  last: RestartStep | null
-  readUntil: number
-  reportedUnread: boolean
-  until: number
+  step: UpdateStep
+  failed: string | null
+  installed: { platform_mcp: string | null; plugin: string | null } | null
+  minimum: string | null
+  busy: boolean
+  before: UpdateHold | null
+  idBefore: string | null
+  // what the ready chose: Claude Code's own /compact, or a /clear (the agent's `clear: true`, or the ready list's); a reload that cuts the server step off starts it
+  how: 'compact' | 'clear' | null
 }
 
 declare module 'claude-code' {
@@ -457,10 +436,8 @@ declare module 'claude-code' {
       overflow: Record<string, ContextItem[]>
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
       connectHeld: { key: string; token: string } | null
-      // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.
-      restartRun: RestartRun | null
-      // this session, a restart's fork that took over, following its predecessor's detach and archive; null when it follows none. Kept across a module reload, so a reload mid-watch picks it up again.
-      forkWatch: ForkWatch | null
+      // this session's update onto a new version, once a release below the floor started one (hooks/update/session-update.ts); null before. Kept across a module reload, so a reload in the middle of a step finds it and fails or goes on from it.
+      sessionUpdate: UpdateRun | null
     }
   }
 }

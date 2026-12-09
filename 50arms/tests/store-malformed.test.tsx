@@ -191,7 +191,8 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       expect(d.toasts.filter(t => t.startsWith('Plan load failed:'))).toHaveLength(1)
       expect(d.toasts.filter(t => t.includes('was damaged'))).toHaveLength(0)
-      expect(d.world.files).toEqual(before)
+      // the session's root file is the one thing a start writes beside the store (the platform server's start script reads it)
+      expect(Object.fromEntries(Object.entries(d.world.files).filter(([file]) => !file.includes('/session-roots/')))).toEqual(before)
     })
   })
 }
