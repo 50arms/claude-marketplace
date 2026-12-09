@@ -30,6 +30,11 @@ describe('held idle (pure)', () => {
     }
   })
 
+  test("a Job card's JOB-<prefix>-<n> ref in a brief is one card, never the <prefix>-<n> inside it", () => {
+    expect(cardIdsIn('Fix JOB-DX-5, then DX-6 and JOB-DX-5 again')).toEqual(['JOB-DX-5', 'DX-6'])
+    expect(cardIdsIn('work DX-5')).toEqual(['DX-5'])
+  })
+
   test("a card a running sub-agent was briefed on is worked; an agent that ended, or a stale unclaimed brief, covers nothing (CP-49)", () => {
     expect(cardIdsIn('Build DX-1 and CP-49, then DX-1 again; not xDX-2y or 12')).toEqual(['DX-1', 'CP-49'])
     expect(cardIdsIn(undefined)).toEqual([])

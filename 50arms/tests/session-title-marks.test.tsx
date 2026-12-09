@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { EMPTY } from '../hooks/plan/config'
 import { RELAY_OFF } from '../hooks/relay/config'
-import { BUILDING_TITLE_MARK, CONNECTED_TITLE_MARK, DISCONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK, NEEDS_YOU_TITLE_MARK, PAUSED_TITLE_MARK, WAITING_TITLE_MARK, sessionTitle, titleConnection, unmarkedTitle } from '../hooks/plan/words'
+import { BUILDING_TITLE_MARK, CONNECTED_TITLE_MARK, DISCONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK, NEEDS_YOU_TITLE_MARK, PAUSED_TITLE_MARK, WAITING_TITLE_MARK, sessionTitle, titleConnection, unmarkedTitle, withAgentName, withoutAgentName } from '../hooks/plan/words'
 import { test, CLOCK_START, answerReportEvents, dashboard, forceRefresh, startSession } from './plan-kit'
 
 const TITLE = '50 Arms I: PLAN-18 Card plugins'
@@ -62,6 +62,14 @@ describe('the agent name in the title', () => {
     expect(sessionTitle(`${HAND}${BARE}`, on(2), OFF, WORKING)).toBe(`${HAND}${TITLE}`)
     const onCard = { ...on(0), connected: null, card: { id: 'DX-1', title: 'A card' } }
     expect(sessionTitle('DX-1 A card', onCard, OFF, WORKING)).toBe(`${UP}50 Arms I: DX-1 A card`)
+  })
+
+  test("treats a title opening on a Job card's JOB-<prefix>-<n> ref as one opening on a card ref", async () => {
+    expect(withAgentName('JOB-DX-5 Fix the batch', 'Zosia')).toBe('Zosia: JOB-DX-5 Fix the batch')
+    expect(withoutAgentName('Zosia: JOB-DX-5 Fix the batch')).toBe('JOB-DX-5 Fix the batch')
+    expect(withAgentName('DX-5 A card', 'Zosia')).toBe('Zosia: DX-5 A card')
+    expect(withoutAgentName('Zosia: DX-5 A card')).toBe('DX-5 A card')
+    expect(withAgentName('JOB fix the batch', 'Zosia')).toBe('JOB fix the batch')
   })
 
   test('is never added to a title that already names someone, a title of the person\'s own, or a session on neither a plan nor a card', async () => {
