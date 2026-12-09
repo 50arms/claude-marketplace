@@ -93,7 +93,7 @@ export type FloorLine = { reason: string; event: string; text: string }
 export function floorLines(): FloorLine[] {
   const held = REASONS.flatMap(reason => REPORTED_ON.map(event => ({ reason, event, text: TEXTS[reason] })))
   const workflow = Object.entries(WORKFLOW_FLOORS).map(([event, text]) => ({ reason: event.replaceAll('.', '_'), event, text }))
-  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.start' })), ...workflow]
+  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.bind' })), ...workflow]
 }
 
 export const floorBody = (pluginVersion: string) => ({ plugin_version: pluginVersion, lines: floorLines() })

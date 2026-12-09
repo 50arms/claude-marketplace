@@ -463,7 +463,7 @@ describe('holds', () => {
     // a hold already persisted by 0.17.189 carries an `event` key of any retired moment: the report ignores it
     for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
       const h = { ...holdOn({}, 'main', failureOf(fail()), 0).main!, event: began }
-      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
+      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.bind')
       expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
     }
     expect(reportStepOf(hold, 'loading', false)).toBe('none')
