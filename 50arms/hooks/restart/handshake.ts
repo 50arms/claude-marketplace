@@ -5,15 +5,8 @@
 // required") and refuses that server's calls to a raised endpoint (426 `mcp_outdated`) until the session runs a newer one, and only a new process starts one.
 // So the session hands itself over to a fork of itself:
 //   1. update: the newest plugin and platform MCP are installed and recorded (the plugin's update step script), so the fork's server starts the new version;
-//   2. quiet, stop: the model is asked to finish what it is doing and to say when it is ready (a call of the tool the plugin lists for it, RESTART_READY_TOOL);
-//      nothing is stopped for it. The session stays at `quiet` (the dashboard's "waiting for a quiet point") for as long as its work takes, however many turns that
-//      is: the plugin goes on once the agent has said so and no turn, no sub-agent and no background command of the session runs (`stop` is taken then, with
-//      nothing left to stop, only because the progress route takes its steps in order). The ask tells the agent to end, before it says ready, whatever would
-//      never finish on its own (a dev server, a watcher), and the tool's answer names what the plugin still sees running; work that does finish is waited for
-//      however long it takes. A session whose turn ended with nothing running and no ready said is asked again, up to MAX_RESTART_ASKS times, then the run fails
-//      at `quiet`: it never waits on an agent that does not answer. The agent saying ready also counts as the ask having entered; a session idle with nothing
-//      running whose ask is still not counted as entered is asked again after ASK_ENTRY_IDLE_MS, out of asks the run fails: no wait is silent for ever. What a waiting run waits on is kept beside the restart record (`waitingPath`), so a run
-//      that waits for ever explains itself;
+//   2. quiet, stop: the model is asked once to stop its sub-agents and background commands and end its turn; the plugin waits until no turn,
+//      no sub-agent and no background command of the session runs (up to STOP_DEADLINE_MS, then the run fails naming what still runs);
 //   3. fork: a succession grant is written, then the plugin starts the fork itself with the desktop app's start-session tool (`context: "fork"`): a hook
 //      may start a session, a fork included, with no model turn;
 //   4. handover: the fork's first connect redeems the grant: the dashboard moves this session's team agent and its plan or card to the fork and ends this
@@ -22,11 +15,6 @@
 //   5. detach, archive: a report from this run's fork showing the grant's team agent and target proves the take-over (the dashboard moves the agent at the
 //      fork's first connect, and one agent is held by one session), so this session detaches the fork to top level and archives itself at once, since it
 //      holds nothing any more. A fork that has taken over is never archived by the restart: it holds the agent's work, and it reports any failure of its own.
-//      The app answers a detach or archive it will not carry out as an ordinary answer, never an error (a pinned session is kept for the person): the fork's
-//      own record shows whether it was detached, and an archive answer saying the session "was not archived" is the archive step failing. This session's key has
-//      ended, so it leaves the app's reason beside the record; the fork reports the archive step failed with it and tells the person which session to close.
-//      The app keeps a pinned session for the person, so the pin moves with the work: when this session is pinned, the fork is pinned first, then this session is
-//      unpinned, then it is archived (a pin is never left on neither); a session that was not pinned is archived alone. A refused move ends there as a failed archive step.
 //      Before the take-over this session still holds everything: a fork that reports another agent or hold is archived, this session keeps running, and this
 //      session reports the failure. At the deadline with no report, this session's own row read no longer answering is the take-over (its key ended; how its
 //      platform MCP words that varies by version, so no wording is read): the fork is kept; a row read that still answers means none, and the fork is archived.
@@ -34,9 +22,9 @@
 // Every step is reported to the dashboard's restart progress route (the "Upgrade required" toast shows it): this session reports update through fork, and
 // handover only when it fails before the take-over; the fork reports handover, detach, archive and done itself, as it sees them, since it holds the live key.
 
-import type { ForkWatch, InFlightTask, RestartRun, RestartStep, RestartTarget, RestartWait } from '../../types'
+import type { ForkWatch, RestartRun, RestartStep, RestartTarget } from '../../types'
 
-export type { ForkWatch, InFlightTask, RestartRun, RestartStep, RestartTarget, RestartWait }
+export type { ForkWatch, RestartRun, RestartStep, RestartTarget }
 
 // The steps in the order they run, named as the dashboard's restart progress route names them; a run moves forward through them one at a time.
 export const RESTART_STEPS: readonly RestartStep[] = ['update', 'quiet', 'stop', 'fork', 'handover', 'detach', 'archive', 'done']
@@ -64,32 +52,9 @@ export const FORK_JUDGE_WAIT_MS = 600_000
 export const REPORT_POLL_MS = 2_000
 // How often a session waiting for its quiet point looks again between turn ends (a sub-agent or a background command can end with no turn end).
 export const QUIET_CHECK_MS = 5_000
-// How many times the model is asked to say it is ready: the first ask, then one more each time it ends a turn with nothing running and still has not said so.
-// The last such turn end fails the run, so an agent that never answers does not hold every later release. Time is no bound: work that runs for hours is waited for.
-export const MAX_RESTART_ASKS = 3
-// How long a session idle with nothing running may go with its ask still not counted as entered before the ask is told again (an idle session takes a prompt at
-// once, so the ask is not on its way; the engine's submit answer, which says when it entered, may never come: a live session once stayed at `quiet` for hours). Each such
-// window uses one of the MAX_RESTART_ASKS, so the wait is bounded by them. A turn or running work resets the window: the ask may be waiting behind it, for as long as it takes.
-export const ASK_ENTRY_IDLE_MS = 60_000
-// How long a dashboard call the restart waits on (a progress report, the succession grant, this session's own row read) may take before the restart goes on without its answer: a call
-// the engine drops (cancelled as a new turn starts) never answers, and a report decides nothing, so no wait on one may last for ever. The reports stay in order, each waited for at most this long.
-export const RESTART_CALL_MS = 30_000
-// How long the desktop app's start-session tool may take to answer before the run ends undecided (a fork may or may not exist, so neither session is archived).
-export const START_SESSION_WAIT_MS = 120_000
-// How often an ask the person's Stop is holding (the engine drops every plugin prompt until the person's next message) is tried again: the engine drops each try cheaply.
-export const ASK_HELD_RETRY_MS = 10_000
-// How long the main session must have been idle, with no sub-agent running, before the agent is told again what the restart waits for, and the longest gap between two such
-// reminders (each doubles the wait, so an agent that leaves a dev server running is not woken every two minutes). A reminder never counts as an ask, so it never fails a run:
-// work that is listed has no deadline.
-export const REMIND_IDLE_MS = 120_000
-export const REMIND_MAX_MS = 1_800_000
-// What a restart's ask and ready count start from: the run's own record holds neither (a run a release of the plugin before this one started has none, and is simply
-// asked with the present text).
-export const NO_WAIT: RestartWait = { asks: 0, ready: false, waitingOn: null }
-// The tool the plugin lists for the model while a restart waits (`$.tool.register` name), and the name the engine lists it under, which the ask names and the
-// plugin's tool hooks match. The model calls it once to say its work is safely finished.
-export const RESTART_READY_NAME = 'restart_ready'
-export const RESTART_READY_TOOL = `mcp__50arms__${RESTART_READY_NAME}`
+// How long the session has, from the ask to wrap up, to reach its quiet point: a run past it fails naming what still runs, so no run waits forever (and holds
+// every later release).
+export const STOP_DEADLINE_MS = 600_000
 // How long the fork's plugin looks for its predecessor's record after its connect (the predecessor names the fork in it right after the start answers).
 export const RECORD_WAIT_MS = 10_000
 // How long the fork, once it took over, watches for its predecessor to detach it and archive itself before it reports the step that stalled.
@@ -103,13 +68,11 @@ export const AUTOMATIC_MODES: readonly string[] = ['auto', 'bypassPermissions']
 // model's, so the plugin's own permission check allows exactly these, raised by the plugin only.
 export const APP_START_SERVER = 'ccd_session'
 export const APP_SESSION_SERVER = 'ccd_session_mgmt'
-export const APP_SIDEBAR_SERVER = 'ccd_sidebar'
 export const RESTART_APP_TOOLS: readonly string[] = [
   `mcp__${APP_START_SERVER}__start_session`,
   `mcp__${APP_SESSION_SERVER}__get_session`,
   `mcp__${APP_SESSION_SERVER}__detach_session`,
   `mcp__${APP_SESSION_SERVER}__archive_session`,
-  `mcp__${APP_SIDEBAR_SERVER}__set_pinned`,
 ]
 export const isRestartAppTool = (tool: string): boolean => RESTART_APP_TOOLS.includes(tool)
 
@@ -216,83 +179,28 @@ export const failRun = (run: RestartRun, reason: string): RestartRun => (run.out
 // The run ended before its first step: the session's permission mode would make a step ask a person, so it keeps the manual restart.
 export const notAutomatic = (run: RestartRun, mode: unknown): RestartRun => ({ ...run, outcome: 'not_automatic', reason: `permission mode ${typeof mode === 'string' ? mode : 'unknown'} asks a person to approve the archive` })
 
-// What the session is doing, as the plugin tracks it: whether the model said it is ready, whether a main turn ended since it was last asked, whether a turn
-// runs now, its running sub-agents and its other background work (commands, monitors, workflows), each named by a short label a person and the agent can read.
-export type Activity = { ready: boolean; askEnded: boolean; turnRunning: boolean; subAgents: string[]; shells: string[] }
+// What the session is doing, as the plugin tracks it: whether a main turn ended since the model was asked to wrap up, whether one runs now, its running
+// sub-agents and its background commands.
+export type Activity = { askEnded: boolean; turnRunning: boolean; subAgents: string[]; shells: string[] }
 
-const LABEL_MAX = 80
-const labelOf = (words: string, id: string): string => {
-  const said = words.replace(/\s+/g, ' ').trim()
-  return `${said === '' ? '' : `${said.length > LABEL_MAX ? `${said.slice(0, LABEL_MAX)}…` : said} `}(${id})`
+// Where a session waiting to restart stands: the model has not yet ended a turn since it was asked, or its turn runs (still waiting for the quiet point); its
+// turn ended but sub-agents or background commands still run (they are stopping); or nothing runs (the quiet point: ready to fork). The ask's own turn must
+// end first, so a session that was idle when asked never forks before the model has stopped its work.
+export function quietStep(a: Activity): 'waiting' | 'stopping' | 'ready' {
+  if (!a.askEnded || a.turnRunning) return 'waiting'
+  if (a.subAgents.length > 0 || a.shells.length > 0) return 'stopping'
+  return 'ready'
 }
 
-// What the engine's own list of the session's agents counts as running: an agent that is starting, in a turn, or waiting on work of its own (a background
-// sub-agent between turns waits on its own command: it is not finished), never one that has ended or rests between turns until a message wakes it.
-// A teammate is the person's own pane, not work of this session. Each is named by its description and id.
-const RUNNING_AGENT_STATUSES: readonly string[] = ['pending', 'running', 'waiting']
-export const runningSubAgentsOf = (agents: readonly { id: string; type: string; status: string; description?: string }[]): string[] =>
-  agents.filter(a => a.type !== 'teammate' && RUNNING_AGENT_STATUSES.includes(a.status)).map(a => labelOf(a.description ?? '', a.id))
-
-// The background work the engine's Stop snapshot lists as in flight, other than sub-agents (the engine's own agent list is the authority for those): any
-// command, monitor or workflow still running or about to. A task of another status has ended.
-export function inFlightOf(tasks: readonly { id: string; type: string; status: string; description?: string; command?: string }[]): InFlightTask[] {
-  return tasks.filter(t => (t.status === 'running' || t.status === 'pending') && t.type !== 'subagent').map(t => ({ id: t.id, type: t.type, description: t.description ?? t.command ?? '' }))
-}
-
-// The session's background work for the quiet point: what the last snapshot lists in flight, and each command the plugin saw start that no snapshot has yet
-// cleared (a command started in the turn that is ending is in no snapshot yet), each named once.
-export function backgroundWorkOf(started: readonly string[], inFlight: readonly InFlightTask[]): string[] {
-  return [...inFlight.map(t => labelOf(`${t.type} ${t.description}`, t.id)), ...started.filter(id => !inFlight.some(t => t.id === id)).map(id => labelOf('background command', id))]
-}
-
-// Where a session waiting to restart stands: `ready` is the quiet point (the model said it is ready and nothing of the session runs: no turn, no sub-agent, no
-// background command), where the fork starts. A turn that began after the model said so only delays it. Anything running is `finishing`, however long it takes.
-// Nothing running and no ready said: `finishing` while the model's last ask has not yet had a turn end (it is answering it), else `ask_again`, or `asked_out`
-// once MAX_RESTART_ASKS asks were spent.
-export type QuietStep = 'finishing' | 'ready' | 'ask_again' | 'asked_out'
-export function quietStep(a: Activity, asks: number): QuietStep {
-  if (a.turnRunning || a.subAgents.length > 0 || a.shells.length > 0) return 'finishing'
-  if (a.ready) return 'ready'
-  if (!a.askEnded) return 'finishing'
-  return asks < MAX_RESTART_ASKS ? 'ask_again' : 'asked_out'
-}
-
-// A run whose ask is not yet counted as entered (`askedAt` null): `idleMs` is how long the session has been idle with nothing running, null while a turn or work
-// runs. The ask may be queued behind that, so nothing is judged then; an idle session that still has not entered it is told again, and out of asks the run fails.
-export type AskEntryStep = 'waiting' | 'ask_again' | 'asked_out'
-export function askEntryStep(idleMs: number | null, asks: number): AskEntryStep {
-  if (idleMs === null || idleMs < ASK_ENTRY_IDLE_MS) return 'waiting'
-  return asks < MAX_RESTART_ASKS ? 'ask_again' : 'asked_out'
-}
-
-// Whether the agent is told again what the restart waits for: the main session has been idle (`idleMs`, null while a turn or a sub-agent runs) for the wait, which doubles with
-// each reminder already sent (`reminders`) up to REMIND_MAX_MS.
-export function reminderDue(idleMs: number | null, reminders: number): boolean {
-  if (idleMs === null) return false
-  return idleMs >= Math.min(REMIND_IDLE_MS * 2 ** Math.min(reminders, 10), REMIND_MAX_MS)
-}
-
-// What the agent is told when the session sits idle while the restart still waits: what it waits for, and the two ways on. Nothing is stopped for it.
-export const restartReminderText = (waiting: string): string =>
-  `[50 ARMS] The restart onto the new 50 Arms version is still waiting: ${waiting}. Nothing is stopped for you. End yourself anything that would never finish on its own (a dev server, a watcher, a log tail, a monitor), let the rest finish, and when your work is at a safe point to switch, call the tool \`${RESTART_READY_TOOL}\` once, then end your turn. Say nothing else about it.`
-
-// Why a run failed at `quiet` when none of its asks was ever counted as entered, though the session was idle each time.
-export const unheardOutText = (asks: number): string => `the ask never entered the session, though it was idle for ${ASK_ENTRY_IDLE_MS / 1000} s each of the ${asks} times it was sent`
-
-// What a waiting run waits on, in words, for the record beside the restart record and the ready tool's answer: each thing that runs by name, else why the quiet point is
-// not reached.
-export function waitingOn(a: Activity, asks: number): string {
+// Why a session past STOP_DEADLINE_MS never reached its quiet point: what still runs, by name.
+export function stillRunning(a: Activity): string {
   const parts: string[] = []
-  if (a.turnRunning) parts.push('a turn runs')
-  if (a.subAgents.length > 0) parts.push(`sub-agents ${a.subAgents.join('; ')}`)
-  if (a.shells.length > 0) parts.push(`background work ${a.shells.join('; ')}`)
-  if (parts.length > 0) return `${parts.join(', ')}${a.ready ? '' : ' (the agent has not said it is ready)'}`
-  if (a.ready) return 'nothing: the session is at its quiet point'
-  return a.askEnded ? `the agent ended its turn without saying it is ready (asked ${asks} of ${MAX_RESTART_ASKS} times)` : 'the agent has not yet ended a turn since it was asked to say it is ready'
+  if (!a.askEnded) parts.push('the turn asked to wrap up has not ended')
+  else if (a.turnRunning) parts.push('a turn still runs')
+  if (a.subAgents.length > 0) parts.push(`sub-agents ${a.subAgents.join(', ')}`)
+  if (a.shells.length > 0) parts.push(`background commands ${a.shells.join(', ')}`)
+  return `the session reached no quiet point within ${STOP_DEADLINE_MS / 60_000} minutes: ${parts.join('; ') || 'nothing named'} still running`
 }
-
-// Why a run failed at `quiet` once the asks were spent: the model ended its turns with nothing running and never said it was ready (short: a toast is cut at 200 characters).
-export const askedOutText = (asks: number): string => `the agent never said it is ready, though asked ${asks} times and idle each time`
 
 // The body of one progress report: the step, and the reason it failed when it did (cut to the longest the route takes).
 export function progressBody(step: RestartStep, failed: string | null): { step: RestartStep; failed?: string } {
@@ -401,27 +309,15 @@ export function firstConnectOf(grant: NonNullable<RestartRun['grant']>): string 
   return `\`session_connect\` with \`launch_grant\` "${grant.id}" and no target`
 }
 
-// The text the model is asked when the restart starts (and again after a turn it ended with nothing running and no ready said): finish its work, then say it is
-// ready. Nothing is stopped for it. The plugin's own words: they are told while the dashboard refuses this session's server, when no instructions can be fetched
-// for it.
+// The text the model is told once, when the restart starts: what it does before the plugin forks the session. The plugin's own words: they are told while the
+// dashboard refuses this session's server, when no instructions can be fetched for it.
 export function restartAskText(): string {
-  return `[50 ARMS] This session runs a 50 Arms version below the floor, so it restarts itself onto the new version once your work is safely finished. Nothing is stopped for you: start no new long work, let what is running (your sub-agents, background commands and test runs) finish, and keep your handoff note of where the work stands on the card or plan you hold up to date. Before you say you are ready, end yourself anything that would never finish on its own (a dev server, a watcher, a log tail, a monitor): the restart waits for everything that still runs, however long, and stops none of it. When you are at a safe point to switch, call the tool \`${RESTART_READY_TOOL}\` once (load it with ToolSearch first if it is not in your tool list), then end your turn. Say nothing else about it: a reply in words is not heard. The plugin forks this session once you have said you are ready and nothing of yours runs; a turn that starts later only delays that. The fork signs in as this same agent, takes over what you hold and carries on the work, and this session is archived. Do not start, detach or archive any session yourself.`
+  return '[50 ARMS] This session runs a 50 Arms version below the floor, so it restarts itself onto the new version now. Stop your sub-agents (TaskStop) and every background command you started, write a handoff note of where the work stands on the card or plan you hold, then end your turn. Start nothing new. When nothing runs, the plugin forks this session: the fork signs in as this same agent, takes over what you hold and carries on the work, and this session is archived. Do not start, detach or archive any session yourself.'
 }
-
-// What the ready tool answers the model: noted, noted before, or no restart is waiting for it (the run ended, or never started); a sub-agent's call is refused.
-// It names what the plugin still sees running (`holding`, labels), so an agent can end anything that would never finish by itself before it ends its turn.
-export type ReadySaid = 'noted' | 'again' | 'none'
-export function readyAnswer(said: ReadySaid, holding: readonly string[]): string {
-  if (said === 'none') return 'No restart is waiting for this session: nothing to do.'
-  const lead = said === 'again' ? 'Already noted.' : 'Noted.'
-  if (holding.length === 0) return `${lead} Nothing of yours runs now: the session restarts when your turn ends.`
-  return `${lead} Still running, and waited for: ${holding.join('; ')}. The session restarts once these have ended and your turn has ended. Stop now (TaskStop) any of them that would never end by itself, a dev server, a watcher or a log tail: the restart stops none of them for you.`
-}
-export const READY_SUB_AGENT_REFUSED = 'Only the main session says it is ready to restart. Finish your own task and report to the session that started you.'
 
 // The fork's prompt: the whole conversation comes with it, so it says only what the fork does first and that it carries on.
 export function forkPromptText(grant: NonNullable<RestartRun['grant']>): string {
-  return `[50 ARMS] You are the restarted continuation of this session, on the new 50 Arms version. Your first call is ${firstConnectOf(grant)}: it signs you in as the same team agent, ${grant.agentName}, and takes over what the previous session held, with no person approving. The previous session is archived once you are connected; never start, detach or archive a session for this. Then carry on the work exactly where the conversation above left it: re-read the newest handoff note and the cards you hold, and pick up any work that was waiting on sub-agents that finished before this restart.`
+  return `[50 ARMS] You are the restarted continuation of this session, on the new 50 Arms version. Your first call is ${firstConnectOf(grant)}: it signs you in as the same team agent, ${grant.agentName}, and takes over what the previous session held, with no person approving. The previous session is archived once you are connected; never start, detach or archive a session for this. Then carry on the work exactly where the conversation above left it: re-read the newest handoff note and the cards you hold, and restart any sub-agent work that was stopped.`
 }
 
 // The restart record this session writes for its fork, and the report the fork writes back, beside each other under the home directory: named by the
@@ -430,14 +326,6 @@ export const restartRecordPath = (home: string, appSessionId: string): string | 
   APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.json` : null
 export const forkReportPath = (home: string, appSessionId: string): string | null =>
   APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.report.json` : null
-// What a run waiting for its quiet point waits on, kept beside the record whenever it changes (`waitingRecordText`), so a run that never reaches its quiet point
-// can be explained from outside the session.
-export const waitingPath = (home: string, appSessionId: string): string | null =>
-  APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.waiting.json` : null
-export const waitingRecordText = (r: { release: string; at: number; asks: number; ready: boolean; askedAt: number | null; askEnded: boolean; waitingOn: string }): string => JSON.stringify({ v: 1, ...r })
-// Where the predecessor leaves why the app would not archive it, for its fork to report (the predecessor's key has ended at the take-over, so it cannot).
-export const archiveRefusedPath = (home: string, appSessionId: string): string | null =>
-  APP_SESSION_ID.test(appSessionId) ? `${home}/.config/danxbot/restart/${appSessionId}.archive-refused.json` : null
 
 // The record: the predecessor, the release it restarts for (the fork marks it done in its own run, so it never restarts for it again), the grant and what it
 // hands over (the agent and the plan, card or ready place the fork must hold), the fork once its start answered, and when the fork took the record up
@@ -546,41 +434,10 @@ export function judgeReport(run: RestartRun, report: ForkReport): { ok: true } |
   return { ok: true }
 }
 
-// The desktop app answers a call it will not carry out as an ordinary answer, never as an error: archiving a session it keeps for the user (pinned, open on
-// screen, still working) answers that the session "was not archived" and why. The reason, in the app's own words; null for any other answer.
-const NOT_ARCHIVED = /\bnot archived\b:?/i
-const ARCHIVE_REASON_MAX = 300
-export function archiveRefusalOf(answer: string): string | null {
-  const said = answer.trim()
-  const found = NOT_ARCHIVED.exec(said)
-  if (found === null) return null
-  const reason = said.slice(found.index + found[0].length).trim()
-  return (reason === '' ? said : reason).slice(0, ARCHIVE_REASON_MAX)
-}
-
-// What the predecessor leaves for its fork when it could not archive itself: the app's reason.
-export const archiveRefusalText = (reason: string, at: number): string => JSON.stringify({ v: 1, reason, at })
-
-// A refusal as the predecessor wrote it; null for a text that is not one (it may be one still being written: it is read again).
-export function parseArchiveRefusal(text: string): { reason: string } | null {
-  let r: any
-  try {
-    r = JSON.parse(text)
-  } catch {
-    return null
-  }
-  return isObject(r) && r.v === 1 && isText(r.reason) ? { reason: r.reason } : null
-}
-
-// The fork's one toast when the previous session could not be archived: which session to close first, then why.
-export const archiveRefusedToast = (title: string | null, reason: string): string =>
-  `50 Arms restart: close the previous session${title === null ? '' : ` "${title}"`} by hand; this session took over its work, but the app did not archive it: ${reason}`
-
 // The person is told a failed restart in one toast: which step, and why. Before the take-over the session keeps working as it was; after it (detach or
 // archive failing) the fork already carries the work on, and this session holds nothing.
-export function failureToast(step: RestartStep | null, reason: string, title: string | null = null): string {
-  // what to do comes first, since a toast is cut at FAILURE_TOAST_MAX and the reason is the longest part
-  if (step === 'detach' || step === 'archive') return `50 Arms restart: Archive ${title === null ? 'this session' : `the session "${title}"`} by hand (the fork took over its work); "${step}" failed: ${reason}`
+export function failureToast(step: RestartStep | null, reason: string): string {
+  if (step === 'detach' || step === 'archive') return `50 Arms restart: the fork took over this session's work, but "${step}" failed: ${reason}. Archive this session by hand.`
   return `50 Arms restart onto the new version failed${step === null ? '' : ` at "${step}"`}: ${reason}. This session keeps running; restart it by hand.`
 }
 

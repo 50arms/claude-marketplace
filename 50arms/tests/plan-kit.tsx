@@ -614,10 +614,6 @@ export function dashboard(
     // CP-226: what else the app's session server answers and records for the restart: this session's id, permission mode and parent (a fork's), each detach and archive
     // call (`moves`, in order, as `<tool> <session_id>`), and a refusal a test scripts for one tool
     appRecord: { sessionId: 'local_test', permissionMode: 'bypassPermissions' as string | undefined, parentSessionId: undefined as string | undefined, moves: [] as string[], refuse: {} as Record<string, string>,
-      // CP-240: an answer the app gives as an ordinary answer, not an error, for a call it will not carry out (archiving a pinned session: "... was not archived: ..."); nothing is done then
-      declined: {} as Record<string, string>,
-      // CP-240: whether this session is pinned in the sidebar (`pinned` on its own record; left out while undefined, as the app does for a session it never recorded a pin for)
-      pinned: undefined as boolean | undefined,
       // CP-226: whether this session was moved to top level (a fork's `detached`), and the records `get_session` answers for other sessions by id (a fork reads its parent's `isArchived`)
       detached: undefined as boolean | undefined, others: {} as Record<string, Record<string, unknown>>,
       // CP-226: run right after each detach or archive took effect, with its move (a test changes the world at that moment, as a fork connecting just then does)
@@ -688,8 +684,6 @@ export function dashboard(
     carrierWriteFails: false,
     // only the carrier files whose path holds this text (an event's name) cannot be written
     carrierWriteFailsFor: null as string | null,
-    // a file whose path holds this is refused by the engine on write (a locked file)
-    writeFailsFor: null as string | null,
     replySha256: undefined as string | undefined,
     floorSends: [] as { body: any }[],
     // DX-4234: what the server's `restart_notice` tool answers (DX-4632): `{notice: null}` unless a test sets a JSON answer (`json`), a raw
@@ -1454,7 +1448,7 @@ export function dashboard(
         const id = e.args?.session_id
         const other = id !== 'self' && id !== rec.sessionId ? rec.others[id] : undefined
         if (other !== undefined) return { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: id, ...other }, null, 2) }], isError: false } }
-        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: rec.sessionId, title: app.title, isArchived: false, permissionMode: rec.permissionMode, parentSessionId: rec.parentSessionId, detached: rec.detached, pinned: rec.pinned }, null, 2) }], isError: false } }
+        const answer = { value: { content: [{ type: 'text', text: JSON.stringify({ sessionId: rec.sessionId, title: app.title, isArchived: false, permissionMode: rec.permissionMode, parentSessionId: rec.parentSessionId, detached: rec.detached }, null, 2) }], isError: false } }
         app.afterRead.shift()?.()
         return answer
       }
@@ -1462,10 +1456,6 @@ export function dashboard(
       if (e.tool === 'detach_session' || e.tool === 'archive_session') {
         const refused = world.appRecord.refuse[e.tool]
         if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
-        const declined = world.appRecord.declined[e.tool]
-        if (declined !== undefined) return { value: { content: [{ type: 'text', text: declined }], isError: false } }
-        // a session moved to top level reads `detached` from then on
-        if (e.tool === 'detach_session' && e.args.session_id !== 'self') world.appRecord.others[e.args.session_id] = { ...world.appRecord.others[e.args.session_id], detached: true }
         world.appRecord.moves.push(`${e.tool} ${e.args.session_id}`)
         world.appRecord.afterMove?.(`${e.tool} ${e.args.session_id}`)
         return { value: { content: [{ type: 'text', text: e.tool === 'detach_session' ? `Session ${e.args.session_id} is now a top-level session.` : `Archived session ${e.args.session_id}.` }], isError: false } }
@@ -1478,17 +1468,6 @@ export function dashboard(
         app.title = e.args.title
         return { value: { content: [{ type: 'text', text: `Renamed this session to "${app.title}" (was "${was}").` }], isError: false } }
       }
-    }
-    // CP-240: the sidebar's pin, as the app answers it (`declined`: an ordinary answer that changes nothing)
-    if (e.server === 'ccd_sidebar' && e.tool === 'set_pinned') {
-      const rec = world.appRecord
-      const declined = rec.declined.set_pinned
-      if (declined !== undefined) return { value: { content: [{ type: 'text', text: declined }], isError: false } }
-      rec.moves.push(`set_pinned ${e.args.session_id} ${e.args.pinned}`)
-      if (e.args.session_id === 'self' || e.args.session_id === rec.sessionId) rec.pinned = e.args.pinned
-      else rec.others[e.args.session_id] = { ...rec.others[e.args.session_id], pinned: e.args.pinned }
-      rec.afterMove?.(`set_pinned ${e.args.session_id} ${e.args.pinned}`)
-      return { value: { content: [{ type: 'text', text: e.args.pinned ? 'Session pinned.' : 'Session unpinned.' }], isError: false } }
     }
     if (e.server === 'ccd_session' && e.tool === 'start_session') {
       world.appStart.calls.push(e.args)
@@ -1882,7 +1861,6 @@ export function dashboard(
   })
   // a file the plugin writes lands in `world.files`
   on('fs.write', (_$: any, e: any) => {
-    if (world.writeFailsFor !== null && fsKey(e.path).includes(world.writeFailsFor)) return { deny: 'EBUSY: resource busy or locked' } as any
     if ((world.carrierWriteFails || (world.carrierWriteFailsFor !== null && fsKey(e.path).includes(world.carrierWriteFailsFor))) && fsKey(e.path).includes('/behavior-text/')) return { deny: 'EACCES: permission denied' } as any
     world.files[fsKey(e.path)] = e.text
     return { value: undefined } as any

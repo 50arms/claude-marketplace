@@ -1,9 +1,8 @@
 import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): a desktop session's restart onto a new version, as the engine runs the hooks. The session's own row read (GET /api/plan-sessions/me)
 // saying the Upgrade required toast lists it starts it once per release (a 426 refusal asks for that read), on a desktop session in auto or bypass
-// permissions mode only: the update step runs, the model is asked to finish its work and to say when it is ready (a call of the tool the plugin lists for it),
-// and at the quiet point (it said so, no turn, no sub-agent, no background command of the session runs; however long that takes) the plugin writes the succession
-// grant and starts the fork itself (EV-699). A report from the fork
+// permissions mode only: the update step runs, the model is asked once to wrap up, and at the quiet point (a turn ended since the ask, no sub-agent, no
+// background command; failed past the stop deadline) the plugin writes the succession grant and starts the fork itself (EV-699). A report from the fork
 // showing the grant's agent and target is the take-over: this session detaches the fork and archives itself at once. Any other report, or none by the
 // deadline, is decided by this session's own row read before anything is archived (DEC-5066): its key ended (each platform MCP version's own halt text) is
 // the take-over and the fork is kept; a read that answers means none, so the fork is archived and this session keeps running; a read that proves nothing
@@ -12,7 +11,7 @@ import "./run-tests-with-npm-test.generated"
 // again while it does not answer), detach, archive and done.
 import { describe, expect } from 'claude-code/testing'
 
-import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, RESTART_READY_NAME, RESTART_READY_TOOL, MAX_RESTART_ASKS, UNDECIDED_WAIT_MS, archiveRefusedPath, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath, waitingPath } from '../hooks/restart/handshake'
+import { FORK_FOLLOW_MS, FORK_JUDGE_WAIT_MS, FORK_READ_WAIT_MS, QUIET_CHECK_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, forkReportPath, releaseOfClientVersions, restartAskText, restartRecordPath } from '../hooks/restart/handshake'
 import { HOME_DIR, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -24,11 +23,6 @@ const UPDATED = { exitCode: 0, stdout: `${JSON.stringify({ step: 'update', ok: t
 const GRANT_ANSWER = { status: 201, body: { grant: { id: 'grant-1', expires_at: '2026-10-03T08:10:00.000Z', role_id: 3, agent: { id: 7, name: 'Wren' }, target: { plan_id: 23 }, succeeds_session_id: 's' }, next_step: 'Next: ...' } }
 const RECORD = restartRecordPath(HOME_DIR, 'local_test') as string
 const REPORT = forkReportPath(HOME_DIR, 'local_test') as string
-const ARCHIVE_REFUSED = archiveRefusedPath(HOME_DIR, 'local_test') as string
-const WAITING = waitingPath(HOME_DIR, 'local_test') as string
-// what the desktop app answers, as an ordinary answer and not an error, when it keeps a pinned session for the person
-const PINNED_ANSWER = 'Session "Tendai: PLAN-23 Agent mode" was not archived: the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
-const AGENT_HELD = JSON.stringify({ state: 'agent_held', instruction: 'You hold your team agent.' })
 // the session's row behind the toast's platform MCP floor, and a current one, as GET /api/plan-sessions/me answers `clientVersions`
 const BEHIND_ROW = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 // the release a restart for BEHIND_ROW runs under, as its record names it
@@ -76,18 +70,10 @@ describe('the restart onto a new version', () => {
     return d
   }
 
-  // the agent says it is ready, by the tool the restart lists for it
-  const sayReady = async ($: any, d: any, over: Record<string, unknown> = {}) => {
-    const said = await $.tool.call({ tool: RESTART_READY_TOOL, ...over } as any)
-    await d.clock.settle()
-    return said
-  }
-  const running = (id: string, status = 'running') => ({ id, type: '50arms:worker-sonnet-high', description: 'a task', status })
-  // the refusal, its row read, the update, the ask, the agent saying it is ready and its turn ending at a quiet point: the fork has started and the take-over is awaited
+  // the refusal, its row read, the update, the ask, the ask's turn ending at a quiet point: the fork has started and the take-over is awaited
   async function forked($: any, on: any) {
     const d = await behindLater($, on)
     await callDashboard($, d)
-    await sayReady($, d)
     await endTurn($, d)
     return d
   }
@@ -145,211 +131,28 @@ describe('the restart onto a new version', () => {
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'update', failed: 'installing the newest platform MCP failed: ETARGET' }])
   })
 
-  test('the restart lists the ready tool for the model and names it in the ask; it orders nothing to be stopped', async ($, on) => {
+  test('nothing forks while a sub-agent still runs; the fork starts once it has stopped', async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
-    expect(d.listedTools).toEqual([RESTART_READY_NAME])
-    expect(restartAskText()).toContain(RESTART_READY_TOOL)
-    expect(restartAskText()).not.toContain('TaskStop')
-  })
-
-  test("nothing forks while a sub-agent the engine lists as running still works, even after the agent said it is ready and ended its turn; the fork starts once it has finished", async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    d.world.agents = [running('a1b2c3')]
-    await sayReady($, d)
+    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
     await endTurn($, d)
     await d.clock.advance(QUIET_CHECK_MS * 2)
     expect(d.world.appStart.calls).toHaveLength(0)
-    d.world.agents = [running('a1b2c3', 'completed')]
+    await $.turn.complete({ ...TURN, agentId: 'a1b2c3' })
     await d.clock.advance(QUIET_CHECK_MS)
     expect(d.world.appStart.calls).toHaveLength(1)
   })
 
-  test("a sub-agent waiting on a command of its own is not finished: it holds the fork until the engine lists it ended", async ($, on) => {
+  test('a sub-agent still running past the stop deadline fails the stop step, naming it; nothing forks', async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
-    d.world.agents = [running('a1b2c3', 'waiting')]
-    await sayReady($, d)
+    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
     await endTurn($, d)
-    await d.clock.advance(QUIET_CHECK_MS * 3)
+    await d.clock.advance(STOP_DEADLINE_MS + QUIET_CHECK_MS)
     expect(d.world.appStart.calls).toHaveLength(0)
-    d.world.agents = []
-    await d.clock.advance(QUIET_CHECK_MS)
-    expect(d.world.appStart.calls).toHaveLength(1)
-  })
-
-  test("a background command the engine's Stop snapshot lists as running holds the fork; one it lists as finished does not, so a finished command never holds it", async ($, on) => {
-    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
-    on('classic.Stop', () => ({}) as any)
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    await $.tool.call({ tool: 'Bash', command: 'make test', run_in_background: true } as any)
-    await sayReady($, d)
-    await endTurn($, d)
-    const task = (status: string) => ({ id: 'bg1', type: 'shell', status, description: 'make test' })
-    await $.classic.Stop({ stop_hook_active: false, background_tasks: [task('running')] } as any)
-    await d.clock.advance(QUIET_CHECK_MS * 3)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    await $.classic.Stop({ stop_hook_active: false, background_tasks: [task('completed')] } as any)
-    await d.clock.advance(QUIET_CHECK_MS)
-    expect(d.world.appStart.calls).toHaveLength(1)
-  })
-
-  test('a newer release arriving while the session finishes starts no second restart: the update step runs again at the quiet point and the one fork follows', async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    d.world.agents = [running('a1b2c3')]
-    await sayReady($, d)
-    await endTurn($, d)
-    expect(updateRuns(d)).toHaveLength(1)
-    d.world.clientVersions = { ...BEHIND_ROW, mcp: { version: '0.1.646', required: '0.1.700' } }
-    await callDashboard($, d)
-    expect(updateRuns(d)).toHaveLength(1)
-    expect(asks(d)).toHaveLength(1)
-    d.world.agents = []
-    await d.clock.advance(QUIET_CHECK_MS)
-    expect(updateRuns(d)).toHaveLength(2)
-    expect(asks(d)).toHaveLength(1)
-    expect(d.world.appStart.calls).toHaveLength(1)
-  })
-
-  test('an update at the quiet point that fails forks nothing, says why and reports it at the step it is on', async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    await sayReady($, d)
-    d.world.processes.node = { exitCode: 1, stdout: `${JSON.stringify({ step: 'update', ok: false, detail: 'installing the newest plugin failed: offline', installed: {} })}
-` }
-    await endTurn($, d)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    expect(progress(d).at(-1)).toEqual({ step: 'stop', failed: 'installing the newest plugin failed: offline' })
-    expect(d.toasts.some((t: string) => t.includes('"stop"') && t.includes('offline'))).toBe(true)
-  })
-
-  test('work that runs for hours is waited for, never failed: the run stays at quiet and forks when it is done', async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    d.world.agents = [running('a1b2c3')]
-    await sayReady($, d)
-    await endTurn($, d)
-    await d.clock.advance(2 * 60 * 60 * 1000)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    expect(d.toasts.some((t: string) => t.includes('restart onto the new version failed'))).toBe(false)
-    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
-    d.world.agents = []
-    await d.clock.advance(QUIET_CHECK_MS)
-    expect(d.world.appStart.calls).toHaveLength(1)
-  })
-
-  test('the ready tool answers with what still runs, a workflow the Stop snapshot lists holds the fork, and the run records what it waits on', async ($, on) => {
-    on('classic.Stop', () => ({}) as any)
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    d.world.agents = [running('a1b2c3')]
-    const said = await sayReady($, d)
-    expect(said.result).toContain('a task (a1b2c3)')
-    d.world.agents = []
-    await endTurn($, d)
-    await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'wf1', type: 'workflow', status: 'running', description: 'review' }] } as any)
-    await d.clock.advance(QUIET_CHECK_MS * 3)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    expect(JSON.parse(d.world.files[WAITING])).toMatchObject({ v: 1, ready: true, waitingOn: 'background work workflow review (wf1)' })
-    await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
-    await d.clock.advance(QUIET_CHECK_MS)
-    expect(d.world.appStart.calls).toHaveLength(1)
-  })
-
-  test('a turn that ended with a sub-agent still running does not answer the ask: nothing asks again when the sub-agent finishes, only a turn end that leaves the session idle does', async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    d.world.agents = [running('a1b2c3')]
-    await endTurn($, d)
-    await d.clock.advance(QUIET_CHECK_MS)
-    d.world.agents = [running('a1b2c3', 'completed')]
-    await d.clock.advance(QUIET_CHECK_MS * 3)
-    expect(asks(d)).toHaveLength(1)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    await endTurn($, d)
-    expect(asks(d)).toHaveLength(2)
-  })
-
-  // a run the module finds after a reload of the plugin, as an earlier release of the plugin kept it (no ask count, no ready said)
-  const waitingRun = (over: Record<string, unknown> = {}) => ({ release: BEHIND_RELEASE, step: 'quiet', outcome: 'running', reason: null, askedAt: 1, askEnded: false, appSessionId: 'local_test', grant: null, fork: null, takenOver: false, undecidedUntil: null, unsettled: null, ...over })
-  const reloadedAt = ($: any, on: any, run: Record<string, unknown>) => started($, on, OK, 'desktop', d => (d.world.clientVersions = BEHIND_ROW, d.seedState('restartRun', run)))
-
-  test('a reload while the restart waits lists the ready tool again and sends nothing more while the ask is delivered; the agent saying ready then forks as before', async ($, on) => {
-    const d = await reloadedAt($, on, waitingRun())
-    expect(d.listedTools).toEqual([RESTART_READY_NAME])
-    expect(asks(d)).toHaveLength(0)
-    expect(updateRuns(d)).toHaveLength(0)
-    await sayReady($, d)
-    await endTurn($, d)
-    expect(d.world.appStart.calls).toHaveLength(1)
-  })
-
-  test('a run an earlier release of the plugin started is asked afresh at its next idle look: never failed for asks it never had', async ($, on) => {
-    const d = await reloadedAt($, on, waitingRun({ askEnded: true }))
-    await d.clock.advance(QUIET_CHECK_MS)
-    expect(asks(d)).toHaveLength(1)
-    expect(d.toasts.some((t: string) => t.includes('restart onto the new version failed'))).toBe(false)
-    expect(d.world.appStart.calls).toHaveLength(0)
-  })
-
-  test('a reload while the ask is still being delivered delivers it again, once', async ($, on) => {
-    const d = await reloadedAt($, on, waitingRun({ askedAt: null }))
-    await d.clock.settle()
-    expect(asks(d)).toHaveLength(1)
-  })
-
-  test('a turn that starts after the agent said it is ready only delays the fork: it starts once that turn ends and nothing runs', async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    await sayReady($, d)
-    await $.turn.start({ prompt: 'a message', turnId: 't2' } as any)
-    await d.clock.advance(QUIET_CHECK_MS * 3)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    await endTurn($, d)
-    await d.clock.advance(QUIET_CHECK_MS)
-    expect(d.world.appStart.calls).toHaveLength(1)
-  })
-
-  test('a turn ended with nothing running and no ready said asks the agent again, once per such turn end; no sub-agent is stopped', async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    expect(asks(d)).toHaveLength(1)
-    await endTurn($, d)
-    expect(asks(d)).toHaveLength(2)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    await d.clock.advance(QUIET_CHECK_MS * 3)
-    expect(asks(d)).toHaveLength(2)
-  })
-
-  test('an agent that ends its turns without ever saying it is ready fails the run at quiet after the last ask; nothing forks', async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    for (let i = 0; i < MAX_RESTART_ASKS; i++) await endTurn($, d)
-    expect(asks(d)).toHaveLength(MAX_RESTART_ASKS)
-    expect(d.world.appStart.calls).toHaveLength(0)
-    expect(progress(d).at(-1)).toMatchObject({ step: 'quiet' })
-    expect(progress(d).at(-1).failed).toContain(`${MAX_RESTART_ASKS} times`)
-    expect(d.toasts.some((t: string) => t.includes('"quiet"') && t.includes('restart it by hand'))).toBe(true)
-  })
-
-  test("the ready tool is the main session's: a sub-agent's call is refused and does not say the session is ready", async ($, on) => {
-    const d = await behindLater($, on)
-    await callDashboard($, d)
-    const said = await sayReady($, d, { agentId: 'a1b2c3' })
-    expect(`${said.deny ?? said.text}`).toContain('Only the main session says it is ready')
-    await endTurn($, d)
-    expect(d.world.appStart.calls).toHaveLength(0)
-  })
-
-  test('the ready tool called with no restart waiting says so and starts nothing', async ($, on) => {
-    const d = await started($, on, OK)
-    const said = await sayReady($, d)
-    expect(said.result).toContain('No restart is waiting')
-    await endTurn($, d)
-    expect(d.world.appStart.calls).toHaveLength(0)
+    const last = progress(d).at(-1)
+    expect(last.step).toBe('stop')
+    expect(last.failed).toContain('a1b2c3')
   })
 
   test('at the quiet point: the succession grant, the record naming what the fork must hold, then the fork, started by the plugin with the grant in its prompt', async ($, on) => {
@@ -367,8 +170,6 @@ describe('the restart onto a new version', () => {
     const d = await behindLater($, on)
     await callDashboard($, d)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
-    await sayReady($, d)
-    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }])
     await endTurn($, d)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'quiet' }, { step: 'stop' }, { step: 'fork' }])
   })
@@ -381,113 +182,6 @@ describe('the restart onto a new version', () => {
     await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
     expect(progress(d)).toHaveLength(4)
-  })
-
-  test("the app keeping a pinned session answers an ordinary answer, never an error: the archive step fails with the app's words, this session stays open, and the person is told which session to close", async ($, on) => {
-    const d = await forked($, on)
-    d.world.appRecord.declined.archive_session = PINNED_ANSWER
-    d.world.files[REPORT] = forkReport()
-    d.world.signedOut = 'lapsed'
-    await d.clock.advance(REPORT_POLL_MS)
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('the app is keeping it for the user (pinned or in use)') && t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
-    // its key has ended with the take-over: the reason is left for the fork to report, and this session reports nothing
-    expect(JSON.parse(d.world.files[ARCHIVE_REFUSED]).reason).toContain('the app is keeping it for the user (pinned or in use)')
-    expect(progress(d)).toHaveLength(4)
-  })
-
-  // the take-over proven, the old session handing off while the person had it pinned
-  async function pinnedHandOff($: any, on: any, setup: (d: any) => void = () => {}) {
-    const d = await forked($, on)
-    d.world.appRecord.pinned = true
-    setup(d)
-    d.world.files[REPORT] = forkReport()
-    d.world.signedOut = 'lapsed'
-    await d.clock.advance(REPORT_POLL_MS)
-    return d
-  }
-
-  test('a pinned session moves its pin to the fork: the fork is pinned first, then this session is unpinned, then archived', async ($, on) => {
-    const d = await pinnedHandOff($, on)
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'set_pinned local_fork-1 true', 'set_pinned self false', 'archive_session self'])
-    expect(d.world.appRecord.others['local_fork-1'].pinned).toBe(true)
-    expect(d.world.appRecord.pinned).toBe(false)
-  })
-
-  test('a session that was not pinned is archived alone, and its fork is not pinned', async ($, on) => {
-    const d = await forked($, on)
-    d.world.files[REPORT] = forkReport()
-    d.world.signedOut = 'lapsed'
-    await d.clock.advance(REPORT_POLL_MS)
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
-    expect(d.world.appRecord.others['local_fork-1'].pinned).toBeUndefined()
-  })
-
-  test("a pin the app will not set on the fork stops the hand-off: this session stays pinned and open, nothing is archived, and the reason is left for the fork", async ($, on) => {
-    const d = await pinnedHandOff($, on, d => void (d.world.appRecord.declined.set_pinned = 'Not pinned: the user has to approve this.'))
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1'])
-    expect(d.world.appRecord.pinned).toBe(true)
-    expect(d.toasts.some((t: string) => t.includes('"archive" failed') && t.includes('pinning the fork failed') && t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
-    expect(JSON.parse(d.world.files[ARCHIVE_REFUSED]).reason).toContain('pinning the fork failed')
-  })
-
-  test('an unpin the app will not make leaves both sessions pinned and nothing archived', async ($, on) => {
-    const d = await pinnedHandOff($, on, d => void (d.world.appRecord.afterMove = move => void (move === 'set_pinned local_fork-1 true' && (d.world.appRecord.declined.set_pinned = 'Not unpinned.'))))
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'set_pinned local_fork-1 true'])
-    expect(d.world.appRecord.pinned).toBe(true)
-    expect(d.world.appRecord.others['local_fork-1'].pinned).toBe(true)
-    expect(d.toasts.some((t: string) => t.includes('unpinning this session failed'))).toBe(true)
-  })
-
-  test('an archive refused after the pin moved leaves the fork pinned, this session unpinned and open, and names the session to close', async ($, on) => {
-    const d = await pinnedHandOff($, on, d => void (d.world.appRecord.declined.archive_session = PINNED_ANSWER))
-    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'set_pinned local_fork-1 true', 'set_pinned self false'])
-    expect(d.world.appRecord.others['local_fork-1'].pinned).toBe(true)
-    expect(d.world.appRecord.pinned).toBe(false)
-    expect(d.toasts.some((t: string) => t.includes(`Archive the session "${d.world.appSession.title}" by hand`))).toBe(true)
-  })
-
-  // the relay's wait is answered `stopped` once an event wakes it (the real dashboard ends the listener at the take-over)
-  const stopListener = async (d: any, atStop: () => void = () => {}) => {
-    d.relay.server.script.push(() => {
-      atStop()
-      return { value: { content: [{ type: 'text', text: JSON.stringify({ stopped: { reason: 'listener_ended', detail: 'the dashboard ended this listener', fix: 'call session_connect again to mint a new listener ticket for this session' } }) }], isError: false } }
-    })
-    d.relay.push({ cursor: 'wake-1', text: 'wake' })
-    await d.clock.settle()
-  }
-  const stoppedLines = (d: any) => d.relay.told.filter((t: string) => t.includes('events stopped'))
-
-  test('a listener the dashboard ended at the take-over by the fork tells the session nothing: its own key has ended, so it is never told to connect again', async ($, on) => {
-    const d = await forked($, on)
-    await stopListener(d, () => void (d.world.signedOut = 'superseded'))
-    expect(stoppedLines(d)).toEqual([])
-  })
-
-  test('a listener that ends while a restart waits for its fork, with the key of this session still answering, is told as any lost listener is', async ($, on) => {
-    const d = await forked($, on)
-    await stopListener(d)
-    expect(stoppedLines(d)).toHaveLength(1)
-    expect(stoppedLines(d)[0]).toContain('call session_connect again to mint a new listener ticket')
-  })
-
-  test('a detach the app did not carry out (the fork still nests under this session) fails the detach step and archives nothing, since the fork would be archived with this session', async ($, on) => {
-    const d = await forked($, on)
-    d.world.appRecord.declined.detach_session = 'Not moved: placed by the user.'
-    d.world.files[REPORT] = forkReport()
-    d.world.signedOut = 'lapsed'
-    await d.clock.advance(REPORT_POLL_MS)
-    expect(d.world.appRecord.moves).toEqual([])
-    expect(d.toasts.some((t: string) => t.includes('"detach" failed') && t.includes('placed by the user'))).toBe(true)
-    expect(ARCHIVE_REFUSED in d.world.files).toBe(false)
-  })
-
-  test('a failed fork the app would not archive is told with the failure, in the app\'s words', async ($, on) => {
-    const d = await forked($, on)
-    d.world.appRecord.declined.archive_session = PINNED_ANSWER
-    d.world.files[REPORT] = forkReport({ agent_id: 12 })
-    await d.clock.advance(REPORT_POLL_MS)
-    expect(progress(d).at(-1).failed).toContain('the app did not archive the fork either: the app is keeping it for the user (pinned or in use)')
   })
 
   test('a fork that took over and judged itself behind is kept: this session still archives itself, never the fork', async ($, on) => {
@@ -630,7 +324,6 @@ describe('the restart onto a new version', () => {
     const d = await behindLater($, on)
     d.world.appStart.answer = { text: 'this session cannot start sessions that way', isError: true }
     await callDashboard($, d)
-    await sayReady($, d)
     await endTurn($, d)
     expect(d.world.appRecord.moves).toEqual([])
     expect(d.toasts.some((t: string) => t.includes('cannot start sessions that way'))).toBe(true)
@@ -640,7 +333,6 @@ describe('the restart onto a new version', () => {
     const d = await behindLater($, on)
     d.world.routeAnswers[`POST ${RESTART_PROGRESS_PATH}`] = { status: 409, body: { error: 'restart_out_of_order', message_values: { step: 'update', last: 'none' }, message: 'out of order' } }
     await callDashboard($, d)
-    await sayReady($, d)
     await endTurn($, d)
     expect(d.toasts.some((t: string) => t.includes('could not report the restart step "update"'))).toBe(true)
     expect(d.world.appStart.calls).toHaveLength(1)
@@ -753,48 +445,6 @@ describe("the fork's side of the hand-off", () => {
     d.world.appRecord.detached = true
     await d.clock.advance(REPORT_POLL_MS)
     expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }])
-    d.world.appRecord.others.local_test = { isArchived: true }
-    await d.clock.advance(REPORT_POLL_MS)
-    expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }, { step: 'archive' }, { step: 'done' }])
-  })
-
-  test('a predecessor that left why the app would not archive it: the fork reports the archive step failed with that reason at once, and tells the person which session to close', async ($, on) => {
-    const d = await connectedFork($, on)
-    d.world.appRecord.others.local_test = { isArchived: false, title: 'Wren: PLAN-169' }
-    d.world.appRecord.detached = true
-    d.world.files[ARCHIVE_REFUSED] = JSON.stringify({ v: 1, reason: 'the app is keeping it for the user (pinned or in use). Wait or ask the user.', at: 1 })
-    await d.clock.advance(REPORT_POLL_MS)
-    expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }, { step: 'archive', failed: 'the previous session could not be archived: the app is keeping it for the user (pinned or in use). Wait or ask the user.' }])
-    expect(d.toasts.some((t: string) => t.includes('close the previous session "Wren: PLAN-169" by hand') && t.includes('pinned or in use'))).toBe(true)
-    await d.clock.advance(FORK_FOLLOW_MS + REPORT_POLL_MS)
-    expect(progress(d)).toHaveLength(3)
-  })
-
-  // a session that waited on the ready list held neither a plan nor a card: the fork's first call is a connect with only the grant, which the platform MCP
-  // answers by its team agent's claim (`agent_held`), a state of its own and no {ok, status, body} envelope
-  async function connectedReadyFork($: any, on: any) {
-    on('tool.call', { tool: CONNECT }, () => ({ result: {}, text: AGENT_HELD, isError: false }) as any)
-    const d = dashboard(on, { entrypoint: 'claude-desktop' } as any)
-    d.world.agent = { id: 9, name: 'Maren', avatar_url: null }
-    d.world.planId = null
-    d.world.clientVersions = CURRENT_ROW
-    d.world.appRecord.sessionId = 'local_fork-1'
-    d.world.appRecord.parentSessionId = 'local_test'
-    d.world.appRecord.detached = false
-    d.world.appRecord.others.local_test = { isArchived: false }
-    d.world.files[RECORD] = JSON.stringify({ v: 1, predecessor: 'local_test', release: BEHIND_RELEASE, grant_id: 'grant-1', agent_id: 9, agent_name: 'Maren', target: { ready: true }, fork_session_id: 'local_fork-1', written_at: 1, taken_up_at: null })
-    await startSession($, d, 'desktop')
-    await $.tool.call({ tool: CONNECT, launch_grant: 'grant-1' } as any)
-    await d.clock.settle()
-    return d
-  }
-
-  test("a waiting session's fork, answered by its agent's claim, takes the record up: it writes its report, reports handover, then detach, archive and done", async ($, on) => {
-    const d = await connectedReadyFork($, on)
-    expect(JSON.parse(d.world.files[REPORT])).toMatchObject({ v: 1, fork_session_id: 'local_fork-1', agent_id: 9, plan_id: null, card_id: null, mcp_version: '0.1.648', failed: null })
-    expect(JSON.parse(d.world.files[RECORD]).taken_up_at).not.toBeNull()
-    expect(progress(d)).toEqual([{ step: 'handover' }])
-    d.world.appRecord.detached = true
     d.world.appRecord.others.local_test = { isArchived: true }
     await d.clock.advance(REPORT_POLL_MS)
     expect(progress(d)).toEqual([{ step: 'handover' }, { step: 'detach' }, { step: 'archive' }, { step: 'done' }])

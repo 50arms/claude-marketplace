@@ -1,7 +1,7 @@
 import "./run-tests-with-npm-test.generated"
 // CP-226 (PLAN-169): the rules of a desktop session's restart onto a new version, as pure decisions (hooks/restart/handshake.ts): which answer starts it (the
 // session's own row read, once per release by the floors the session must reach; a refusal only asks for that read), only on a desktop session in auto or
-// bypass permissions mode; the quiet-point gate (the agent said it is ready, nothing of the session runs) and the asks; the step order; the progress reports, the predecessor's and the fork's; the sign-in hold;
+// bypass permissions mode; the quiet-point gate and its deadline; the step order; the progress reports, the predecessor's and the fork's; the sign-in hold;
 // the two judgements of the hand-off: the predecessor's of the fork's report (which is the take-over itself), and the fork's own of its row; and what one
 // of the session's own dashboard answers proves about its key (keyEndedOf), from the answers each platform MCP version really gives (DEC-5066).
 import { describe, expect, test } from 'claude-code/testing'
@@ -11,24 +11,10 @@ import {
   FORK_JUDGE_WAIT_MS,
   FORK_READ_WAIT_MS,
   PROGRESS_FAILED_MAX,
-  RESTART_READY_TOOL,
-  REMIND_IDLE_MS,
-  REMIND_MAX_MS,
-  reminderDue,
   RESTART_STEPS,
-  MAX_RESTART_ASKS,
+  STOP_DEADLINE_MS,
   advance,
-  archiveRefusalOf,
-  archiveRefusalText,
-  archiveRefusedToast,
-  askedOutText,
-  backgroundWorkOf,
   compareVersions,
-  inFlightOf,
-  readyAnswer,
-  waitingOn,
-  waitingPath,
-  waitingRecordText,
   failRun,
   failedStepToReport,
   forkedRun,
@@ -45,7 +31,6 @@ import {
   newRun,
   notAutomatic,
   outdatedSignalOf,
-  parseArchiveRefusal,
   parseRecord,
   parseReport,
   permitsRestart,
@@ -58,7 +43,7 @@ import {
   restartRecordPath,
   startedSessionIdOf,
   startsRestart,
-  runningSubAgentsOf,
+  stillRunning,
   successionGrantOf,
   undecidedToast,
   updateOutcomeOf,
@@ -122,67 +107,24 @@ describe('which answer starts a restart', () => {
 })
 
 describe('the quiet point', () => {
-  const said = { ready: true, askEnded: true, turnRunning: false, subAgents: [] as string[], shells: [] as string[] }
-  test('the agent having said it is ready with nothing running is the quiet point, whatever turns came before', () => {
-    expect(quietStep(said, 1)).toBe('ready')
-    expect(quietStep({ ...said, askEnded: false }, 1)).toBe('ready')
+  const idle = { askEnded: true, turnRunning: false, subAgents: [] as string[], shells: [] as string[] }
+  test('nothing forks before a turn has ended since the ask, or while a turn runs', () => {
+    expect(quietStep({ ...idle, askEnded: false })).toBe('waiting')
+    expect(quietStep({ ...idle, turnRunning: true })).toBe('waiting')
   })
-  test('anything running is finishing, however long it takes and however often it was asked', () => {
-    for (const running of [{ turnRunning: true }, { subAgents: ['a1b2c3'] }, { shells: ['bash-1', 'bash-2'] }]) {
-      expect(quietStep({ ...said, ...running }, 1)).toBe('finishing')
-      expect(quietStep({ ...said, ready: false, ...running }, MAX_RESTART_ASKS)).toBe('finishing')
-    }
+  test('a sub-agent or a background command still running is the stopping step', () => {
+    expect(quietStep({ ...idle, subAgents: ['a1b2c3'] })).toBe('stopping')
+    expect(quietStep({ ...idle, shells: ['bash-1', 'bash-2'] })).toBe('stopping')
   })
-  test('a session that has not said it is ready is asked again after a turn ended with nothing running, until the asks are spent', () => {
-    const silent = { ...said, ready: false }
-    expect(quietStep({ ...silent, askEnded: false }, 1)).toBe('finishing')
-    expect(quietStep(silent, 1)).toBe('ask_again')
-    expect(quietStep(silent, MAX_RESTART_ASKS - 1)).toBe('ask_again')
-    expect(quietStep(silent, MAX_RESTART_ASKS)).toBe('asked_out')
-    expect(askedOutText(MAX_RESTART_ASKS)).toContain(`${MAX_RESTART_ASKS} times`)
+  test('nothing running after the ask is the quiet point', () => {
+    expect(quietStep(idle)).toBe('ready')
   })
-})
-
-describe("the engine's own list of agents decides which sub-agents still run", () => {
-  test("a sub-agent starting, in a turn, or waiting on work of its own runs; one that ended or rests does not, and a teammate is not the session's work", () => {
-    const agent = (id: string, status: string, type = 'general-purpose') => ({ id, type, status, description: `task ${id}` })
-    expect(
-      runningSubAgentsOf([agent('pending-1', 'pending'), agent('turn-1', 'running'), agent('waiting-1', 'waiting'), agent('done-1', 'completed'), agent('failed-1', 'failed'), agent('killed-1', 'killed'), agent('idle-1', 'idle'), agent('mate-1', 'running', 'teammate')]),
-    ).toEqual(['task pending-1 (pending-1)', 'task turn-1 (turn-1)', 'task waiting-1 (waiting-1)'])
-  })
-})
-
-describe('the background work the restart waits for', () => {
-  const task = (id: string, type: string, status: string, description = '') => ({ id, type, status, description })
-  test("the Stop snapshot's running or pending work other than sub-agents is in flight: a command, a monitor, a workflow; ended work and sub-agents are not", () => {
-    expect(
-      inFlightOf([task('sh1', 'shell', 'running', 'npm run dev'), task('mon1', 'monitor', 'pending', 'watch the log'), task('wf1', 'workflow', 'running', 'review'), task('sh2', 'shell', 'completed'), task('sh3', 'shell', 'killed'), task('sub1', 'subagent', 'running')]).map(t => t.id),
-    ).toEqual(['sh1', 'mon1', 'wf1'])
-  })
-  test('a command the plugin saw start that no snapshot lists yet still counts, each piece of work named once', () => {
-    const named = backgroundWorkOf(['sh1', 'sh9'], [{ id: 'sh1', type: 'shell', description: 'npm run dev' }, { id: 'wf1', type: 'workflow', description: 'review' }])
-    expect(named).toEqual(['shell npm run dev (sh1)', 'workflow review (wf1)', 'background command (sh9)'])
-  })
-})
-
-describe('what a waiting run says it waits on', () => {
-  const idle = { ready: true, askEnded: true, turnRunning: false, subAgents: [] as string[], shells: [] as string[] }
-  test('each thing that runs is named, and a run that is at its quiet point or only waits for an answer says so', () => {
-    expect(waitingOn({ ...idle, ready: false, subAgents: ['review (a1)'], shells: ['shell npm run dev (sh1)'], turnRunning: true }, 1)).toBe('a turn runs, sub-agents review (a1), background work shell npm run dev (sh1) (the agent has not said it is ready)')
-    expect(waitingOn(idle, 1)).toContain('quiet point')
-    expect(waitingOn({ ...idle, ready: false }, 2)).toContain(`asked 2 of ${MAX_RESTART_ASKS} times`)
-    expect(waitingOn({ ...idle, ready: false, askEnded: false }, 1)).toContain('not yet ended a turn')
-  })
-  test('the record beside the restart record is named by the desktop session id and carries what the run waits on', () => {
-    expect(waitingPath('/h', 'local_x-1')).toBe('/h/.config/danxbot/restart/local_x-1.waiting.json')
-    expect(waitingPath('/h', '../x')).toBeNull()
-    expect(JSON.parse(waitingRecordText({ release: 'r', at: 5, asks: 1, ready: false, askedAt: 2, askEnded: false, waitingOn: 'a turn runs' }))).toMatchObject({ v: 1, asks: 1, waitingOn: 'a turn runs' })
-  })
-  test('the ready tool answers with each thing that still runs, by name, and names none when nothing runs or no restart waits', () => {
-    const labels = ['shell npm run dev (sh1)', 'workflow review (wf1)']
-    for (const said of ['noted', 'again'] as const) for (const label of labels) expect(readyAnswer(said, labels)).toContain(label)
-    expect(readyAnswer('noted', [])).not.toContain('(sh1)')
-    expect(readyAnswer('none', labels)).not.toContain('(sh1)')
+  test('a session past the stop deadline is told what still runs, by name', () => {
+    const said = stillRunning({ ...idle, subAgents: ['a1b2c3'], shells: ['bash-7'] })
+    expect(said).toContain(`${STOP_DEADLINE_MS / 60_000} minutes`)
+    expect(said).toContain('sub-agents a1b2c3')
+    expect(said).toContain('background commands bash-7')
+    expect(stillRunning({ ...idle, askEnded: false })).toContain('the turn asked to wrap up has not ended')
   })
 })
 
@@ -251,30 +193,6 @@ describe('the progress reports', () => {
   test('a failure after the take-over tells the person the fork carries the work on; before it, that this session keeps running', () => {
     expect(failureToast('archive', 'refused')).toContain('the fork took over')
     expect(failureToast('handover', 'nothing came')).toContain('This session keeps running')
-  })
-
-  test('a failed archive names the session to archive when its title is known', () => {
-    expect(failureToast('archive', 'refused', 'Wren: PLAN-169')).toContain('Archive the session "Wren: PLAN-169" by hand')
-    expect(failureToast('archive', 'refused')).toContain('Archive this session by hand')
-  })
-
-  test("an archive the app declines is an ordinary answer: its reason is read from the app's words, and any other answer is no refusal", () => {
-    const answer = 'Session "Wren" was not archived: the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.'
-    expect(archiveRefusalOf(answer)).toBe('the app is keeping it for the user (pinned or in use). Wait or ask the user; they can also archive it from the sidebar.')
-    expect(archiveRefusalOf('The session is not archived because a command runs')).toBe('because a command runs')
-    expect(archiveRefusalOf('Archived session local_x.')).toBeNull()
-    expect(archiveRefusalOf('')).toBeNull()
-  })
-
-  test('the reason the predecessor leaves for its fork is read back, and a half-written file is no reason', () => {
-    expect(parseArchiveRefusal(archiveRefusalText('pinned', 5))).toEqual({ reason: 'pinned' })
-    expect(parseArchiveRefusal('{"v":1,"rea')).toBeNull()
-    expect(parseArchiveRefusal(JSON.stringify({ v: 1, reason: '' }))).toBeNull()
-  })
-
-  test("the fork's toast for an archive the app refused says which session to close, then why", () => {
-    expect(archiveRefusedToast('Wren', 'pinned').startsWith('50 Arms restart: close the previous session "Wren" by hand')).toBe(true)
-    expect(archiveRefusedToast(null, 'pinned')).toContain('pinned')
   })
 })
 
@@ -395,16 +313,12 @@ describe('the answers the steps read', () => {
 describe("the plugin's own calls to the desktop app's session tools", () => {
   const plugin = { plugin: '50arms' }
   test("the restart tools the plugin raises pass its permission check; the model's own and other tools do not", () => {
-    for (const tool of ['mcp__ccd_session__start_session', 'mcp__ccd_session_mgmt__detach_session', 'mcp__ccd_session_mgmt__archive_session', 'mcp__ccd_sidebar__set_pinned']) {
+    for (const tool of ['mcp__ccd_session__start_session', 'mcp__ccd_session_mgmt__detach_session', 'mcp__ccd_session_mgmt__archive_session']) {
       expect(isRestartAppTool(tool)).toBe(true)
       expect(isOwnServerCall(plugin, tool)).toBe(true)
       expect(isOwnServerCall({ plugin: 'engine' }, tool)).toBe(false)
     }
     expect(isOwnServerCall(plugin, 'mcp__ccd_session_mgmt__delete_session')).toBe(false)
-  })
-  test("the ready tool the restart lists passes the permission check for the model's own call too, and no other tool of the plugin's name does", () => {
-    expect(isOwnServerCall({ plugin: 'engine' }, RESTART_READY_TOOL)).toBe(true)
-    expect(isOwnServerCall({ plugin: 'engine' }, 'mcp__50arms__another_tool')).toBe(false)
   })
 })
 
@@ -439,17 +353,5 @@ describe("what the session's own dashboard answer proves about its key", () => {
     const said = undecidedToast(handingOver(), 'the fork took nothing over within 180 s')
     expect(said).toContain('both this session and its fork are kept')
     expect(said).toContain('does not hold Wren')
-  })
-})
-
-describe('the reminder of an idle session that the restart still waits on', () => {
-  test('is due only once the session has been idle for the wait, which doubles with each reminder up to a ceiling; never while a turn or sub-agent runs', () => {
-    expect(reminderDue(null, 0)).toBe(false)
-    expect(reminderDue(REMIND_IDLE_MS - 1, 0)).toBe(false)
-    expect(reminderDue(REMIND_IDLE_MS, 0)).toBe(true)
-    expect(reminderDue(REMIND_IDLE_MS, 1)).toBe(false)
-    expect(reminderDue(REMIND_IDLE_MS * 2, 1)).toBe(true)
-    expect(reminderDue(REMIND_MAX_MS - 1, 50)).toBe(false)
-    expect(reminderDue(REMIND_MAX_MS, 50)).toBe(true)
   })
 })
