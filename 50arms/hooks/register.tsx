@@ -1089,7 +1089,14 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   }
   // only the act that reports its result resets it: another ready acting while this one's compaction is judged must not clear what it waits for
   if (follows) mainCompaction = null
-  const idBefore = String(await $.session.id())
+  // a session id that cannot be read must not keep the compaction or clear from running, nor leave the step busy: the step fails with it, and finishCompact ends it
+  let idBefore = ''
+  let idFault: string | null = null
+  try {
+    idBefore = String(await $.session.id())
+  } catch (err) {
+    idFault = `the session id could not be read: ${errMessage(err)}`
+  }
   let ran: 'compact' | 'clear' | null = null
   let thrown: unknown = null
   try {
@@ -1097,7 +1104,7 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   } catch (err) {
     thrown = err
   }
-  if (follows && release !== null) await finishCompact($, release, ran, idBefore, thrown === null ? null : errMessage(thrown))
+  if (follows && release !== null) await finishCompact($, release, ran, idBefore, thrown === null ? idFault : errMessage(thrown))
   if (thrown !== null) throw thrown
 }
 
@@ -1124,7 +1131,9 @@ async function finishCompact($: any, release: string, ran: 'compact' | 'clear' |
     if ((await updateOwned($, release, cur => ({ ...cur, step: 'done', failed: null, busy: false }))) === null) return
     await reportProgress($, 'done')
   } catch (err) {
+    // the step ends failed on its own release, whatever threw: a step left busy would hold every later release
     $.ui.toast(`50 Arms could not finish the update's last step: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
+    await failStep($, release, `the update's last step could not be finished: ${errMessage(err)}`).catch(() => {})
   }
 }
 

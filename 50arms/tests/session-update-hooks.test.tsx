@@ -253,6 +253,75 @@ describe('one owner per step (a higher floor read while a step works)', () => {
   })
 })
 
+describe('a fault in the last step never leaves the run busy', () => {
+  async function ready($: any, on: any) {
+    on('turn.complete', () => ({ text: 'done' }) as any)
+    on('classic.PreCompact', () => ({}) as any)
+    on('session.compact', () => COMPACTED as any)
+    on('tool.call', { tool: API }, () => ({ result: {}, text: REFUSED, isError: false }) as any)
+    const d = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
+    d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
+    let floors: unknown = BEHIND
+    Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : floors), configurable: true })
+    for (const [key, value] of Object.entries({
+      'node update-for-restart.mjs': UPDATED,
+      'node check-reload.mjs': line({ ok: true, version: '0.18.0' }),
+      'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: '/plugin' }),
+      'node end-own-server.mjs': line({ ok: true, pid: 321 }),
+      'node session-roots.mjs': line({ ok: true, removed: [] }),
+    })) d.world.processes[key] = value as any
+    await startSession($, d, 'desktop')
+    await d.clock.settle()
+    return { d, raise: () => void (floors = HIGHER) }
+  }
+  const agentSaysReady = async ($: any, d: any) => {
+    d.world.files[CONTROL_FILE] = control(null)
+    await $.turn.start(START)
+    d.world.files[CONTROL_FILE] = control('ready-1')
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+  }
+  const nextRelease = async ($: any, d: any) => {
+    await $.tool.call({ tool: API, method: 'GET', path: '/api/plans/23' } as any)
+    await d.clock.settle()
+  }
+
+  test('a throw while the last step is judged ends the step failed on its own release, and the next release starts', async ($, on) => {
+    const { d, raise } = await ready($, on)
+    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    await agentSaysReady($, d)
+    // the compaction came back, and the step's own bookkeeping (the delete of its mark in the store) fails
+    d.world.storeDeleteFails = 'the store refused the delete'
+    await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
+    await d.clock.settle()
+    expect(progress(d).at(-1)).toMatchObject({ step: 'compact', failed: expect.stringContaining('could not be finished') })
+    expect(progress(d).some((b: any) => b.step === 'done')).toBe(false)
+    // no run is busy: a higher floor starts its own run
+    d.world.storeDeleteFails = undefined
+    raise()
+    await nextRelease($, d)
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(2)
+  })
+
+  test('a session id that cannot be read after the step began fails the step, the compaction still runs, and the next release starts', async ($, on) => {
+    const { d, raise } = await ready($, on)
+    // the tool list is read once the server was replaced: the read after the step began (`compact` takes the id first) is the one refused
+    Object.defineProperty(d.world, 'noticeDescription', {
+      get: () => {
+        d.world.sessionIdFail = { skip: 1, reason: 'the engine could not name the session' }
+        return '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+      },
+      configurable: true,
+    })
+    await agentSaysReady($, d)
+    expect(d.compactRuns).toHaveLength(1)
+    expect(progress(d).at(-1)).toMatchObject({ step: 'compact', failed: expect.stringContaining('the session id could not be read') })
+    raise()
+    await nextRelease($, d)
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(2)
+  })
+})
+
 describe('a reload in the middle of an update, and a clear that ended the process', () => {
   const seeded = ($: any, on: any, run: Record<string, unknown>) => startedWith($, on, d => d.seedState('sessionUpdate', run))
   async function startedWith($: any, on: any, before: (d: any) => void) {
