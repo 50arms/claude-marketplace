@@ -159,7 +159,8 @@ describe('the update of a session in place', () => {
 
   test('before the desktop\'s plugin reload has come the compaction runs alone: no `server` report, the update waits for the next ready', async ($, on) => {
     const d = await started($, on, 'desktop', { 'node check-reload.mjs': line({ ok: false, pending: true, reason: 'the desktop\'s reload has not come yet' }, 1) })
-    await ready($, d)
+    // no update step follows this compaction, so nothing waits for its result
+    await ready($, d, 'ready-1', false)
     expect(d.compactRuns).toHaveLength(1)
     expect(scriptRuns(d, 'check-server-start.mjs')).toHaveLength(0)
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting'])
