@@ -3,7 +3,6 @@ import "./run-tests-with-npm-test.generated"
 // Upgrade required toast lists it starts it once per release (a 426 refusal asks for that read), on a desktop session only: the newest plugin and platform MCP are installed in the
 // background and `waiting` is reported. At the agent's ready the server is replaced first (the reload check, the start check, the own-server end, the checks after it), then the
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
-import { fileURLToPath } from 'node:url'
 import { describe, expect } from 'claude-code/testing'
 
 import { PROGRESS_PATH, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
@@ -16,7 +15,7 @@ const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const SKIPPED = { skip: 'held by the handshake' }
 // the plugin folder the host reports as `$.plugin.root`: the folder above this tests folder, wherever the checkout or the test container puts it
-const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\/]$/, '')
+const ROOT = new URL('..', import.meta.url).pathname.replace(//$/, '')
 const line = (outcome: unknown, exitCode = 0) => ({ exitCode, stdout: `${JSON.stringify(outcome)}\n` })
 const INSTALLED = { platform_mcp: '0.1.648', plugin: 'skipped' }
 const UPDATED = line({ step: 'update', ok: true, detail: 'installed', installed: INSTALLED })
