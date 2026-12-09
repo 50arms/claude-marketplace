@@ -849,7 +849,7 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
   if (!started) return
   updateDriven = true
   updateKnown = true
-  detach($, UPDATE_TASK, guardUpdate($, installUpdate($)))
+  detach($, UPDATE_TASK, guardUpdate($, release.key, installUpdate($, release.key)))
 }
 
 // One row read for a refusal: its answer goes through api(), whose check starts the run when the row names a release.
@@ -860,12 +860,23 @@ function askRowRead($: any): void {
 }
 
 // Every update task ends its step as failed on a throw, so a fault never leaves the run busy for ever (which would hold every later release).
-async function guardUpdate($: any, task: Promise<void>): Promise<void> {
+async function guardUpdate($: any, release: string, task: Promise<void>): Promise<void> {
   try {
     await task
   } catch (err) {
-    await failStep($, errMessage(err))
+    await failStep($, release, errMessage(err))
   }
+}
+
+// Every step's write lands only on the run of the release the step belongs to (one owner per step): a step whose run another release replaced writes nothing and reports nothing.
+async function updateOwned($: any, release: string, change: (cur: UpdateRun) => UpdateRun): Promise<UpdateRun | null> {
+  let applied: UpdateRun | null = null
+  await update($, sessionUpdate, cur => {
+    if (cur === null || cur.release !== release) return cur
+    applied = change(cur)
+    return applied
+  })
+  return applied as UpdateRun | null
 }
 
 // The reports go out one after another, in the order their steps were taken: two tasks taking consecutive steps never race their reports, which the route would refuse out of
@@ -884,20 +895,21 @@ function reportProgress($: any, step: UpdateStep, failed: string | null = null, 
 }
 
 // The run's current step failed with `reason`: kept on the run and reported. The next ready tries it again (readyAction).
-async function failStep($: any, reason: string): Promise<void> {
+async function failStep($: any, release: string, reason: string): Promise<void> {
   let step: UpdateStep | null = null
-  await update($, sessionUpdate, cur => {
-    if (cur === null || cur.step === 'done') return cur
+  const run = await updateOwned($, release, cur => {
     step = cur.step
-    return { ...cur, failed: reason.slice(0, PROGRESS_FAILED_MAX), busy: false }
+    return cur.step === 'done' ? cur : { ...cur, failed: reason.slice(0, PROGRESS_FAILED_MAX), busy: false }
   })
-  if (step !== null) await reportProgress($, step, reason)
+  const failedStep = step as UpdateStep | null
+  if (run !== null && failedStep !== null && failedStep !== 'done') await reportProgress($, failedStep, reason)
 }
 
 // The run moves on to `step` (not failed), reported.
-async function takeStep($: any, step: UpdateStep): Promise<void> {
-  await update($, sessionUpdate, cur => (cur === null ? cur : { ...cur, step, failed: null }))
+async function takeStep($: any, release: string, step: UpdateStep): Promise<boolean> {
+  if ((await updateOwned($, release, cur => ({ ...cur, step, failed: null }))) === null) return false
   await reportProgress($, step)
+  return true
 }
 
 // One of the plugin's scripts (`node <script> <args>`), its last printed line read as its outcome.
@@ -912,12 +924,12 @@ async function runUpdateScript($: any, args: string[], env: unknown, timeoutMs: 
 
 // Step `update`, then `waiting`: the newest plugin and platform MCP are installed (scripts/update-for-restart.mjs, detached from whatever found the release), and reporting
 // `waiting` is what makes 50 Arms tell the agent. A failure is the step's, and a ready tries it again.
-async function installUpdate($: any): Promise<void> {
+async function installUpdate($: any, release: string): Promise<void> {
   await reportProgress($, 'update')
   const outcome = await runInstall($)
-  if (!outcome.ok) return failStep($, outcome.reason)
+  if (!outcome.ok) return failStep($, release, outcome.reason)
   const installed = outcome.installed
-  await update($, sessionUpdate, cur => (cur === null ? cur : { ...cur, step: 'waiting', failed: null, installed, busy: false }))
+  if ((await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, installed, busy: false }))) === null) return
   await reportProgress($, 'waiting', null, installed)
 }
 
@@ -933,41 +945,45 @@ async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> 
 
 // A failed install starts again (the ready's compaction or clear runs alone).
 async function retryInstall($: any): Promise<void> {
-  let taken = false
+  let taken: string | null = null
   await update($, sessionUpdate, cur => {
-    taken = cur !== null && cur.step === 'update' && cur.failed !== null && !cur.busy
-    return taken ? { ...(cur as UpdateRun), failed: null, busy: true } : cur
+    if (cur === null || cur.step !== 'update' || cur.failed === null || cur.busy) return cur
+    taken = cur.release
+    return { ...cur, failed: null, busy: true }
   })
-  if (!taken) return
+  const release = taken as string | null
+  if (release === null) return
   updateDriven = true
-  detach($, UPDATE_TASK, guardUpdate($, installUpdate($)))
+  detach($, UPDATE_TASK, guardUpdate($, release, installUpdate($, release)))
 }
 
 // The one function that acts on a ready (item 101903), called where the plugin starts a compaction or clear for it: `startReadyCompaction` (both branches) and `runReset`, through
 // actWithUpdate. It acts only when the session's own row still lists it as behind, or the last compaction step failed. True when the compaction or clear that follows reports `compact`
 // and `done`: only after a server step that passed its checks, or a compaction tried again. After a failed or skipped update the compaction or clear runs alone and reports nothing.
-async function updateBeforeAct($: any, how: 'compact' | 'clear'): Promise<boolean> {
-  if ((await read($, sessionUpdate)) === null) return false
-  // the row read goes through api(), whose check starts the install of a higher release (readyAction then finds it busy: not while installing)
+async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
+  // the row read goes through api(), whose check starts the install of a higher release once no step works (readyAction then finds it busy: not while installing)
   const row = await api($, 'GET', SESSION_SELF_PATH)
   const outdated = row.ok && releaseOfClientVersions(row.body) !== null
-  const action = readyAction(await read($, sessionUpdate), outdated)
+  const run = await read($, sessionUpdate)
+  // another release took the run over meanwhile: this ready's update is not its
+  if (run === null || run.release !== release) return false
+  const action = readyAction(run, outdated)
   if (action === 'none') return false
   if (action === 'install') {
     await retryInstall($)
     return false
   }
-  if (action === 'server' && !(await replaceServer($, row.body, how))) return false
-  return takeCompactStep($, how)
+  if (action === 'server' && !(await replaceServer($, release, row.body, how))) return false
+  return takeCompactStep($, release, how)
 }
 
 // Step `server`: the new version is started once as a check, the session's own server alone is ended, and the new one is checked. False when it did not pass (the failure is the
 // step's, and reported) or was not due (the desktop's reload has not come). Never throws.
-async function replaceServer($: any, rowBody: any, how: 'compact' | 'clear'): Promise<boolean> {
+async function replaceServer($: any, release: string, rowBody: any, how: 'compact' | 'clear'): Promise<boolean> {
   let taken = false
-  await update($, sessionUpdate, cur => {
-    taken = cur !== null && !cur.busy
-    return taken ? { ...(cur as UpdateRun), busy: true, before: holdOf(rowBody), how } : cur
+  await updateOwned($, release, cur => {
+    taken = !cur.busy
+    return taken ? { ...cur, busy: true, before: holdOf(rowBody), how } : cur
   })
   if (!taken) return false
   updateDriven = true
@@ -977,35 +993,35 @@ async function replaceServer($: any, rowBody: any, how: 'compact' | 'clear'): Pr
     const reload = await runUpdateScript($, [`${root}/scripts/check-reload.mjs`, root, await $.session.cwd()], env, RELOAD_CHECK_TIMEOUT_MS, 'the reload check')
     if (!reload.ok && reload.pending === true) {
       // the desktop's plugin reload has not loaded the installed version yet: the compaction or clear runs alone and the next ready tries the update
-      await update($, sessionUpdate, cur => (cur === null ? cur : { ...cur, busy: false }))
+      await updateOwned($, release, cur => ({ ...cur, busy: false }))
       return false
     }
-    await takeStep($, 'server')
-    if (!reload.ok) return await serverFailed($, reload.reason)
+    if (!(await takeStep($, release, 'server'))) return false
+    if (!reload.ok) return await serverFailed($, release, reload.reason)
     const run = await read($, sessionUpdate)
     const minimum = releaseOfClientVersions(rowBody)?.mcp?.need ?? (typeof rowBody?.clientVersions?.mcp?.version === 'string' ? rowBody.clientVersions.mcp.version : (run?.minimum ?? null))
-    if (minimum === null) return await serverFailed($, 'the session row names no platform MCP version the new server must reach')
+    if (minimum === null) return await serverFailed($, release, 'the session row names no platform MCP version the new server must reach')
     const started = await runUpdateScript($, [`${root}/scripts/check-server-start.mjs`, root, minimum], env, START_CHECK_TIMEOUT_MS, 'the start check')
-    if (!started.ok) return await serverFailed($, started.reason)
+    if (!started.ok) return await serverFailed($, release, started.reason)
     // once more right before the end, so the start the end causes finds this module's root under the id current at that moment (item 101830)
     await writeRootFile($)
     const host = await hostSessionId($)
     const home = await homeDir($)
     const pointer = host === null || home === null ? null : pointerPath(home, host)
     const engine = enginePidOf(env)
-    if (pointer === null || engine === null) return await serverFailed($, 'the session has no desktop session id, home folder or engine pid to name its own server by')
+    if (pointer === null || engine === null) return await serverFailed($, release, 'the session has no desktop session id, home folder or engine pid to name its own server by')
     const ended = await runUpdateScript($, [`${root}/scripts/end-own-server.mjs`, pointer, String(engine)], env, END_TIMEOUT_MS, 'the end of the server')
-    if (!ended.ok) return await serverFailed($, ended.reason)
+    if (!ended.ok) return await serverFailed($, release, ended.reason)
     const found = await checkNewServer($, (await read($, sessionUpdate))?.before ?? null)
-    if (found !== null) return await serverFailed($, found)
+    if (found !== null) return await serverFailed($, release, found)
     return true
   } catch (err) {
-    return await serverFailed($, errMessage(err))
+    return await serverFailed($, release, errMessage(err))
   }
 }
 
-async function serverFailed($: any, reason: string): Promise<false> {
-  await failStep($, reason)
+async function serverFailed($: any, release: string, reason: string): Promise<false> {
+  await failStep($, release, reason)
   return false
 }
 
@@ -1039,15 +1055,14 @@ async function checkNewServer($: any, before: UpdateHold | null): Promise<string
 
 // Step `compact`: reported before the compaction or clear starts. A clear can end the session's process, which takes `$.state` with it, so what the step needs is kept in `$.store`
 // under the desktop session's host id as the clear's own mark is; the new process's first start judges it (finishMarkedUpdate).
-async function takeCompactStep($: any, how: 'compact' | 'clear'): Promise<boolean> {
+async function takeCompactStep($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
   const idBefore = String(await $.session.id())
   updateDriven = true
-  await update($, sessionUpdate, cur => (cur === null ? cur : { ...cur, step: 'compact', failed: null, busy: true, idBefore, how }))
+  if ((await updateOwned($, release, cur => ({ ...cur, step: 'compact', failed: null, busy: true, idBefore, how }))) === null) return false
   await reportProgress($, 'compact')
   const host = how === 'clear' ? await hostSessionId($) : null
   if (host !== null) {
     const now = await $.clock.now()
-    const release = (await read($, sessionUpdate))?.release ?? ''
     await storeOp($, { op: 'set', key: updateMarkKey(host), value: { release, at: now, until: now + UPDATE_MARK_TTL_MS } })
   }
   return true
@@ -1056,19 +1071,24 @@ async function takeCompactStep($: any, how: 'compact' | 'clear'): Promise<boolea
 // The compaction or clear a ready starts, with the update before it. `act` is that compaction or clear: it answers which one it ran (a clear a turn made unsafe becomes a compaction),
 // or null when it ran none, and throws when it failed. It ALWAYS runs: an update that fails, or one that is not due, never holds it back. When the update's server step passed (or a
 // failed compaction is tried again), what came back is judged after it and reported (`done`, or the failure of step `compact`).
-async function actWithUpdate($: any, how: 'compact' | 'clear', act: (updated: boolean) => Promise<'compact' | 'clear' | null>): Promise<void> {
+async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boolean) => Promise<'compact' | 'clear' | null>): Promise<void> {
   // no update in this session: the compaction or clear starts at once, as it did before updates existed
   if (!updateKnown) {
     await act(false)
     return
   }
+  // `hasRun` (the act's argument) says this session has an update run, so time may have passed since the ready: the act judges again whether its clear is still safe
+  const release = (await read($, sessionUpdate))?.release ?? null
   let follows = false
-  try {
-    follows = await updateBeforeAct($, how)
-  } catch (err) {
-    await failStep($, errMessage(err)).catch(() => {})
+  if (release !== null) {
+    try {
+      follows = await updateBeforeAct($, release, how)
+    } catch (err) {
+      await failStep($, release, errMessage(err)).catch(() => {})
+    }
   }
-  mainCompaction = null
+  // only the act that reports its result resets it: another ready acting while this one's compaction is judged must not clear what it waits for
+  if (follows) mainCompaction = null
   const idBefore = String(await $.session.id())
   let ran: 'compact' | 'clear' | null = null
   let thrown: unknown = null
@@ -1077,7 +1097,7 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (updated: bo
   } catch (err) {
     thrown = err
   }
-  if (follows) await finishCompact($, ran, idBefore, thrown === null ? null : errMessage(thrown))
+  if (follows && release !== null) await finishCompact($, release, ran, idBefore, thrown === null ? null : errMessage(thrown))
   if (thrown !== null) throw thrown
 }
 
@@ -1095,13 +1115,13 @@ async function compactionFailure($: any, ran: 'compact' | 'clear' | null, idBefo
   }
 }
 
-async function finishCompact($: any, ran: 'compact' | 'clear' | null, idBefore: string, actError: string | null): Promise<void> {
+async function finishCompact($: any, release: string, ran: 'compact' | 'clear' | null, idBefore: string, actError: string | null): Promise<void> {
   try {
     const failure = await compactionFailure($, ran, idBefore, actError)
     const host = await hostSessionId($)
     if (host !== null) await storeOp($, { op: 'delete', key: updateMarkKey(host) })
-    if (failure !== null) return await failStep($, failure)
-    await update($, sessionUpdate, cur => (cur === null ? cur : { ...cur, step: 'done', failed: null, busy: false }))
+    if (failure !== null) return await failStep($, release, failure)
+    if ((await updateOwned($, release, cur => ({ ...cur, step: 'done', failed: null, busy: false }))) === null) return
     await reportProgress($, 'done')
   } catch (err) {
     $.ui.toast(`50 Arms could not finish the update's last step: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
@@ -1132,10 +1152,10 @@ async function resumeUpdate($: any): Promise<void> {
   if (!run.busy) return
   updateDriven = true
   if (run.step === 'update') {
-    detach($, UPDATE_TASK, guardUpdate($, installUpdate($)))
+    detach($, UPDATE_TASK, guardUpdate($, run.release, installUpdate($, run.release)))
     return
   }
-  await failStep($, `the plugin reloaded during step "${run.step}"`)
+  await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
   if (run.step === 'server' && run.how !== null) await startOwedAct($, run.how)
 }
 
@@ -3360,9 +3380,9 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
   }
   try {
     let cleared = false
-    await actWithUpdate($, 'clear', async updated => {
-      // whether nothing runs is judged again after an update: a turn can have begun, and the release stays unspent for the next look
-      if (updated && !(await sessionIsIdleForClear($))) return null
+    await actWithUpdate($, 'clear', async hasRun => {
+      // whether nothing runs is judged again when the session has an update run (time may have passed): a turn can have begun, and the release stays unspent for the next look
+      if (hasRun && !(await sessionIsIdleForClear($))) return null
       cleared = await resetCleared($, sessionId, releaseId)
       return 'clear'
     })
@@ -5651,34 +5671,46 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     if (spent === null) clearInProgress = false
   }
   if (spent === null) return
+  // the guard is given back by the act once its compaction has been started (and has come back) or its clear has ended, not after the update's judgement of it (a compaction queued behind a
+  // person's turn would otherwise hold the ready list's clear for minutes); an act that throws before that gives it back here
   if (!clears) {
-    detach($, 'Compaction', withGuard(actWithUpdate($, 'compact', async () => {
-      await $.command.run({ command: 'compact' })
+    detach($, 'Compaction', withGuardUntilTaken(taken => actWithUpdate($, 'compact', async () => {
+      try {
+        await $.command.run({ command: 'compact' })
+      } finally {
+        clearInProgress = false
+        taken()
+      }
       return 'compact'
     })))
     return
   }
-  detach($, 'Compaction clear', actWithUpdate($, 'clear', async updated => {
-    // whether nothing runs is judged again after an update: a turn can have begun, and a clear would end its work, so the agent's choice becomes a compaction, as when it was made
-    if (!updated || (await sessionIsIdleForClear($))) {
-      await clearForCompaction($, spent as string, await heldTargets($))
+  detach($, 'Compaction clear', withGuardUntilTaken(taken => actWithUpdate($, 'clear', async hasRun => {
+    // whether nothing runs is judged again when the session has an update run (time may have passed): a turn can have begun, and a clear would end its work, so the agent's choice becomes a compaction, as when it was made
+    if (!hasRun || (await sessionIsIdleForClear($))) {
+      const holds = await heldTargets($)
+      // clearForCompaction gives the guard back itself when the clear has ended
+      taken()
+      await clearForCompaction($, spent as string, holds)
       return 'clear'
     }
     try {
       await $.command.run({ command: 'compact' })
     } finally {
       clearInProgress = false
+      taken()
     }
     return 'compact'
-  }))
+  })))
 }
 
-// the guard of startReadyCompaction, given back when the compaction (with the update before it) has ended, however it ended
-async function withGuard(work: Promise<void>): Promise<void> {
+// the guard of startReadyCompaction: `work` calls `taken()` once the act gives the guard back itself; a work that ends or throws before that gives it back here
+async function withGuardUntilTaken(work: (taken: () => void) => Promise<void>): Promise<void> {
+  let taken = false
   try {
-    await work
+    await work(() => void (taken = true))
   } finally {
-    clearInProgress = false
+    if (!taken) clearInProgress = false
   }
 }
 

@@ -458,6 +458,29 @@ describe('the ready-agent loop', () => {
       expect(d.clearRuns).toHaveLength(1)
     })
 
+    // CP-241: a session with an update waiting replaces its server before the ready list's own clear, and the clear then reports the update's last steps
+    test("the ready list's clear with an update waiting replaces the server first, then clears, and the update is reported done", async ($, on) => {
+      const d = await started($, on, { env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
+      const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
+      Object.defineProperty(d.world, 'clientVersions', { get: () => (d.runCalls.some((argv: string[]) => String(argv[1]).endsWith('end-own-server.mjs')) ? { ...BEHIND, outdated: false, mcp: { version: '0.1.648', required: '0.1.648' } } : BEHIND), configurable: true })
+      d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+      const out = (o: object) => ({ exitCode: 0, stdout: `${JSON.stringify(o)}
+` })
+      d.world.processes['node update-for-restart.mjs'] = out({ step: 'update', ok: true, detail: 'x', installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })
+      d.world.processes['node check-reload.mjs'] = out({ ok: true, version: '0.18.0' })
+      d.world.processes['node check-server-start.mjs'] = out({ ok: true, version: '0.1.648', folder: '/plugin' })
+      d.world.processes['node end-own-server.mjs'] = out({ ok: true, pid: 321 })
+      handCard(d, 'Done')
+      released(d)
+      await turnEnds($, d)
+      await tick(d)
+      await tick(d)
+      const steps = d.api.filter((a: any) => a.method === 'POST' && a.path === '/api/session-restart-progress').map((a: any) => a.body.step)
+      expect(steps).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
+      expect(d.clearRuns).toHaveLength(1)
+      expect(d.world.clearedReports).toEqual(['r1'])
+    })
+
     test('a /clear that fails keeps the session off the list, since it would report itself back holding its last job, and it tries again', async ($, on) => {
       const d = await started($, on)
       handCard(d, 'Done')

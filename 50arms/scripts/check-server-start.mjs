@@ -10,7 +10,7 @@
 //
 //   node check-server-start.mjs <plugin folder> <minimum platform MCP version>
 // Prints ONE JSON line: `{ok: true, version, folder}` or `{ok: false, reason}`. Exit 0 when it passed.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,26 @@ export function announcedVersionOf(tools) {
   return m === null ? null : m[1];
 }
 
+/**
+ * Ends the checked server with everything it started: the start script's process imports the launcher in its own process, and the launcher runs the server as ITS child, so a signal to
+ * the process we spawned alone would leave the server running (and re-claiming the session's pointer file). Windows: `taskkill /T /F` on the tree. Elsewhere the process was started
+ * as its own process group leader, and the whole group gets SIGKILL.
+ */
+export function killTree(child, { platform = process.platform, run = spawnSync, kill = process.kill } = {}) {
+  if (!child.pid) return;
+  try {
+    if (platform === "win32") run("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+    else kill(-child.pid, "SIGKILL");
+  } catch {
+    // the group or tree is already gone, or the call failed: the process itself is ended below
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // already gone
+  }
+}
+
 /** The start entry of the manifest, with its environment as Claude Code builds it: `base`, then the manifest's own `env` over it. */
 export function startEntryOf(manifestPath, base) {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -52,7 +72,7 @@ export function startEntryOf(manifestPath, base) {
 }
 
 /** Runs the check. Seams: `spawnFn`, `timeoutMs`, `stopWaitMs`, `base` (the environment). Never throws: `{ok: false, reason}`. */
-export async function checkServerStart({ folder, minimum, base = process.env, spawnFn = spawn, timeoutMs = CHECK_TIMEOUT_MS, stopWaitMs = STOP_WAIT_MS }) {
+export async function checkServerStart({ folder, minimum, base = process.env, spawnFn = spawn, killTreeFn = killTree, timeoutMs = CHECK_TIMEOUT_MS, stopWaitMs = STOP_WAIT_MS }) {
   let entry;
   try {
     if (!strict(minimum)) throw new Error(`the minimum version ${JSON.stringify(minimum)} is no strict x.y.z`);
@@ -65,7 +85,7 @@ export async function checkServerStart({ folder, minimum, base = process.env, sp
     let stderr = "";
     let stdout = "";
     let printedFolder = null;
-    const child = spawnFn(entry.command, entry.args, { env: entry.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawnFn(entry.command, entry.args, { env: entry.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
@@ -75,7 +95,7 @@ export async function checkServerStart({ folder, minimum, base = process.env, sp
       let endedHard = false;
       const hard = setTimeout(() => {
         endedHard = true;
-        child.kill("SIGKILL");
+        killTreeFn(child);
       }, stopWaitMs);
       child.once("exit", () => {
         clearTimeout(hard);
@@ -84,7 +104,7 @@ export async function checkServerStart({ folder, minimum, base = process.env, sp
       try {
         child.stdin.end();
       } catch {
-        child.kill("SIGKILL");
+        killTreeFn(child);
       }
     };
     const limit = setTimeout(() => finish({ ok: false, reason: `the new version did not answer within ${timeoutMs / 1000} s${stderr ? `: ${stderr.trim().split(/\r?\n/).at(-1)}` : ""}` }), timeoutMs);

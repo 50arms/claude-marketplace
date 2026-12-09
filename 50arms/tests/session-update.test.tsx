@@ -57,7 +57,9 @@ describe('which answer starts an update', () => {
     expect(startsUpdate(run({ step: 'waiting' }), release, true)).toBe(false)
     const higher = releaseOfClientVersions({ clientVersions: { ...BEHIND, mcp: { version: '0.1.646', required: '0.1.650' } } })!
     expect(startsUpdate(run({ step: 'waiting' }), higher, true)).toBe(true)
-    expect(startsUpdate(run({ step: 'update', busy: true }), higher, true)).toBe(false)
+    // one owner per step: no step of the run under way works while another release's run would replace it
+    for (const step of ['update', 'server', 'compact'] as const) expect(startsUpdate(run({ step, busy: true }), higher, true)).toBe(false)
+    expect(startsUpdate(run({ step: 'server', failed: 'x' }), higher, true)).toBe(true)
   })
 })
 

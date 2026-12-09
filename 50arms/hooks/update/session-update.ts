@@ -107,11 +107,11 @@ function belowFloorOf(raw: unknown): BehindClient | null | undefined {
 }
 
 // Whether this release starts an update: on a desktop session only (a headless dispatch ends by itself and is never updated), once per release (a higher floor while the
-// session waits is a new release and starts again), never while an update of another release is installing.
+// session waits is a new release and starts again), never while any step of the run under way is working (busy): one owner per step. The next row read after the step ends starts it.
 export function startsUpdate(run: UpdateRun | null, release: OutdatedRelease, desktopHosted: boolean): boolean {
   if (!desktopHosted) return false
   if (run === null) return true
-  return run.release !== release.key && !(run.step === 'update' && run.busy)
+  return run.release !== release.key && !run.busy
 }
 
 export function newRun(release: OutdatedRelease): UpdateRun {

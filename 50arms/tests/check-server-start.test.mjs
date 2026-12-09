@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { announcedVersionOf, checkServerStart, compareVersions, startEntryOf } from "../scripts/check-server-start.mjs";
+import { announcedVersionOf, checkServerStart, compareVersions, killTree, startEntryOf } from "../scripts/check-server-start.mjs";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
 
@@ -98,3 +98,24 @@ describe("the pieces", () => {
     assert.throws(() => compareVersions("0.1", "0.1.0"), /strict x.y.z/);
   });
 });
+
+describe("ending the checked server", () => {
+  test("the whole tree goes, not only the process that was spawned: taskkill /T /F on Windows, the process group's SIGKILL elsewhere, then the child itself", () => {
+    const child = { pid: 123, killed: [], kill(signal) { this.killed.push(signal); } };
+    const runs = [];
+    killTree(child, { platform: "win32", run: (command, args, options) => runs.push({ command, args, options }) });
+    assert.deepEqual(runs, [{ command: "taskkill", args: ["/pid", "123", "/T", "/F"], options: { windowsHide: true } }]);
+    const signals = [];
+    killTree(child, { platform: "linux", kill: (pid, signal) => signals.push([pid, signal]) });
+    assert.deepEqual(signals, [[-123, "SIGKILL"]], "a negative pid is the group the child leads");
+    assert.deepEqual(child.killed, ["SIGKILL", "SIGKILL"]);
+  });
+
+  test("a server that ignores its closed input is ended through the tree end", async () => {
+    const ended = [];
+    const outcome = await check({ FAKE_MODE: "stubborn" }, { stopWaitMs: 300, killTreeFn: (child) => { ended.push(child.pid); child.kill("SIGKILL"); } });
+    assert.equal(outcome.ok, false);
+    assert.equal(ended.length, 1);
+  });
+});
+
