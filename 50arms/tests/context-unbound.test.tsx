@@ -6,7 +6,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { SIGN_IN_INVITATION } from '../hooks/bundle/floor'
-import { test, BUNDLE_EVENT_KEY, EVENT_TEXT, TOLD, OTHER_SESSION, SURFACES, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
+import { test, BUNDLE_EVENT_KEY, EVENT_TEXT, TOLD, OTHER_SESSION, STAMP_LINE, SURFACES, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
 
 // CP-236: the moment each SessionStart source reads at
 const MOMENT_OF: Record<string, string> = { startup: 'start', resume: 'resume', compact: 'compaction' }
@@ -60,17 +60,17 @@ for (const surface of SURFACES) {
         const { d } = await unboundStart($, on, source, { connected: false, signedOut: 'signed-out' })
         d.world.restart.json = { notice: NOTICE }
         const first = await $.prompt.submit({ text: 'hello' })
-        // a signed-out startup is told the one sign-in invitation and nothing else (CP-75); a resume is told the notice. A signed-out prompt has no time stamp: the stamp is the bundle's
-        expect(first.context).toEqual([source === 'startup' ? SIGN_IN_INVITATION : NOTICE])
-        expect((await $.prompt.submit({ text: 'again' })).context).toHaveLength(0)
+        // a signed-out startup is told the one sign-in invitation and nothing else (CP-75); a resume is told the notice. Each prompt begins with its time stamp, the plugin's own line
+        expect(first.context).toEqual([expect.stringMatching(STAMP_LINE), source === 'startup' ? SIGN_IN_INVITATION : NOTICE])
+        expect((await $.prompt.submit({ text: 'again' })).context).toEqual([expect.stringMatching(STAMP_LINE)])
         expect(d.restartCalls).toEqual(source === 'resume' ? [{ transcript_path: '/work/main.jsonl' }] : [])
       })
     }
 
-    test('fork has nothing to tell: the first prompt carries nothing', async ($, on) => {
+    test('fork has nothing to tell: the first prompt carries only its time stamp', async ($, on) => {
       const { d } = await unboundStart($, on, 'fork', { connected: false, signedOut: 'signed-out' })
       d.world.restart.json = { notice: NOTICE }
-      expect((await $.prompt.submit({ text: 'hello' })).context).toHaveLength(0)
+      expect((await $.prompt.submit({ text: 'hello' })).context).toEqual([expect.stringMatching(STAMP_LINE)])
       expect(d.restartCalls).toEqual([])
     })
 

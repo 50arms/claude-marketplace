@@ -36,7 +36,7 @@ export const makeTest =
 export const test = makeTest(baseTest as any)
 
 /**
- * CP-236: the person's Stop. A Bash call whose command, or a prompt whose text, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
+ * CP-236: the person's Stop. A Bash call whose command, a prompt whose text, or a sub-agent start whose brief, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
  * interrupt as what aborts `next.signal`: the hooks beneath run on and nobody reads their answer. `testWithStop` is `test` with that hook loaded.
  */
 export const STOPPED = 'given up by the person'
@@ -48,6 +48,7 @@ const personStops = {
   register(on: any) {
     on('tool.call', { tool: 'Bash' }, async ($: any, e: any, next: any) => (e.command === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
     on('prompt.submit', async ($: any, e: any, next: any) => (e.text === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ drop: 'stopped' }))]) : next(e)))
+    on('agent.spawn', async ($: any, e: any, next: any) => (e.prompt === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
   },
 }
 export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
@@ -1116,9 +1117,7 @@ export function dashboard(
       return bundleEvent(BUNDLE_EVENT_KEY[name], texts, { id })
     })
     if (world.planId !== null) named.push(bundleEvent('subagent.compacted', [SUB_BRIEFING_TEMPLATE], { id: 1100, slots: ['sub_agent_id', 'sub_agent_name'] }))
-    // the time stamp is the `clock_time` slot of a prompt's text (CP-146): the stand-in's `prompt.submit` text is the slot alone, as the plugin used to hand it
-    const prompt = bundleEvent('prompt.submit', ['{{slot:clock_time}}'], { id: 900, slots: ['clock_time'], hookSlots: ['clock_time'] })
-    const events = [...[...named, prompt, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)]
+    const events = [...[...named, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)]
     return reply({ version: world.bundle.version, min_plugin_version: world.bundle.minPlugin, floor_lines_plugin_version: world.bundle.floorVersion, ...assembleBundle(events) })
   }
   const isRoleRead = (a: any) => a.method === 'GET' && a.path === '/api/plan-sessions/me/role'
@@ -1314,12 +1313,12 @@ export function dashboard(
       const room = known && line.level === 'on_pace' && (line.budget === null || live + (line.reserved_agents ?? 0) < line.budget)
       // DX-5595: the cause 50 Arms' `refusalOf` names, in its order: the level, the budget against the live count, then the budget against the count plus the held slots
       const refusal = !known ? null : line.level !== 'on_pace' ? 'level' : line.budget !== null && live >= line.budget ? 'budget' : 'reserved'
-      if (!room) return { value: reply({ ...line, sub_agents: live, claimed: false, claim_id: null, refusal }) }
+      if (!room) return { value: reply({ ticket: null, ...line, sub_agents: live, claimed: false, claim_id: null, refusal }) }
       const id = `claim-${claimsAllowed.length + 1}`
       claimsAllowed.push(id)
       heldClaims.add(id)
       claimIdsByToken.set(claimBodies[claimBodies.length - 1]?.client_token, id)
-      return { value: reply({ ...line, sub_agents: live, claimed: true, claim_id: id, refusal: null }) }
+      return { value: reply({ ticket: null, ...line, sub_agents: live, claimed: true, claim_id: id, refusal: null }) }
     }
     // DX-4234 / DX-4632: the restart notice is the server's own tool, named without arguments; kept out of `calls` like the context reads
     if (e.server === SERVER && e.tool === 'restart_notice') {
@@ -2119,7 +2118,7 @@ export async function leaveSession($: any, d: Dashboard, surface: string) {
 }
 
 // DX-4234: a session start reaches the model on the FIRST PROMPT's context, beside its time stamp (SessionStart is recorded only: the engine
-// has not bound the session then). The stamp is the `clock_time` slot of the bundle's `prompt.submit` text, so a prompt of a session that cannot read the bundle (signed out) has none.
+// has not bound the session then). The stamp is the plugin's own line, so a prompt of every session has one.
 // `startLines` is what the start added: the prompt's context without the stamp line, or undefined when it added nothing.
 export const STAMP_LINE = /^(\d\d\/\d\d\/\d{4} )?\d\d:\d\d:\d\d [+-]\d\d:\d\d \+\S/
 export async function firstPrompt($: any, source: string, input: Record<string, unknown> = {}): Promise<{ startLines: string[] | undefined; context: string[] }> {

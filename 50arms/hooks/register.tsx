@@ -10,7 +10,8 @@ import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep,
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, RoleRead, Told } from './bundle/bundle'
-import { SIGN_IN_INVITATION, floorBody } from './bundle/floor'
+import { SIGN_IN_INVITATION, floorBody, workflowText } from './bundle/floor'
+import type { WorkflowPart } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
@@ -115,9 +116,9 @@ import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVENESS_MS, agentRow, endedShe
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
-import { READY_CARDS_DEADLINE_MS, blockReason, issuesQuery, planOf, readyCardsOf, reviewReason, skippedLine } from './reports/ready-cards'
+import { READY_CARDS_DEADLINE_MS, cardListSlots, issuesQuery, planOf, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
 import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldIdleReason, heldSkippedLine } from './reports/held-idle'
+import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
 import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
 import { OLDER_DASHBOARD_LINE, PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
 import type { PauseRead } from './reports/pause'
@@ -2054,7 +2055,7 @@ async function reportUsageNow($: any): Promise<void> {
 // toasted, never an unhandled rejection.
 async function primePacing($: any): Promise<void> {
   try {
-    await refreshPacing(pacingEnv($), true)
+    await refreshPacing(pacingEnv($, null), true)
   } catch (err: any) {
     $.ui.toast(`Usage pacing could not refresh: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
   }
@@ -3857,7 +3858,7 @@ async function onSubagentChange($: any, e: any, next: any, isStart: boolean) {
   return r
 }
 
-// the `clock_time` slot of a prompt's texts. One stamp per prompt (never a tool call), counted from the last one.
+// The time stamp line of a prompt, the plugin's own (no bundle text): one stamp per prompt (never a tool call), counted from the last one.
 async function timeLine($: any): Promise<string> {
   const now = await $.clock.now()
   const offsetMinutes = -new Date(now).getTimezoneOffset()
@@ -4055,7 +4056,7 @@ function groupsOf(outcome: MomentOutcome): Texts {
 const isFreshStart = (start: NonNullable<PendingStart>): boolean => start.loopReset === true || start.compactionClear === true
 
 // the entries a hook adds to the model's context: the disk notice, the checkout-behind notice and, when there is one, the session start line. The time stamp is no entry of the
-// plugin's: it is the `clock_time` slot of the bundle's `prompt.submit` texts (AC 72124).
+// bundle's: the plugin stamps each prompt itself (`timeLine`), whatever the bundle says.
 // The start is TAKEN by the hook (`takeTry`) before the start's own slow reads, in the one order of arrival, so two hooks landing together (a fresh desktop session's first prompt runs the hook twice) never both tell it.
 async function noticeStartEntries($: any, pending: MomentTry | null, trigger: 'prompt' | 'tool', agent: string, budget: Budget): Promise<Item[]> {
   const disk = await diskEntries($, trigger, agent, budget)
@@ -4335,11 +4336,13 @@ async function onPromptStamp($: any, e: any, next: any) {
   readyStopped = false
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
   const budget = await hookBudget($, next.signal)
-  // the start is taken and the clock stamped in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the start also takes the first stamp
+  // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
+  // the stamp is the plugin's own line, no bundle text. It comes first, and it is no item of `hookTells`: kept for a later hook it would tell the wrong time
+  const stamp = await timeLine($)
   const told = await hookTells($, budget, MAIN_KEY, async () => ({ items: await promptItems($, e, budget) }))
   let entered = false
   try {
-    const r = await next({ ...e, context: [...(e.context ?? []), ...told.items.map(i => i.text)] })
+    const r = await next({ ...e, context: [...(e.context ?? []), stamp, ...told.items.map(i => i.text)] })
     entered = r?.drop === undefined
     return r
   } finally {
@@ -4348,11 +4351,10 @@ async function onPromptStamp($: any, e: any, next: any) {
   }
 }
 
-// What a prompt of the main conversation tells
+// What a prompt of the main conversation tells after its time stamp: what the bundle tells at a prompt, or the line that holds it, then the rest
 async function promptItems($: any, e: any, budget: Budget): Promise<Item[]> {
   const pending = await takeTry($, budget, takeStart)
   const signedIn = await signedInWithAgent($)
-  // a prompt of the main conversation: what the bundle tells at a prompt (the time stamp is its `clock_time` slot; the start texts it was owed before this hook ride with it), or the line that holds it. It comes first: what a prompt carries begins with its time
   const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
   // the moments the conversation still owes ride with the prompt, as the start events it was owed did
   const owed = await owedMomentEntries($, budget)
@@ -4931,7 +4933,7 @@ async function onSubagentStart($: any, e: any, next: any) {
   // its activity row opens
   detach($, '50 Arms activity report', reportSubagentStart($, e))
   const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($, next.signal), { owes: true, subAgentStart: true, extra: { sub_agent_id: String(e.agent_id), profile: String(e.agent_type ?? ''), ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
-  const pacing = await pacingLine(pacingEnv($))
+  const pacing = await pacingLine(pacingEnv($, next.signal))
   return withLine(started.reduce((acc, text) => withLine(acc, text), r), pacing)
 }
 
@@ -5223,11 +5225,12 @@ async function ownAgentTypes($: any): Promise<{ type: string; model: string | nu
   )
 }
 
-// the engine calls the pacing guard makes, as closures (the engine follows `$` only into a function in this file).
-function pacingEnv($: any) {
+// the engine calls the pacing guard makes, as closures (the engine follows `$` only into a function in this file). `signal`: whether the engine gave the hook up (`hookBudget`), for the words of a refusal it tells.
+function pacingEnv($: any, signal: AbortSignal | null) {
   return {
     agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
     ownAgentTypes: () => ownAgentTypes($),
+    refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => refusalWords($, parts, agentId, signal),
     now: () => $.clock.now(),
     within: <T,>(ms: number, work: Promise<T>, late: () => T) => withinDeadline($, ms, work, late),
     // the pacing calls go to the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
@@ -5239,6 +5242,27 @@ function pacingEnv($: any) {
     toast: (text: string) => $.ui.toast(text),
     // the hourglass is the title's: a change of the slot-refused state redraws it (desktop; a terminal's title follows at each prompt)
     onSlotChange: () => requestTitleSync($),
+  }
+}
+
+// The reason of a refused sub-agent start, told to the loop that asked for it (`agentId`, undefined for the main conversation): its parts in order, each worded by `workflowWords`, all within one hook deadline. A loading or hold line
+// met on the way ends the reason, so it is never lost. Never rejects: the start is refused whatever the bundle does, so a fault is shown to the person and the reason is the floor lines.
+// A session not signed in with an agent (a dispatched orchestrator, which has the server `platform` only) reads no bundle: its reason is the floor lines at once, as the Stop's is.
+async function refusalWords($: any, parts: readonly WorkflowPart[], agentId: string | undefined, signal: AbortSignal | null): Promise<string> {
+  try {
+    if (!(await signedInWithAgent($))) return parts.map(part => workflowText(part, null)).join('\n\n')
+    const budget = await hookBudget($, signal)
+    const words: string[] = []
+    const notices: string[] = []
+    for (const part of parts) {
+      const worded = await workflowWords($, part, agentId, 'plugin.context', budget)
+      words.push(worded.words)
+      if (worded.outcome.kind === 'held' && worded.outcome.text !== null) notices.push(worded.outcome.text)
+    }
+    return [...words, ...notices].join('\n\n')
+  } catch (err: any) {
+    $.ui.toast(`50 Arms' words for a refused sub-agent start could not be read: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
+    return parts.map(part => workflowText(part, null)).join('\n\n')
   }
 }
 
@@ -5533,18 +5557,25 @@ async function onReportStop($: any, e: any, next: any) {
   const r = await next(e)
   if (verdict.kind === 'failed') $.ui.toast(skippedLine(verdict.reason))
   if (verdict.kind === 'cards' && verdict.heldSkipped !== null) $.ui.toast(heldSkippedLine(verdict.heldSkipped))
-  // one block carries both reasons, each only when it has cards
-  const reasons = verdict.kind === 'cards' ? [...(verdict.held.length > 0 ? [heldIdleReason(verdict.held)] : []), ...(verdict.cards.length > 0 ? [blockReason(verdict.cards)] : []), ...(verdict.reviewable.length > 0 ? [reviewReason(verdict.reviewable)] : [])] : []
-  if (reasons.length === 0) return r
-  const own = reasons.join('\n\n')
-  // `turn.stop` is the moment ready cards or held work are idle (its catalog description): the bundle's texts for it join the plugin's own refusal, which they name as `next_step`. Never a stop that a Stop hook already
-  // blocked (`stop_hook_active`), so no attached policy can keep a session from stopping
-  if (e.agent_id !== undefined || e.stop_hook_active === true || !(await signedInWithAgent($))) return { ...r, block: own }
-  // only the Stop block carries it: a text of another mechanism is never decided here, and a stop is no channel for the start texts a context is owed
-  const told = await tellEvent($, 'turn.stop', null, budget, { extra: { next_step: own }, mechanisms: ['plugin.stop_block'] })
-  // a context that turned out held at this stop is told so beside its tool results, never by a pick-up-cards block
-  if (told.kind === 'held') return r
-  return { ...r, block: [own, ...textsOf(told)].join('\n\n') }
+  // `cards` is judged only for the main conversation's own stop that no Stop hook already blocked (above), so no policy can keep a session from stopping
+  if (verdict.kind !== 'cards') return r
+  // one block carries every reason that has cards, each the text of its own event
+  const parts: WorkflowPart[] = [
+    ...(verdict.held.length > 0 ? [{ event: 'turn.stop.held_idle' as const, slots: cardListSlots(verdict.held) }] : []),
+    ...(verdict.cards.length > 0 ? [{ event: 'turn.stop.ready_cards' as const, slots: cardListSlots(verdict.cards) }] : []),
+    ...(verdict.reviewable.length > 0 ? [{ event: 'turn.stop.review_runnable' as const, slots: reviewCardSlots(verdict.reviewable) }] : []),
+  ]
+  if (parts.length === 0) return r
+  // a session with no agent reads no bundle
+  if (!(await signedInWithAgent($))) return { ...r, block: parts.map(part => workflowText(part, null)).join('\n\n') }
+  const reasons: string[] = []
+  for (const part of parts) {
+    const worded = await workflowWords($, part, null, 'plugin.stop_block', budget)
+    // a context that turned out held at this stop gets no block for it, and the loading line this read marked told is dropped, not told beside its next tool result (the hold line, after two minutes, still is). What was worded before it was counted told, so the block still carries that
+    if (worded.outcome.kind === 'held') break
+    reasons.push(worded.words)
+  }
+  return reasons.length === 0 ? r : { ...r, block: reasons.join('\n\n') }
 }
 
 // ---- an operator session is compacted only after its agent says ready ----------------------------------------------
@@ -6462,17 +6493,9 @@ type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, stri
 
 // the slots the plugin owns, filled for the ones an event's texts name
 // Each source a slot needs is read only when a named slot needs it, and ends by `deadlineAt` (the hook's one deadline), a source cut off by it being a stated failure.
-async function slotsOf($: any, event: string, names: string[], extra: Record<string, string>, deadlineAt: number): Promise<Record<string, string>> {
+async function slotsOf($: any, names: string[], extra: Record<string, string>, deadlineAt: number): Promise<Record<string, string>> {
   const slots: Record<string, string> = { ...extra }
   const has = (n: string) => names.includes(n) && slots[n] === undefined
-  if (has('clock_time')) {
-    // the time stamp is a computed value, never a plugin text: a prompt's stamp counts from the last one stamped, every other event gets the clock alone
-    if (event === 'prompt.submit') slots.clock_time = await timeLine($)
-    else {
-      const now = await $.clock.now()
-      slots.clock_time = nextStamp(now, -new Date(now).getTimezoneOffset(), null).line.replace(/ \+0$/, '')
-    }
-  }
   if (has('owed_list')) slots.owed_list = owedListSlot(await owedSource($, deadlineAt))
   if (has('plan_id') || has('plan_name')) {
     const plan = await briefingPlan($)
@@ -6585,7 +6608,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   let rendered: { entries: string[]; groups: number[] }
   try {
     for (const m of roleLost ? events.filter(e => e.event !== event) : events) {
-      const slots = await slotsOf($, m.event, namedSlots(bundle, m.event), m.event === event ? moment.extra ?? {} : {}, budget.deadlineAt)
+      const slots = await slotsOf($, namedSlots(bundle, m.event), m.event === event ? moment.extra ?? {} : {}, budget.deadlineAt)
       // the reads the bundle names for this event, which only 50 Arms can build at this moment
       const fetched = await callTimeReads($, budget, bundle.events.find(e => e.event === m.event)?.reads ?? [], key === MAIN_KEY ? null : key)
       const own = claim !== null && m.event === BIND_EVENT ? ownTexts(moment.role === undefined ? await fetchRole($, budget) : { role: moment.role, parts: [...(moment.parts ?? [])] }, claim) : []
@@ -6669,8 +6692,8 @@ async function tellMoment($: any, taken: MomentTry, at: MomentAt, budget: Budget
     if ((await tryNow($, budget, taken)) === null) return { kind: 'gone' }
     const key = await roleKeyNewest($)
     const answer = await readMoment($, at, budget)
-    const slots = await slotsOf($, event, slotNames(answer.texts.map(t => t.text)), {}, budget.deadlineAt)
-    const bindSlots = answer.role === null && answer.parts.length === 0 ? {} : await slotsOf($, BIND_EVENT, namedSlots(bundle, BIND_EVENT), {}, budget.deadlineAt)
+    const slots = await slotsOf($, slotNames(answer.texts.map(t => t.text)), {}, budget.deadlineAt)
+    const bindSlots = answer.role === null && answer.parts.length === 0 ? {} : await slotsOf($, namedSlots(bundle, BIND_EVENT), {}, budget.deadlineAt)
     const card = cardOfKey(key)
     const deliveredAt = new Date(await $.clock.now()).toISOString()
     let decision: Decision | null = null
@@ -6709,6 +6732,14 @@ async function owedMomentEntries($: any, budget: Budget): Promise<{ items: Item[
     items.push(...momentItems({ ...outcome, tryId: taken.id }))
   }
   return { items, held: null }
+}
+
+// The words of a workflow moment the plugin recognises itself (`WORKFLOW_FLOORS`, hooks/bundle/floor.ts): the bundle's text of the moment's own event with the plugin's slots filled, or the floor line when no text arrives (no bundle, a
+// held context, a policy the bundle does not carry). `outcome` tells the caller whether the context turned out held.
+async function workflowWords($: any, part: WorkflowPart, agentId: unknown, mechanism: 'plugin.stop_block' | 'plugin.context', budget: Budget): Promise<{ words: string; outcome: EventOutcome }> {
+  const outcome = await tellEvent($, part.event, agentId, budget, { extra: part.slots, mechanisms: [mechanism] })
+  const told = textsOf(outcome)
+  return { words: workflowText(part, told.length === 0 ? null : told.join('\n\n')), outcome }
 }
 
 // the texts an event told a hook that carries them as context
@@ -6919,7 +6950,7 @@ export const register: Register = (on, options) => {
   on('session.measure', onMeasure)
   // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
   on('agent.spawn', async ($, e, next) => {
-    const env = pacingEnv($)
+    const env = pacingEnv($, next.signal)
     const started = await spawnGuard(env)(e, next)
     if (started.deny === undefined) {
       const now = await $.clock.now()
