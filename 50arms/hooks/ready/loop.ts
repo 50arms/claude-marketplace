@@ -91,8 +91,9 @@ export function serverLoopOf(body: any, route: string): ServerLoop | null {
   if (job?.kind === 'plan' && typeof job.id === 'number') return { repo: loop.repo, job: { kind: 'plan', id: job.id }, ended: loop.ended, releaseId }
   if (job?.kind === 'job' && typeof job.queue_item_id === 'number') return { repo: loop.repo, job: { kind: 'job', queue_item_id: job.queue_item_id }, ended: loop.ended, releaseId }
   if ((job?.kind === 'behavior_policy' || job?.kind === 'behavior_policy_group') && typeof job.id === 'string' && job.id !== '') return { repo: loop.repo, job: { kind: job.kind, id: job.id }, ended: loop.ended, releaseId }
-  if (job?.kind === 'docs_land' && Number.isInteger(job.accept_id)) return { repo: loop.repo, job: { kind: 'docs_land', accept_id: job.accept_id }, ended: loop.ended, releaseId }
-  throw bad('whose job is not a card, a plan, a queue job, a docs land job, a behavior policy or a behavior policy group')
+  // `docs_merge` is the docs merge job's new name and `docs_land` its old one: a dashboard sends the new name only to a plugin that reads it, so both are read alike while servers send either.
+  if ((job?.kind === 'docs_merge' || job?.kind === 'docs_land') && Number.isInteger(job.accept_id)) return { repo: loop.repo, job: { kind: job.kind, accept_id: job.accept_id }, ended: loop.ended, releaseId }
+  throw bad('whose job is not a card, a plan, a queue job, a docs merge job, a behavior policy or a behavior policy group')
 }
 
 // What `POST /api/plan-sessions/me/cleared` answered: `rejoined` says whether the session holds a ready mark now, and `repo` is that mark (a repeated report after a lost reply answers the mark the session holds, so `rejoined: true` may

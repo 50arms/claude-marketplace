@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CP-193: the hooks-module check of the landing runner's batch (.danxbot/config/landing.json), moved out of publish.sh. A plugin whose
+// CP-193: the hooks-module check of the landing runner's batch (.danxbot/config/landing.json). A plugin whose
 // hooks.json declares "modules" ships native function hooks; the engine loads a module whole or not at all and says nothing visible when one fails,
 // so `claude plugin validate <plugin>` runs for each such plugin. The CLI is CLAUDE_BIN when set, else `claude` on PATH, else the Claude desktop app's own CLI
 // (CLAUDE_CODE_EXECPATH of a Claude session, else the newest `claude-code/<version>/<hash>/claude.exe` under the app's data folder): the landing runner's shell has no

@@ -117,6 +117,29 @@ class Session {
 }
 
 /**
+ * Stops the browser (`exited()` says whether it has), then deletes its profile. A browser still running keeps
+ * writing into its profile and brings back what a delete removed, so the delete waits for the exit, a forced one too.
+ */
+export async function endBrowser({ child, exited, profile, exitWaitMs = EXIT_WAIT_MS }) {
+  // A profile that will not delete must not mask a capture already written (or the real launch error).
+  try {
+    if (child && !exited()) await stopBrowser(child, exited, exitWaitMs);
+    if (profile) rmSync(profile, { recursive: true, force: true, ...RM_RETRY });
+  } catch (e) {
+    console.warn(`capture-screenshot: could not remove ${profile}: ${e.message}`);
+  }
+}
+
+/** Asks the browser to exit; one that is still running after `exitWaitMs` is killed, and waited for again. */
+async function stopBrowser(child, exited, exitWaitMs) {
+  child.kill();
+  const exitedPolitely = await poll("the browser to exit", exitWaitMs, exited).then(() => true, () => false);
+  if (exitedPolitely) return;
+  child.kill("SIGKILL");
+  await poll("the browser to exit after SIGKILL", exitWaitMs, exited);
+}
+
+/**
  * Launches a headless browser on a throwaway profile; returns a page session and a close().
  * Whatever fails, and on SIGINT/SIGTERM, the browser is killed and the profile removed.
  */
@@ -131,22 +154,7 @@ export async function launchPage(executable, timeoutMs) {
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigterm);
     session?.close();
-    if (child && !exited) {
-      child.kill();
-      try {
-        await poll("the browser to exit", EXIT_WAIT_MS, () => exited);
-      } catch {
-        child.kill("SIGKILL");
-      }
-    }
-    if (profile) {
-      // A profile that will not delete must not mask a capture already written (or the real launch error).
-      try {
-        rmSync(profile, { recursive: true, force: true, ...RM_RETRY });
-      } catch (e) {
-        console.warn(`capture-screenshot: could not remove ${profile}: ${e.message}`);
-      }
-    }
+    await endBrowser({ child, exited: () => exited, profile });
   };
   // The kill itself makes an in-flight wait fail; the signal's exit code outranks that error (see the script's catch).
   const onSignal = (code) => () => {

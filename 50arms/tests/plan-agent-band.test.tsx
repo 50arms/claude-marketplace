@@ -48,14 +48,16 @@ describe('the agent and its association in the band label', () => {
     const halted = (body: unknown) => ({ ok: false, status: 0, body: { error: JSON.stringify(body) } })
     expect(agentBlockOf(halted(AGENT_GATE_HALT('agent_needed')))).toBe('agent_needed')
     expect(agentBlockOf(halted(AGENT_GATE_HALT('agent_limit_reached')))).toBe('agent_limit_reached')
-    expect(agentBlockOf(halted({ state: 'agent_needed' }))).toBe(null)
+    // CP-255: the state alone says it, with or without an instruction
+    expect(agentBlockOf(halted({ state: 'agent_needed' }))).toBe('agent_needed')
+    expect(agentBlockOf(halted({ state: 'agent_limit_reached', policies: [{ key: 'k', text: 'Wait.' }] }))).toBe('agent_limit_reached')
     expect(agentBlockOf({ ok: false, status: 0, body: { error: 'not json' } })).toBe(null)
     // the dashboard's own refusal for a session whose agent was released: status 403, body {error, state, instruction}
     const refused = (status: number, body: unknown) => ({ ok: false, status, body })
     for (const state of ['agent_not_held', 'agent_needed', 'agent_limit_reached'] as const) {
       expect(agentBlockOf(refused(403, { error: state, state, instruction: 'Call session_connect.' }))).toBe(state)
     }
-    expect(agentBlockOf(refused(403, { error: 'agent_not_held', state: 'agent_not_held' }))).toBe(null)
+    expect(agentBlockOf(refused(403, { error: 'agent_not_held', state: 'agent_not_held' }))).toBe('agent_not_held')
     expect(agentBlockOf(refused(403, { error: 'forbidden', state: 'something_else', instruction: 'x' }))).toBe(null)
     expect(agentBlockOf(refused(409, { error: 'agent_not_held', state: 'agent_not_held', instruction: 'x' }))).toBe(null)
     expect(agentBlockOf({ ok: true, status: 200, body: { state: 'agent_not_held', instruction: 'x' } })).toBe(null)

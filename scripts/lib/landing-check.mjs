@@ -41,10 +41,18 @@ export function batchRange(env) {
   return { base, head };
 }
 
+/** `command args` in `root` with its output captured: `{ok, stdout, stderr, out, error}` (`out` both streams joined and trimmed); never throws, so a caller decides what a failure means. */
+export function capture(root, command, args, options = {}) {
+  const r = spawnSync(command, args, { cwd: root, encoding: "utf8", windowsHide: true, maxBuffer: GIT_OUTPUT_MAX_BYTES, ...options });
+  const stdout = r.stdout ?? "";
+  const stderr = r.stderr ?? "";
+  return { ok: !r.error && r.status === 0, stdout, stderr, out: `${stdout}${stderr}`.trim(), error: r.error?.message };
+}
+
 /** `git <args>` in `root`; a git that cannot answer is a fault of the check, never a verdict. */
 export function git(root, ...args) {
-  const r = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true, maxBuffer: GIT_OUTPUT_MAX_BYTES });
-  if (r.error || r.status !== 0) throw new CheckFault(`git ${args.join(" ")} failed: ${r.error?.message ?? r.stderr.trim()}`);
+  const r = capture(root, "git", args);
+  if (!r.ok) throw new CheckFault(`git ${args.join(" ")} failed: ${r.error ?? r.stderr.trim()}`);
   return r.stdout;
 }
 

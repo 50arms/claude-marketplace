@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { PERMISSION_POLL_MS } from '../hooks/plan/config'
-import { claimStatus, permissionRequestOf } from '../hooks/plan/permission'
+import { claimStatus, permissionRequestOf, refusalPermissionRequestOf } from '../hooks/plan/permission'
 import { test, SURFACES, browserCalls, dashboard, linksOf, startSession } from './plan-kit'
 import { RELAY_MARKER } from '../hooks/relay/config'
 
@@ -55,8 +55,8 @@ describe('permissionRequestOf', () => {
 describe('claimStatus', () => {
   test('answers the decision the claim route gives, with the permissions granted', () => {
     expect(claimStatus({ status: 'pending', granted: null })).toEqual({ kind: 'pending' })
-    expect(claimStatus({ status: 'approved', granted: ['team.members.view'] })).toEqual({ kind: 'granted', granted: ['team.members.view'] })
-    expect(claimStatus({ status: 'claimed', granted: ['boards.view'] })).toEqual({ kind: 'granted', granted: ['boards.view'] })
+    expect(claimStatus({ status: 'approved', granted: ['team.members.view'], refused_call: null })).toEqual({ kind: 'granted', granted: ['team.members.view'], refusedCall: null })
+    expect(claimStatus({ status: 'claimed', granted: ['boards.view'], refused_call: { method: 'GET', path: '/api/repos' } })).toEqual({ kind: 'granted', granted: ['boards.view'], refusedCall: 'GET /api/repos' })
     expect(claimStatus({ status: 'denied', granted: null })).toEqual({ kind: 'denied' })
     expect(claimStatus({ status: 'expired', granted: null })).toEqual({ kind: 'expired' })
   })
@@ -363,5 +363,83 @@ describe('the model is told the decision', () => {
     await d.clock.settle()
     expect(await band.find({ key: 'open-permission' })).toBeUndefined()
     expect(promptsOf(d)).toHaveLength(1)
+  })
+})
+
+// a call the model made that the dashboard refused for permissions a person could grant opens a permission request by itself and names it in the refusal;
+// the plugin watches it like one the model asked for, and a grant tells the model which call it was (nothing makes the call again)
+const API = 'mcp__plugin_50arms_platform__50arms_api'
+const REFUSAL = (granted = false) => ({
+  error: 'forbidden',
+  permission: 'boards.view',
+  permission_request: { publicId: 'aaaa', approvalUrl: URL_A, confirmCode: 'CODE1', permissions: ['boards.view'], granted },
+})
+
+describe('refusalPermissionRequestOf', () => {
+  test('reads the request a refusal names, and nothing from a body without one or one granted as it opened', () => {
+    expect(refusalPermissionRequestOf(REFUSAL())).toEqual({ url: URL_A, code: 'CODE1', publicId: 'aaaa', permissions: ['boards.view'] })
+    expect(refusalPermissionRequestOf(REFUSAL(true))).toBeNull()
+    expect(refusalPermissionRequestOf({ error: 'forbidden', permission: 'boards.view' })).toBeNull()
+    expect(refusalPermissionRequestOf({ permission_request: { publicId: 'aaaa', approvalUrl: URL_A } })).toBeNull()
+    expect(refusalPermissionRequestOf(undefined)).toBeNull()
+  })
+})
+
+describe('a request a refused call opened', () => {
+  async function refuse($: any, on: any, body: unknown = REFUSAL()) {
+    const d = dashboard(on)
+    // the model's own call, as the dashboard MCP answers a 403 (a normal result whose envelope is not ok)
+    on('tool.call', { tool: API }, () => ({ result: {}, text: JSON.stringify({ ok: false, status: 403, body }), isError: false }) as any)
+    await startSession($, d, 'desktop')
+    const band = await $.ui.mount(BAND)
+    const ran = await $.tool.call({ tool: API, method: 'GET', path: '/api/repos' } as any)
+    await d.clock.settle()
+    return { d, band, ran }
+  }
+
+  test('the band shows it once, even when a second refusal names the same request, and the model is told the band has it', async ($, on) => {
+    const { d, band, ran } = await refuse($, on)
+    expect(permissionLabel(await linksOf(band))).toBe('⚠ 1 permission request')
+    expect((await band.findAll({ type: 'Text' })).map((t: any) => t.text)).toContain('code CODE1')
+    expect(ran.context.filter((c: string) => c.includes('approval link'))).toHaveLength(1)
+    await $.tool.call({ tool: API, method: 'GET', path: '/api/repos' } as any)
+    await d.clock.settle()
+    expect(permissionLabel(await linksOf(band))).toBe('⚠ 1 permission request')
+  })
+
+  test('a request granted as it opened is not watched', async ($, on) => {
+    const { d, band } = await refuse($, on, REFUSAL(true))
+    expect(await band.find({ key: 'open-permission' })).toBeUndefined()
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    expect(claims(d)).toHaveLength(0)
+  })
+
+  test('a grant tells the model once, naming the refused call', async ($, on) => {
+    const { d, band } = await refuse($, on)
+    d.world.permissionClaim = 'approved'
+    d.world.permissionGranted = ['boards.view']
+    d.world.permissionRefusedCall = { method: 'GET', path: '/api/repos' }
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    expect(await band.find({ key: 'open-permission' })).toBeUndefined()
+    const told = promptsOf(d)
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain('your refused call GET /api/repos opened')
+    expect(told[0]).toContain('granted boards.view')
+    expect(told[0]).not.toContain('Not granted')
+  })
+
+  test('a grant of part of what was asked names the call and what was not granted', async ($, on) => {
+    const { d } = await refuse($, on, { ...REFUSAL(), permission_request: { ...REFUSAL().permission_request, permissions: ['boards.view', 'team.members.view'] } })
+    d.world.permissionClaim = 'approved'
+    d.world.permissionGranted = ['boards.view']
+    d.world.permissionRefusedCall = { method: 'GET', path: '/api/repos' }
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    const told = promptsOf(d)
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain('your refused call GET /api/repos opened')
+    expect(told[0]).toContain('Not granted: team.members.view')
   })
 })

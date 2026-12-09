@@ -254,7 +254,7 @@ for (const surface of SURFACES) {
       expect(await texts(band)).toContain('50 Arms: signed out')
       await band.press({ key: 'sign-in' })
       await d.clock.settle()
-      expect(connectCalls(d)[0]!.args).toEqual({ target: 'PLAN-23', title: 'PLAN-23: 50 Arms plugin' })
+      expect(connectCalls(d)[0]!.args).toEqual({ target: 'PLAN-23', title: 'PLAN-23: 50 Arms plugin', person_sign_in: true })
       expect(connectCalls(d).every((c: any) => c.args.disconnect === undefined)).toBe(true)
       // DX-4530: approved: the model is told, once, that it is signed in and back on the plan it was on
       d.world.signIn.approved = true
@@ -279,7 +279,7 @@ for (const surface of SURFACES) {
       await band.press({ key: 'sign-in' })
       await d.clock.settle()
       // CP-93: on the desktop the app's title (the sync's read of it) is what a sign-in sends
-      expect(connectCalls(d)[0]!.args).toEqual(surface === 'desktop' ? { target: 'PLAN-23', title: 'PLAN-23 Agent mode' } : { target: 'PLAN-23' })
+      expect(connectCalls(d)[0]!.args).toEqual(surface === 'desktop' ? { target: 'PLAN-23', title: 'PLAN-23 Agent mode', person_sign_in: true } : { target: 'PLAN-23', person_sign_in: true })
     })
 
     // DX-4630: the link and code are drawn the moment the request exists, whatever the browser does: a refused or slow browser
@@ -373,7 +373,7 @@ for (const surface of SURFACES) {
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       await band.press({ key: 'sign-in' })
       await d.clock.settle()
-      expect(connectCalls(d)[0]!.args).toEqual(surface === 'desktop' ? { title: 'PLAN-23 Agent mode' } : {})
+      expect(connectCalls(d)[0]!.args).toEqual(surface === 'desktop' ? { title: 'PLAN-23 Agent mode', person_sign_in: true } : { person_sign_in: true })
       d.world.signIn.approved = true
       await d.clock.advance(45_000)
       await d.clock.settle()

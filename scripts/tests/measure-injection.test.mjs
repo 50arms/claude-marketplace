@@ -75,15 +75,16 @@ test("a plugin whose stamp.ts cannot be run is an error row (DX-4234)", () => {
   }
 });
 
-// A throwaway marketplace of one plugin with the given hooks.json, with this checkout's measure-injection.mjs beside it: the
-// harness reads its repo root from its own location.
+// A throwaway marketplace of one plugin with the given hooks.json, with this checkout's measure-injection.mjs and the marketplace
+// reader it imports beside it: the harness reads its repo root from its own location.
 function fakeRepo(hooksJson) {
   const repo = mkdtempSync(path.join(tmpdir(), "measure-injection-repo-"));
   mkdirSync(path.join(repo, ".claude-plugin"), { recursive: true });
-  writeFileSync(path.join(repo, ".claude-plugin", "marketplace.json"), JSON.stringify({ plugins: [{ name: "p", source: "./p" }] }));
+  writeFileSync(path.join(repo, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "m", plugins: [{ name: "p", source: "./p" }] }));
   mkdirSync(path.join(repo, "p", "hooks"), { recursive: true });
   writeFileSync(path.join(repo, "p", "hooks", "hooks.json"), JSON.stringify(hooksJson));
-  mkdirSync(path.join(repo, "scripts"), { recursive: true });
+  mkdirSync(path.join(repo, "scripts", "lib"), { recursive: true });
   copyFileSync(SCRIPT, path.join(repo, "scripts", "measure-injection.mjs"));
+  copyFileSync(path.join(REPO_ROOT, "scripts", "lib", "marketplace.mjs"), path.join(repo, "scripts", "lib", "marketplace.mjs"));
   return repo;
 }

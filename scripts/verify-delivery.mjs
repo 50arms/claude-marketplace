@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 //
-// Post-delivery check for scripts/publish.sh (DX-3057).
+// Post-delivery check for the delivery command (scripts/deliver.mjs; DX-3057).
 //
-// After publish.sh bumps + pushes a plugin's version and runs
+// After the landing runner lands a plugin's version bump and scripts/deliver.mjs runs
 // update-plugins.sh, this proves the bump is actually LIVE on this
 // machine rather than assuming a zero exit from update-plugins.sh means
 // so. It reads this machine's installed_plugins.json + plugin cache
@@ -29,7 +29,7 @@
 // Exit 0 only if every checked row matches and the cache is current.
 // Exit 1 on any mismatch OR any read/shape error, printing one line per
 // row (OK / SKIPPED / MISMATCH) plus any structural errors, so the
-// caller (publish.sh) can just check the exit status.
+// caller (deliver.mjs) can just check the exit status.
 //
 // Usage:
 //   node scripts/verify-delivery.mjs <installedFile> <cacheRoot> <marketplace> <plugin> <expected>
