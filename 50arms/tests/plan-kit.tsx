@@ -617,8 +617,8 @@ export function dashboard(
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
     role: null as unknown,
-    // DX-8624: the card's policy parts the role read answers as `card_policies` (undefined: a dashboard that does not serve the key yet)
-    cardPolicies: undefined as unknown,
+    // DX-8624: the card's policy parts the role read answers as `card_policies` (empty for a session holding no card; undefined: a malformed answer without the key)
+    cardPolicies: [] as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
     // a one-shot hold of the next role read: its answer is made as the call arrives (`reached` is then called) and is on its way until `until` resolves
