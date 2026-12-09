@@ -116,7 +116,7 @@ export type RelayState = { phase: 'off' | 'streaming' | 'retrying' | 'held' | 's
 // on the list; `waiting`: on the list; `working`: on a job, or waiting for 50 Arms to ask for and release the clear after it; `resetting`: clearing. `rejoining`: the report that the clear ran is owed. `told`: the last
 // failure shown, so a failure that repeats every minute is shown once. `agentName`: the agent the row last showed, to tell a model on work when a claim hands another. `agentBlockTold`: the agent refusal state (`agent_needed`, `agent_limit_reached`) whose instruction the model was last told, so a retry meeting the same refusal tells nothing. When a job has ended is the dashboard's to say (its `ready_loop`), never the plugin's.
 // a job of the loop as the dashboard names it (`ready_loop.job`)
-export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_land'; accept_id: number }
+export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_merge' | 'docs_land'; accept_id: number }
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null }
 
 // the last time stamp handed to the model: when (epoch ms) and which local day (YYYYMMDD) it was; null before the first.
