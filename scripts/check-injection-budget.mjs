@@ -69,7 +69,7 @@ function main() {
 
   // TEST-ONLY escape hatch (AC 32514): a fixture path in place of a real
   // measurement, so the ceiling-fail path is provable without an actual
-  // over-budget hook script. Production/publish.sh callers never pass this.
+  // over-budget hook script. Production callers never pass this.
   const totals =
     totalsJsonIdx !== -1
       ? JSON.parse(fs.readFileSync(args[totalsJsonIdx + 1], "utf8"))

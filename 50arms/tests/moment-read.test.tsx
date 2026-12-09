@@ -55,7 +55,7 @@ for (const surface of SURFACES) {
     for (const [source, moment] of SESSION_MOMENTS) {
       test(`a ${source} after a connect reply that carried the role still makes the moment read, exactly one, and no plain role read follows`, async ($, on) => {
         const d = await started($, on)
-        connectReply = envelope({ computed: roleEntry('Your role: from the connect reply.') })
+        connectReply = envelope({ card_policies: [], computed: roleEntry('Your role: from the connect reply.') })
         await $.tool.call(CONNECT)
         await d.clock.settle()
         d.world.momentReads.length = 0

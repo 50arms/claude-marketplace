@@ -11,7 +11,8 @@ import { permissionExpiredNote } from './notes'
 //   { state: 'approval_required' | 'approval_pending', approvalUrl, confirmCode, instruction }
 // `approval_pending` is a repeat call for a set already asked for. The page is `<dashboard>/connect/<publicId>` and the key's own
 // claim route, `POST /api/permission-requests/<publicId>/claim`, answers `{status, granted}` with status one of
-// pending | approved | claimed | denied | expired, and `granted` the subset the owner granted once approved (null otherwise).
+// pending | approved | claimed | denied | expired, and `granted` the subset the owner granted once approved (null otherwise). Its `refused_call`
+// ({method, path}) is the call a refusal opened the request for, null for a request the model asked for with `request_permission`.
 // a request has no expiry clock: it stays open until the session that asked ends (its key revoked or lapsed), when
 // the claim answers `expired`. Only the claim decides it, so an `expiresAt` in the answer is not read.
 
@@ -29,6 +30,17 @@ export function permissionRequestOf(text: string | undefined, asked: unknown): P
   return { url: approval.url, code: approval.code, publicId, permissions }
 }
 
+// The request a refused `50arms_api` call opened, from the refusal's body: the dashboard opens a permission request by itself for a call refused for
+// permissions the key's owner could grant, and names it as `permission_request` {publicId, approvalUrl, confirmCode, permissions, granted}. null for any
+// other body, and for a request already granted as it opened (the refusal itself says the key holds the permissions now: nothing is left to wait on).
+export function refusalPermissionRequestOf(body: unknown): PermissionRequest | null {
+  const opened = (body as any)?.permission_request
+  if (opened === null || typeof opened !== 'object' || opened.granted === true) return null
+  const { publicId, approvalUrl, confirmCode, permissions } = opened
+  if (![publicId, approvalUrl, confirmCode].every(v => typeof v === 'string' && v !== '')) return null
+  return { url: approvalUrl, code: confirmCode, publicId, permissions: Array.isArray(permissions) ? permissions.filter((p: unknown): p is string => typeof p === 'string') : [] }
+}
+
 export const claimPath = (r: PermissionRequest) => `/api/permission-requests/${r.publicId}/claim`
 
 // the claim's answer as the decision the model is told. `approved` (the first claim of a grant) and `claimed` (every
@@ -36,7 +48,7 @@ export const claimPath = (r: PermissionRequest) => `/api/permission-requests/${r
 // naming no grant included, is `unknown`: the request stays for the next poll.
 export type ClaimDecision =
   | { kind: 'pending' }
-  | { kind: 'granted'; granted: string[] }
+  | { kind: 'granted'; granted: string[]; refusedCall: string | null }
   | { kind: 'denied' }
   | { kind: 'expired' }
   | { kind: 'unknown' }
@@ -46,9 +58,14 @@ export function claimStatus(body: any): ClaimDecision {
   if (status === 'pending' || status === 'denied' || status === 'expired') return { kind: status }
   if (status === 'approved' || status === 'claimed') {
     const granted = body.granted
-    return Array.isArray(granted) && granted.every(p => typeof p === 'string') ? { kind: 'granted', granted } : { kind: 'unknown' }
+    return Array.isArray(granted) && granted.every(p => typeof p === 'string') ? { kind: 'granted', granted, refusedCall: refusedCallOf(body.refused_call) } : { kind: 'unknown' }
   }
   return { kind: 'unknown' }
+}
+
+// the call a refusal opened the request for, as `<METHOD> <path>`; null when the answer names none (a request asked for with `request_permission`)
+function refusedCallOf(call: any): string | null {
+  return typeof call?.method === 'string' && call.method !== '' && typeof call?.path === 'string' && call.path !== '' ? `${call.method} ${call.path}` : null
 }
 
 // what one claim answer means for its request: `keep` it for the next poll, or `drop` it, telling the model `note`
@@ -60,13 +77,16 @@ export type Telling = { kind: 'note'; text: string } | { kind: 'event'; event: s
 export type Settled = { kind: 'keep' } | { kind: 'drop'; telling: Telling | null; granted?: string[] }
 
 // The bundle event a decision is told as: one per outcome whose wording differs, its slots the request's code and the lists as the person's decision made them.
-export function decisionTelling(r: Pick<PermissionRequest, 'code' | 'permissions'>, granted: readonly string[] | null): Telling {
+// A grant of a request a refused call opened (`refusedCall`, `<METHOD> <path>`) names that call, and says nothing made it again; a denial or a grant of nothing reads the same for either kind.
+export function decisionTelling(r: Pick<PermissionRequest, 'code' | 'permissions'>, granted: readonly string[] | null, refusedCall: string | null): Telling {
   const asked = r.permissions.join(', ')
   if (granted === null) return { kind: 'event', event: 'permission.denied', extra: { permission_code: r.code, permissions_asked: asked } }
   const notGranted = r.permissions.filter(p => !granted.includes(p))
   if (granted.length === 0) return { kind: 'event', event: 'permission.granted_none', extra: { permission_code: r.code, permissions_asked: asked } }
-  const extra = { permission_code: r.code, permissions_asked: asked, permissions_granted: granted.join(', ') }
-  return notGranted.length > 0 ? { kind: 'event', event: 'permission.granted_part', extra: { ...extra, permissions_not_granted: notGranted.join(', ') } } : { kind: 'event', event: 'permission.granted_all', extra }
+  const base = { permission_code: r.code, permissions_asked: asked, permissions_granted: granted.join(', ') }
+  const extra = refusedCall === null ? base : { ...base, refused_call: refusedCall }
+  if (notGranted.length === 0) return { kind: 'event', event: refusedCall === null ? 'permission.granted_all' : 'permission.refused_call_granted_all', extra }
+  return { kind: 'event', event: refusedCall === null ? 'permission.granted_part' : 'permission.refused_call_granted_part', extra: { ...extra, permissions_not_granted: notGranted.join(', ') } }
 }
 
 const KEEP: Settled = { kind: 'keep' }
@@ -78,8 +98,8 @@ export function settle(r: PermissionRequest, out: ToolOutcome): Settled {
   if (out.status === 404 || isSignedOut(out)) return expired(r)
   if (!out.ok) return KEEP
   const decision = claimStatus(out.body)
-  if (decision.kind === 'granted') return { kind: 'drop', telling: decisionTelling(r, decision.granted), granted: decision.granted }
-  if (decision.kind === 'denied') return drop(decisionTelling(r, null))
+  if (decision.kind === 'granted') return { kind: 'drop', telling: decisionTelling(r, decision.granted, decision.refusedCall), granted: decision.granted }
+  if (decision.kind === 'denied') return drop(decisionTelling(r, null, null))
   if (decision.kind === 'expired') return expired(r)
   return KEEP
 }

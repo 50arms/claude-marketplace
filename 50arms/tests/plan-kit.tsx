@@ -215,6 +215,8 @@ export const MOMENT_EVENTS = [
   slotted('band.disconnect', 2040, 'The operator disconnected this session from {{slot:left_ref}} "{{slot:left_name}}" with the band. It is still signed in. Do not call session_connect to join a plan or card, and do not write to /api/plans/mine routes, until the operator asks.', ['left_ref', 'left_name']),
   slotted('permission.granted_all', 2050, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved: granted {{slot:permissions_granted}}. Retry the call that was refused.', [...PERMISSION_SLOTS, 'permissions_granted'], 'plugin.prompt'),
   slotted('permission.granted_part', 2060, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved in part: granted {{slot:permissions_granted}}. Not granted: {{slot:permissions_not_granted}}. Retry the call that was refused.', [...PERMISSION_SLOTS, 'permissions_granted', 'permissions_not_granted'], 'plugin.prompt'),
+  slotted('permission.refused_call_granted_all', 2052, 'The person approved permission request {{slot:permission_code}} that your refused call {{slot:refused_call}} opened (asked: {{slot:permissions_asked}}): granted {{slot:permissions_granted}}. Nothing made that call again.', [...PERMISSION_SLOTS, 'permissions_granted', 'refused_call'], 'plugin.prompt'),
+  slotted('permission.refused_call_granted_part', 2062, 'The person approved permission request {{slot:permission_code}} that your refused call {{slot:refused_call}} opened (asked: {{slot:permissions_asked}}): granted {{slot:permissions_granted}}. Not granted: {{slot:permissions_not_granted}}. Nothing made that call again.', [...PERMISSION_SLOTS, 'permissions_granted', 'permissions_not_granted', 'refused_call'], 'plugin.prompt'),
   slotted('permission.granted_none', 2070, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved but granted none of it: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
   slotted('permission.denied', 2080, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was denied: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
   slotted('session.agent_changed', 2090, 'Your team agent lapsed and this session signed in again as {{slot:agent_name}}. Sign as {{slot:agent_name}} from now on.', ['agent_name'], 'plugin.prompt'),
@@ -628,7 +630,11 @@ export function dashboard(
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
     connectors: { reconnects: [] as string[] },
     // DX-4233: the plugin server's tools the session lists (see toolListAnswer)
-    tools: 'full' as 'full' | 'old' | 'none',
+    // 'signed-out': the server a session with no key has connected, which lists only `session_connect` and `restart_notice`, so the engine rejects every other tool as "no connected MCP tool";
+    // once the key is stored the list follows `listDelayMs` later on the fake clock (the app updates its tool list a little after the sign-in); `keyStoredAt` is when the key was stored (a sign-in's approval sets it, else the first read of the list that finds the key stored)
+    tools: 'full' as 'full' | 'old' | 'none' | 'signed-out',
+    listDelayMs: 0,
+    keyStoredAt: null as number | null,
     // DX-4234: the engine's file-exists check rejects with this text (a disk fault), when set
     fsError: undefined as string | undefined,
     // DX-4234: other sessions that hold a connection record on disk (a session a /clear ended that was on a plan)
@@ -654,8 +660,8 @@ export function dashboard(
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
     role: null as unknown,
-    // DX-8624: the card's policy parts the role read answers as `card_policies` (undefined: a dashboard that does not serve the key yet)
-    cardPolicies: undefined as unknown,
+    // DX-8624: the card's policy parts the role read answers as `card_policies` (empty for a session holding no card; undefined: a malformed answer without the key)
+    cardPolicies: [] as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-236: the role read made at a moment (`moment`, `moment_id` in its query) answers `{computed: role, moment_texts}`. `momentTexts` are the texts a test made up for a moment (a moment it does not set answers the kit's default: the
@@ -728,6 +734,8 @@ export function dashboard(
     permissionClaim: 'pending' as 'pending' | 'approved' | 'claimed' | 'denied' | 'expired' | 'notFound' | 'boom',
     // DX-4530: the subset the owner granted, which the claim answers once approved (and on every later, `claimed`, claim)
     permissionGranted: ['team.members.view'] as string[],
+    // the call a refusal opened the request for, which the claim answers as `refused_call`; null for a request asked for with request_permission
+    permissionRefusedCall: null as { method: string; path: string } | null,
     cards: [
       {
         id: 'DX-1',
@@ -861,7 +869,7 @@ export function dashboard(
       if (world.permissionClaim === 'notFound') return reply({ error: 'Not found' }, 404)
       if (world.permissionClaim === 'boom') return reply({ error: 'boom' }, 500)
       const decided = world.permissionClaim === 'approved' || world.permissionClaim === 'claimed'
-      return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null })
+      return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null, refused_call: world.permissionRefusedCall })
     }
     // DX-9227: the session's report that its /clear ran (`POST /api/plan-sessions/me/cleared {release_id}`, plan-sessions-routes handleCleared). While the release stands (the job ended, the session agreed, the release is the one the
     // stream named) the ended job the session still holds is left and the session is marked ready for the loop's repo, in one step; any other release changes nothing. The answer is the mark the session holds now, so a repeat after a lost reply reads it again.
@@ -1208,6 +1216,13 @@ export function dashboard(
       if (!sessionServers().includes(e.server)) return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "${e.server}"` }
       e = { ...e, server: SERVER }
     }
+    // a server that lists only its bootstrap tools: the engine rejects any other tool with the same words as a missing server
+    if (e.server === SERVER && world.tools === 'signed-out' && e.tool !== 'session_connect' && e.tool !== 'restart_notice') {
+      // a held call (`apiHolds`) is refused only once its hold is released, so a test can change the world while the call is out
+      const held = e.tool === '50arms_api' ? world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path) : -1
+      if (held !== -1) await world.apiHolds.splice(held, 1)[0].hold
+      return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "plugin:50arms:platform"` }
+    }
     // DX-4997 / DX-5033: the dashboard's rule for the agent pause, applied to every 50arms_api call the plugin makes
     if (e.server === SERVER && e.tool === '50arms_api') {
       if (options.mcp === 'strictKeys' && 'background' in e.args) {
@@ -1519,6 +1534,7 @@ export function dashboard(
         // approved: the key is stored, and the call goes on to connect the plan it was given (or answers signed_in)
         const approvedAnswer = () => {
           world.signedOut = null
+          world.keyStoredAt = clock.now()
           if (e.args.target === undefined) return { value: text({ state: 'signed_in', instruction: 'This session is signed in. Call `session_connect` with `target` to connect it to a plan or a card.' }) }
           world.titleSeen = e.args.title
           if (planNumberOf(e.args.target) === undefined) return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target } } }) }
@@ -1797,6 +1813,11 @@ export function dashboard(
   const toolListAnswer = () => {
     const tool = (server: string, name: string) => ({ name: serverToolName(server, name), description: '', mcp: true })
     if (notConnected() || world.tools === 'none') return { value: [] } as any
+    if (world.tools === 'signed-out' && world.signedOut === null) {
+      world.keyStoredAt ??= clock.now()
+      if (clock.now() - world.keyStoredAt >= world.listDelayMs) world.tools = 'full'
+    }
+    if (world.tools === 'signed-out') return { value: sessionServers().flatMap(server => [tool(server, 'session_connect'), tool(server, 'restart_notice')]) } as any
     return { value: sessionServers().flatMap(server => (world.tools === 'old' ? [tool(server, '50arms_api')] : [tool(server, '50arms_api'), tool(server, 'plan_events_wait')])) } as any
   }
   on('tool.list', () => (toolLists.n++, world.bound ? toolListAnswer() : unboundCall('$.tool.list')))

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// `claude` is not on PATH on every machine; CLAUDE_BIN names it (publish.sh reads the same variable).
+// `claude` is not on PATH on every machine; CLAUDE_BIN names it (the hooks-modules landing check reads the same variable).
 // No CLI is a failure, never a skip: a validate nobody ran proves nothing.
 const CLAUDE = process.env.CLAUDE_BIN ?? "claude";
 
