@@ -109,17 +109,10 @@ for (const surface of SURFACES) {
 
     test('a connect reply that carries the role whole counts as the role told: no role is told beside it or on the next hook, and none is fetched', async ($, on) => {
       const d = await started($, on)
-<<<<<<< ours
       bindRole(d, 99_000)
       d.world.role = roleEntry('ROLE from the role route.')
       const role = textLines('ROLE', 20)
-      connectReply = envelope({ computed: roleEntry(role) })
-=======
-      BOUND(d, 99_000)
-      d.world.role = ROLE('ROLE from the role route.')
-      const role = lines('ROLE', 20)
-      connectReply = envelope({ card_policies: [], computed: ROLE(role) })
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: roleEntry(role) })
       const connected = (await $.tool.call(CONNECT)) as any
       expect(((connected.context ?? []) as string[]).some(c => c.startsWith('ROLE'))).toBe(false)
       await d.clock.settle()
@@ -132,15 +125,9 @@ for (const surface of SURFACES) {
 
     test('a connect that names another plan than the stored view: the next hooks run before the refresh lands (no settle) and tell no role, fetch none and leave the other texts for the next hook', async ($, on) => {
       const d = await started($, on)
-<<<<<<< ours
       bindRole(d, 99_000)
       d.world.role = roleEntry('ROLE from the role route.')
-      connectReply = envelope({ computed: roleEntry(textLines('ROLE', 20)) }, 24)
-=======
-      BOUND(d, 99_000)
-      d.world.role = ROLE('ROLE from the role route.')
-      connectReply = envelope({ card_policies: [], computed: ROLE(lines('ROLE', 20)) }, 24)
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: roleEntry(textLines('ROLE', 20)) }, 24)
       const connected = (await $.tool.call(MOVE)) as any
       const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
       const later = (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
@@ -153,11 +140,7 @@ for (const surface of SURFACES) {
       bindRole(d, 99_000)
       d.world.role = roleEntry('ROLE from the role route.')
       d.failList(true)
-<<<<<<< ours
-      connectReply = envelope({ computed: roleEntry(textLines('ROLE', 20)) }, 24)
-=======
-      connectReply = envelope({ card_policies: [], computed: ROLE(lines('ROLE', 20)) }, 24)
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: roleEntry(textLines('ROLE', 20)) }, 24)
       await $.tool.call(MOVE)
       await d.clock.settle()
       for (let n = 0; n < 3; n++) {
@@ -173,11 +156,7 @@ for (const surface of SURFACES) {
       bindRole(d, 99_000)
       d.world.role = roleEntry('ROLE from the role route.')
       d.world.card = { id: 'DX-77', title: 'One-off fix' }
-<<<<<<< ours
-      connectReply = JSON.stringify({ ok: true, status: 200, body: { session: { cardId: 'DX-77' } }, role: { computed: roleEntry(textLines('ROLE', 20)) } })
-=======
-      connectReply = JSON.stringify({ ok: true, status: 200, body: { session: { cardId: 'DX-77' } }, role: { computed: ROLE(lines('ROLE', 20)), card_policies: [] } })
->>>>>>> theirs
+      connectReply = JSON.stringify({ ok: true, status: 200, body: { session: { cardId: 'DX-77' } }, role: { computed: roleEntry(textLines('ROLE', 20)), card_policies: [] } })
       const connected = (await $.tool.call({ tool: CONNECT.tool, target: 'dx-77' } as any)) as any
       await d.clock.settle()
       const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
@@ -221,15 +200,9 @@ for (const surface of SURFACES) {
 
     test('a connect reply whose role is cut short is no role told: the next hook tells it as always', async ($, on) => {
       const d = await started($, on)
-<<<<<<< ours
       bindRole(d, 99_000)
       d.world.role = roleEntry('ROLE from the role route.')
-      connectReply = envelope({ computed: { ...roleEntry('ROLE cut'), chars: 5_000 } })
-=======
-      BOUND(d, 99_000)
-      d.world.role = ROLE('ROLE from the role route.')
-      connectReply = envelope({ card_policies: [], computed: { ...ROLE('ROLE cut'), chars: 5_000 } })
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: { ...roleEntry('ROLE cut'), chars: 5_000 } })
       const connected = (await $.tool.call(CONNECT)) as any
       await d.clock.settle()
       const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
@@ -398,8 +371,8 @@ for (const surface of SURFACES) {
       // CP-201: every dashboard the plugin's floor admits answers `card_policies`, so an answer without it is malformed: held and told as a failure, never told as the role alone
       test('a role read with no `card_policies` holds the context and tells the failure, never the role alone', async ($, on) => {
         const d = await started($, on)
-        BOUND(d, 99_000)
-        d.world.role = ROLE('ROLE from the role route.')
+        bindRole(d, 99_000)
+        d.world.role = roleEntry('ROLE from the role route.')
         d.world.cardPolicies = undefined
         const first = await firstPrompt($, 'startup')
         expect(first.context.join('\n')).toMatch(/are loading/)
@@ -411,10 +384,10 @@ for (const surface of SURFACES) {
 
       test('a connect reply whose role has neither `card_policies` nor `card_policies_error` counts nothing told: the next hook reads the role again', async ($, on) => {
         const d = await started($, on)
-        BOUND(d, 99_000)
-        d.world.role = ROLE('ROLE from the role route.')
+        bindRole(d, 99_000)
+        d.world.role = roleEntry('ROLE from the role route.')
         d.world.cardPolicies = [PART('PARTA from the role route.')]
-        connectReply = envelope({ computed: ROLE(lines('ROLE', 20)) })
+        connectReply = envelope({ computed: roleEntry(textLines('ROLE', 20)) })
         const connected = (await $.tool.call(CONNECT)) as any
         await d.clock.settle()
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
@@ -629,11 +602,7 @@ for (const surface of SURFACES) {
       let land!: () => void
       const landing = new Promise<void>(r => (land = r))
       d.beforeNextWrite('view', () => landing)
-<<<<<<< ours
-      connectReply = envelope({ computed: roleEntry(textLines('ROLE', 20)) }, 24, NEEDED)
-=======
-      connectReply = envelope({ card_policies: [], computed: ROLE(lines('ROLE', 20)) }, 24, NEEDED)
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: roleEntry(textLines('ROLE', 20)) }, 24, NEEDED)
       const connected = (await $.tool.call(MOVE)) as any
       const before = [...(connected.context ?? []), ...(await toolContext($)), ...(await toolContext($))]
       if (surface === 'desktop') expect(d.calls.filter((c: any) => c.tool === 'session_connect' && c.args.title === NEEDED.title)).toHaveLength(1)
@@ -649,11 +618,7 @@ for (const surface of SURFACES) {
       bindRole(d, 99_000)
       d.world.role = roleEntry('ROLE from the role route.')
       d.failList(true)
-<<<<<<< ours
-      connectReply = envelope({ computed: roleEntry(textLines('ROLE', 20)) }, 24, NEEDED)
-=======
-      connectReply = envelope({ card_policies: [], computed: ROLE(lines('ROLE', 20)) }, 24, NEEDED)
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: roleEntry(textLines('ROLE', 20)) }, 24, NEEDED)
       const connected = (await $.tool.call(MOVE)) as any
       await d.clock.settle()
       if (surface === 'desktop') expect(d.calls.filter((c: any) => c.tool === 'session_connect' && c.args.title === NEEDED.title)).toHaveLength(1)
@@ -677,11 +642,7 @@ for (const surface of SURFACES) {
       d.world.role = roleEntry('ROLE from the role route.')
       const role = textLines('ROLE', 20)
       const before = deliveredReports(d, 'session.bind').length
-<<<<<<< ours
-      connectReply = envelope({ computed: roleEntry(role) }, 24)
-=======
-      connectReply = envelope({ card_policies: [], computed: ROLE(role) }, 24)
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: roleEntry(role) }, 24)
       await $.tool.call(MOVE)
       await d.clock.settle()
       await toolContext($)
@@ -697,11 +658,7 @@ for (const surface of SURFACES) {
       d.world.role = roleEntry('ROLE from the role route.')
       d.world.bundle.events['tool.before'] = bundleEvent('tool.before', ['BEFORE text.'], { id: 340 })
       d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['AFTER text.'], { id: 341, matcher: { tool_name: CONNECT.tool } })
-<<<<<<< ours
-      connectReply = envelope({ computed: roleEntry(textLines('ROLE', 20)) }, 24)
-=======
-      connectReply = envelope({ card_policies: [], computed: ROLE(lines('ROLE', 20)) }, 24)
->>>>>>> theirs
+      connectReply = envelope({ card_policies: [], computed: roleEntry(textLines('ROLE', 20)) }, 24)
       const connected = (await $.tool.call(MOVE)) as any
       expect(((connected.context ?? []) as string[]).filter(c => c.endsWith(' text.'))).toEqual([])
       const next = await toolContext($)
