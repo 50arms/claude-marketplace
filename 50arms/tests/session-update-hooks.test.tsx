@@ -14,6 +14,8 @@ const START = { prompt: 'go', turnId: 't1' } as any
 const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const SKIPPED = { skip: 'held by the handshake' }
+// the plugin folder the host reports as `$.plugin.root` (it differs between machines and the test container); set at the top of each test
+let ROOT = '/plugin'
 const line = (outcome: unknown, exitCode = 0) => ({ exitCode, stdout: `${JSON.stringify(outcome)}\n` })
 const INSTALLED = { platform_mcp: '0.1.648', plugin: 'skipped' }
 const UPDATED = line({ step: 'update', ok: true, detail: 'installed', installed: INSTALLED })
@@ -45,7 +47,7 @@ describe('the update of a session in place', () => {
     d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
     d.world.processes['node update-for-restart.mjs'] = UPDATED
     d.world.processes['node check-reload.mjs'] = line({ ok: true, version: '0.18.0' })
-    d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: '/plugin' })
+    d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
     d.world.processes['node end-own-server.mjs'] = line({ ok: true, pid: 321 })
     d.world.processes['node session-roots.mjs'] = line({ ok: true, removed: [] })
     for (const [key, value] of Object.entries(answers)) d.world.processes[key] = value as any
@@ -64,6 +66,7 @@ describe('the update of a session in place', () => {
   }
 
   test('a row listed behind installs the newest versions and reports `update`, then `waiting` with what was installed; nobody is asked anything', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
@@ -74,6 +77,7 @@ describe('the update of a session in place', () => {
   })
 
   test('the same release again installs nothing more', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     await $.turn.start(START)
     await $.turn.complete(TURN)
@@ -82,12 +86,14 @@ describe('the update of a session in place', () => {
   })
 
   test('a terminal session is never updated (only the desktop hosts a session whose server can be replaced under it)', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on, 'terminal')
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(0)
     expect(progress(d)).toEqual([])
   })
 
   test('a failed install is reported failed at `update`; the next ready installs again, and its compaction runs alone with no report of its own', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': line({ step: 'update', ok: false, detail: 'npm exited 1' }, 1) })
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'update', failed: 'npm exited 1' }])
     d.world.processes['node update-for-restart.mjs'] = UPDATED
@@ -99,12 +105,13 @@ describe('the update of a session in place', () => {
   })
 
   test('a ready replaces the server first: reload check, start check, the own-server end, the checks after it; then the compaction, and `done` once it came back', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     await ready($, d)
     expect(scriptRuns(d, 'check-reload.mjs')).toHaveLength(1)
-    expect(scriptRuns(d, 'check-server-start.mjs')[0]).toEqual(['node', '/plugin/scripts/check-server-start.mjs', '/plugin', '0.1.648'])
+    expect(scriptRuns(d, 'check-server-start.mjs')[0]).toEqual(['node', `${ROOT}/scripts/check-server-start.mjs`, ROOT, '0.1.648'])
     // the end names the session's pointer file and its engine's pid (CLAUDE_PID)
-    expect(scriptRuns(d, 'end-own-server.mjs')[0]).toEqual(['node', '/plugin/scripts/end-own-server.mjs', `${HOME_DIR}/.config/danxbot/session-hosts/local_test.json`, '4242'])
+    expect(scriptRuns(d, 'end-own-server.mjs')[0]).toEqual(['node', `${ROOT}/scripts/end-own-server.mjs`, `${HOME_DIR}/.config/danxbot/session-hosts/local_test.json`, '4242'])
     expect(d.compactRuns).toHaveLength(1)
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact'])
     // the compaction comes back with a result: the update is done
@@ -114,6 +121,7 @@ describe('the update of a session in place', () => {
   })
 
   test('a compaction that was skipped is a failed `compact` step, never a done one', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     on('session.compact', () => SKIPPED as any)
     await ready($, d)
@@ -125,6 +133,7 @@ describe('the update of a session in place', () => {
   })
 
   test('a start check that fails leaves the old server: nothing is ended, `server` is reported failed with the reason, and the compaction still runs', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on, 'desktop', { 'node check-server-start.mjs': line({ ok: false, reason: 'the new version ended before it answered (exit 3)' }, 1) })
     await ready($, d)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(0)
@@ -133,6 +142,7 @@ describe('the update of a session in place', () => {
   })
 
   test('a server that cannot be proven to be the session\'s own is not ended: the step fails with the proof\'s reason, and the compaction runs', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on, 'desktop', { 'node end-own-server.mjs': line({ ok: false, reason: 'the server (process 321) is not proven to be this session\'s own, so none is ended' }, 1) })
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
@@ -140,6 +150,7 @@ describe('the update of a session in place', () => {
   })
 
   test('a tool list that is still the old server\'s fails the step after the checks have been tried for their whole time; the compaction still runs', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     d.world.noticeDescription = '@50arms/platform-mcp 0.1.646. Tells the agent about an update.'
     await ready($, d)
@@ -148,6 +159,7 @@ describe('the update of a session in place', () => {
   })
 
   test('before the desktop\'s plugin reload has come the compaction runs alone: no `server` report, the update waits for the next ready', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on, 'desktop', { 'node check-reload.mjs': line({ ok: false, pending: true, reason: 'the desktop\'s reload has not come yet' }, 1) })
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
@@ -160,6 +172,7 @@ describe('the update of a session in place', () => {
   })
 
   test('a session that is not behind updates nothing at its ready', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     Object.defineProperty(d.world, 'clientVersions', { get: () => CURRENT, configurable: true })
     await ready($, d)
@@ -171,13 +184,14 @@ describe('the update of a session in place', () => {
 
 describe('the session\'s root file', () => {
   test('a session start writes `{root, writer}` under the session\'s engine id, as one line, before the other start work, and sweeps the files whose engine has ended', async ($, on) => {
+    ROOT = String($.plugin.root)
     on('turn.complete', () => ({ text: 'done' }) as any)
     const d = dashboard(on, { entrypoint: 'claude-desktop' } as any)
     d.world.processes['node session-roots.mjs'] = line({ ok: true, removed: [] })
     await startSession($, d, 'desktop')
     await d.clock.settle()
     const path = rootFilePath('/plugin-data', d.world.sessionId) as string
-    expect(parseRootFile(d.world.files[path] as string)).toEqual({ root: '/plugin', writer: 4242 })
+    expect(parseRootFile(d.world.files[path] as string)).toEqual({ root: ROOT, writer: 4242 })
     expect(scriptRuns(d, 'session-roots.mjs').some((argv: string[]) => argv[2] === 'sweep' && argv[3] === '/plugin-data')).toBe(true)
   })
 })
@@ -196,7 +210,7 @@ describe('one owner per step (a higher floor read while a step works)', () => {
     for (const [key, value] of Object.entries({
       'node update-for-restart.mjs': UPDATED,
       'node check-reload.mjs': line({ ok: true, version: '0.18.0' }),
-      'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: '/plugin' }),
+      'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: ROOT }),
       'node end-own-server.mjs': line({ ok: true, pid: 321 }),
       'node session-roots.mjs': line({ ok: true, removed: [] }),
     })) d.world.processes[key] = value as any
@@ -217,9 +231,10 @@ describe('one owner per step (a higher floor read while a step works)', () => {
   }
 
   test('during step `server`: no new run starts, the old run\'s failure lands on the old run, and the higher floor starts its own install after the step has ended', async ($, on) => {
+    ROOT = String($.plugin.root)
     const { d, raise } = await working($, on)
     let release!: () => void
-    d.world.processHolds.push({ command: 'node /plugin/scripts/check-server-start.mjs /plugin 0.1.648', hold: new Promise<void>(r => (release = r)) })
+    d.world.processHolds.push({ command: `node ${ROOT}/scripts/check-server-start.mjs ${ROOT} 0.1.648`, hold: new Promise<void>(r => (release = r)) })
     await agentReady($, d)
     raise()
     await readRow($, d)
@@ -238,6 +253,7 @@ describe('one owner per step (a higher floor read while a step works)', () => {
   })
 
   test('during step `compact`: the old run is done once, and the higher floor then starts its own run, never a second install beside it', async ($, on) => {
+    ROOT = String($.plugin.root)
     const { d, raise } = await working($, on)
     await agentReady($, d)
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact'])
@@ -266,7 +282,7 @@ describe('a fault in the last step never leaves the run busy', () => {
     for (const [key, value] of Object.entries({
       'node update-for-restart.mjs': UPDATED,
       'node check-reload.mjs': line({ ok: true, version: '0.18.0' }),
-      'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: '/plugin' }),
+      'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: ROOT }),
       'node end-own-server.mjs': line({ ok: true, pid: 321 }),
       'node session-roots.mjs': line({ ok: true, removed: [] }),
     })) d.world.processes[key] = value as any
@@ -287,6 +303,7 @@ describe('a fault in the last step never leaves the run busy', () => {
   }
 
   test('a throw while the last step is judged ends the step failed on its own release, and the next release starts', async ($, on) => {
+    ROOT = String($.plugin.root)
     const { d, raise } = await ready($, on)
     d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
     await agentSaysReady($, d)
@@ -304,6 +321,7 @@ describe('a fault in the last step never leaves the run busy', () => {
   })
 
   test('a session id that cannot be read after the step began fails the step, the compaction still runs, and the next release starts', async ($, on) => {
+    ROOT = String($.plugin.root)
     const { d, raise } = await ready($, on)
     // the tool list is read once the server was replaced: the read after the step began (`compact` takes the id first) is the one refused
     Object.defineProperty(d.world, 'noticeDescription', {
@@ -340,12 +358,14 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   }
 
   test('a reload at `update` installs again (what is installed is skipped)', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await seeded($, on, RUN({ step: 'update' }))
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
   })
 
   test('a reload at `server` fails the step and starts the compaction the ready chose, which the earlier module never started', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await seeded($, on, RUN({ step: 'server' }))
     expect(progress(d)).toEqual([{ step: 'server', failed: 'the plugin reloaded during step "server"' }])
     expect(d.compactRuns).toHaveLength(1)
@@ -353,18 +373,21 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   })
 
   test('a reload at `compact` reports the step failed and starts nothing; at `waiting` it does nothing', async ($, on) => {
+    ROOT = String($.plugin.root)
     const compact = await seeded($, on, RUN({ step: 'compact' }))
     expect(progress(compact)).toEqual([{ step: 'compact', failed: 'the plugin reloaded during step "compact"' }])
     expect(compact.compactRuns).toHaveLength(0)
   })
 
   test('a reload at `waiting` does nothing', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await seeded($, on, RUN({ step: 'waiting', busy: false }))
     expect(progress(d)).toEqual([])
     expect(d.compactRuns).toHaveLength(0)
   })
 
   test('the first start of a new process reports `done` from the mark a clear that ended the old process left, once; an expired mark reports nothing', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await startedWith($, on, d => {
       d.world.clientVersions = CURRENT
       d.stored.set(updateMarkKey('local_test'), { release: 'mcp@0.1.648', at: CLOCK_START, until: CLOCK_START + 600_000 })
@@ -376,6 +399,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   })
 
   test('an expired mark reports nothing', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await startedWith($, on, d => {
       d.world.clientVersions = CURRENT
       d.stored.set(updateMarkKey('local_test'), { release: 'mcp@0.1.648', at: 1, until: 2 })
@@ -388,6 +412,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
 
 describe('the update before a clear the agent chose', () => {
   test('a ready with `clear` replaces the server, clears the session, and reports `done` once the session id changed', async ($, on) => {
+    ROOT = String($.plugin.root)
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.PreCompact', () => ({}) as any)
     on('classic.SessionStart', () => ({}) as any)
@@ -398,7 +423,7 @@ describe('the update before a clear the agent chose', () => {
     for (const [key, value] of Object.entries({
       'node update-for-restart.mjs': UPDATED,
       'node check-reload.mjs': line({ ok: true, version: '0.18.0' }),
-      'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: '/plugin' }),
+      'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: ROOT }),
       'node end-own-server.mjs': line({ ok: true, pid: 321 }),
       'node session-roots.mjs': line({ ok: true, removed: [] }),
     })) d.world.processes[key] = value as any
@@ -419,9 +444,10 @@ describe('the update before a clear the agent chose', () => {
 
 describe('the root file at a session id change and at the end of the process', () => {
   async function started($: any, on: any) {
+    ROOT = String($.plugin.root)
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }) as any)
-    on('session.load', () => ({ id: 'sess-loaded' }) as any)
+    on('session.load', () => ({ value: { id: 'sess-loaded' } }) as any)
     const d = dashboard(on, { entrypoint: 'claude-desktop' } as any)
     d.world.processes['node session-roots.mjs'] = line({ ok: true, removed: [] })
     await startSession($, d, 'desktop')
@@ -430,20 +456,22 @@ describe('the root file at a session id change and at the end of the process', (
   }
 
   test('a swap of the process\'s own conversation writes a root file under the id it resolves, and never vetoes the swap', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     const loaded = await $.session.load({} as any)
     expect(loaded).toEqual({ id: 'sess-loaded' })
-    expect(parseRootFile(d.world.files[rootFilePath('/plugin-data', 'sess-loaded') as string] as string)).toEqual({ root: '/plugin', writer: 4242 })
+    expect(parseRootFile(d.world.files[rootFilePath('/plugin-data', 'sess-loaded') as string] as string)).toEqual({ root: ROOT, writer: 4242 })
   })
 
   test('a session end that ends the process drops its own engine\'s files first; a /clear or a /resume drops none', async ($, on) => {
+    ROOT = String($.plugin.root)
     const d = await started($, on)
     await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
     await $.session.end({ reason: 'resume', sessionId: d.world.sessionId } as any)
     const drops = () => scriptRuns(d, 'session-roots.mjs').filter((argv: string[]) => argv[2] === 'drop')
     expect(drops()).toHaveLength(0)
     await $.session.end({ reason: 'prompt_input_exit', sessionId: d.world.sessionId } as any)
-    expect(drops()).toEqual([['node', '/plugin/scripts/session-roots.mjs', 'drop', '/plugin-data', '4242']])
+    expect(drops()).toEqual([['node', `${ROOT}/scripts/session-roots.mjs`, 'drop', '/plugin-data', '4242']])
   })
 })
 
