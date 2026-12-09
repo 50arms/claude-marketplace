@@ -42,9 +42,9 @@ export const HOLD_LINES: Record<HoldReason, string> = {
 // other event never passes a hold line through (`textsOf`), except the reason of a refused sub-agent start, which is itself the result of a tool call (`refusalWords`).
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The moments the floor send lists a hold or loading line under: `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
+// The moments the floor send lists a hold or loading line under: the main conversation's role moment (`session.bind`) and the sub-agent moments. The four retired session keys (start, resume, after_compaction, after_clear) are never named (CP-262), nor `tool.before` and `prompt.submit`, which repeat the same
 // texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
-export const REPORTED_ON = TOLD_ON.filter(e => e !== 'tool.before' && e !== 'prompt.submit')
+export const REPORTED_ON = ['session.bind', 'subagent.start', 'subagent.compacted'] as const
 
 const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, loading: LOADING_LINE, ...HOLD_LINES }
 
@@ -53,7 +53,7 @@ const REASONS = Object.keys(TEXTS) as FloorReason[]
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
 // (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the foreground-lock notice, the disk
-// check's fault lines). Each is reported under `session.start` (set once in `floorLines`).
+// check's fault lines). Each is reported under `session.bind` (set once in `floorLines`).
 const slot = (name: string): string => `{{slot:${name}}}`
 
 export type NoticeReason =

@@ -114,7 +114,7 @@ export const OWED_ARRIVED = '[50 ARMS] Your instructions from 50 Arms have arriv
 
 // The report of a hold: `agent_id` is null for the main conversation. Its event is the kept moment of the context, never the hook that began the hold (a hold persisted by 0.17.189 still carries an unread `event` key). With `endedAt` once the hold has ended.
 export function holdReport(hold: Hold, agentId: string | null, pluginVersion: string, endedAt: string | null): Record<string, unknown> {
-  const item: Record<string, unknown> = { kind: 'hold', reason: hold.reason, event: agentId === null ? 'session.start' : 'subagent.start', agent_id: agentId, plugin_version: pluginVersion, started_at: hold.startedAt }
+  const item: Record<string, unknown> = { kind: 'hold', reason: hold.reason, event: agentId === null ? 'session.bind' : 'subagent.start', agent_id: agentId, plugin_version: pluginVersion, started_at: hold.startedAt }
   if (endedAt !== null) item.ended_at = endedAt
   return item
 }

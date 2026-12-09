@@ -346,13 +346,15 @@ describe('the floor', () => {
     expect(new Set(identities).size).toBe(identities.length)
     expect(lines.length).toBeLessThanOrEqual(100)
     for (const l of lines) expect([...l.text].length).toBeLessThanOrEqual(10_000)
-    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.start', text: SIGN_IN_INVITATION })
+    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.bind', text: SIGN_IN_INVITATION })
     // CP-196: every reported event is one the catalog keeps; what an agent is told stays TOLD_ON
     const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
     expect(lines.filter(l => RETIRED.includes(l.event))).toEqual([])
     expect(lines.filter(l => l.reason === 'key_revoked').map(l => l.event)).toEqual([...REPORTED_ON])
     expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...REPORTED_ON])
-    expect(REPORTED_ON).toEqual(['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted'])
+    expect(REPORTED_ON).toEqual(['session.bind', 'subagent.start', 'subagent.compacted'])
+    // CP-262: no line names a retired session key
+    expect(lines.filter(l => ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'].includes(l.event))).toEqual([])
     expect(TOLD_ON).toContain('prompt.submit')
     expect(TOLD_ON).toContain('tool.before')
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
@@ -471,7 +473,7 @@ describe('holds', () => {
     // a hold that ended inside the loading window was never reported open and needs no report
     expect(reportStepOf(hold, 'loading', true)).toBe('none')
     const item = holdReport(hold, null, '0.17.167', null)
-    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.start', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
+    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.bind', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
     expect(holdReport(hold, 'a1', '0.17.167', '2026-01-01T00:00:00.000Z').ended_at).toBe('2026-01-01T00:00:00.000Z')
   })
 })
