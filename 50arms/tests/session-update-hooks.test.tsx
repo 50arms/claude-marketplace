@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { PROGRESS_PATH, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, PROGRESS_PATH, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, dashboard, startSession, test } from './plan-kit'
 
 const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
@@ -35,9 +35,12 @@ const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 
 // The ready's compaction has started when the compact command ran; the update's last step then waits for the result `session.compact` settles. The engine raises that event itself, a kit fake's `$` cannot, so the test
 // raises it here, in time (`answer` false leaves the step waiting and the clock where it is).
 const compactionComes = async ($: any, d: any, answer = true) => {
-  for (let i = 0; i < 1200 && d.compactRuns.length === 0; i++) await d.clock.advance(1000)
+  await d.clock.settle()
+  for (let i = 0; i < 6000 && d.compactRuns.length === 0; i++) await d.clock.advance(10)
   if (answer) {
     await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
+    // the last step reads the result at its next poll
+    await d.clock.advance(2000)
     await d.clock.settle()
   }
 }
@@ -234,6 +237,8 @@ describe('one owner per step (a higher floor read while a step works)', () => {
     await readRow($, d)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
     release()
+    // the checks after the end are tried for their whole time, the row still listing the higher floor
+    await d.clock.advance(AFTER_END_WAIT_MS + 5000)
     await d.clock.settle()
     // the row still lists the higher floor after the end, so the step fails: reported as step `server` of the run it belongs to, and the compaction ran
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'server'])
@@ -297,9 +302,9 @@ describe('a fault in the last step never leaves the run busy', () => {
   test('a throw while the last step is judged ends the step failed on its own release, and the next release starts', async ($, on) => {
     const { d, raise } = await ready($, on)
     d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
-    await agentSaysReady($, d)
-    // the compaction came back, and the step's own bookkeeping (the delete of its mark in the store) fails
+    // the compaction comes back, and the step's own bookkeeping (the delete of its mark in the store) fails
     d.world.storeDeleteFails = 'the store refused the delete'
+    await agentSaysReady($, d)
     expect(progress(d).at(-1)).toMatchObject({ step: 'compact', failed: expect.stringContaining('could not be finished') })
     expect(progress(d).some((b: any) => b.step === 'done')).toBe(false)
     // no run is busy: a higher floor starts its own run
