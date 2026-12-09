@@ -6,13 +6,16 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { OLDER_DASHBOARD_LINE, PAUSE_PATH, pauseOf } from '../hooks/reports/pause'
-import { READY_CARDS_DEADLINE_MS, blockReason, isReadyCard, isReviewableCard, parseCardRow, planOf, readyCardsOf, reviewReason } from '../hooks/reports/ready-cards'
+import { READY_CARDS_DEADLINE_MS, isReadyCard, isReviewableCard, parseCardRow, planOf, cardListSlots, readyCardsOf, reviewCardSlots } from '../hooks/reports/ready-cards'
+import { workflowText } from '../hooks/bundle/floor'
 import type { CardRow } from '../hooks/reports/ready-cards'
-import { test, CLOCK_START, SURFACES, answerReportEvents, dashboard, forceRefresh, startSession } from './plan-kit'
+import { test, CLOCK_START, SURFACES, answerReportEvents, bundleEvent, dashboard, forceRefresh, startSession } from './plan-kit'
 
 const BOARD = 7
 const GPT_BOARD = 9
-const INSTRUCTION = 'Dispatch each now, or record on the card why it cannot run (dependency, problem, block).'
+// the stand-in bundle carries no policy for these events, so a Stop reason is the event's floor line with the plugin's slots filled
+const blockReason = (cards: { id: string; title: string }[]) => workflowText({ event: 'turn.stop.ready_cards', slots: cardListSlots(cards) }, null)
+const reviewReason = (cards: { id: string; title: string; gate: string }[]) => workflowText({ event: 'turn.stop.review_runnable', slots: reviewCardSlots(cards) }, null)
 
 function card(over: Partial<CardRow> = {}): CardRow {
   return { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, ...over }
@@ -77,23 +80,24 @@ describe('ready (pure)', () => {
     expect(isReviewableCard(card({ ...runnable, review_runnable: false }))).toBe(false)
   })
 
-  test('the review reason names each card with its gate, counts the rest and ends with the one instruction', () => {
+  test('the review slots name at most five cards, each with its gate, and count the rest', () => {
     const cards = Array.from({ length: 6 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}`, gate: 'plan-dependency' }))
-    expect(reviewReason(cards)).toBe(
-      'Your plan has 6 cards whose plan review can run now while their build waits: DX-1 Card 1 (plan-dependency); DX-2 Card 2 (plan-dependency); DX-3 Card 3 (plan-dependency); DX-4 Card 4 (plan-dependency); DX-5 Card 5 (plan-dependency), and 1 more. Start each review now, or record on the card why it cannot run (problem, block).',
-    )
-    expect(reviewReason([cards[0]])).toBe('Your plan has 1 card whose plan review can run now while its build waits: DX-1 Card 1 (plan-dependency). Start each review now, or record on the card why it cannot run (problem, block).')
+    expect(reviewCardSlots(cards)).toEqual({
+      card_count: '6',
+      card_list: 'DX-1 Card 1 (plan-dependency); DX-2 Card 2 (plan-dependency); DX-3 Card 3 (plan-dependency); DX-4 Card 4 (plan-dependency); DX-5 Card 5 (plan-dependency), and 1 more',
+    })
+    expect(reviewCardSlots([cards[0]])).toEqual({ card_count: '1', card_list: 'DX-1 Card 1 (plan-dependency)' })
   })
 
   test('a truncated page fails loudly instead of missing cards', () => {
     expect(readyCardsOf({ issues: [card()], total: 2 })).toMatchObject({ ok: false, reason: expect.stringMatching(/^too_many_cards/) })
   })
 
-  test('the reason names at most five cards, counts the rest and ends with the one instruction', () => {
+  test('the ready slots name at most five cards, each title on one line and cut, and count the rest', () => {
     const cards = Array.from({ length: 7 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
-    expect(blockReason(cards)).toBe(`Your plan has 7 ready, unblocked cards nobody is working: DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more. ${INSTRUCTION}`)
-    expect(blockReason([{ id: 'DX-9', title: '  Fix\n  the   thing ' }])).toBe(`Your plan has 1 ready, unblocked card nobody is working: DX-9 Fix the thing. ${INSTRUCTION}`)
-    expect(blockReason([{ id: 'DX-9', title: `${'x'.repeat(85)}` }])).toBe(`Your plan has 1 ready, unblocked card nobody is working: DX-9 ${'x'.repeat(80)}…. ${INSTRUCTION}`)
+    expect(cardListSlots(cards)).toEqual({ card_count: '7', card_list: 'DX-1 Card 1; DX-2 Card 2; DX-3 Card 3; DX-4 Card 4; DX-5 Card 5, and 2 more' })
+    expect(cardListSlots([{ id: 'DX-9', title: '  Fix\n  the   thing ' }])).toEqual({ card_count: '1', card_list: 'DX-9 Fix the thing' })
+    expect(cardListSlots([{ id: 'DX-9', title: `${'x'.repeat(85)}` }]).card_list).toBe(`DX-9 ${'x'.repeat(80)}…`)
   })
 })
 
@@ -138,6 +142,26 @@ for (const surface of SURFACES) {
     const pauseReads = (d: any) => d.reports.filter((r: any) => r.path === PAUSE_PATH)
     const CARD_BLOCK = blockReason([{ id: 'DX-1', title: 'A card' }])
     const STOP = { stop_hook_active: false, background_tasks: [] } as any
+
+    // DX-8429 (DEC-3506): each Stop reason is the bundle's text of its own event, with the count and the card list as slots; the floor line is told only when none arrives
+    test('the stop reasons are the bundle texts of their events, filled with the count and the card list', async ($, on) => {
+      const d = await started($, on)
+      const slots = ['card_count', 'card_list']
+      d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['POLICY ready {{slot:card_count}}: {{slot:card_list}}', 'POLICY dispatch.'], { id: 2400, mechanism: 'plugin.stop_block', slots, hookSlots: slots })
+      d.world.bundle.events['turn.stop.review_runnable'] = bundleEvent('turn.stop.review_runnable', ['POLICY review {{slot:card_count}}: {{slot:card_list}}'], { id: 2500, mechanism: 'plugin.stop_block', slots, hookSlots: slots })
+      d.world.readyRows[BOARD] = [card({ id: 'DX-1', title: 'First' }), card({ id: 'DX-2', title: 'Waits', review_runnable: true, next_pre_gate: 'plan-dependency', waiting_on: true })]
+      expect((await $.classic.Stop(STOP)).block).toBe('POLICY ready 1: DX-1 First\n\nPOLICY dispatch.\n\nPOLICY review 1: DX-2 Waits (plan-dependency)')
+    })
+
+    // a reason once worded is counted told and reported, so the block carries it whatever becomes of the next one
+    test('a stop whose later reason cannot be delivered is still blocked by the reason worded before it', async ($, on) => {
+      const d = await started($, on)
+      d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['POLICY ready.'], { id: 2400, mechanism: 'plugin.stop_block', cap: 10_000 })
+      d.world.bundle.events['turn.stop.review_runnable'] = bundleEvent('turn.stop.review_runnable', ['x'.repeat(12_000)], { id: 2500, mechanism: 'plugin.stop_block', cap: 10_000 })
+      d.world.carrierWriteFails = true
+      d.world.readyRows[BOARD] = [card({ id: 'DX-1' }), card({ id: 'DX-2', review_runnable: true, next_pre_gate: 'plan-dependency', waiting_on: true })]
+      expect((await $.classic.Stop(STOP)).block).toBe('POLICY ready.')
+    })
 
     test('ready cards block the stop once, naming at most five and counting the rest', async ($, on) => {
       const d = await started($, on)

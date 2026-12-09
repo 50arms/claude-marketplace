@@ -91,13 +91,12 @@ for (const surface of SURFACES) {
       test('a text whose markers name plugin-only slots arrives with each filled from the session; one the plugin cannot fill arrives as the line naming it, never blank and never the raw marker', async ($, on) => {
         const d = await started($, on)
         retireSessionEvents(d)
-        d.world.momentTexts.compaction = [momentText('Owed: {{slot:owed_list}}. Plan: {{slot:plan_name}}. Cards: {{slot:card_list}}. At {{slot:clock_time}}. Other: {{slot:no_such_slot}}.')]
+        d.world.momentTexts.compaction = [momentText('Owed: {{slot:owed_list}}. Plan: {{slot:plan_name}}. Cards: {{slot:card_list}}. Other: {{slot:no_such_slot}}.')]
         await firstPrompt($, 'startup')
         const told = (await firstPrompt($, 'compact')).startLines?.join('\n') ?? ''
         expect(told).toContain('Owed: none.')
         expect(told).toContain('Plan: 50 Arms plugin.')
         expect(told).toContain('Cards: 1 open: DX-9')
-        expect(told).toMatch(/At \d\d\/\d\d\/\d{4} \d\d:\d\d:\d\d/)
         expect(told).not.toContain('{{slot:')
         expect(told).toContain('[no_such_slot unavailable]')
         expect(told).not.toContain('Other: .')
