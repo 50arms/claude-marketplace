@@ -95,6 +95,7 @@ test("the runner asks the box for the suite's fixed room, runs the container und
   assert.deepEqual(state.end, { exitCode: 7, peakMemoryMib: 123.5, oomKills: 0 });
   assert.ok(statSync(s.log("run.stdin")).size > 0, "the archive arrived on stdin");
   assert.match(s.stdout(), /tests output/);
+  assert.doesNotMatch(s.stdout(), /LANDING_CHECK_OUTCOME/, "a run that ran gives a verdict");
   assert.ok(!s.stdout().includes(MEASURE_MARK), "the measure line is not the tests' output");
   assert.match(s.stderr(), /queued behind 1 run \(about 12s\)/, "the box's wait line is printed");
   // the exit handler's best-effort removal, harmless after --rm
@@ -115,6 +116,8 @@ test("the landing class from an agent's shell is refused before the box is asked
   const { code } = await s.done;
   assert.equal(code, 79);
   assert.match(s.stderr(), /CLAUDE_CODE_SESSION_ID/);
+  assert.match(s.stdout(), /^LANDING_CHECK_OUTCOME=no_verdict$/m);
+  assert.match(s.stdout(), /^LANDING_CHECK_REASON=.*CLAUDE_CODE_SESSION_ID/m);
   assert.equal(box.runs.size, 0);
   assert.deepEqual(s.calls(), []);
 });
@@ -194,5 +197,7 @@ test("a box that ends the grant under a running container stops the run: the con
   const { code } = await s.done;
   assert.equal(code, 79);
   assert.match(s.stderr(), /grant is gone/);
+  assert.match(s.stdout(), /^LANDING_CHECK_OUTCOME=no_verdict$/m);
+  assert.match(s.stdout(), /^LANDING_CHECK_REASON=.*grant is gone/m);
   assert.deepEqual(s.read("rm.argv"), ["rm", "-f", nameOf(s.read("run.argv"))]);
 });
