@@ -57,9 +57,11 @@ describe('reading a session row, the ready loop and a clear file', () => {
       expect(serverLoopOf({ ready_loop: { repo: REPO, job: { kind, id }, ended: true, release_id: 'r2' } }, ME)).toEqual({ repo: REPO, job: { kind, id }, ended: true, releaseId: 'r2' })
       expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind, id: 7 }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     }
-    const landJob = { kind: 'docs_land', accept_id: 41 } as const
-    expect(serverLoopOf({ ready_loop: { repo: REPO, job: landJob, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: landJob, ended: false, releaseId: null })
-    expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'docs_land', accept_id: '41' }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
+    for (const kind of ['docs_merge', 'docs_land'] as const) {
+      const docsJob = { kind, accept_id: 41 }
+      expect(serverLoopOf({ ready_loop: { repo: REPO, job: docsJob, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: docsJob, ended: false, releaseId: null })
+      expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind, accept_id: '41' }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
+    }
     expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'lock', id: 9 }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     expect(serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'plan', id: 23 }, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: { kind: 'plan', id: 23 }, ended: false, releaseId: null })
     for (const body of [
