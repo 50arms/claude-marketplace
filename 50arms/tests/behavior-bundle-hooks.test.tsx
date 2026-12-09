@@ -320,7 +320,7 @@ for (const surface of SURFACES) {
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
         await d.clock.settle()
-        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.start'])
+        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.bind'])
       })
 
       test('a role route that answers 426 holds the context with the plugin version to update to', async ($, on) => {
@@ -886,7 +886,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.bind', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect(holdsNow(d)).toEqual([])
         expect((await tool($)).deny).toBeUndefined()
@@ -939,7 +939,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.bind', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect((await tool($)).deny).toBeUndefined()
         // the kit's relay does not stream, so a failed role read is the failed check for a change, as a failed role fetch is (`answerFailure`)
