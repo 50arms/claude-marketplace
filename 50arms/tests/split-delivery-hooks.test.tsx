@@ -157,7 +157,7 @@ for (const surface of SURFACES) {
       BOUND(d, 99_000)
       d.world.role = ROLE('ROLE from the role route.')
       d.world.card = { id: 'DX-77', title: 'One-off fix' }
-      connectReply = JSON.stringify({ ok: true, status: 200, body: { session: { cardId: 'DX-77' } }, role: { computed: ROLE(lines('ROLE', 20)) } })
+      connectReply = JSON.stringify({ ok: true, status: 200, body: { session: { cardId: 'DX-77' } }, role: { computed: ROLE(lines('ROLE', 20)), card_policies: [] } })
       const connected = (await $.tool.call({ tool: CONNECT.tool, target: 'dx-77' } as any)) as any
       await d.clock.settle()
       const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
