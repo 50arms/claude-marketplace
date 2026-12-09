@@ -95,8 +95,21 @@ test("package.json: land, lock-done and add-worktree run the one thin script", (
 });
 
 test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anything else is rethrown", () => {
-  assert.equal(exitFor("c", new CheckFault("npm cannot be run")), FAULT_EXIT);
-  assert.equal(exitFor("c", new CheckFailure("npm ci failed")), 1);
+  const written = [];
+  const realWrite = process.stdout.write;
+  const exitWriting = (error) => {
+    written.length = 0;
+    process.stdout.write = (chunk) => (written.push(String(chunk)), true);
+    try {
+      return exitFor("c", error);
+    } finally {
+      process.stdout.write = realWrite;
+    }
+  };
+  assert.equal(exitWriting(new CheckFault("npm cannot be run")), FAULT_EXIT);
+  assert.match(written.join(""), /^LANDING_CHECK_OUTCOME=no_verdict$/m);
+  assert.equal(exitWriting(new CheckFailure("npm ci failed")), 1);
+  assert.doesNotMatch(written.join(""), /LANDING_CHECK_OUTCOME/);
   assert.equal(noVerdictLines("a\n  b"), "LANDING_CHECK_OUTCOME=no_verdict\nLANDING_CHECK_REASON=a b\n");
   assert.throws(() => exitFor("c", new Error("bug")), /bug/);
 });
