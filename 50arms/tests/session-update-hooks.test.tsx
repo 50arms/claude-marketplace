@@ -15,7 +15,7 @@ const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const SKIPPED = { skip: 'held by the handshake' }
 // the plugin folder the host reports as `$.plugin.root`: the folder above this tests folder, wherever the checkout or the test container puts it
-const ROOT = new URL('..', import.meta.url).pathname.replace(//$/, '')
+const ROOT = new URL('..', import.meta.url).pathname.slice(0, -1)
 const line = (outcome: unknown, exitCode = 0) => ({ exitCode, stdout: `${JSON.stringify(outcome)}\n` })
 const INSTALLED = { platform_mcp: '0.1.648', plugin: 'skipped' }
 const UPDATED = line({ step: 'update', ok: true, detail: 'installed', installed: INSTALLED })
