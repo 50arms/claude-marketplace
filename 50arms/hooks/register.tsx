@@ -6782,8 +6782,8 @@ async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ to
   const answer = answerOf(r)
   const carried = answer.ok ? roleOfConnectReply({ role: answer.role, card_policies_error: answer.cardPoliciesError }) : null
   if (carried === null) return { told: false, notice: [] }
-  // the parts the reply carried whole are told with the role; left out (or cut), the next hook tells them alone, and a dashboard that serves none has none to tell
-  const parts = carried.parts.kind === 'whole' ? carried.parts.parts : carried.parts.kind === 'unserved' ? [] : undefined
+  // the parts the reply carried whole are told with the role; left out (or cut), the next hook tells them alone
+  const parts = carried.parts.kind === 'whole' ? carried.parts.parts : undefined
   const outcome = await tellEvent($, BIND_EVENT, null, budget, { role: carried.role, ...(parts === undefined ? {} : { parts }) })
   // no bundle to report it against (signed out, or the bundle is held): the model still has the role, so it is counted told, unreported
   if (outcome.kind !== 'texts') await claimRole($, budget, { parts: parts !== undefined, besideMoment: true })

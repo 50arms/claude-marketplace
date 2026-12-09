@@ -171,7 +171,7 @@ export const ROLE_COMPUTED_KEY = 'role'
 export const roleQuery = (pluginVersion: string): Record<string, string> => ({ plugin_version: pluginVersion })
 
 // What a role read or a connect reply's `role` answers: the role (null for a session on neither a plan nor a card) and the card's Behavior Policies block as its own computed texts, `parts` (cut at policy boundaries; empty for a
-// plan session or a card with no block, and for a dashboard that does not serve them yet: the key is then absent).
+// plan session or a card with no block). Every dashboard the plugin's floor admits answers the key, so a role answer without it is malformed.
 export type RoleRead = { role: BundleComputed | null; parts: BundleComputed[] }
 
 export const PARTS_KEY = 'card_policies'
@@ -184,9 +184,9 @@ function roleComputedOf(o: Record<string, unknown>): BundleComputed | null {
   return computed
 }
 
-// the parts a role answer lists: none when it has no `card_policies` (a dashboard that does not serve them)
+// the parts a role answer lists; an answer without the key is a BundleShapeError, never read as a card with no policies
 function partsOf(o: Record<string, unknown>): BundleComputed[] {
-  if (!Object.prototype.hasOwnProperty.call(o, PARTS_KEY)) return []
+  if (!Object.prototype.hasOwnProperty.call(o, PARTS_KEY)) shape(`role answer has no ${PARTS_KEY} (a list, empty when the session holds no card or its card has no policies)`)
   return list(o[PARTS_KEY], `role answer.${PARTS_KEY}`).map((p, i) => computedOf(p, `${PARTS_KEY}[${i}]`))
 }
 
@@ -212,12 +212,12 @@ export function readMomentBody(body: unknown): MomentAnswer {
 export const MOMENT_EVENTS: Readonly<Record<SessionMoment, string>> = { start: 'session.start', resume: 'session.resume', compaction: 'session.after_compaction', clear: 'session.after_clear' }
 
 // What a `session_connect` reply says of the card's policy parts (`card_policies` of its `role`, or `card_policies_error` beside it): `whole` (every part complete: its text as long as its own `chars`), `left_out` (the dashboard left them out for the
-// reply's size, or a part is cut or cannot be read: the next hook tells them) or `unserved` (a dashboard that does not serve them: there are none to tell).
-export type ConnectParts = { kind: 'whole'; parts: BundleComputed[] } | { kind: 'left_out' } | { kind: 'unserved' }
+// reply's size, or a part is cut or cannot be read: the next hook tells them).
+export type ConnectParts = { kind: 'whole'; parts: BundleComputed[] } | { kind: 'left_out' }
 export type ConnectRole = { role: BundleComputed; parts: ConnectParts }
 
 // The role a `session_connect` reply carries (`role` of the reply's envelope, in the shape the role read answers), when it carries it WHOLE: the computed text with the characters it counts. Anything else (no role, a role that cannot be read, a text shorter
-// than its own count: a cut preview) is null, and the role is then told as it always was, by the next hook. The policy parts are told or not on their own (`ConnectParts`), so a reply that carried the role whole and left the parts out has the next hook tell the parts alone.
+// than its own count: a cut preview, a role with neither `card_policies` nor `card_policies_error`) is null, and the role is then told as it always was, by the next hook, whose role read reports a malformed answer. The policy parts are told or not on their own (`ConnectParts`), so a reply that carried the role whole and left the parts out has the next hook tell the parts alone.
 export function roleOfConnectReply(reply: unknown): ConnectRole | null {
   const roleBody = isRecord(reply) ? reply.role : undefined
   if (!isRecord(roleBody)) return null
@@ -229,12 +229,13 @@ export function roleOfConnectReply(reply: unknown): ConnectRole | null {
     throw err
   }
   if (role === null || length(role.text) !== role.chars) return null
-  return { role, parts: connectPartsOf(roleBody, (reply as Record<string, unknown>).card_policies_error) }
+  const error = (reply as Record<string, unknown>).card_policies_error
+  const leftOut = error !== undefined && error !== null
+  if (!leftOut && !Object.prototype.hasOwnProperty.call(roleBody, PARTS_KEY)) return null
+  return { role, parts: leftOut ? { kind: 'left_out' } : connectPartsOf(roleBody) }
 }
 
-function connectPartsOf(roleBody: Record<string, unknown>, error: unknown): ConnectParts {
-  if (error !== undefined && error !== null) return { kind: 'left_out' }
-  if (!Object.prototype.hasOwnProperty.call(roleBody, PARTS_KEY)) return { kind: 'unserved' }
+function connectPartsOf(roleBody: Record<string, unknown>): ConnectParts {
   let parts: BundleComputed[]
   try {
     parts = partsOf(roleBody)

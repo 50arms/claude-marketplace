@@ -99,16 +99,18 @@ describe('reading a bundle answer', () => {
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed }).role).toEqual(computed)
-    expect(readRoleBody({ computed: null }).role).toBeNull()
+    expect(readRoleBody({ computed, card_policies: [] }).role).toEqual(computed)
+    expect(readRoleBody({ computed: null, card_policies: [] }).role).toBeNull()
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
   })
 
-  test('reads the policy parts of the role answer: every part in order, none without the key, and anything but a list is an error', () => {
+  test('reads the policy parts of the role answer: every part in order, and an answer without the key or with anything but a list is an error', () => {
     const part = (text: string) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [RULE] })
     expect(readRoleBody({ computed: null, card_policies: [part('A'), part('B')] }).parts).toEqual([part('A'), part('B')])
-    expect(readRoleBody({ computed: null }).parts).toEqual([])
+    expect(readRoleBody({ computed: null, card_policies: [] }).parts).toEqual([])
+    expect(() => readRoleBody({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] } })).toThrow(/no card_policies/)
+    expect(() => readRoleBody({ computed: null })).toThrow(/no card_policies/)
     expect(() => readRoleBody({ computed: null, card_policies: 'text' })).toThrow(BundleShapeError)
   })
 
@@ -647,15 +649,14 @@ describe('the role a connect reply carries (CP-197)', () => {
   const computed = (text: string, chars = [...text].length) => ({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] } })
 
   test('a reply whose role is read whole counts as the role told', () => {
-    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.role.text).toBe('Your role.')
+    expect(roleOfConnectReply({ session: { planId: 5 }, role: { ...computed('Your role.'), card_policies: [] } })?.role.text).toBe('Your role.')
   })
 
-  test('the policy parts of a reply are whole, left out (an error, a cut or unreadable part) or not served (no key)', () => {
+  test('the policy parts of a reply are whole or left out (an error, a cut or unreadable part)', () => {
     const part = (text: string, chars = [...text].length) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] })
     const role = computed('Your role.')
     expect(roleOfConnectReply({ role: { ...role, card_policies: [part('A'), part('B')] } })?.parts).toEqual({ kind: 'whole', parts: [part('A'), part('B')] })
     expect(roleOfConnectReply({ role: { ...role, card_policies: [] } })?.parts).toEqual({ kind: 'whole', parts: [] })
-    expect(roleOfConnectReply({ role })?.parts).toEqual({ kind: 'unserved' })
     expect(roleOfConnectReply({ role, card_policies_error: 'too big' })?.parts).toEqual({ kind: 'left_out' })
     expect(roleOfConnectReply({ role: { ...role, card_policies: [part('cut', 50)] } })?.parts).toEqual({ kind: 'left_out' })
     expect(roleOfConnectReply({ role: { ...role, card_policies: 'text' } })?.parts).toEqual({ kind: 'left_out' })
@@ -669,13 +670,17 @@ describe('the role a connect reply carries (CP-197)', () => {
     expect(new Set(entries.map(e => e.group)).size).toBe(3)
   })
 
+  test('a role with neither card_policies nor card_policies_error is none, never the role alone', () => {
+    expect(roleOfConnectReply({ role: computed('Your role.') })).toBeNull()
+  })
+
   test('no role, a null role, a role that cannot be read and a role shorter than its own count (a cut preview) are none', () => {
     expect(roleOfConnectReply({ session: {} })).toBeNull()
     expect(roleOfConnectReply({ role: null })).toBeNull()
     expect(roleOfConnectReply({ role: { computed: null } })).toBeNull()
     expect(roleOfConnectReply({ role: 'text' })).toBeNull()
     expect(roleOfConnectReply({ role: { computed: { key: 'other' } } })).toBeNull()
-    expect(roleOfConnectReply({ role: computed('Your ro', 200) })).toBeNull()
+    expect(roleOfConnectReply({ role: { ...computed('Your ro', 200), card_policies: [] } })).toBeNull()
     expect(roleOfConnectReply(undefined)).toBeNull()
   })
 })
