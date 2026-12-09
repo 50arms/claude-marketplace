@@ -373,12 +373,10 @@ for (const surface of SURFACES) {
         d.world.role = ROLE('ROLE from the role route.')
         d.world.cardPolicies = undefined
         const first = await firstPrompt($, 'startup')
-        expect(first.context.join('
-')).toMatch(/are loading/)
+        expect(first.context.join('\n')).toMatch(/are loading/)
         await d.clock.advance(RETRY_WINDOW_MS + 10_000)
         const held = await toolContext($)
-        expect(held.join('
-')).toContain('could not deliver this agent its instructions')
+        expect(held.join('\n')).toContain('could not deliver this agent its instructions')
         expect(told([...first.context, ...held], 'ROLE')).toEqual([])
       })
 
