@@ -1,4 +1,5 @@
 import type { PlanView, RelayState, StatusBreakdown } from '../../types'
+import { CARD_REF } from './card-ref'
 import { STEP_WORDS, type StartupStatus } from './startup'
 import { BAND_CONTROL_CHROME_COLS, BAND_GAP_COLS, BAND_INDICATOR_COLS, BAND_NAME_MIN_COLS, BAND_SPARE_COLS, BRAND, DANGER, NO_AGENT_LABEL, LOAD_FAILED_LABEL, PROBLEM_GLYPH, SUCCESS, WARNING, SIGNED_OUT_LABEL, KEY_REVOKED_FOOTER, NO_EVENT_STATUS, BLOCKED_LABEL, keyRevokedLabel } from './config'
 
@@ -76,14 +77,14 @@ function holdsNoAgent(v: PlanView): boolean {
 }
 
 // the title without its leading `{Agent}: ` (the agent's name, then a plan or card ref), which names an agent the session no longer holds; any other title is left alone
-const AGENT_NAME_PREFIX = /^[^:\n]{1,60}:\s+(?=[A-Z][A-Z0-9]*-\d+\b)/u
+const AGENT_NAME_PREFIX = new RegExp(String.raw`^[^:\n]{1,60}:\s+(?=${CARD_REF.source})`, 'u')
 export function withoutAgentName(title: string): string {
   return title.replace(AGENT_NAME_PREFIX, '')
 }
 
 // A connected session's title always names its agent: a title that opens on its plan or card ref with no `{Agent}: ` before it
 // gets the held agent's name back. Any other title (one that already names someone, or a person's own) is left alone.
-const REF_FIRST = /^(?=[A-Z][A-Z0-9]*-\d+\b)/u
+const REF_FIRST = new RegExp(`^(?=${CARD_REF.source})`, 'u')
 export function withAgentName(title: string, agentName: string): string {
   return REF_FIRST.test(title) ? `${agentName}: ${title}` : title
 }

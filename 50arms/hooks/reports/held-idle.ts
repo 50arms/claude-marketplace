@@ -3,6 +3,7 @@
 // plan-connected session, a card it holds that nothing is working blocks the stop once: work it now, or release it. Pure: register.tsx reads
 // `GET /api/plans/<plan id>/connected-session/detail` and asks these functions what the answer means. This file is the plugin's ONE
 // definition of "held idle", as ready-cards.ts is of "ready".
+import { CARD_REF } from '../plan/card-ref'
 
 export type HeldCard = { id: string; title: string }
 
@@ -24,7 +25,7 @@ export const BRIEF_PENDING_TTL_MS = 5 * 60_000
 export type Briefs = { pending: { ids: string[]; at: number }[]; byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
 export const NO_BRIEFS: Briefs = { pending: [], byAgent: {}, resumed: {} }
 
-const CARD_ID = /\b[A-Z][A-Z0-9]*-\d+\b/g
+const CARD_ID = new RegExp(String.raw`\b${CARD_REF.source}`, 'gu')
 
 // The card ids a brief names, each once.
 export function cardIdsIn(text: unknown): string[] {
