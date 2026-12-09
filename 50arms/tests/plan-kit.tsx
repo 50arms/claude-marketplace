@@ -197,6 +197,8 @@ export const MOMENT_EVENTS = [
   slotted('band.disconnect', 2040, 'The operator disconnected this session from {{slot:left_ref}} "{{slot:left_name}}" with the band. It is still signed in. Do not call session_connect to join a plan or card, and do not write to /api/plans/mine routes, until the operator asks.', ['left_ref', 'left_name']),
   slotted('permission.granted_all', 2050, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved: granted {{slot:permissions_granted}}. Retry the call that was refused.', [...PERMISSION_SLOTS, 'permissions_granted'], 'plugin.prompt'),
   slotted('permission.granted_part', 2060, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved in part: granted {{slot:permissions_granted}}. Not granted: {{slot:permissions_not_granted}}. Retry the call that was refused.', [...PERMISSION_SLOTS, 'permissions_granted', 'permissions_not_granted'], 'plugin.prompt'),
+  slotted('permission.refused_call_granted_all', 2052, 'The person approved permission request {{slot:permission_code}} that your refused call {{slot:refused_call}} opened (asked: {{slot:permissions_asked}}): granted {{slot:permissions_granted}}. Nothing made that call again.', [...PERMISSION_SLOTS, 'permissions_granted', 'refused_call'], 'plugin.prompt'),
+  slotted('permission.refused_call_granted_part', 2062, 'The person approved permission request {{slot:permission_code}} that your refused call {{slot:refused_call}} opened (asked: {{slot:permissions_asked}}): granted {{slot:permissions_granted}}. Not granted: {{slot:permissions_not_granted}}. Nothing made that call again.', [...PERMISSION_SLOTS, 'permissions_granted', 'permissions_not_granted', 'refused_call'], 'plugin.prompt'),
   slotted('permission.granted_none', 2070, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved but granted none of it: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
   slotted('permission.denied', 2080, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was denied: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
   slotted('session.agent_changed', 2090, 'Your team agent lapsed and this session signed in again as {{slot:agent_name}}. Sign as {{slot:agent_name}} from now on.', ['agent_name'], 'plugin.prompt'),
@@ -677,6 +679,8 @@ export function dashboard(
     permissionClaim: 'pending' as 'pending' | 'approved' | 'claimed' | 'denied' | 'expired' | 'notFound' | 'boom',
     // DX-4530: the subset the owner granted, which the claim answers once approved (and on every later, `claimed`, claim)
     permissionGranted: ['team.members.view'] as string[],
+    // the call a refusal opened the request for, which the claim answers as `refused_call`; null for a request asked for with request_permission
+    permissionRefusedCall: null as { method: string; path: string } | null,
     cards: [
       {
         id: 'DX-1',
@@ -810,7 +814,7 @@ export function dashboard(
       if (world.permissionClaim === 'notFound') return reply({ error: 'Not found' }, 404)
       if (world.permissionClaim === 'boom') return reply({ error: 'boom' }, 500)
       const decided = world.permissionClaim === 'approved' || world.permissionClaim === 'claimed'
-      return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null })
+      return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null, refused_call: world.permissionRefusedCall })
     }
     // DX-9227: the session's report that its /clear ran (`POST /api/plan-sessions/me/cleared {release_id}`, plan-sessions-routes handleCleared). While the release stands (the job ended, the session agreed, the release is the one the
     // stream named) the ended job the session still holds is left and the session is marked ready for the loop's repo, in one step; any other release changes nothing. The answer is the mark the session holds now, so a repeat after a lost reply reads it again.
