@@ -388,7 +388,8 @@ describe('refusalPermissionRequestOf', () => {
 describe('a request a refused call opened', () => {
   async function refuse($: any, on: any, body: unknown = REFUSAL()) {
     const d = dashboard(on)
-    d.world.routeAnswers['GET /api/repos'] = { status: 403, body }
+    // the model's own call, as the dashboard MCP answers a 403 (a normal result whose envelope is not ok)
+    on('tool.call', { tool: API }, () => ({ result: {}, text: JSON.stringify({ ok: false, status: 403, body }), isError: false }) as any)
     await startSession($, d, 'desktop')
     const band = await $.ui.mount(BAND)
     const ran = await $.tool.call({ tool: API, method: 'GET', path: '/api/repos' } as any)
