@@ -4,7 +4,8 @@ import "./run-tests-with-npm-test.generated"
 // functions facts and reads their verdicts.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, readBundleBody, readCallTimeBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, splitText, startsNewContext } from '../hooks/bundle/bundle'
+import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVersions, contextKey, decide, deliveredText, entriesOf, fillSlots, floorIsStale, globMatches, isCurrent, matcherHolds, momentQuery, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, callTimeReadQuery, rewindTold, roleOfConnectReply, slotNames, splitText, startsNewContext } from '../hooks/bundle/bundle'
+import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
@@ -191,15 +192,13 @@ describe('when a held bundle may be used', () => {
 describe('owed start events', () => {
   const owed = { main: ['session.start', 'session.after_compaction'], a1: ['subagent.start'] }
 
-  test('a prompt tells them with its own event, the refusal of a tool call tells only them, any other call leaves them owed', () => {
-    expect(settleOwed(owed, 'main', 'prompt.submit', 'with')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
+  test('the refusal of a tool call tells only them, any other call leaves them owed', () => {
     expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
     expect(settleOwed(owed, 'main', 'turn.stop', 'none')).toEqual({ events: [], owed })
   })
 
   test('an owed event a call tells itself is told once: it leaves the list and is not told again with the owed ones', () => {
     expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: ['session.after_compaction'], a1: ['subagent.start'] } })
-    expect(settleOwed(owed, 'main', 'session.start', 'with')).toEqual({ events: ['session.after_compaction'], owed: { a1: ['subagent.start'] } })
   })
 })
 
@@ -261,14 +260,12 @@ describe('deciding an event from the bundle', () => {
     expect(decide(b, moment('prompt.submit', { card: 'X-2' }), one.told).deliveries).toHaveLength(1)
   })
 
-  test('a compaction or clear starts the context again: once-only texts are told again on the first event after it', () => {
-    const b = bundle([event('session.after_compaction', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
-    const first = decide(b, moment('session.after_compaction'), {})
+  test("a sub-agent's compaction starts its context again: once-only texts are told again on the first event after it", () => {
+    const b = bundle([event('subagent.compacted', [attachment(1, 'briefing', { frequency: 'once_per_session' })])])
+    const first = decide(b, moment('subagent.compacted'), {})
     expect(first.deliveries).toHaveLength(1)
     // the same event again: the compaction itself restarts the count
-    expect(decide(b, moment('session.after_compaction'), first.told).deliveries).toHaveLength(1)
-    expect(startsNewContext('session.after_compaction')).toBe(true)
-    expect(startsNewContext('session.after_clear')).toBe(true)
+    expect(decide(b, moment('subagent.compacted'), first.told).deliveries).toHaveLength(1)
     expect(startsNewContext('subagent.compacted')).toBe(true)
     expect(startsNewContext('prompt.submit')).toBe(false)
   })
@@ -603,6 +600,48 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
   test('a text within the limit is one piece, unchanged', () => {
     expect(splitText('short', 10)).toEqual(['short'])
     expect(splitText('', 10)).toEqual([''])
+  })
+})
+
+// CP-236: the role read made at a session moment, the slots its texts name, the moment a start reads at, and the start state an earlier release left
+describe('the role read at a moment (CP-236)', () => {
+  const text = (key: string, value: string, mechanism = 'plugin.context') => ({ key, mechanism, frequency: 'every', text: value, chars: [...value].length, rules: [RULE] })
+  const ROLE = text('role', 'You orchestrate PLAN-9.')
+
+  test('the read names the plugin version, the moment and its occurrence', () => {
+    expect(momentQuery('0.17.300', { moment: 'compaction', momentId: 'occ-1' })).toEqual({ plugin_version: '0.17.300', moment: 'compaction', moment_id: 'occ-1' })
+  })
+
+  test('reads the role and the moment texts in their order, each of any kind the dashboard names, and a session with no role', () => {
+    const texts = [text('moment_text', 'Mantra.'), text('plan_event_text', 'Plan text.'), text('requested_endpoints', 'Endpoints.'), text('open_refs', 'Refs.', 'plugin.context')]
+    expect(readMomentBody({ computed: ROLE, card_policies: [], moment_texts: texts })).toEqual({ role: ROLE, parts: [], texts })
+    expect(readMomentBody({ computed: null, card_policies: [], moment_texts: [] })).toEqual({ role: null, parts: [], texts: [] })
+    const part = text('card_policies', 'Part.')
+    expect(readMomentBody({ computed: ROLE, card_policies: [part], moment_texts: texts })).toEqual({ role: ROLE, parts: [part], texts })
+  })
+
+  test('refuses an answer with no moment_texts list, a text it cannot read, and a role of another key', () => {
+    expect(() => readMomentBody({ computed: null, card_policies: [] })).toThrow(BundleShapeError)
+    expect(() => readMomentBody({ computed: null, card_policies: [], moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
+    expect(() => readMomentBody({ computed: text('moment_text', 'x'), card_policies: [], moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
+  })
+
+  test('lists the slots texts name, each once, in the order of first use', () => {
+    expect(slotNames([])).toEqual([])
+    expect(slotNames(['No slot here.'])).toEqual([])
+    expect(slotNames(['Plan {{slot:plan_id}} {{slot:plan_name}}.'])).toEqual(['plan_id', 'plan_name'])
+    expect(slotNames(['{{slot:owed_list}} then {{slot:owed_list}} again.', 'Cards: {{slot:card_list}}, {{slot:owed_list}}.'])).toEqual(['owed_list', 'card_list'])
+    // a marker inside a call-time section counts the same
+    expect(slotNames(['Your open refs at {{slot:clock_time}}: DX-1.'])).toEqual(['clock_time'])
+  })
+
+  test('the moment a start reads at, by its source; the plugin\'s own clears read as a new session or a clear, and a fork or any other source reads at none', () => {
+    const at = (source: string, extra: { loopReset?: true; compactionClear?: true } = {}) => startMoment({ source, ...extra })
+    expect(['startup', 'sign-in', 'resume', 'compact', 'clear'].map(s => at(s))).toEqual(['start', 'start', 'resume', 'compaction', 'clear'])
+    expect(at('fork')).toBeNull()
+    expect(at('other')).toBeNull()
+    expect(at('clear', { loopReset: true })).toBe('start')
+    expect(at('clear', { compactionClear: true })).toBe('clear')
   })
 })
 

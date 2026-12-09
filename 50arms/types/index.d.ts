@@ -141,9 +141,25 @@ export type AppVersionState = { dashboard: string | null; checked: string | null
 // compaction's finish once `done`, and `done` is true once its compaction finished and its own briefing waits for its next tool result.
 export type CompactingState = { main: number | null; agents: Record<string, { at: number; done: boolean }> }
 
+// The moments of a session at which the plugin reads its role together with what the session is told then: its start (or its sign-in after one), a resume, a compaction and a clear.
+export type SessionMoment = 'start' | 'resume' | 'compaction' | 'clear'
+
+// One occurrence of a moment: `momentId` names it on every read of it (its retries, and a start read again after its delivery was refused), so the dashboard records its texts once and answers a repeated read with the same texts.
+export type MomentAt = { moment: SessionMoment; momentId: string }
+
 // `loopReset`: the ready-agent loop's own /clear, whose fresh conversation is told the start text as a new session is.
 // `compactionClear`: a /clear the plugin ran for a session that still held work (a compaction by clear, a natural-break clear): told the same, then the resume briefing. `reconnect`: what it held, to reconnect it to when the clear left it unconnected.
-export type PendingStart = { sessionId: string; source: string; transcriptPath: string | null; predecessorId: string | null; loopReset?: true; compactionClear?: true; reconnect?: string[] } | null
+// `momentId`: the id of this start's occurrence of its moment, minted where the start is made and kept while it is taken and put back.
+// `startsTurn`: it arrived while no turn ran, after a compaction or the plugin's own clear, so no hook comes to carry it: the plugin tells it in a prompt of its own, also when a reload of the module cut that off.
+export type PendingStart = { sessionId: string; source: string; transcriptPath: string | null; predecessorId: string | null; momentId: string; loopReset?: true; compactionClear?: true; reconnect?: string[]; startsTurn?: true } | null
+
+// What one call won of the role key the main conversation holds: the role and the card's policy parts, each on its own (a connect reply can tell the role and leave the parts out). `key`: what their marks (`roleTold`, `partsTold`) were set to.
+export type RoleClaim = { key: string; role: boolean; parts: boolean }
+
+// One hook's try at telling a moment, or the role outside one, kept from the write that takes it until the hook's last write. `start`: the waiting start it was taken from, null for one taken from the owed moments: an undelivered one goes back there. `at`: the
+// occurrence (null for the role outside a moment). `marked`: what telling it changed in this value, so it can be taken back (the role's marks, the told list before and after, whether the list was still to be emptied), and the role's delivery
+// reports, queued once the hook delivers; null until it was told. `holds`: the role key of the newest connect since it was taken, null when there was none: the hook's own reads of the state do not see what another hook wrote meanwhile.
+export type MomentTry = { id: string; at: MomentAt | null; start: PendingStart; holds: string | null; marked: { claim: RoleClaim | null; emptied: boolean; before: Told; after: Told; reports: Item[] } | null }
 
 // what the reports remember between events: what this session reported opening and still owes a close. `agents`: by activity id
 // (`agent-<id>`), each running sub-agent whose start was posted, with the time (epoch ms) of its last post (the start or a liveness
@@ -245,6 +261,10 @@ export type Queue = {
   told: string[]
 }
 
+// An entry a hook adds to the model's context. `role` marks an entry of the session's role or of the card's policy parts: those are the texts big enough to need a delivery of their own. `lead` marks what was counted told before the call it is told beside
+// ran (a loading or hold line, an owed text that arrived), which leads a tool result. `tryId` names the try that told it (MomentTry).
+export type ContextItem = { text: string; role: boolean; lead?: boolean; tryId?: string }
+
 export type Behavior = {
   // the bundle held, with when an answer last confirmed it; null before the first fetch
   held: Held | null
@@ -254,6 +274,18 @@ export type Behavior = {
   holds: Holds
   // by agent context: the start events that fired while it had no bundle, in the order they fired; delivered once a bundle arrives
   owed: Record<string, string[]>
+  // the main conversation's moments whose texts could not be read yet, in the order they came, each with its occurrence's id: read again (with that id) and told once a read answers
+  owedMoments: MomentAt[]
+  // the session start waiting for the next prompt or main-loop tool result, which takes it (see PendingStart); null when none waits
+  pendingStart: PendingStart
+  // the moments hooks are telling now, each with what its hook changed for it (see MomentTry)
+  telling: MomentTry[]
+  // by agent context: the entries a hook could not fit within what one delivery carries, or left for the next hook: told, in order and whole, by that context's next hook (see hooks/bundle/fit.ts)
+  kept: Record<string, ContextItem[]>
+  // how often the main conversation was replaced (a compaction, a clear, a resume): a hook that began in an earlier one takes, marks and delivers nothing in this one (hooks/bundle/state.ts `isHeard`)
+  conversation: number
+  // the main conversation was replaced and no moment has been told since: telling the next one starts its told list again
+  emptied: boolean
   // the reports kept to send, and the failure the band shows
   queue: Queue
   // the floor send failed loudly in this session: it is not started again
@@ -363,8 +395,8 @@ declare module 'claude-code' {
       diskHome: DiskHome
       // the dashboard's app version and the last checkout comparison (see AppVersionState).
       appVersion: AppVersionState
-      // the session start waiting for the next prompt or main-loop tool result (see PendingStart).
-      pendingStart: PendingStart
+      // where an earlier release kept the start to be told, with no `momentId`: moved into `behavior` as this module loads (startStateOfEarlierRelease), null from then on.
+      pendingStart: Omit<NonNullable<PendingStart>, 'momentId'> | null
       // the mantra this conversation is still owed: its start found the session without a usable key (see giveOwedMantra).
       mantraOwed: boolean
       // the id of the session a /clear just ended (session.end), until the start of the session that replaced it takes it.
@@ -421,8 +453,8 @@ declare module 'claude-code' {
       spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
-      // the entries a hook could not fit within what one delivery carries, by agent context: told, in order and whole, by that context's next hook (see hooks/bundle/fit.ts).
-      overflow: Record<string, { text: string; role: boolean; lead?: boolean }[]>
+      // where an earlier release kept the entries for a context's next hook; moved into `behavior.kept` as the module loads, and empty from then on.
+      overflow: Record<string, ContextItem[]>
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
       connectHeld: { key: string; token: string } | null
       // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.

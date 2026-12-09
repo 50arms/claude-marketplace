@@ -1,13 +1,13 @@
 import "./run-tests-with-npm-test.generated"
 // CP-146: the plugin delivers every hook text from the policy bundle (`GET /api/behavior-events/bundle`), holds an agent context that has no current bundle, owes it the start texts it missed,
-// and reports what it delivered and held. Written for the kit's stand-in dashboard (`plan-kit.tsx`: `world.bundle`, `world.deliveryReports`, `world.floorSends`); the pure parts are in `bundle-pure.test.tsx`.
+// and reports what it delivered and held. CP-236: a session's start, resume, compaction and clear texts come from the role read made at that moment (moment-read, moment-delivery and moment-retry tests), which records them. Written for the kit's stand-in dashboard (`plan-kit.tsx`: `world.bundle`, `world.deliveryReports`, `world.floorSends`); the pure parts are in `bundle-pure.test.tsx`.
 import { describe, expect } from 'claude-code/testing'
 
 import { floorLines } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { RETRY_DELAYS_MS } from '../hooks/bundle/reports'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, BUNDLE_FILE_PATH, relayPhase, EVENT_TEXT, NEXT_BUNDLE_VERSION, PLUGIN_VERSION, SURFACES, bundleEvent, bundleFileText, dashboard, deliveredReports, firstPrompt, sha256Hex, startSession } from './plan-kit'
+import { test, BUNDLE_FILE_PATH, relayPhase, EVENT_TEXT, NEXT_BUNDLE_VERSION, PLUGIN_VERSION, SURFACES, bundleEvent, bundleFileText, dashboard, deliveredReports, firstPrompt, momentText, sha256Hex, startSession, said } from './plan-kit'
 
 const MIN = 60_000
 // the mechanism whose over-cap entry still goes to a file with a pointer (CP-197: the plugin context mechanism's is split instead)
@@ -16,7 +16,6 @@ const NEWER_THAN_ANSWER = `${'c'.repeat(63)}3`
 const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
 const tool = async ($: any, agentId?: string) => (await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as any)) as any
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
-const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 const holdsNow = (d: any) => Object.keys((d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any)?.holds ?? {})
 const reports = (d: any) => d.world.deliveryReports.flatMap((r: any) => r.body.reports) as any[]
 
@@ -33,15 +32,15 @@ for (const surface of SURFACES) {
       return d
     }
 
-    test('the session start is told from the bundle, the read names the plugin version, and the delivery is reported in the background', async ($, on) => {
+    // CP-236: the start's texts come from the role read made at the start moment, which records them: the plugin reports none of them
+    test('the session start is told from the role read made at the start, which names the plugin version, the moment and its occurrence; the bundle read names the plugin version', async ($, on) => {
       const d = await started($, on)
       expect((await firstPrompt($, 'startup')).startLines).toEqual([EVENT_TEXT('session_start')])
       await d.clock.settle()
       expect(d.world.bundleReads[0]).toEqual({ plugin_version: PLUGIN_VERSION, known_version: undefined })
-      const delivered = reports(d).filter(r => r.kind === 'delivery' && r.event === 'session.start')
-      expect(delivered).toHaveLength(1)
-      expect(delivered[0]).toMatchObject({ kind: 'delivery', mechanism: 'plugin.context', attachment_ids: [100], chars: EVENT_TEXT('session_start').length })
-      expect(typeof delivered[0].delivered_at).toBe('string')
+      expect(d.world.momentReads).toEqual([{ moment: 'start', moment_id: expect.any(String), plugin_version: PLUGIN_VERSION, reply_to_file: true }])
+      expect(d.world.repliedAsFile).toContain('/api/plan-sessions/me/role')
+      expect(deliveredReports(d, 'session.start')).toEqual([])
     })
 
     test('the floor lines are sent once after the first bundle answer, while the team holds none, and not again once it holds this plugin version', async ($, on) => {
@@ -248,11 +247,14 @@ for (const surface of SURFACES) {
         const first = await firstPrompt($, 'startup')
         expect(roleTold(first.context)).toEqual(['Your role: work the card.'])
         expect(first.context.some(c => c.includes('Your role') && c.includes(EVENT_TEXT('session_start')))).toBe(false)
-        expect(d.world.roleReads).toEqual([{ plugin_version: PLUGIN_VERSION, reply_to_file: true }])
+        // CP-236: the start's one role read is the one made at the start moment
+        expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
+        expect(d.world.roleReads).toEqual([])
         expect(d.world.repliedAsFile).toContain('/api/plan-sessions/me/role')
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
-        expect(d.world.roleReads).toHaveLength(1)
+        expect(d.world.momentReads).toHaveLength(1)
+        expect(d.world.roleReads).toEqual([])
         await d.clock.settle()
         expect(deliveredReports(d, 'session.bind').map(r => r.attachment_ids)).toEqual([[]])
       })
@@ -283,7 +285,6 @@ for (const surface of SURFACES) {
         const d = await started($, on)
         BOUND(d)
         d.world.role = ROLE()
-        d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', ['Compacted.'], { id: 330 })
         await firstPrompt($, 'startup')
         d.world.replySha256 = 'f'.repeat(64)
         const compacted = await firstPrompt($, 'compact')
@@ -303,11 +304,10 @@ for (const surface of SURFACES) {
         const first = await firstPrompt($, 'startup')
         expect(first.context.join('\n')).toMatch(/are loading/)
         expect(roleTold(first.context)).toEqual([])
-        // a prompt text delivered meanwhile does not end the hold, and no second fetch starts from the prompt
-        const reads = d.world.roleReads.length
+        // a prompt text delivered meanwhile does not end the hold, and no plain role read starts from the prompt: the owed start moment's read tells the role
         const between = (await $.prompt.submit({ text: 'again' })).context as string[] | undefined
         expect(roleTold(between ?? [])).toEqual([])
-        expect(d.world.roleReads).toHaveLength(reads)
+        expect(d.world.roleReads).toEqual([])
         await d.clock.advance(RETRY_WINDOW_MS + 10_000)
         const refused = said(await tool($))
         expect(refused).toContain('could not deliver this agent its instructions')
@@ -336,15 +336,17 @@ for (const surface of SURFACES) {
         const d = await started($, on)
         BOUND(d)
         d.world.role = ROLE()
-        d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', ['Compacted.'], { id: 330 })
+        d.world.momentTexts.compaction = [momentText('Compacted.')]
         await firstPrompt($, 'startup')
-        expect(d.world.roleReads).toHaveLength(1)
+        expect(d.world.momentReads).toHaveLength(1)
         const compacted = await firstPrompt($, 'compact')
         expect(roleTold(compacted.context)).toEqual(['Your role: work the card.'])
-        expect(d.world.roleReads).toHaveLength(2)
+        // CP-236: the compaction's role read is the one made at the compaction moment
+        expect(d.world.momentReads.map(m => m.moment)).toEqual(['start', 'compaction'])
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
-        expect(d.world.roleReads).toHaveLength(2)
+        expect(d.world.momentReads).toHaveLength(2)
+        expect(d.world.roleReads).toEqual([])
       })
 
       test('a change of plan fetches the role again and tells it once', async ($, on) => {
@@ -352,31 +354,35 @@ for (const surface of SURFACES) {
         BOUND(d)
         d.world.role = ROLE()
         await firstPrompt($, 'startup')
-        expect(d.world.roleReads).toHaveLength(1)
+        expect(d.world.momentReads).toHaveLength(1)
+        expect(d.world.roleReads).toEqual([])
         d.world.planId = 24
         d.world.role = ROLE('Your role: plan 24.')
         await startSession($, d, surface)
         await d.clock.settle()
         const changed = (((await $.prompt.submit({ text: 'changed' })).context ?? []) as string[])
         expect(roleTold(changed)).toEqual(['Your role: plan 24.'])
-        expect(d.world.roleReads).toHaveLength(2)
+        // CP-236: a change of what the session holds reads the role with no moment (the kit lists such reads apart from the moment reads)
+        expect(d.world.roleReads).toEqual([{ plugin_version: PLUGIN_VERSION, reply_to_file: true }])
+        expect(d.world.momentReads).toHaveLength(1)
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
-        expect(d.world.roleReads).toHaveLength(2)
+        expect(d.world.roleReads).toHaveLength(1)
       })
 
       test('a clear tells the role again, and the next prompt for the same key does not', async ($, on) => {
         const d = await started($, on)
         BOUND(d)
         d.world.role = ROLE()
-        d.world.bundle.events['session.after_clear'] = bundleEvent('session.after_clear', ['Cleared.'], { id: 340 })
+        d.world.momentTexts.clear = [momentText('Cleared.')]
         await firstPrompt($, 'startup')
         const cleared = await firstPrompt($, 'clear')
         expect(roleTold(cleared.context)).toEqual(['Your role: work the card.'])
-        expect(d.world.roleReads).toHaveLength(2)
+        expect(d.world.momentReads.map(m => m.moment)).toEqual(['start', 'clear'])
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
-        expect(d.world.roleReads).toHaveLength(2)
+        expect(d.world.momentReads).toHaveLength(2)
+        expect(d.world.roleReads).toEqual([])
       })
 
       test('a key that changed, failed and came back before the next tool call: the role counts as not told, so the retell reads and tells it once and ends the hold', async ($, on) => {
@@ -410,14 +416,16 @@ for (const surface of SURFACES) {
         await firstPrompt($, 'startup')
         d.world.roleOverride = undefined
         await d.clock.advance(RETRY_WINDOW_MS + 10_000)
-        const reads = d.world.roleReads.length
+        const reads = d.world.momentReads.length
         const [refused, prompted] = await Promise.all([tool($), $.prompt.submit({ text: 'together' })])
         const told = [said(refused), ...((prompted.context ?? []) as string[])]
         expect(told.filter(c => c.includes('Your role: work the card.'))).toHaveLength(1)
-        expect(d.world.roleReads).toHaveLength(reads + 1)
+        // CP-236: the owed start moment is read once more, by whichever hook took it, and no plain role read is made beside it
+        expect(d.world.momentReads).toHaveLength(reads + 1)
+        expect(d.world.roleReads).toEqual([])
       })
 
-      test('a role fetch that fails names the role fetch in the hold line, never the bundle fetch', async ($, on) => {
+      test('a role read that fails names that read in the hold line, never the bundle fetch: the read of a moment, and the role fetch at a change of what the session holds', async ($, on) => {
         const d = await started($, on)
         BOUND(d)
         d.world.role = ROLE()
@@ -425,8 +433,17 @@ for (const surface of SURFACES) {
         await firstPrompt($, 'startup')
         await d.clock.advance(RETRY_WINDOW_MS + 10_000)
         const refused = said(await tool($))
-        expect(refused).toContain('the role fetch (GET /api/plan-sessions/me/role) answered 500')
+        expect(refused).toContain('the read of the start texts (GET /api/plan-sessions/me/role) answered 500')
         expect(refused).not.toContain('bundle fetch')
+        d.world.roleOverride = undefined
+        await tool($)
+        d.world.roleOverride = { status: 500, body: { error: 'role boom' } }
+        d.world.planId = 24
+        await startSession($, d, surface)
+        await d.clock.settle()
+        await $.prompt.submit({ text: 'changed' })
+        await d.clock.advance(RETRY_WINDOW_MS + 10_000)
+        expect(said(await tool($))).toContain('the role fetch (GET /api/plan-sessions/me/role) answered 500')
       })
 
       test('two hooks landing together fetch and tell the role once', async ($, on) => {
@@ -589,7 +606,9 @@ for (const surface of SURFACES) {
       expect((await tool($)).deny).toBeUndefined()
       expect(((await $.prompt.submit({ text: 'more' })).context ?? []).join('\n')).not.toContain(EVENT_TEXT('session_start'))
       await d.clock.settle()
-      expect(deliveredReports(d, 'session.start')).toHaveLength(1)
+      // CP-236: one occurrence of the start moment, recorded once, whatever reads it took
+      expect(d.world.momentsRecorded.map(m => m.moment)).toEqual(['start'])
+      expect(new Set(d.world.momentReads.map(m => m.moment_id)).size).toBe(1)
     })
 
     // a signed-in session on no plan whose view has not loaded when its first prompt comes: no connection record, no loaded view, so the deadline fallback owes nothing for it. The start is owed by whoever finds it
@@ -618,14 +637,15 @@ for (const surface of SURFACES) {
       expect(((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')).toContain(EVENT_TEXT('session_start'))
       expect(((await $.prompt.submit({ text: 'more' })).context ?? []).join('\n')).not.toContain(EVENT_TEXT('session_start'))
       await d.clock.settle()
-      expect(deliveredReports(d, 'session.start')).toHaveLength(1)
+      expect(d.world.momentsRecorded.map(m => m.moment)).toEqual(['start'])
+      expect(new Set(d.world.momentReads.map(m => m.moment_id)).size).toBe(1)
     })
 
     test('no connection record, view not loaded, plan read in time and the briefing slot reads past the deadline: the start is owed once and told once', async ($, on) => {
       const d = await startedViewHeld($, on)
       // only the view's load is held; the start's own reads answer at once, but its owed-comments slot read does not
       d.holdApi(0)
-      d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', ['Compacted: {{slot:owed_list}}'], { id: 330, slots: ['owed_list'] })
+      d.world.momentTexts.compaction = [momentText('Compacted: {{slot:owed_list}}')]
       d.world.reportReplies['GET /api/plan-sessions/me/owed-comments'] = { delayMs: 60 * MIN }
       const pending = firstPrompt($, 'compact')
       await d.clock.advance(CONTEXT_DEADLINE_MS + 500)
@@ -637,7 +657,9 @@ for (const surface of SURFACES) {
       expect(((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')).toContain('Compacted:')
       expect(((await $.prompt.submit({ text: 'more' })).context ?? []).join('\n')).not.toContain('Compacted:')
       await d.clock.settle()
-      expect(deliveredReports(d, 'session.after_compaction')).toHaveLength(1)
+      // the read made before the slot reads ran out was recorded; its retry named the same occurrence, so nothing was recorded twice
+      expect(d.world.momentsRecorded.map(m => m.moment)).toEqual(['compaction'])
+      expect(new Set(d.world.momentReads.map(m => m.moment_id)).size).toBe(1)
     })
 
     // one release for every hold, by what the hold had reported: a hold whose open report went out (an outdated plugin) is closed with its end when a signed-out answer lets it go, or the alert 50 Arms opened for it never closes
@@ -755,7 +777,10 @@ for (const surface of SURFACES) {
       await d.clock.advance(60 * MIN)
       expect(((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')).toContain(EVENT_TEXT('after_compaction'))
       await d.clock.settle()
-      expect(deliveredReports(d, 'session.after_compaction')).toHaveLength(1)
+      // CP-236: the role read recorded the compaction when it first answered; the retry named the same occurrence, and the plugin reports neither
+      expect(deliveredReports(d, 'session.after_compaction')).toEqual([])
+      expect(d.world.momentsRecorded.map(m => m.moment)).toEqual(['compaction'])
+      expect(new Set(d.world.momentReads.map(m => m.moment_id)).size).toBe(1)
     })
 
     // DX-8226, DX-8225: the bundle the plugin published 0.17.167 on was 72,000 to 83,000 characters, which Claude Code refuses as a tool result. These cases serve a bundle of that size through the kit's stand-in dashboard with the host-limit stand-in on
@@ -773,7 +798,7 @@ for (const surface of SURFACES) {
         return d.world.files[path]
       }
 
-      test('a session start and a sub-agent start each deliver their bundle texts from the file, with no loading or hold line, and report their deliveries', async ($, on) => {
+      test('a session start and a sub-agent start each deliver their texts from a file, with no loading or hold line, and the sub-agent start reports its delivery', async ($, on) => {
         const d = await started($, on)
         hostedSize(d)
         const start = await firstPrompt($, 'startup')
@@ -782,7 +807,9 @@ for (const surface of SURFACES) {
         const sub = await $.classic.SubagentStart(SUB)
         expect(sub.additionalContext).toEqual([EVENT_TEXT('sub_agent_start')])
         await d.clock.settle()
-        expect(deliveredReports(d, 'session.start')).toHaveLength(1)
+        // CP-236: the start's texts came from its moment's role read, which records them
+        expect(deliveredReports(d, 'session.start')).toEqual([])
+        expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
         expect(deliveredReports(d, 'subagent.start')).toHaveLength(1)
         expect(reports(d).filter(r => r.kind === 'hold')).toEqual([])
         // the bundle came only as a file: the host would have refused it as a tool result
@@ -824,86 +851,17 @@ for (const surface of SURFACES) {
         expect(((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')).toContain(EVENT_TEXT('session_start'))
       })
 
-      const ENDPOINTS = (chars: number) => {
-        const text = `Endpoints you read with 50arms_api_spec before this compaction:\n\n${'GET /api/issues/:id how-to. '.repeat(Math.ceil(chars / 28))}`.slice(0, chars)
-        return { key: 'requested_endpoints', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [{ ref: 'BPR-77', content_hash: 'd'.repeat(64) }] }
-      }
-      const COMPACTED = (d: any) => (d.world.bundle.events['session.after_compaction'] = bundleEvent('session.after_compaction', ['Compacted.'], { id: 330, cap: 10_000 }))
-
-      test('after a compaction the requested endpoints are fetched as a file and delivered as consecutive entries within the cap (no file, no pointer), and reported with no attachment id', async ($, on) => {
+      // CP-236: a moment answer the plugin cannot read is a failed read: the context is held and the moment owed
+      test('a moment read answering a body that is not {computed, moment_texts} holds the context, as a failed read does', async ($, on) => {
         const d = await started($, on)
-        COMPACTED(d)
-        d.world.requestedEndpoints = ENDPOINTS(22_694)
-        const compacted = await firstPrompt($, 'compact')
-        const told = compacted.context.join(' ')
-        // one text holds everything the hook put through the mechanism, split within the cap: the event's own text, then the endpoints
-        const at = compacted.context.findIndex(c => c.startsWith('Compacted.'))
-        const pieces = compacted.context.slice(at, at + 3)
-        expect(pieces.every(c => [...c].length <= 10_000)).toBe(true)
-        expect(pieces.join('')).toBe(`Compacted.\n\n${ENDPOINTS(22_694).text}`)
-        expect(told).not.toMatch(/behavior-text/)
-        expect(d.world.requestedEndpointReads).toEqual([{ plugin_version: PLUGIN_VERSION, reply_to_file: true }])
-        expect(d.world.repliedAsFile).toContain('/api/behavior-events/requested-endpoints')
-        await d.clock.settle()
-        const delivered = deliveredReports(d, 'session.after_compaction')
-        expect(delivered.map(r => r.attachment_ids)).toEqual([[330], []])
-        expect(delivered[1]).toMatchObject({ mechanism: 'plugin.context', rules: [{ ref: 'BPR-77', content_hash: 'd'.repeat(64) }] })
-      })
-
-      // CP-171: the agent's open refs, a read the bundle names for the compaction, the clear and a sub-agent's compaction
-      const OPEN_REFS = (text = 'Open refs you listed:\nDX-9 In flight card (In Progress)') => ({ key: 'open_refs', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [{ ref: 'BPR-78', content_hash: 'e'.repeat(64) }] })
-
-      test('after a compaction the open refs are read beside the requested endpoints and delivered after the event, and reported only once both are answered', async ($, on) => {
-        const d = await started($, on)
-        COMPACTED(d)
-        d.world.requestedEndpoints = ENDPOINTS(1_000)
-        d.world.openRefs = OPEN_REFS()
-        const told = (await firstPrompt($, 'compact')).context.join('\n')
-        expect(told).toContain('Compacted.')
-        expect(told).toContain('GET /api/issues/:id how-to.')
-        expect(told).toContain('DX-9 In flight card (In Progress)')
-        expect(d.world.openRefReads).toEqual([{ plugin_version: PLUGIN_VERSION, reply_to_file: true }])
-        await d.clock.settle()
-        expect(deliveredReports(d, 'session.after_compaction').map(r => r.attachment_ids)).toEqual([[330], [], []])
-      })
-
-      test('after a clear the open refs are read and delivered, and a read that ends in an error holds the context and owes the clear again', async ($, on) => {
-        const d = await started($, on)
-        d.world.bundle.events['session.after_clear'] = bundleEvent('session.after_clear', ['Cleared.'], { id: 340 })
-        d.world.openRefsOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        d.world.momentTexts.clear = [momentText('Cleared.')]
+        d.world.momentOverride = { status: 200, body: { computed: null, text: 'no moment texts here' } }
         const first = await firstPrompt($, 'clear')
         expect(first.context.join('\n')).not.toContain('Cleared.')
-        await d.clock.settle()
-        expect(deliveredReports(d, 'session.after_clear')).toEqual([])
-        d.world.openRefsOverride = undefined
-        d.world.openRefs = OPEN_REFS()
-        await d.clock.advance(60 * MIN)
-        const told = ((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')
-        expect(told).toContain('Cleared.')
-        expect(told).toContain('DX-9 In flight card (In Progress)')
-        expect(d.world.requestedEndpointReads).toEqual([])
+        expect(first.context.join('\n')).toMatch(/loading/)
+        d.world.momentOverride = undefined
+        expect(said(await tool($))).toContain('Cleared.')
       })
-
-      test('a read answering a body that is not {computed} holds the context, as a failed read does', async ($, on) => {
-        const d = await started($, on)
-        d.world.bundle.events['session.after_clear'] = bundleEvent('session.after_clear', ['Cleared.'], { id: 340 })
-        d.world.openRefsOverride = { status: 200, body: { text: 'no computed here' } }
-        const first = await firstPrompt($, 'clear')
-        expect(first.context.join('\n')).not.toContain('Cleared.')
-      })
-
-      test('a compaction of a session that read no spec delivers the event\'s text and nothing more, and no other event asks for the requested endpoints', async ($, on) => {
-        const d = await started($, on)
-        COMPACTED(d)
-        await firstPrompt($, 'startup')
-        expect(d.world.requestedEndpointReads).toEqual([])
-        const compacted = await firstPrompt($, 'compact')
-        expect(compacted.startLines).toEqual(['Compacted.'])
-        expect(d.world.requestedEndpointReads).toHaveLength(1)
-        await d.clock.settle()
-        expect(deliveredReports(d, 'session.after_compaction')).toHaveLength(1)
-      })
-
 
       test('a tool text no start owes whose file cannot be written is told as the hold line, kept on the hold and told again at the next tool call, and the hold is reported once when it is delivered', async ($, on) => {
         const d = await started($, on)
@@ -959,11 +917,11 @@ for (const surface of SURFACES) {
         expect((await tool($)).deny).toBeUndefined()
       })
 
-      test('requested endpoints that keep failing while the bundle is current are held past the loading line, not dropped by each bundle answer: the hold line comes, and the hold is reported once, with its end, when the text is delivered', async ($, on) => {
+      // CP-236: a moment read that keeps failing while the bundle is current leaves a hold no bundle answer drops: it reaches the hold line, and is reported once, with its end, when the moment is delivered
+      test('a moment read that keeps failing while the bundle is current is held past the loading line, not dropped by each bundle answer: the hold line comes, and the hold is reported once, with its end, when the moment is delivered', async ($, on) => {
         const d = await started($, on)
-        COMPACTED(d)
-        d.world.requestedEndpoints = ENDPOINTS(1_000)
-        d.world.requestedEndpointsOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
+        d.world.momentTexts.compaction = [momentText('Compacted.')]
+        d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }
         const first = await firstPrompt($, 'compact')
         expect(first.context.join('\n')).toMatch(/are loading/)
         // the plugin keeps asking for the bundle through the window; each unchanged answer must leave the hold in place
@@ -972,55 +930,37 @@ for (const surface of SURFACES) {
         expect(d.world.bundleReads.length).toBeGreaterThan(reads)
         const refused = said(await tool($))
         expect(refused).not.toMatch(/are loading/)
-        expect(refused).toContain('requested endpoints could not be fetched')
+        expect(refused).toContain('the read of the compaction texts (GET /api/plan-sessions/me/role) answered 500')
         await d.clock.settle()
         expect(reports(d).filter(r => r.kind === 'hold')).toEqual([])
-        d.world.requestedEndpointsOverride = undefined
+        d.world.momentOverride = undefined
         expect(((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')).toContain('Compacted.')
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.start', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect((await tool($)).deny).toBeUndefined()
+        // the kit's relay does not stream, so a failed role read is the failed check for a change, as a failed role fetch is (`answerFailure`)
       })
 
-      test('requested endpoints that cannot be fetched hold the compacted context with nothing told or reported, and the next prompt tells the compaction once the fetch works', async ($, on) => {
+      test('a moment text over its mechanism\'s cap whose file cannot be written was not delivered: the context is held, never told a warning in its place, and the moment is told once the file can be written', async ($, on) => {
         const d = await started($, on)
-        COMPACTED(d)
-        d.world.requestedEndpoints = ENDPOINTS(1_000)
-        d.world.requestedEndpointsOverride = { status: 503, body: { error: 'dashboard_unreachable' } }
-        const first = await firstPrompt($, 'compact')
-        expect(first.context.join('\n')).toMatch(/loading/)
-        expect(first.context.join('\n')).not.toContain('Compacted.')
-        await d.clock.settle()
-        expect(deliveredReports(d, 'session.after_compaction')).toEqual([])
-        d.world.requestedEndpointsOverride = undefined
-        await d.clock.advance(60 * MIN)
-        const told = ((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')
-        expect(told).toContain('Compacted.')
-        expect(told).toContain('GET /api/issues/:id how-to.')
-        await d.clock.settle()
-        expect(deliveredReports(d, 'session.after_compaction')).toHaveLength(2)
-      })
-
-      test('a text over its mechanism\'s cap whose file cannot be written was not delivered: the context is held, never told a warning in its place, and its once-only text is told once the file can be written', async ($, on) => {
-        const d = await started($, on)
-        d.world.bundle.events['session.start'] = bundleEvent('session.start', ['x'.repeat(12_000)], { id: 100, frequency: 'once_per_session', mechanism: SAVED, cap: 10_000 })
+        // the bundle lists the mechanism with its cap; the start moment's text goes through it
+        d.world.bundle.events['session.start'] = bundleEvent('session.start', [], { mechanism: SAVED, cap: 10_000 })
+        d.world.momentTexts.start = [momentText('x'.repeat(12_000), { mechanism: SAVED })]
         d.world.carrierWriteFails = true
         const first = await firstPrompt($, 'startup')
         expect(first.context.join('\n')).toMatch(/loading/)
         // the hold line states why it holds; the text itself is not told, whole or cut, and no warning line stands in for it
         expect(first.context.join('\n')).not.toContain('x'.repeat(100))
         expect(first.context.join('\n')).not.toContain('Tell the person')
-        await d.clock.settle()
-        expect(deliveredReports(d, 'session.start')).toEqual([])
         d.world.carrierWriteFails = false
         await d.clock.advance(60 * MIN)
         const told = ((await $.prompt.submit({ text: 'again' })).context ?? []).join('\n')
         expect(told).toMatch(/It is \d+ characters: read \/home\/u\/\.config\/danxbot\/behavior-text\/\S+\.txt/)
-        await d.clock.settle()
-        expect(deliveredReports(d, 'session.start')).toHaveLength(1)
+        // the retry named the occurrence the first read did
+        expect(new Set(d.world.momentReads.map(m => m.moment_id)).size).toBe(1)
       })
     })
 

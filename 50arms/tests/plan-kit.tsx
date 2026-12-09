@@ -35,6 +35,23 @@ export const makeTest =
     base(name, { timeoutMs: KIT_TEST_TIMEOUT_MS }, kitBody(body))
 export const test = makeTest(baseTest as any)
 
+/**
+ * CP-236: the person's Stop. A Bash call whose command, or a prompt whose text, is `STOPPED` is given up STOPPED_AFTER_MS after it began. The test engine has no Stop, so a hook above the plugin settles first, which the engine's types name beside the person's
+ * interrupt as what aborts `next.signal`: the hooks beneath run on and nobody reads their answer. `testWithStop` is `test` with that hook loaded.
+ */
+export const STOPPED = 'given up by the person'
+export const STOPPED_AFTER_MS = 500
+const personStops = {
+  name: 'person-stops',
+  tier: 'prepend',
+  // self-contained, as the runner loads it as a module of its own: it repeats the two values above
+  register(on: any) {
+    on('tool.call', { tool: 'Bash' }, async ($: any, e: any, next: any) => (e.command === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ deny: 'stopped' }))]) : next(e)))
+    on('prompt.submit', async ($: any, e: any, next: any) => (e.text === 'given up by the person' ? Promise.race([next(e), $.clock.sleep(500).then(() => ({ drop: 'stopped' }))]) : next(e)))
+  },
+}
+export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
+
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x
 const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').replaceAll('\\', '/')
@@ -208,8 +225,33 @@ export const MOMENT_EVENTS = [
 export const agentChangedText = (name: string) => `Your team agent lapsed and this session signed in again as ${name}. Sign as ${name} from now on.`
 /** What a finish is told as: the `subagent.finished` text, then the `subagent.stop` text. */
 export const finishedAgentsText = (labels: readonly string[], stopText: string) => `Finished: ${labels.join('; ')}.\n\n${stopText}`
-/** The bundle event a test sets (`world.bundle.events['session.after_clear']`) so a clear is followed by the cleared briefing: a plain /clear tells nothing in the kit's default bundle. */
-export const clearedEvent = () => bundleEvent('session.after_clear', [EVENT_TEXT('after_clear'), CLEARED_TEMPLATE], { id: 1200, slots: BRIEFING_SLOTS })
+/**
+ * CP-236: one text of a role read made at a moment (`moment_texts`), in the bundle's computed form: the moment's own text unless `key` names another kind (`plan_event_text`, `requested_endpoints`, `open_refs`), by `plugin.context` unless
+ * `mechanism` names another.
+ */
+export const momentText = (text: string, extra: { key?: string; mechanism?: string } = {}) => ({ key: extra.key ?? 'moment_text', mechanism: extra.mechanism ?? 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [{ ref: 'BPR-7000', content_hash: 'd'.repeat(64) }] })
+/** Each SessionStart source with the moment it reads its texts at. */
+export const SESSION_MOMENTS = [
+  ['startup', 'start'],
+  ['resume', 'resume'],
+  ['compact', 'compaction'],
+  ['clear', 'clear'],
+] as const
+/** The role as the role route answers it. */
+export const roleEntry = (text: string) => ({ key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars: [...text].length, rules: [] })
+/** The bundle's `session.bind`, without which no role is told. */
+export const bindRole = (d: { world: any }, cap = 10_000) => (d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [], { cap }))
+/** A text of `n` lines of 99 characters and a line break each, so a split has line breaks to cut at. */
+export const textLines = (label: string, n: number): string => Array.from({ length: n }, (_, i) => `${label} ${String(i).padStart(6, '0')} ${'.'.repeat(80)}`).join('\n')
+/** What a tool call told the model: its context, or the denial another hook gave it. */
+export const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
+/** The texts a test sets for the clear moment (`world.momentTexts.clear`) so a clear is followed by the cleared briefing: a plain /clear tells nothing in the kit's default. */
+export const clearedMoment = () => [momentText(EVENT_TEXT('after_clear')), momentText(CLEARED_TEMPLATE)]
+/** CP-236: the four session events as DX-9464 leaves them in the bundle, with no attachment and no computed section: what a test sets (`world.bundle.events`) so a slot the plugin fills can come only from the moment texts' own markers. */
+export const RETIRED_SESSION_EVENTS = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear']
+export const retireSessionEvents = (d: { world: any }) => {
+  for (const event of RETIRED_SESSION_EVENTS) d.world.bundle.events[event] = bundleEvent(event, [], { reads: [] })
+}
 /** What the plugin reported delivering for one catalog event (`GET`-free: from the recorded `POST behavior-events` bodies); `await d.clock.settle()` first, the reports go out in the background. */
 export const deliveredReports = (d: { world: { deliveryReports: { body: any }[] } }, event: string): any[] =>
   d.world.deliveryReports.flatMap(r => r.body.reports as any[]).filter(r => r.kind === 'delivery' && r.event === event)
@@ -621,8 +663,20 @@ export function dashboard(
     cardPolicies: [] as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
-    // a one-shot hold of the next role read: its answer is made as the call arrives (`reached` is then called) and is on its way until `until` resolves
+    // CP-236: the role read made at a moment (`moment`, `moment_id` in its query) answers `{computed: role, moment_texts}`. `momentTexts` are the texts a test made up for a moment (a moment it does not set answers the kit's default: the
+    // texts the bundle told for that moment's event before the role read carried them, `defaultMomentTexts`); `momentReads` each such read's query (`roleReads` lists only the reads with no moment); `momentsRecorded` each occurrence the
+    // stand-in recorded, once per id (as the dashboard records a repeated id's read nothing); `momentOverride` an error answer for every moment read while set (`roleOverride` answers them too, as it answers the whole route);
+    // `momentThrows` the engine's refusal of the call; `momentDelayMs` how long after it is asked a read answers (it records then, whether the plugin still waits or not)
+    momentTexts: {} as Record<string, unknown[]>,
+    momentReads: [] as { moment?: string; moment_id?: string; plugin_version?: string; reply_to_file?: boolean }[],
+    momentsRecorded: [] as { moment: string; moment_id: string }[],
+    momentOverride: undefined as undefined | { status: number; body?: unknown },
+    momentThrows: undefined as undefined | string,
+    momentDelayMs: 0,
+    // a one-shot hold of the next role read, one made at a moment too: its answer is made as the call arrives (`reached` is then called) and is on its way until `until` resolves
     roleHold: null as null | { reached: () => void; until: Promise<void> },
+    // the same for the next `session_connect` the plugin makes itself: it connects nothing until `until` resolves
+    connectHold: null as null | { reached: () => void; until: Promise<void> },
     // DX-8226: the stand-in MCP answers a `reply_to_file` call inline instead of with the file form (a broken MCP), or names a sha256 that is not the file's
     inlineReplies: false,
     // the paths the stand-in MCP answered with the file form, in order; and whether the machine refuses the plugin's write of an over-cap text's carrier file
@@ -928,6 +982,8 @@ export function dashboard(
   const delivered: { text: string }[] = []
   // DX-5093: every prompt the plugin submitted, marked or not (`delivered` holds only the plan-event ones)
   const submitted: string[] = []
+  // what every prompt the session took carried beside its text, the plugin's own prompts too (a test sees no answer of those)
+  const promptContexts: string[] = []
   // every prompt submit the plugin made, refused ones too, with the fake-clock time it was made at (a retry is one of these; the outbox tests count them)
   const attempts: { at: number; text: string }[] = []
   const told: string[] = []
@@ -965,6 +1021,7 @@ export function dashboard(
     if (deliveryFlags.submitRejects !== undefined) throw new Error(deliveryFlags.submitRejects)
     if (deliveryFlags.submitDrops !== undefined) return { drop: deliveryFlags.submitDrops } as any
     submitted.push(e.text)
+    promptContexts.push(...((e.context ?? []) as string[]))
     if (e.text.startsWith(RELAY_MARKER)) delivered.push({ text: e.text })
     // core answers the context it was given beside the text
     return { text: e.text, context: e.context } as any
@@ -1065,11 +1122,31 @@ export function dashboard(
     return reply({ version: world.bundle.version, min_plugin_version: world.bundle.minPlugin, floor_lines_plugin_version: world.bundle.floorVersion, ...assembleBundle(events) })
   }
   const isRoleRead = (a: any) => a.method === 'GET' && a.path === '/api/plan-sessions/me/role'
+  const isMomentRead = (a: any) => isRoleRead(a) && a.query?.moment !== undefined
+  // CP-236: the kit's texts for a moment a test did not set: the moment event's text as the stand-in bundle tells it (the briefing after a compaction of a session on a plan), and the call-time sections the old reads answered (the requested
+  // endpoints after a compaction, the open refs after a compaction or a clear). A clear has no text of its own here, as the default bundle has none for it.
+  function defaultMomentTexts(moment: string): unknown[] {
+    const own = (name: string) => momentText(typeof world.eventText[name] === 'string' ? world.eventText[name] : EVENT_TEXT(name))
+    const texts = moment === 'start' ? [own('session_start')] : moment === 'resume' ? [own('session_resume')] : moment === 'compaction' ? [own('after_compaction'), ...(world.planId !== null ? [momentText(BRIEFING_TEMPLATE)] : [])] : []
+    const endpoints = moment === 'compaction' && world.requestedEndpoints !== null ? [world.requestedEndpoints] : []
+    const refs = (moment === 'compaction' || moment === 'clear') && world.openRefs !== null ? [world.openRefs] : []
+    return [...texts, ...endpoints, ...refs]
+  }
+  // what every read of the role route answers: the role and, from a dashboard that serves them, the card's policy parts
+  const roleBody = () => ({ computed: world.role, ...(world.cardPolicies === undefined ? {} : { card_policies: world.cardPolicies }) })
+  // the role route's override answers every read of the route, one made at a moment too; `momentOverride` answers only those
+  function momentAnswer(query: any) {
+    if (world.momentOverride !== undefined) return reply(world.momentOverride.body ?? { error: 'moment boom' }, world.momentOverride.status)
+    if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
+    if (!world.momentsRecorded.some(r => r.moment_id === query.moment_id)) world.momentsRecorded.push({ moment: query.moment, moment_id: query.moment_id })
+    return reply({ ...roleBody(), moment_texts: world.momentTexts[query.moment] ?? defaultMomentTexts(query.moment) })
+  }
   function roleAnswer(a: any) {
     const query = a.query ?? {}
+    if (query.moment !== undefined) return momentAnswer(query)
     world.roleReads.push({ plugin_version: query.plugin_version, reply_to_file: a.reply_to_file })
     if (world.roleOverride !== undefined) return reply(world.roleOverride.body ?? { error: 'role boom' }, world.roleOverride.status)
-    return reply({ computed: world.role, ...(world.cardPolicies === undefined ? {} : { card_policies: world.cardPolicies }) })
+    return reply(roleBody())
   }
   const isRequestedEndpointsRead =(a: any) => a.method === 'GET' && a.path === '/api/behavior-events/requested-endpoints'
   const isOpenRefsRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/open-refs'
@@ -1141,7 +1218,12 @@ export function dashboard(
       e = { ...e, server: SERVER }
     }
     // a server that lists only its bootstrap tools: the engine rejects any other tool with the same words as a missing server
-    if (e.server === SERVER && world.tools === 'signed-out' && e.tool !== 'session_connect' && e.tool !== 'restart_notice') return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "plugin:50arms:platform"` }
+    if (e.server === SERVER && world.tools === 'signed-out' && e.tool !== 'session_connect' && e.tool !== 'restart_notice') {
+      // a held call (`apiHolds`) is refused only once its hold is released, so a test can change the world while the call is out
+      const held = e.tool === '50arms_api' ? world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path) : -1
+      if (held !== -1) await world.apiHolds.splice(held, 1)[0].hold
+      return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "plugin:50arms:platform"` }
+    }
     // DX-4997 / DX-5033: the dashboard's rule for the agent pause, applied to every 50arms_api call the plugin makes
     if (e.server === SERVER && e.tool === '50arms_api') {
       if (options.mcp === 'strictKeys' && 'background' in e.args) {
@@ -1288,8 +1370,14 @@ export function dashboard(
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
       return { value: replied(e.args, openRefsAnswer(e.args)) }
     }
-    // CP-166: the session's role, read only when `session.bind` is told: kept out of `calls` and of the context reads
+    // CP-166: the session's role, read only when `session.bind` is told: kept out of `calls` and of the context reads. CP-236: a read made at a moment is recorded in `momentReads`, and may be refused or answer late
     if (e.server === SERVER && e.tool === '50arms_api' && isRoleRead(e.args)) {
+      if (isMomentRead(e.args)) {
+        const query = e.args.query
+        world.momentReads.push({ moment: query.moment, moment_id: query.moment_id, plugin_version: query.plugin_version, reply_to_file: e.args.reply_to_file })
+        if (world.momentThrows !== undefined) return { deny: world.momentThrows }
+        if (world.momentDelayMs > 0) await clock.sleep(world.momentDelayMs)
+      }
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
@@ -1534,6 +1622,12 @@ export function dashboard(
         })
       }
       if (e.tool === 'session_connect') {
+        const connectHold = world.connectHold
+        if (connectHold !== null) {
+          world.connectHold = null
+          connectHold.reached()
+          await connectHold.until
+        }
         // a THROWN call (argument validation, an outdated MCP): the one error-result path
         if (options.connectThrows) return { deny: 'session_connect: the MCP server is outdated' }
         // refusals are `ok: false` envelopes (handleConnect / lockPlanForConnect / planArchivedError)
@@ -1624,6 +1718,8 @@ export function dashboard(
   // reaches the host: the way a test makes a turn start, a plan disconnect or a long wait land at one precise point of an async function
   const beforeStateRead = new Map<string, () => Promise<void>>()
   const beforeStateWrite = new Map<string, () => Promise<void>>()
+  // CP-236: a step before the first write of a key whose value passes `when` (once): the way a test lands a step, such as a wait on the harness clock the hook's deadline fires during, on one precise state change of the plugin's
+  const beforeStateWriteWhere: { key: string; when: (value: any) => boolean; step: () => Promise<void> }[] = []
   const takeStep = async (steps: Map<string, () => Promise<void>>, key: string) => {
     const step = steps.get(key)
     if (step === undefined) return
@@ -1632,6 +1728,8 @@ export function dashboard(
   }
   on('state.set', async (_$: any, e: any, next: any) => {
     if (beforeStateWrite.size > 0) await takeStep(beforeStateWrite, e.key)
+    const where = beforeStateWriteWhere.findIndex(w => w.key === e.key && w.when(e.value))
+    if (where !== -1) await beforeStateWriteWhere.splice(where, 1)[0].step()
     if (refuseNextWrite.delete(e.key)) return { deny: `${e.key} write refused` } as any
     // a write of the plugin's view that the host refuses: the one way a refresh can throw past its own catch
     if (flags.viewWriteFails && e.key === 'view') {
@@ -1817,9 +1915,7 @@ export function dashboard(
     if (sendMode.current === 'throws') throw new Error('the host dropped the send')
     return (sendMode.current === 'refused' ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }) as any
   })
-  on('agent.list', async () => {
-    return { value: world.agents } as any
-  })
+  on('agent.list', () => ({ value: world.agents }) as any)
   // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
   const spawns: string[][] = []
   on('process.spawn', async function* (_$: any, e: any) {
@@ -1895,6 +1991,7 @@ export function dashboard(
     server,
     delivered,
     submitted,
+    promptContexts,
     attempts,
     // the plan_events_wait calls the plugin made
     calls: server.calls,
@@ -1953,7 +2050,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.

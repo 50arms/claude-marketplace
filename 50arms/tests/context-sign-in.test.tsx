@@ -1,11 +1,11 @@
 import "./run-tests-with-npm-test.generated"
-// A session that starts without a usable key is told one invitation to sign in (the floor's) and no 50 Arms text besides; the mantra (the bundle's session.start text)
-// arrives once the session is signed in, on its next prompt or tool result, and its sub-agents get theirs from then on. A session that starts signed in is never
-// told the mantra a second time by a later load.
+// A session that starts without a usable key is told one invitation to sign in (the floor's) and no 50 Arms text besides; the mantra (CP-236: the texts the role read made at the
+// start moment answers) arrives once the session is signed in, on its next prompt or tool result, read once, and its sub-agents get theirs from then on. A session that starts signed in
+// is never told the mantra a second time by a later load.
 import { describe, expect } from 'claude-code/testing'
 
 import { SIGN_IN_INVITATION } from '../hooks/bundle/floor'
-import { test, EVENT_TEXT, SURFACES, dashboard, deliveredReports, firstPrompt, forceRefresh, startSession, STAMP_LINE } from './plan-kit'
+import { test, EVENT_TEXT, SURFACES, dashboard, firstPrompt, forceRefresh, startSession, STAMP_LINE } from './plan-kit'
 
 const START = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -41,7 +41,8 @@ for (const surface of SURFACES) {
       expect(await prompt($)).toEqual([EVENT_TEXT('session_start')])
       expect(await prompt($)).toEqual([])
       await d.clock.settle()
-      expect(deliveredReports(d, 'session.start')).toHaveLength(1)
+      // the sign-in's start is read at the start moment, once: the signed-out startup read nothing
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
       // the signed-out startup asked no restart notice, and the sign-in's start asks none
       expect(d.restartCalls).toEqual([])
       const sub = await $.classic.SubagentStart(START)
@@ -57,6 +58,7 @@ for (const surface of SURFACES) {
       expect(await prompt($)).toEqual([EVENT_TEXT('session_start')])
       await forceRefresh($, d)
       expect(await prompt($)).toEqual([])
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
     })
 
     test('a session that started with a person-revoked key is told the text once it is signed in again', async ($, on) => {
@@ -65,6 +67,7 @@ for (const surface of SURFACES) {
       d.world.signedOut = null
       await forceRefresh($, d)
       expect(await prompt($)).toEqual([EVENT_TEXT('session_start')])
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
     })
 
     test('a session that started signed in is never told the text again by a later load', async ($, on) => {
@@ -76,7 +79,7 @@ for (const surface of SURFACES) {
       await forceRefresh($, d)
       expect(await prompt($)).toEqual([])
       await d.clock.settle()
-      expect(deliveredReports(d, 'session.start')).toHaveLength(1)
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
     })
 
     test('a session that starts signed in after having been owed (a second start) is told once, not twice', async ($, on) => {
@@ -87,6 +90,7 @@ for (const surface of SURFACES) {
       expect(r.startLines).toEqual([EVENT_TEXT('session_resume')])
       await forceRefresh($, d)
       expect(await prompt($)).toEqual([])
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['resume'])
     })
   })
 }

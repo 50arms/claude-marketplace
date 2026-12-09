@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { isModelLeave } from '../hooks/relay/refusal'
 import { DISCONNECT_GLYPH } from '../hooks/plan/config'
-import { CLEARED_MARK, CLEARED_SESSION_ID, SURFACES, clearedEvent, dashboard, startSession, test } from './plan-kit'
+import { CLEARED_MARK, CLEARED_SESSION_ID, SURFACES, clearedMoment, dashboard, startSession, test } from './plan-kit'
 
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
@@ -36,8 +36,8 @@ for (const surface of SURFACES) {
         d.world.agent = { id: 6, name: 'Tendai', avatar_url: null }
         d.world.readyMark = readyMark
       }
-      // the cleared briefing is the bundle's text for the clear the plugin opens (CP-146); the kit's default bundle tells a plain clear nothing
-      d.world.bundle.events['session.after_clear'] = clearedEvent()
+      // the cleared briefing is the clear moment's text, which the role read made at the clear answers (CP-236); the kit tells a plain clear nothing by default
+      d.world.momentTexts.clear = clearedMoment()
       await startSession($, d, surface)
       return d
     }
