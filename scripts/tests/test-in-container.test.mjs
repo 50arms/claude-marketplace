@@ -115,6 +115,8 @@ test("the landing class from an agent's shell is refused before the box is asked
   const { code } = await s.done;
   assert.equal(code, 79);
   assert.match(s.stderr(), /CLAUDE_CODE_SESSION_ID/);
+  assert.match(s.stdout(), /^LANDING_CHECK_OUTCOME=no_verdict$/m);
+  assert.match(s.stdout(), /^LANDING_CHECK_REASON=.*CLAUDE_CODE_SESSION_ID/m);
   assert.equal(box.runs.size, 0);
   assert.deepEqual(s.calls(), []);
 });
