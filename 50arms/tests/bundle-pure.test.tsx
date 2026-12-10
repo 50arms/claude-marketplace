@@ -512,6 +512,12 @@ describe('the report queue', () => {
     expect(bandLine(settleOk(later, [later.next - 1]))).toBeNull()
   })
 
+  test('the report_failed sent for a loud failure leaves it on the band', () => {
+    const failed = settleFailure(enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0), [1], 400, 'contract mismatch', 5, '0.17.167').queue
+    const reportFailedId = failed.entries.find(e => e.what === 'report_failed report')?.id as number
+    expect(bandLine(settleOk(failed, [reportFailedId]))).toContain('contract mismatch')
+  })
+
   test('after a sent report, a new loud failure tells its agent context again', () => {
     const fail = (q: typeof EMPTY_QUEUE, id: number) => settleFailure(q, [id], 400, 'contract mismatch', 5, '0.17.167')
     const first = fail(enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0), 1)

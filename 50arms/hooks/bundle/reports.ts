@@ -3,8 +3,8 @@
 // Four kinds go out: a delivery (what an agent was told), a hold (an agent context the plugin held), a floor send (the plugin's own floor lines) and a
 // `report_failed` (a report that failed loudly). Each is sent in the background, never awaited by a hook. A failed one is kept (in `$.state`, so a reload of
 // the module keeps it) and sent again at most 3 times, 1, 2 and 4 minutes after the failure; a refusal that retrying cannot change (a 400, a 428) is not retried.
-// When the retries are spent the report fails loudly: it is dropped, the agent context it concerned is told once, the band shows the failure, and a
-// `report_failed` goes to 50 Arms in a request of its own. A hold or `report_failed` report that fails loudly reports nothing further.
+// When the retries are spent the report fails loudly: it is dropped, the agent context it concerned is told once, the band shows the failure until a
+// later report is sent, and a `report_failed` goes to 50 Arms in a request of its own. A hold or `report_failed` report that fails loudly reports nothing further.
 
 import type { Delivery } from './bundle'
 import type { Entry, Item, Queue, ReportWhat } from '../../types'
@@ -63,7 +63,12 @@ export function dueRequests(q: Queue, now: number): Request[] {
   return requests
 }
 
-export const settleOk = (q: Queue, ids: number[]): Queue => ({ ...q, entries: q.entries.filter(e => !ids.includes(e.id)) })
+// A report sent ends a loud failure: the band stops showing it, and a later one tells its contexts again. A sent `report_failed` ends none, since it only records the failure.
+export function settleOk(q: Queue, ids: number[]): Queue {
+  const sent = q.entries.filter(e => ids.includes(e.id))
+  const entries = q.entries.filter(e => !ids.includes(e.id))
+  return sent.some(e => e.what !== 'report_failed report') ? { ...q, entries, failed: null, told: [] } : { ...q, entries }
+}
 
 // A refusal that sending again cannot change: a contract mismatch, or a write that needed a sign-off the plugin never gives.
 export const isFinalRefusal = (status: number): boolean => status === 400 || status === 428
@@ -109,5 +114,5 @@ export function toTell(q: Queue, loud: Loud[]): { queue: Queue; contexts: string
 // What a context is told of a loud failure of a report that concerned it.
 export const failureLine = (reason: string): string => `⚠ 50 Arms could not record what this session was told (${reason}). Tell the person that a 50 Arms report failed.`
 
-// The line the band shows for the rest of the session.
+// The line the band shows while a loud failure stands.
 export const bandLine = (q: Queue): string | null => (q.failed === null ? null : `50 Arms report failed: ${q.failed}`)

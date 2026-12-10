@@ -255,9 +255,9 @@ export type Entry = {
 export type Queue = {
   next: number
   entries: Entry[]
-  // the failure the band shows for the rest of the session (the newest loud failure), null while none has failed loudly
+  // the failure the band shows (the newest loud failure), null while none has failed loudly since the last report sent
   failed: string | null
-  // the contexts already told of a loud failure, so each is told once
+  // the contexts already told of that failure, so each is told once per failure
   told: string[]
 }
 

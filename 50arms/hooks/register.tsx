@@ -5258,7 +5258,7 @@ async function drawBand($: any, e: any, next: any) {
   const newestPermission = permissions.at(-1)
   const relayState: RelayState = await read($, relay)
   const heldInput = relayState.phase === 'held' && v.connected !== null && relayState.planId === v.connected.id ? HELD_FOR_INPUT_BAND : null
-  // a report to 50 Arms that failed loudly shows here for the rest of the session
+  // a report to 50 Arms that failed loudly shows here until a later report is sent
   const held = heldInput ?? bandLine((await read($, behavior)).queue)
   return renderBand(
     $.ui.resolve(e),
@@ -6635,7 +6635,7 @@ async function settleSendFailure($: any, ids: number[], sent: Api, version: stri
     contexts = told.contexts
     return { ...cur, queue: told.queue, floorLoud: cur.floorLoud || settled.loud.some(l => l.what === 'floor send') }
   })
-  // a report that failed loudly: each agent context it concerned is told once, and the band shows it for the rest of the session
+  // a report that failed loudly: each agent context it concerned is told once, and the band shows it until a later report is sent
   for (const l of loud) for (const key of l.contexts) if (contexts.includes(key)) await tellContext($, key, failureLine(l.reason))
 }
 
