@@ -562,6 +562,8 @@ export function dashboard(
     releaseId: null as string | null,
     // DX-4400: the 50arms_api paths whose answer the MCP sends as `reply_file`, with the body written whole to a local file (a call that asks for one, `reply_to_file`, gets it whatever its path; an answer over the MCP's 40,000-character inline limit comes as one too)
     replyFilePaths: [] as string[],
+    // the reply file the title-carrying connect (the plugin's second naming connect) answers with: one the plugin cannot read
+    connectReplyFile: null as string | null,
     // the reply file is gone before the plugin reads it (a cleaned temp folder, say)
     replyFileLost: false,
     // the session's MCP relay is older than the clear handshake (0.1.426 or older): it writes no clear file. A current one writes it at every stream connect, nothing released included
@@ -1684,12 +1686,13 @@ export function dashboard(
           return { value: text({ state: 'agent_held', agent: world.agent, instruction: 'Use this name.' }) }
         }
         world.titleSeen = e.args.title
+        if (world.connectReplyFile !== null && e.args.title !== undefined) return { value: text({ ok: true, status: 200, reply_file: { path: world.connectReplyFile, sha256: 'ab'.repeat(32) } }) }
         if (planNumberOf(e.args.target) === undefined) {
           world.card = { id: e.args.target, title: 'x' }
-          return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target }, ...(world.cardConnect[e.args.target] ?? {}) } }) }
+          return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target }, missedEvents: { events: [], omitted: 0 }, ...(world.cardConnect[e.args.target] ?? {}) } }) }
         }
         world.planId = planNumberOf(e.args.target)
-        return { value: text({ ok: true, status: 200, body: { session: { planId: world.planId } } }) }
+        return { value: text({ ok: true, status: 200, body: { session: { planId: world.planId }, missedEvents: { events: [], omitted: 0 } } }) }
       }
       api.push({ method: e.args.method, path: e.args.path, body: e.args.body, query: e.args.query })
       const apiHold = world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path)
