@@ -134,7 +134,7 @@ describe('the restart onto a new version', () => {
   test('nothing forks while a sub-agent still runs; the fork starts once it has stopped', async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
-    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: 'general-purpose' } as any)
     await endTurn($, d)
     await d.clock.advance(QUIET_CHECK_MS * 2)
     expect(d.world.appStart.calls).toHaveLength(0)
@@ -146,7 +146,7 @@ describe('the restart onto a new version', () => {
   test('a sub-agent still running past the stop deadline fails the stop step, naming it; nothing forks', async ($, on) => {
     const d = await behindLater($, on)
     await callDashboard($, d)
-    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+    await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: 'general-purpose' } as any)
     await endTurn($, d)
     await d.clock.advance(STOP_DEADLINE_MS + QUIET_CHECK_MS)
     expect(d.world.appStart.calls).toHaveLength(0)

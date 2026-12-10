@@ -42,11 +42,6 @@ export type PacingEnv = {
   signInDue?: () => Promise<boolean>
   // the wait between looks for a server that has not connected yet; rejects when the plugin is unloaded
   sleep: (ms: number) => Promise<void>
-  // the model and effort an agent type of this plugin names in its own agent file (null: the file names none), undefined when the type is not one this plugin
-  // defines (they cannot be read here). Rejects when the file cannot be read.
-  agentGrade: (subagentType: string) => Promise<{ model: string | null; effort: string | null } | undefined>
-  // every agent type this plugin defines, listed from its agent files with what each names. Rejects when the files cannot be listed or read.
-  ownAgentTypes: () => Promise<{ type: string; model: string | null; effort: string | null }[]>
   // the reason of a refused start, told to the loop that asked for it (undefined: the main conversation): the words of these events in order, each the bundle's text or its floor line. Never rejects.
   refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => Promise<string>
   toast: (text: string) => void

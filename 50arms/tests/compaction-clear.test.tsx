@@ -88,7 +88,7 @@ for (const surface of SURFACES) {
     test('a clear ready while a sub-agent runs compacts instead (never waits and never clears), and spends the release', async ($, on) => {
       on('classic.SubagentStart', () => ({}) as any)
       const d = await started($, on)
-      await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+      await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: 'general-purpose' } as any)
       d.world.files[CONTROL_FILE] = READY('clear')
       await $.turn.complete(TURN)
       await d.clock.settle()

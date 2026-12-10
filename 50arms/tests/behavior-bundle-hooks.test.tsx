@@ -13,7 +13,7 @@ const MIN = 60_000
 // the mechanism whose over-cap entry still goes to a file with a pointer (CP-197: the plugin context mechanism's is split instead)
 const SAVED = 'plugin.subagent_start'
 const NEWER_THAN_ANSWER = `${'c'.repeat(63)}3`
-const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
+const SUB = { agent_id: 'a1', agent_type: 'general-purpose' }
 const READY_CARD = { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null }
 const tool = async ($: any, agentId?: string) => (await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as any)) as any
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)

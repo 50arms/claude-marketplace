@@ -456,8 +456,6 @@ export function dashboard(
     pacingLine?: { body: unknown } | { status: number }
     // the board's plan-design review grade the gate instruction route answers (model and effort; opus at high by default), or an error status
     designerGrade?: { model: unknown; effort: unknown } | { status: number }
-    // the plugin's agent folder cannot be listed
-    agentListFails?: boolean
     // DX-4631: each pacing line read answers only after this long on the harness clock (a slow or hung dashboard); the read is counted when it starts
     pacingHoldMs?: number
     // DX-5593 (C1): what DELETE /api/pacing/agents/claim (the claim given back) answers instead of the real release: an error status, or any body (a 200)
@@ -1846,7 +1844,6 @@ export function dashboard(
   })
   // a directory listing from the fixture's disk: the first path segment under it of every file held there. An entry is a dir when something lies deeper or its text is empty
   on('fs.list', (_$: any, e: any) => {
-    if (options.agentListFails && fsKey(e.path).endsWith('/agents')) return { deny: 'EIO: the agent folder cannot be listed' } as any
     const dir = fsKey(e.path).replace(/\/$/, '')
     const kinds = new Map<string, 'file' | 'dir'>()
     for (const [path, text] of Object.entries(world.files)) {

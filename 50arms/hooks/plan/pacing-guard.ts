@@ -12,15 +12,17 @@ import type { PacingEnv } from './pacing-line'
 // answer. `pacing-line.ts` makes the claim (one deadline-bound call); this module decides which events word a refusal and fills their slots, picks the haiku downgrade for a claimed spawn
 // (`decideSpawn`, pure) and wires the handler (`spawnGuard`); register.tsx only wires the handler in with its dashboard call.
 //
-// A SCREEN DESIGNER is a spawn whose brief names the designer profile (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
+// A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
 // board says, so its floor is the higher of Opus and the model of the board's plan-design review grade, at that grade's effort: the model and effort that
-// `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. A designer is never moved to a smaller model: `decideSpawn` never downgrades it,
-// and a designer whose spawn runs below the floor on model or effort is refused before any claim (`designerShortfall`, `designerFix`), with a reason that is not a pacing
-// refusal (it does not start with the prefix below). A grade that cannot be read refuses the start too (`designerGradeFailedReason`): no default floor
-// stands in for it. The model a spawn runs on is read as the engine resolves it (`requestedModelOf`): the call's `model`, else the agent type's own model
-// from its agent file (`agentFileModel`), else the parent's. Its effort is the agent type's own (`agentFileEffort`): the Agent tool's own `effort`
-// argument is not in the spawn hook's input, so a lower one cannot be seen here.
+// `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. The floor is judged on the Agent tool's own call, in the `tool.check` hook (`designerCallCheck`),
+// because the start hook is never given the call's `effort` but the tool check sees the whole call: its `model`, its `effort` and its brief. A designer call below the floor
+// on model or effort, or naming no model or no effort, is refused there before anything starts, with a reason naming the model and effort to pass; a grade that cannot be read
+// refuses it too (`designerGradeFailedReason`): no default floor stands in for it. This module's start guard (`spawnGuard`) only claims the slot and picks the haiku downgrade,
+// and `decideSpawn` never downgrades a designer. A designer refusal is not a pacing refusal (it does not start with the prefix below).
 //
+// The Agent tool's name, as the tool check sees it: `Agent`, and `Task` for an engine that still names it so.
+export const isAgentTool = (tool: string): boolean => tool === 'Agent' || tool === 'Task'
+
 // BEHAVIOUR GUARD ONLY: it hooks `agent.spawn` and nothing else, never `tool.call`, so an agent can always save its work (commits, pushes, card
 // writes) however tight the budget. It FAILS CLOSED for a signed-in session: a claim that cannot be made (the deadline passed, an error or malformed
 // answer) REFUSES the spawn, because an allowed spawn there would be an agent nobody counted (the failure is toasted once per text). The allows
@@ -83,8 +85,7 @@ function resetOf(v: PacingVerdict): string {
 
 // The budget's unit is the ACCOUNT's running sub-agents (main threads and worker dispatches are counted as `mainAgents` but never compared), which the claim's
 // answer carries as `subAgents` (the count before this claim). `requested` is the model the call names (a fork: the parent's), or undefined when the call
-// names none: the start then runs on its agent type's model, and haiku is the lowest tier, so it is moved to haiku whatever that model is (no agent file is
-// read). A refusal never reaches here (50 Arms refuses the claim itself); this picks the haiku downgrade for a claimed spawn taking the last free slot,
+// names none: the start then runs on the parent's model, and haiku is the lowest tier, so it is moved to haiku whatever that model is. A refusal never reaches here (50 Arms refuses the claim itself); this picks the haiku downgrade for a claimed spawn taking the last free slot,
 // unless the spawn is a designer (never moved).
 export function decideSpawn(verdict: PacingVerdict | null, requested: string | undefined, designer: boolean): SpawnDecision {
   if (verdict === null || designer) return { kind: 'allow' }
@@ -155,73 +156,23 @@ async function readDesignerGrade(env: PacingEnv, card: string): Promise<{ grade:
 }
 
 // A designer whose spawn runs below the floor (`designerFloor` of the board's grade), on model or effort: the event saying how with its slots, or null when it does not. An
-// unknown model name is not on the tier list, so it is left alone. An effort that is not known (null) is below: the plugin cannot tell it.
+// unknown model name is not on the tier list, so it is left alone. A call naming no model (it would inherit the session's, which the check cannot see) or no effort (null) is refused: the plugin cannot tell it.
 export function designerShortfall(grade: DesignerGrade, requestedModel: string | undefined, requestedEffort: string | null, subagentType: string): WorkflowPart | null {
   const floor = designerFloor(grade)
   const tier = tierOf(requestedModel)
   const effort = effortOf(requestedEffort)
   const slots = { design_grade_model: grade.model, design_grade_effort: grade.effort, design_floor_model: floor.model, design_floor_effort: floor.effort }
   if (effort === null) return { event: 'subagent.refused.designer_effort_unknown', slots: { ...slots, agent_type: subagentType } }
-  const modelBelow = tier !== null && TIERS.indexOf(tier) < TIERS.indexOf(floor.model)
+  const modelBelow = requestedModel === undefined || (tier !== null && TIERS.indexOf(tier) < TIERS.indexOf(floor.model))
   const effortBelow = EFFORTS.indexOf(effort) < EFFORTS.indexOf(floor.effort)
   if (!modelBelow && !effortBelow) return null
-  return { event: 'subagent.refused.designer_below_floor', slots: { ...slots, requested_model: requestedModel ?? 'an unknown model', requested_effort: effort } }
+  return { event: 'subagent.refused.designer_below_floor', slots: { ...slots, requested_model: requestedModel ?? 'no model named (the session's own)', requested_effort: effort } }
 }
 
-// What the plugin's own agent types run on, as listed from the agent files when a refusal is worded.
-export type OwnAgentType = { type: string; model: string | null; effort: string | null }
-
-// What follows a designer shortfall: the cheapest of the plugin's own agent types that meets the floor (lowest model, then lowest effort), or that none does.
-export function designerFix(grade: DesignerGrade, types: OwnAgentType[]): WorkflowPart {
+// What follows a designer shortfall: the model and effort to pass in the Agent call.
+export function designerFix(grade: DesignerGrade): WorkflowPart {
   const floor = designerFloor(grade)
-  const rank = (t: OwnAgentType): [number, number] | null => {
-    const tier = tierOf(t.model ?? undefined)
-    const effort = effortOf(t.effort)
-    return tier === null || effort === null ? null : [TIERS.indexOf(tier), EFFORTS.indexOf(effort)]
-  }
-  const meets = types
-    .flatMap(t => { const k = rank(t); return k !== null && k[0] >= TIERS.indexOf(floor.model) && k[1] >= EFFORTS.indexOf(floor.effort) ? [{ t, k }] : [] })
-    .sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1])[0]
-  return meets === undefined
-    ? { event: 'subagent.refused.designer_fix_none', slots: {} }
-    : { event: 'subagent.refused.designer_fix_agent_type', slots: { design_floor_model: floor.model, cheapest_agent_type: meets.t.type } }
-}
-
-// Why a refusal cannot name an agent type: the agent files could not be listed. The start is still refused.
-export function ownAgentsFailedReason(shortfall: string, failure: string): string {
-  return `${shortfall} The plugin's agent types could not be listed (${failure}), so the start is refused without naming one: use one of the plugin's worker agent types at the floor above.`
-}
-
-// The model a spawn runs on if left alone: a fork always inherits the parent's; else the call's `model` (the Agent tool's parameter, which outranks the
-// agent type's own model); else the agent type's own model (`ownModel`, null for a type whose model the plugin does not read); else the parent's.
-export function requestedModelOf(e: { fork: boolean; parentModel: string; model?: string }, ownModel: string | null): string {
-  if (e.fork) return e.parentModel
-  return e.model ?? ownModel ?? e.parentModel
-}
-
-// The agent file of a plugin's own agent type: `<plugin>:<name>` is `<root>/agents/<name>.md` (a nested folder is a `:` in the type). Null for a type
-// another plugin or the engine defines, whose file this plugin does not read.
-export function ownAgentFile(pluginName: string, pluginRoot: string, subagentType: string): string | null {
-  const prefix = `${pluginName}:`
-  if (!subagentType.startsWith(prefix)) return null
-  return `${pluginRoot}/agents/${subagentType.slice(prefix.length).split(':').join('/')}.md`
-}
-
-// The value an agent file's frontmatter names for `key` (`model: sonnet`). Undefined when it names none or `inherit` (the parent's), or when the file has no
-// frontmatter.
-function frontmatterValue(text: string, key: 'model' | 'effort'): string | undefined {
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
-  const line = frontmatter === null ? null : new RegExp(`^${key}:[ \\t]*(.*?)[ \\t]*$`, 'm').exec(frontmatter[1])
-  if (line === null) return undefined
-  const value = line[1].replace(/^(['"])(.*)\1$/, '$2')
-  return value === '' || value === 'inherit' ? undefined : value
-}
-export const agentFileModel = (text: string): string | undefined => frontmatterValue(text, 'model')
-export const agentFileEffort = (text: string): string | undefined => frontmatterValue(text, 'effort')
-
-// Why a spawn is refused when the model its agent type runs on cannot be read from the agent file (fail closed: the spawn cannot be judged).
-export function agentModelFailedReason(subagentType: string, failure: string): string {
-  return `The model the agent type ${subagentType} runs on could not be read from its agent file (${failure}), so this spawn cannot be judged against the budget and is refused.`
+  return { event: 'subagent.refused.designer_fix_call', slots: { design_floor_model: floor.model, design_floor_effort: floor.effort } }
 }
 
 // Why a spawn is refused when its claim could not be made (fail closed).
@@ -234,45 +185,24 @@ export function claimFailedReason(failure: string): string {
   )
 }
 
-// The `agent.spawn` hook.
-// What a plugin agent type runs on, read from its agent file (`agentGrade`) for a designer start. A failed read refuses the spawn (fail closed): what it
-// would run on cannot be judged. An undefined answer is a type that is not the plugin's own: its model and effort cannot be told.
-type Own = { model: string | null; effort: string | null }
-async function readOwnGrade(env: PacingEnv, e: AgentSpawnInput): Promise<{ own: Own | undefined } | { deny: string }> {
-  try {
-    return { own: await env.agentGrade(e.subagentType) }
-  } catch (err) {
-    return { deny: agentModelFailedReason(e.subagentType, err instanceof Error ? err.message : String(err)) }
-  }
+// The `tool.check` of the Agent tool: the designer floor, judged on the call itself. `input` is the call's whole input (`prompt`, `model`, `effort`, `subagent_type`). Null when the call
+// may go on (not a designer, or at or above the floor); otherwise the verdict that refuses it, worded by the bundle's texts (`refusalWords`).
+export type DesignerVerdict = { decision: 'deny'; reason: string }
+export async function designerCallCheck(env: PacingEnv, input: unknown, agentId?: string): Promise<DesignerVerdict | null> {
+  const call = (input !== null && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  if (!isDesignerBrief(call.prompt)) return null
+  const card = designerCardOf(call.prompt)
+  if (card === null) return { decision: 'deny', reason: "A designer brief names its card on its first line (gate-designer <card id>); this one names none, so its board's grade cannot be read and the start is refused." }
+  const graded = await readDesignerGrade(env, card)
+  if ('deny' in graded) return { decision: 'deny', reason: graded.deny }
+  const shortfall = designerShortfall(graded.grade, typeof call.model === 'string' ? call.model : undefined, typeof call.effort === 'string' ? call.effort : null, typeof call.subagent_type === 'string' ? call.subagent_type : 'the built-in agent')
+  if (shortfall === null) return null
+  return { decision: 'deny', reason: await env.refusalWords([shortfall, designerFix(graded.grade)], agentId) }
 }
 
 export function spawnGuard(env: PacingEnv) {
   return async (e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> => {
     const designer = isDesignerBrief(e.prompt)
-    // a designer below the board's grade is refused before any slot is claimed: nothing is counted, nothing is started
-    if (designer) {
-      const card = designerCardOf(e.prompt)
-      if (card === null) return { deny: "A designer brief names its card on its first line (gate-designer <card id>); this one names none, so its board's grade cannot be read and the start is refused." }
-      const graded = await readDesignerGrade(env, card)
-      if ('deny' in graded) return { deny: graded.deny }
-      // a fork inherits the parent's model and runs on no agent file of its own: its effort cannot be told
-      let own: Own | undefined = { model: null, effort: null }
-      if (!e.fork) {
-        const read = await readOwnGrade(env, e)
-        if ('deny' in read) return { deny: read.deny }
-        own = read.own
-      }
-      const shortfall = designerShortfall(graded.grade, requestedModelOf(e, own?.model ?? null), own?.effort ?? null, e.subagentType)
-      if (shortfall !== null) {
-        let types: OwnAgentType[]
-        try {
-          types = await env.ownAgentTypes()
-        } catch (err) {
-          return { deny: ownAgentsFailedReason(await env.refusalWords([shortfall], e.parentAgentId), err instanceof Error ? err.message : String(err)) }
-        }
-        return { deny: await env.refusalWords([shortfall, designerFix(graded.grade, types)], e.parentAgentId) }
-      }
-    }
     const claim = await claimSlot(env)
     if (claim.kind === 'failed') {
       reportClaimFailure(env, claim.failure)

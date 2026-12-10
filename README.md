@@ -1,6 +1,6 @@
 # 50arms marketplace
 
-Source repo and marketplace (`50arms`) of one Claude Code plugin, `50arms`: the worker agents, the ready-all skill, the
+Source repo and marketplace (`50arms`) of one Claude Code plugin, `50arms`: the ready-all skill, the
 dashboard MCP server, and the hooks that tell a session the workflow texts and rules 50 Arms serves.
 
 ## Install

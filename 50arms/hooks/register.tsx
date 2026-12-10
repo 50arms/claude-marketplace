@@ -105,7 +105,7 @@ import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, i
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
-import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
+import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -5202,34 +5202,9 @@ async function liveServer($: any): Promise<string> {
   }
 }
 
-// the model and effort a plugin's own agent type runs on: what its agent file (`agents/<name>.md` under the plugin's root) names, null for each it names none.
-// Another type's are not read here (undefined: they cannot be told), since only this plugin's agent files are in reach.
-async function ownAgentGrade($: any, subagentType: string): Promise<{ model: string | null; effort: string | null } | undefined> {
-  const file = ownAgentFile($.plugin.name, $.plugin.root, subagentType)
-  if (file === null) return undefined
-  const text = String(await $.fs.read(file))
-  return { model: agentFileModel(text) ?? null, effort: agentFileEffort(text) ?? null }
-}
-
-// every agent type this plugin defines: each `.md` file under `agents/` of the plugin's root, with the model and effort it names (the same read as ownAgentGrade).
-async function ownAgentTypes($: any): Promise<{ type: string; model: string | null; effort: string | null }[]> {
-  const dir = `${$.plugin.root}/agents`
-  const entries = await $.fs.list(dir)
-  return Promise.all(
-    entries
-      .filter((f: any) => f.kind === 'file' && f.name.endsWith('.md'))
-      .map(async (f: any) => {
-        const text = String(await $.fs.read(`${dir}/${f.name}`))
-        return { type: `${$.plugin.name}:${f.name.slice(0, -3)}`, model: agentFileModel(text) ?? null, effort: agentFileEffort(text) ?? null }
-      }),
-  )
-}
-
 // the engine calls the pacing guard makes, as closures (the engine follows `$` only into a function in this file). `signal`: whether the engine gave the hook up (`hookBudget`), for the words of a refusal it tells.
 function pacingEnv($: any, signal: AbortSignal | null) {
   return {
-    agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
-    ownAgentTypes: () => ownAgentTypes($),
     refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => refusalWords($, parts, agentId, signal),
     now: () => $.clock.now(),
     within: <T,>(ms: number, work: Promise<T>, late: () => T) => withinDeadline($, ms, work, late),
@@ -6930,7 +6905,14 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, onCommand)
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
   // the second answer is a TEMPORARY dual name, removed with its tests once installs have moved: the person's allow rule for the old server key still covers the platform tools
-  on('tool.check', ($, e, next) => ownServerCheck(e, Object.assign((x: any) => legacyRuleCheck(x, next, () => readLegacySettings($)), { origin: next.origin })))
+  on('tool.check', async ($, e, next) => {
+    // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort)
+    if (isAgentTool(String(e.tool))) {
+      const refused = await designerCallCheck(pacingEnv($, null), (e as any).input)
+      if (refused !== null) return refused
+    }
+    return ownServerCheck(e, Object.assign((x: any) => legacyRuleCheck(x, next, () => readLegacySettings($)), { origin: next.origin }))
+  })
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
   // a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect`, by `50arms_api`, and by its old name `danxbot_api`,
