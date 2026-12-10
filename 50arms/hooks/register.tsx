@@ -5466,6 +5466,16 @@ function cardTypeEnv($: any): CardTypeEnv {
       return status
     },
     warn: (text: string) => void $.ui.toast(`${CARD_TYPE_FAULT}: ${text}`),
+    // the plugin's own start: it passes the `agent.spawn` hooks (the worktree check, the pacing claim, the spawn records) like the model's own start, and is checked against no list of types
+    start: input => $.agent.spawn(input),
+    isBackground: async () => (await $.agent.limits()).isBackgroundEnabled === true,
+    wait: run => waitForHook($, run),
+    deliver: async (to: string | undefined, text: string) => {
+      if (to !== undefined) return void (await $.session.send({ to: { agentId: to }, text }))
+      const failure = await submitEvent($, text)
+      if (failure !== null) throw new Error(failure)
+    },
+    now: () => $.clock.now(),
   }
 }
 
@@ -5475,8 +5485,8 @@ function pacingEnv($: any, signal: AbortSignal | null) {
     agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
     ownAgentTypes: () => ownAgentTypes($),
     refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => refusalWords($, parts, agentId, signal),
-    // a structured designer brief's effort is its Agent call's, which that call's own hook holds for the spawn
-    callEffort: (toolUseId: string) => cardTypes.callEffortOf(toolUseId),
+    // a structured designer brief's effort is its Agent call's, which the start's own type holds (the spawn hook's input carries none)
+    callEffort: (subagentType: string) => cardTypes.effortOf(subagentType),
     now: () => $.clock.now(),
     within: <T,>(ms: number, work: Promise<T>, late: () => T) => withinDeadline($, ms, work, late),
     // the pacing calls go to the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
@@ -7220,7 +7230,7 @@ export const register: Register = (on, options) => {
     }
     // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
     const env = pacingEnv($, next.signal)
-    // a start whose brief names an agent profile and a card runs as its own type: rewritten beneath the pacing claim, which judges the call's own model (and a designer's, its effort)
+    // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
     const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
     if (started.deny === undefined) {
       const now = await $.clock.now()
@@ -7249,17 +7259,24 @@ export const register: Register = (on, options) => {
       const verdict = await faultVerdict(checkEnv($, next.signal), `the worktree check failed (${next.error.message ?? next.error.kind})`)
       if (!verdict.go) return { deny: verdict.deny }
     }
-    // a structured brief is refused, never started as the worker type; any other start goes on
+    // the plugin's own start of a structured brief's type is refused, never started on the brief as its first message; any other start goes on
     return cardTypes.onSpawnFailed(e, next)
   })
-  // the Agent call of a start whose brief names an agent profile and a card: the start's own type is registered and offered until the spawn it becomes has started; the type is hidden from every
-  // other offer (the model's list included), but for a resume of an agent of it. The hook has a `.catch`: a throw or an overrun refuses such a start with its cause, and any other call goes on
+  // the Agent call of a start whose brief names an agent profile and a card: the hook registers the start's own type, starts the sub-agent itself and answers the call (the engine fixes the types a call may
+  // start before its hook runs, so a type made here cannot be started by the call). The hook has a `.catch`: a throw or an overrun refuses such a start with its cause, and any other call goes on
   on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next)).catch(($, e, next) =>
     next.called ? next(e) : cardTypes.onAgentCallFailed(e as any, next.error, next),
   )
+  // the registered types stay out of the model's list; a resume of an agent of one is offered
   on('agent.offer', async ($, e, next) => {
     const offered = cardTypes.offered(e.agent, e.agentId !== undefined)
     return offered === null ? next(e) : { isOffered: offered }
+  })
+  // the engine gives the plugin's own start no task, so a background sub-agent's report reaches the orchestrator only as this hook delivers it; a foreground start's call is answered with it
+  on('agent.report', ($, e, next) => {
+    const due = cardTypes.onReport({ agentId: e.agentId, subagentType: e.subagentType, status: e.status, text: e.text })
+    if (due !== null) detach($, 'Delivering a sub-agent report', cardTypeEnv($).deliver(due.to, due.text))
+    return next(e)
   })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
