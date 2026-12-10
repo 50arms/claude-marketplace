@@ -21,8 +21,16 @@ test('onAckCall names the thread after a pickup only for a call the model made',
   assert.match(bodyOf('onAckCall'), /if \(!raisedByPlugin\(next\.origin\)\) named = await applyNaming\(/)
 })
 
-test('onModelSetTitle returns a plugin-raised call before it takes the title lock', () => {
+test('onModelSetTitle returns a plugin-raised call before it takes the title lock, and the guard returns', () => {
   const body = bodyOf('onModelSetTitle')
-  assert.ok(body.indexOf('raisedByPlugin(next.origin)') >= 0)
-  assert.ok(body.indexOf('raisedByPlugin(next.origin)') < body.indexOf('underTitleLock('))
+  const guard = body.match(/if \(raisedByPlugin\(next\.origin\)[^\n]*\) return next\(e\)/)
+  assert.ok(guard, 'the guard is an if that returns next(e)')
+  assert.ok(body.indexOf(guard[0]) < body.indexOf('underTitleLock('))
+})
+
+test("onModelSetTitle takes the lock only for a rename of this session (session_id 'self'): any other passes straight through", () => {
+  const body = bodyOf('onModelSetTitle')
+  const guard = body.match(/if \([^\n]*e\.session_id !== 'self'[^\n]*\) return next\(e\)/)
+  assert.ok(guard, "a guard on e.session_id !== 'self' that returns next(e)")
+  assert.ok(body.indexOf(guard[0]) < body.indexOf('underTitleLock('))
 })

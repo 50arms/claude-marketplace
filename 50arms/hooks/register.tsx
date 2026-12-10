@@ -699,7 +699,7 @@ async function failView($: any, error: string, deadline = false): Promise<void> 
 // A terminal session has no such server, so its title follows at each prompt only.
 async function syncTitleMark($: any): Promise<void> {
   if (!(await read($, desktopHosted))) return
-  await underTitleLock(async () => {
+  await underTitleLock($, async () => {
     let held = await readAppTitle($)
     // The title is read again right before the write, and a title that changed in between (a rename racing this sync) is the new base. Bounded: a
     // title that keeps changing is left to the next sync.
@@ -719,16 +719,26 @@ async function syncTitleMark($: any): Promise<void> {
 }
 
 const TITLE_WRITE_TRIES = 3
+// how long one title write holds the lock before the next writer goes on
+const TITLE_LOCK_MS = 30_000
 
 // Every writer of the desktop app's title runs one at a time, so a sync and a rename never interleave their read and write. A failure of one
-// step reaches its own caller only.
+// step reaches its own caller only. A step that has not finished within TITLE_LOCK_MS gives the lock up (it goes on, and its caller still awaits it): the desktop app
+// can hold a rename for a person's approval, or a call can never answer, and either would otherwise stall every other title write of the session.
 let titleChain: Promise<unknown> = Promise.resolve()
-function underTitleLock<T>(step: () => Promise<T>): Promise<T> {
-  const run = titleChain.then(step)
-  titleChain = run.catch(() => undefined)
-  return run
+function underTitleLock<T>($: any, step: () => Promise<T>): Promise<T> {
+  let release = () => {}
+  const held = new Promise<void>(resolve => void (release = resolve))
+  const previous = titleChain
+  titleChain = held
+  return previous.then(() => {
+    const timer = $.clock.after(TITLE_LOCK_MS, release)
+    return step().finally(() => {
+      timer.cancel()
+      release()
+    })
+  })
 }
-
 // the desktop app's title of this session, trimmed; null when it is empty or unreadable as a title
 async function readAppTitle($: any): Promise<string | null> {
   const got = await desktopCall($, 'get_session', { session_id: 'self' })
@@ -774,8 +784,11 @@ async function rememberTitle($: any, held: string): Promise<void> {
 
 // A connect answer (a session_connect, or a pickup that connected) whose `naming` block is `needed` carries the exact thread title. On a desktop
 // session the plugin sets it itself (with the state mark), then connects again with that title so the server records it. A terminal session has
-// no title tool and keeps the model's instruction. Returns the title set, or null when nothing was done.
-async function applyNaming($: any, target: unknown, naming: any): Promise<string | null> {
+// no title tool and keeps the model's instruction. Returns what was done, or null when no title was set.
+// The second connect is a connect like the model's: the server hands it the events held for the session between the two connects (`missedEvents`) and
+// marks them received, so the model, who never sees this answer, is given them in the note (`withNamedNote`).
+type Named = { title: string; connected: boolean; why: string | null; missed: unknown[] }
+async function applyNaming($: any, target: unknown, naming: any): Promise<Named | null> {
   if (naming?.status !== 'needed' || typeof naming.title !== 'string' || naming.title.trim() === '') return null
   if (!(await read($, desktopHosted))) return null
   const exact = naming.title.trim()
@@ -784,31 +797,52 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<string
   // the view (which can still read signed out when this same call signed the session in, e.g. a launched session's first connect, which signs in by its grant). The mark
   // follows from the sync the connect's own view refresh runs.
   try {
-    await underTitleLock(() => setAppTitle($, exact))
+    await underTitleLock($, () => setAppTitle($, exact))
   } catch (err) {
     // a StartupFailure was told with the red band (the start-up record); a second toast for it would name the same failure
     if (err instanceof StartupFailure) return null
     $.ui.toast(`Setting the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
     return null
   }
+  let why: string | null = null
+  let missed: unknown[] = []
   try {
-    const again = answerOf(await $.mcp.call(SERVER, 'session_connect', { ...(typeof target === 'string' && target !== '' ? { target } : {}), title: exact }))
-    if (!again.ok) $.ui.toast(`Telling 50 Arms the thread title failed: ${errMessage(again.body?.error ?? again.status)}`.slice(0, TOAST_ERROR_MAX))
+    // an `$.mcp.call` answer is the tool's result (content blocks), read as the tool's own envelope
+    const result = await $.mcp.call(SERVER, 'session_connect', { ...(typeof target === 'string' && target !== '' ? { target } : {}), title: exact })
+    const again = textOutcome(mcpText(result), result.isError === true)
+    if (again.ok) {
+      const events = (await wholeAnswer($, again, false)).body?.missedEvents?.events
+      if (Array.isArray(events)) missed = events
+    } else {
+      why = errMessage(again.body?.error ?? again.status)
+    }
   } catch (err) {
-    $.ui.toast(`Telling 50 Arms the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
+    why = errMessage(err)
   }
-  return exact
+  if (why !== null) $.ui.toast(`Telling 50 Arms the thread title failed: ${why}`.slice(0, TOAST_ERROR_MAX))
+  return { title: exact, connected: why === null, why, missed }
 }
 
-// the model is told the plugin named the thread, so it does not rename it as the connect answer's naming block asks
-const withNamedNote = (ran: any, named: string) => ({ ...ran, context: [...(ran.context ?? []), `The plugin set this thread's title to "${named}" and connected again with it; do not rename the thread.`] })
+// the model is told the plugin named the thread, so it does not rename it as the connect answer's naming block asks; a second connect that failed is told as failed (the
+// model connects again with the title itself), and the events that second connect took are handed on
+const withNamedNote = (ran: any, named: Named) => ({
+  ...ran,
+  context: [
+    ...(ran.context ?? []),
+    named.connected
+      ? `The plugin set this thread's title to "${named.title}" and connected again with it; do not rename the thread.`
+      : `The plugin set this thread's title to "${named.title}" but its second connect with that title failed (${named.why}); do not rename the thread, and connect again yourself with the title "${named.title}" so 50 Arms records it.`,
+    ...(named.missed.length > 0 ? [`The plugin's second connect took these events held for this session before you saw them: ${JSON.stringify(named.missed)}`] : []),
+  ],
+})
 
 // The model's own rename of the desktop thread runs under the same lock as the plugin's title writers, so a title-mark sync's read and write
 // never straddle it, and the plugin remembers the title the model set. The sync that follows puts the state mark back. The plugin's own calls to the
 // tool pass straight through: they already hold the lock.
 async function onModelSetTitle($: any, e: any, next: any) {
-  if (raisedByPlugin(next.origin)) return next(e)
-  const ran = await underTitleLock(async () => {
+  // another session's rename (the desktop tool takes any session) is no write of this session's title: it neither takes the lock nor is remembered
+  if (raisedByPlugin(next.origin) || e.session_id !== 'self') return next(e)
+  const ran = await underTitleLock($, async () => {
     const done = await next(e)
     if (done.isError !== true && done.deny === undefined && typeof e.title === 'string') await rememberTitle($, e.title.trim())
     return done
@@ -3367,7 +3401,7 @@ async function becameWaiting($: any, repo: string, agentName: string, rejoined: 
 // The desktop app's title of a session waiting for work. The state mark is the title sync's (sessionTitle), so the title is set the way every other title change is, under the title lock.
 async function setReadyTitle($: any, agentName: string): Promise<void> {
   if (!(await read($, desktopHosted))) return
-  await underTitleLock(async () => {
+  await underTitleLock($, async () => {
     await setAppTitle($, sessionTitle(readyTitle(agentName), await read($, view), await read($, relay), await titleActivity($)))
   })
 }
@@ -3824,7 +3858,7 @@ async function onAckCall($: any, e: any, next: any) {
   const shown = opened === null ? null : await showPermissionRequest($, opened)
   // a manual pickup by a session holding nothing connects it, as session_connect does, so the dashboard gets its activity at once. Its answer carries the connect's whole answer, which can pass the
   // MCP's size limit, so only here is an answer sent as a file read whole; nothing else this hook reads needs the body
-  let named: string | null = null
+  let named: Named | null = null
   if (answer.ok && isPickup(e)) {
     const connected = (await wholeAnswer($, answer, false)).body
     if (connected?.connectedByPickup === true) {
