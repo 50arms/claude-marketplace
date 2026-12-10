@@ -42,7 +42,7 @@ export const HOLD_LINES: Record<HoldReason, string> = {
 // other event never passes a hold line through (`textsOf`), except the reason of a refused sub-agent start, which is itself the result of a tool call (`refusalWords`).
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The moments the floor send lists a hold or loading line under: the main conversation's role moment (`session.bind`) and the sub-agent moments. The four retired session keys (start, resume, after_compaction, after_clear) are never named (CP-262), nor `tool.before` and `prompt.submit`, which repeat the same
+// The moments the floor send lists a hold or loading line under: the main conversation's role moment (`session.bind`) and the sub-agent moments. The four retired session keys (start, resume, after_compaction, after_clear) are never named, nor `tool.before` and `prompt.submit`, which repeat the same
 // texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
 export const REPORTED_ON = ['session.bind', 'subagent.start', 'subagent.compacted'] as const
 
