@@ -19,7 +19,7 @@ import type { Loud } from './bundle/reports'
 import { NO_BEHAVIOR, heldNow, hookTold, isHeard, keepItems, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startStateOfEarlierRelease, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, EarlierBehavior, EarlierPendingStart, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
-import { announcedBy, endedWithParent, finishedAgentLabel, isRecordWrite, spawnedAfter } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -115,7 +115,7 @@ import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from
 import type { TurnActivity } from './reports/turn-activity'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
 import type { Counts as BgWaitCounts, Verdict } from './reports/bg-wait-guard'
-import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVENESS_MS, agentRow, endedShells, shellRow } from './reports/activity'
+import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENESS_MS, agentRow, endedShells, liveAgentsBody, shellRow } from './reports/activity'
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
@@ -242,6 +242,9 @@ const startSeen = atom({ plugin: '50arms', key: 'startSeen' } as const, false)
 const compacting = atom({ plugin: '50arms', key: 'compacting' } as const, { main: null, agents: {} } as CompactingState)
 // the bare ids of the sub-agents running now: from a sub-agent's start until its stop or the end of its turn (a failed one raises no stop). The session title's building mark shows while it is not empty.
 const runningAgents = atom({ plugin: '50arms', key: 'runningAgents' } as const, [] as string[])
+// a new Claude Code process owes 50 Arms the list of its live sub-agents (sendLiveAgents), so the rows of the sub-agents the process before it lost stop counting as running. Set by the
+// process's first start, taken by the first load that finds the session signed in with its agent; a /clear carries it, so a clear before the sign-in still sends it.
+const liveAgentsOwed = atom({ plugin: '50arms', key: 'liveAgentsOwed' } as const, false)
 // the reports' memory between events (see ReportState).
 const reports = atom({ plugin: '50arms', key: 'reports' } as const, { agents: {}, shells: [], planId: null } as ReportState)
 // the briefs of the sub-agents that ended in the last few minutes; the held-idle Stop check counts their cards as worked for that long (reports/held-idle.ts).
@@ -330,6 +333,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     startSeen: read($, startSeen),
     compacting: read($, compacting),
     runningAgents: read($, runningAgents),
+    liveAgentsOwed: read($, liveAgentsOwed),
     reports: read($, reports),
     recentBriefs: read($, recentBriefs),
     heldNotices: read($, heldNotices),
@@ -401,6 +405,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, startSeen, () => carried.startSeen),
     update($, compacting, () => carried.compacting),
     update($, runningAgents, () => carried.runningAgents),
+    update($, liveAgentsOwed, () => carried.liveAgentsOwed),
     update($, reports, () => carried.reports),
     update($, recentBriefs, () => carried.recentBriefs),
     update($, heldNotices, () => carried.heldNotices),
@@ -645,6 +650,8 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   if (loaded.phase === 'ready') await update($, modelPlan, () => null)
   // signed in, with its team agent: whatever the session's start could not tell it, it is told now. Before the view says so: a hook that finds the session signed in then finds the start waiting, and reads no role by itself
   if (isSignedInWithAgent(loaded)) await giveOwedMantra($)
+  // a new process's live sub-agents go out before the view says the session is signed in, so no sub-agent row of this process is posted ahead of the list that would end it
+  if (isSignedInWithAgent(loaded)) await sendLiveAgents($)
   await update($, view, cur => {
     told = []
     if (loaded.phase === 'load-failed' && cur.phase !== 'load-failed') told.push(`Plan load failed: ${loaded.error}`)
@@ -3884,10 +3891,9 @@ async function showPermissionRequest($: any, request: PermissionRequest) {
 // ok:false (a 400 is not an error result), so success is the envelope's ok, never the absence of isError.
 async function onAckCall($: any, e: any, next: any) {
   const ran = await next(e)
-  // the session's own card or plan write reaches it as no plan event (the relay hears other members' writes), so the band and the title's
-  // Needs You mark re-read the plan the moment the write lands, never at the turn's end
-  // The agent's own pause or resume (PUT / DELETE of its pause) changes the title's pause mark the same way, so it re-reads at once too.
-  if (isRecordWrite(e.method, e.path) || (typeof e.method === 'string' && e.method.toUpperCase() !== 'GET' && e.path === PAUSE_PATH)) {
+  // the session's own write reaches it as no plan event (the relay hears other members' writes), so the band and the title's marks re-read
+  // the plan the moment the write lands, never at the turn's end
+  if (changesPlanView(e.method, e.path)) {
     detach($, 'Plan refresh', refresh($, true))
   }
   const answer = answerOf(ran)
@@ -4914,6 +4920,12 @@ async function onClassicSessionStart($: any, e: any, next: any) {
   // a process's first start is read after the carried values are back, so a /clear (which carries it) is never one
   const firstOfProcess = !(await read($, startSeen))
   await update($, startSeen, () => true)
+  // only a new process may name its live sub-agents: a /clear, a /compact or a typed /resume runs inside the same process (startSeen is carried), whose background sub-agents still run
+  if (firstOfProcess && (e.source === 'startup' || e.source === 'resume')) {
+    await update($, liveAgentsOwed, () => true)
+    // a load that found the session signed in before this start ran took nothing: the list goes out now (no sub-agent of this process has started yet)
+    if (isSignedInWithAgent(await read($, view))) detach($, '50 Arms live sub-agents report', sendLiveAgents($))
+  }
   const clearedHolds = await takeCompactionClearMark($, e, firstOfProcess)
   const clearedForCompaction = clearedHolds !== null
   // a compaction that ends while no turn runs (the plugin's own after a ready, or a typed /compact) leaves nothing to carry the briefing: the plugin starts the turn, but only for
@@ -5620,6 +5632,28 @@ async function reportCompactionEnd($: any): Promise<void> {
 async function reportActivityOnConnect($: any): Promise<void> {
   const busy = await mainIsCompacting($)
   await sendTurnActivity($, busy ? 'compacting' : (await read($, turn)).isRunning ? 'in_turn' : 'idle')
+}
+
+// the one report that names the sub-agents this process has alive (`liveAgents`), owed once by a new process (liveAgentsOwed): 50 Arms ends every open sub-agent row of the session the list
+// leaves out as orphaned, which is how the runs a restart lost stop counting as running. Taken by one compare-and-set, so overlapping loads send it once; a send the dashboard did not take (or no
+// answer within LIVE_AGENTS_DEADLINE_MS, so a dead dashboard never holds the load) is owed again to the next signed-in load, and is one toast.
+async function sendLiveAgents($: any): Promise<void> {
+  let taken = false
+  await update($, liveAgentsOwed, cur => {
+    taken = cur
+    return false
+  })
+  if (!taken) return
+  const body = liveAgentsBody(await read($, runningAgents))
+  const failure = await withinDeadline(
+    $,
+    LIVE_AGENTS_DEADLINE_MS,
+    api($, 'POST', ACTIVITY_PATH, { body }).then(r => (r.ok ? null : errText(r))),
+    () => `timeout: no answer within ${LIVE_AGENTS_DEADLINE_MS / 1000} s`,
+  )
+  if (failure === null) return
+  await update($, liveAgentsOwed, () => true)
+  $.ui.toast(`50 Arms live sub-agents report failed (${failure.slice(0, TOAST_ERROR_MAX)}): sub-agents a restart lost may still show running; it is sent again with the next plan load`)
 }
 
 function postActivity($: any, rows: ActivityChange[]): void {

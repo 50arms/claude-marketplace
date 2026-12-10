@@ -2240,7 +2240,9 @@ export async function forceRefresh($: any, d: Dashboard) {
 }
 
 // DX-4235: what the reports sent, read off the kit's `reports` list: every activity row posted, in order
-export const activityRows = (d: Dashboard): any[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity').flatMap(r => r.body.activities)
+export const activityRows = (d: Dashboard): any[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity').flatMap(r => r.body.activities ?? [])
+// CP-258: the live sub-agent lists a new process sent, one per activity report that carried one
+export const liveAgentLists = (d: Dashboard): string[][] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity' && r.body.liveAgents !== undefined).map(r => r.body.liveAgents)
 // ... and the finished ones among them
 export const finishes = (d: Dashboard): any[] => activityRows(d).filter(r => r.finishedAt !== null)
 
