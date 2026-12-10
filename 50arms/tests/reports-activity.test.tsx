@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { LIVENESS_MS, agentRow, endedShells, shellRow } from '../hooks/reports/activity'
-import { test, SURFACES, activityRows, answerReportEvents, dashboard, finishes, forceRefresh, startSession } from './plan-kit'
+import { test, SURFACES, activityRows, answerReportEvents, dashboard, finishes, forceRefresh, liveAgentLists, startSession } from './plan-kit'
 
 const START = { agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' }
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -399,6 +399,70 @@ for (const surface of SURFACES) {
       await d.clock.settle()
       expect(d.reports.slice(before)).toEqual([])
       expect(d.toasts.filter(t => t.includes('report failed'))).toEqual([])
+    })
+  })
+
+  // CP-258: a new Claude Code process tells the dashboard which sub-agents it has alive, so the rows of the sub-agents the process before it lost end as orphaned.
+  describe(`the live sub-agent list of a new process on ${surface}`, () => {
+    const start = (source: string) => ({ source, cwd: '/work', session_id: 'own', transcript_path: '/work/main.jsonl' }) as any
+
+    for (const source of ['startup', 'resume']) {
+      test(`a new process's ${source} start sends one empty list; its later clear and compaction and its routine reports send none`, async ($, on) => {
+        answerReportEvents(on)
+        const d = dashboard(on)
+        await startSession($, d, surface)
+        await $.classic.SessionStart(start(source))
+        await d.clock.settle()
+        expect(liveAgentLists(d)).toEqual([[]])
+        await $.classic.SessionStart(start('clear'))
+        await $.classic.SessionStart(start('compact'))
+        await forceRefresh($, d)
+        await $.classic.SubagentStart(START)
+        await $.turn.complete({ ...TURN, agentId: 'a1b2c3' })
+        await d.clock.settle()
+        expect(liveAgentLists(d)).toEqual([[]])
+        expect(activityRows(d).map(r => r.activityId)).toEqual(['agent-a1b2c3', 'agent-a1b2c3'])
+      })
+    }
+
+    test('a process that signs in after its start names the sub-agents it has alive by their activity ids', async ($, on) => {
+      answerReportEvents(on)
+      const d = dashboard(on, { signedOut: 'signed-out' })
+      await startSession($, d, surface)
+      await $.classic.SessionStart(start('startup'))
+      await $.classic.SubagentStart(START)
+      await d.clock.settle()
+      expect(liveAgentLists(d)).toEqual([])
+      d.world.signedOut = null
+      await forceRefresh($, d)
+      expect(liveAgentLists(d)).toEqual([['agent-a1b2c3']])
+    })
+
+    test('a /resume typed inside the process sends no list: its background sub-agents still run', async ($, on) => {
+      answerReportEvents(on)
+      const d = dashboard(on)
+      await startSession($, d, surface)
+      await $.classic.SessionStart(start('startup'))
+      await d.clock.settle()
+      await $.session.end({ reason: 'resume', sessionId: d.world.sessionId } as any)
+      d.wipeState()
+      await $.classic.SessionStart(start('resume'))
+      await forceRefresh($, d)
+      expect(liveAgentLists(d)).toEqual([[]])
+    })
+
+    test('a list the dashboard refuses is one toast and is sent again with the next plan load', async ($, on) => {
+      answerReportEvents(on)
+      const d = dashboard(on)
+      await startSession($, d, surface)
+      d.world.reportReplies['POST /api/plan-sessions/me/activity'] = { status: 500 }
+      await $.classic.SessionStart(start('startup'))
+      await d.clock.settle()
+      expect(d.toasts.filter(t => t.startsWith('50 Arms live sub-agents report failed'))).toHaveLength(1)
+      delete d.world.reportReplies['POST /api/plan-sessions/me/activity']
+      await forceRefresh($, d)
+      await forceRefresh($, d)
+      expect(liveAgentLists(d)).toEqual([[], []])
     })
   })
 }
