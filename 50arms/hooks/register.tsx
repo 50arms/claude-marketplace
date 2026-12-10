@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
+import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartFailedText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
 import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -969,10 +969,22 @@ async function tellFailure($: any, run: RestartRun, reason: string): Promise<voi
   if (step !== null) await reportRestartProgress($, step, reason)
 }
 
-// The run ended at its current step.
-async function failRestart($: any, reason: string): Promise<void> {
+// The run ended at its current step. A run that had asked the model to wrap up and never started a fork leaves a model that stopped its work and ended its turn:
+// it is told once that the restart did not happen and to carry on (tellModelNotRestarted); one that did start a fork is never told (the fork may hold the work).
+// `tellModel` false: a run cut off by a reload inside the fork's start cannot know whether the fork exists, so the model is not told to carry on.
+async function failRestart($: any, reason: string, tellModel = true): Promise<void> {
   const run = await endRun($, reason)
-  if (run !== null) await tellFailure($, run, reason)
+  if (run === null) return
+  await tellFailure($, run, reason)
+  if (tellModel && run.fork === null && !run.takenOver) await tellModelNotRestarted($, run, reason)
+}
+
+// The ask told the model to stop everything and end its turn, so a run that fails after it leaves the model idle with nothing to wake it: one event tells it the
+// restart did not happen, why, and to carry on. It is the run's only telling, sent by whichever task won the run's end, so once. A run never asked (askedAt null) tells nothing.
+async function tellModelNotRestarted($: any, run: RestartRun, reason: string): Promise<void> {
+  if (run.askedAt === null) return
+  const notTold = await submitEvent($, restartFailedText(reason))
+  if (notTold !== null) $.ui.toast(`50 Arms could not tell the session its restart did not happen: ${notTold}`.slice(0, FAILURE_TOAST_MAX))
 }
 
 // Whether the restart holds every sign-in path still (handshake.ts holdsSignIn): read by the sign-in watch, the ready loop's access stop and the machine
@@ -1162,7 +1174,12 @@ async function endFork($: any, reason: string): Promise<void> {
   const failed = `${reason}${stopped}`
   const step = failedStepToReport(run.step)
   if (step !== null) await reportRestartProgress($, step, failed)
-  if ((await read($, restartRun))?.takenOver !== true) $.ui.toast(failureToast(run.step, failed).slice(0, FAILURE_TOAST_MAX))
+  const settled = await read($, restartRun)
+  if (settled?.takenOver !== true) {
+    $.ui.toast(failureToast(run.step, failed).slice(0, FAILURE_TOAST_MAX))
+    // the fork is stopped and this session keeps its work, so it is told to carry on (the model had stopped everything for the ask)
+    await tellModelNotRestarted($, run, reason)
+  }
 }
 
 // Nothing proven within the bounded wait: neither session is archived, the run ends failed, and the person is told both sessions run and which to close. The
@@ -1201,7 +1218,7 @@ async function resumeRestart($: any): Promise<void> {
   restartDriven = true
   if (run.step === 'quiet' || run.step === 'stop') return armRestartQuiet($)
   if (run.step === 'handover') return armRestartReport($)
-  await failRestart($, `the plugin reloaded during ${run.step === null ? 'its start' : `"${run.step}"`}; not retried, so no second fork starts`)
+  await failRestart($, `the plugin reloaded during ${run.step === null ? 'its start' : `"${run.step}"`}; not retried, so no second fork starts`, run.step !== 'fork')
 }
 
 // This session's own connect succeeded. When it is a restart's fork (its parent session wrote a restart record naming it, not yet taken up), it starts its
