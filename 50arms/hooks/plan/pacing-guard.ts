@@ -166,7 +166,7 @@ export function designerShortfall(grade: DesignerGrade, requestedModel: string |
   const modelBelow = requestedModel === undefined || (tier !== null && TIERS.indexOf(tier) < TIERS.indexOf(floor.model))
   const effortBelow = EFFORTS.indexOf(effort) < EFFORTS.indexOf(floor.effort)
   if (!modelBelow && !effortBelow) return null
-  return { event: 'subagent.refused.designer_below_floor', slots: { ...slots, requested_model: requestedModel ?? 'no model named (the session's own)', requested_effort: effort } }
+  return { event: 'subagent.refused.designer_below_floor', slots: { ...slots, requested_model: requestedModel ?? 'no model named (it inherits the session model)', requested_effort: effort } }
 }
 
 // What follows a designer shortfall: the model and effort to pass in the Agent call.
