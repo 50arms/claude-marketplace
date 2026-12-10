@@ -421,8 +421,12 @@ declare module 'claude-code' {
       ackInFlight: AckInFlight
       // the worktree failures of a connected fix job already told to the model, one entry per job and error (the newest few): an identical failure of the same job at its next connect adds no line to its answer.
       jobFailuresTold: { item_id: number | null; error: string }[]
+      // the card the dashboard last answered the session holds, a fix job's own worktree, the card's worktree by its path, another folder the worktree check settled on and what its last decision did (see CardWorktree in hooks/builder/worktree.ts); null when it holds none.
+      cardWorktree: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null } | null
       // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
+      // a new process still owes 50 Arms the list of its live sub-agents (set by its first start, taken by the first signed-in load).
+      liveAgentsOwed: boolean
       // the briefs of the sub-agents that ended in the last few minutes, with the epoch ms each ended; the held-idle Stop check counts their cards as worked for that long.
       recentBriefs: { ids: string[]; at: number }[]
       // the interim sub-agent notices held back from the model, each with the task id it names and the epoch ms it was first held (see hooks/context/interim-notice.ts).

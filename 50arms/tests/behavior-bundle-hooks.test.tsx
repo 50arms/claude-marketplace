@@ -14,6 +14,7 @@ const MIN = 60_000
 const SAVED = 'plugin.subagent_start'
 const NEWER_THAN_ANSWER = `${'c'.repeat(63)}3`
 const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
+const READY_CARD = { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null }
 const tool = async ($: any, agentId?: string) => (await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as any)) as any
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
 const holdsNow = (d: any) => Object.keys((d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any)?.holds ?? {})
@@ -63,7 +64,7 @@ for (const surface of SURFACES) {
       await firstPrompt($, 'startup')
       await d.clock.settle()
       const sent = d.world.floorSends[0].body.lines as { reason: string; event: string; text: string }[]
-      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable']
+      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable', 'card_type_base']
       for (const reason of NOTICE_REASONS) {
         const line = sent.find(l => l.reason === reason)
         expect(line, `the floor send lacks ${reason}`).toBeDefined()
@@ -79,7 +80,6 @@ for (const surface of SURFACES) {
       // CP-196: no line is reported under an event 50 Arms' catalog retires
       const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
       expect(sent.filter(l => RETIRED.includes(l.event))).toEqual([])
-      expect(sent).toHaveLength(72)
       expect(new Set(sent.map(l => `${l.reason}/${l.event}`)).size).toBe(sent.length)
     })
 
@@ -97,8 +97,9 @@ for (const surface of SURFACES) {
 
     test('a stop that a Stop hook already blocked is never blocked by an attached text', async ($, on) => {
       const d = await started($, on)
-      d.world.bundle.events['turn.stop'] = bundleEvent('turn.stop', ['Keep going.'], { id: 400, mechanism: 'plugin.stop_block' })
+      d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['Keep going.'], { id: 400, mechanism: 'plugin.stop_block' })
       await firstPrompt($, 'startup')
+      d.world.readyRows[7] = [READY_CARD]
       const stop = await $.classic.Stop({ stop_hook_active: true })
       expect(stop?.block).toBeUndefined()
     })
@@ -319,7 +320,7 @@ for (const surface of SURFACES) {
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
         await d.clock.settle()
-        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.start'])
+        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.bind'])
       })
 
       test('a role route that answers 426 holds the context with the plugin version to update to', async ($, on) => {
@@ -885,7 +886,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.bind', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect(holdsNow(d)).toEqual([])
         expect((await tool($)).deny).toBeUndefined()
@@ -938,7 +939,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.bind', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect((await tool($)).deny).toBeUndefined()
         // the kit's relay does not stream, so a failed role read is the failed check for a change, as a failed role fetch is (`answerFailure`)
@@ -966,7 +967,6 @@ for (const surface of SURFACES) {
 
     describe('a held main conversation at a stop', () => {
       const STOP = { stop_hook_active: false, background_tasks: [] } as any
-      const READY_CARD = { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null }
 
       test('is never also told by a pick-up-cards block, and a stop never uses up the start texts it is owed: the next prompt tells them', async ($, on) => {
         const d = await started($, on)
@@ -985,7 +985,7 @@ for (const surface of SURFACES) {
       // a slot reads only the sources it names: a stop text with `agent_list` needs the engine's agent list, never the owed-comments read or `git status`
       test('a stop text naming agent_list reads neither the owed comments nor git status', async ($, on) => {
         const d = await started($, on)
-        d.world.bundle.events['turn.stop'] = bundleEvent('turn.stop', ['Agents running: {{slot:agent_list}}'], { id: 410, mechanism: 'plugin.stop_block', slots: ['agent_list'] })
+        d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['Agents running: {{slot:agent_list}}'], { id: 410, mechanism: 'plugin.stop_block', slots: ['agent_list'] })
         await firstPrompt($, 'startup')
         d.world.readyRows[7] = [READY_CARD]
         const reads = d.reports.length

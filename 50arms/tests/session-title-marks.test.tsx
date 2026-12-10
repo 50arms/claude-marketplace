@@ -350,6 +350,142 @@ describe('a connect answer whose naming is needed (CP-93)', () => {
   })
 })
 
+describe('the title lock (CP-94)', () => {
+  // a model rename that is still waiting on the desktop (a person's approval): it holds until `release()`
+  const heldRename = (d: any, on: any) => {
+    let release = () => {}
+    const held = new Promise<void>(resolve => void (release = resolve))
+    on('tool.call', { tool: SET_TITLE }, async () => {
+      await held
+      return { result: {}, text: 'Renamed.', isError: false } as any
+    })
+    return release
+  }
+
+  test("a rename of another session takes no lock and is never remembered as this session's title", async ($, on) => {
+    let release = () => {}
+    const d = await desktop($, on, 'Kofi', 'Kofi', d => {
+      release = heldRename(d, on)
+    })
+    const app = d.world.appSession
+    const other = $.tool.call({ tool: SET_TITLE, session_id: 'local_other-session', title: 'Another thread' } as any)
+    await d.clock.settle()
+    // the other session's rename is still in flight: a sync of this session must not wait on it
+    const before = app.set.length
+    await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'Explore' })
+    await d.clock.settle()
+    expect(app.set.length).toBeGreaterThan(before)
+    expect(app.title).toBe(`${BUILD}Kofi`)
+    release()
+    await other
+    await d.clock.settle()
+    // the other session's title was never taken for this session's own
+    expect(d.stateWrites.filter((w: any) => w.key === 'title').map((w: any) => w.value)).not.toContain('Another thread')
+  })
+
+  test("a rename of this session that never finishes gives the lock up after a bounded wait: the next title write goes on", async ($, on) => {
+    let release = () => {}
+    const d = await desktop($, on, 'Kofi', 'Kofi', d => {
+      release = heldRename(d, on)
+    })
+    const app = d.world.appSession
+    const stuck = $.tool.call(renameCall(KOFI_TITLE))
+    await d.clock.settle()
+    const before = app.set.length
+    await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'Explore' })
+    await d.clock.settle()
+    // the sync waits for the stuck rename, as it must while that is within its wait
+    expect(app.set.length).toBe(before)
+    await d.clock.advance(60_000)
+    await d.clock.settle()
+    expect(app.set.length).toBeGreaterThan(before)
+    expect(app.title).toBe(`${BUILD}Kofi`)
+    release()
+    await stuck
+  })
+
+  test("the title of the model's own rename is remembered: a later sign-in sends it, whatever the app's title says", async ($, on) => {
+    // the stand-in rename changes nothing in the app, so only the plugin's own memory of the title can carry it
+    const d = await desktop($, on, 'Kofi', 'Kofi', () => on('tool.call', { tool: SET_TITLE }, () => ({ result: {}, text: 'Renamed.', isError: false }) as any), { signedOut: 'signed-out' })
+    // the app answers nothing from here on, so no sync can read a title back: the memory of the rename is all the plugin has
+    d.world.appSession.unavailable = true
+    await $.tool.call(renameCall(KOFI_TITLE))
+    await d.clock.settle()
+    d.world.signIn.answer = { text: JSON.stringify({ state: 'denied' }) }
+    const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } } as any)
+    await band.press({ key: 'sign-in' })
+    await d.clock.settle()
+    expect(d.world.signIn.calls).toHaveLength(1)
+    expect(d.world.signIn.calls[0].title).toBe(KOFI_TITLE)
+  })
+})
+
+describe("the second naming connect (CP-94)", () => {
+  const WHEN_CONNECT_FAILS = { connectFails: true }
+  const MISSED = { id: 4411, event: 'comment_added', summary: 'A person asked for the new column' }
+
+  test('a second connect the dashboard refused is told to the model as failed, never as connected again', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)), WHEN_CONNECT_FAILS)
+    const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    const told = JSON.stringify(ran)
+    expect(told).toContain(NOT_RENAME)
+    expect(told).not.toContain('and connected again with it')
+    expect(told).toContain('second connect with that title failed')
+    expect(told).toContain('marked events held for this session as received that you never saw')
+    expect(d.toasts.some((t: string) => t.includes('Telling 50 Arms the thread title failed'))).toBe(true)
+  })
+
+  test('an event the second connect took between the two connects is handed to the model in the note', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
+    d.world.cardConnect['DX-7061'] = { missedEvents: { events: [MISSED], omitted: 0 } }
+    const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    const told = JSON.stringify(ran)
+    expect(told).toContain('and connected again with it')
+    expect(told).toContain('A person asked for the new column')
+    // a second connect that worked is no failure: nothing is toasted
+    expect(d.toasts.some((t: string) => t.includes('Telling 50 Arms the thread title failed'))).toBe(false)
+  })
+
+  test('a second connect whose reply file cannot be read is a failed connect: the events it took are unknown, so the note says it failed', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
+    d.world.connectReplyFile = '/tmp/danx-api/gone.json'
+    const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    const told = JSON.stringify(ran)
+    expect(told).toContain('second connect with that title failed')
+    expect(told).not.toContain('and connected again with it')
+  })
+
+  test('a second connect whose answer carries no events list is a failed connect', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
+    d.world.cardConnect['DX-7061'] = { missedEvents: null }
+    const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    expect(JSON.stringify(ran)).toContain('second connect with that title failed')
+  })
+
+  test('a second connect that took no event adds no events line', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
+    d.world.cardConnect['DX-7061'] = { missedEvents: { events: [], omitted: 0 } }
+    const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    expect(JSON.stringify(ran)).not.toContain('took these events')
+  })
+
+  test("the plugin's first write of the exact title carries the state mark", async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
+    const app = d.world.appSession
+    const before = app.set.length
+    await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    const written = app.set.slice(before)
+    // the very first write already carries the state mark: a title set with no mark fails here, whatever a later sync would put right
+    expect(written[0]).toBe(`${UP}${NEEDED.title}`)
+  })
+})
+
 describe('the desktop app title follows the view', () => {
   test('a load with cards that need a person shows the waiting mark (no turn runs here); a load with none shows green; a right title is left alone', async ($, on) => {
     const d = dashboard(on)
@@ -494,6 +630,27 @@ describe('the pause mark', () => {
     await $.tool.call({ tool: API, method: 'DELETE', path: PAUSE_PATH })
     await d.clock.settle()
     expect(d.world.appSession.title).toBe(`${UP}Tendai: PLAN-23 Agent mode`)
+  })
+
+  test('a pause held for sign-offs and written by its commit call re-reads the plan at the commit, so the mark shows at once', async ($, on) => {
+    const API = 'mcp__plugin_50arms_platform__50arms_api'
+    const d = dashboard(on)
+    d.world.agent = { id: 9, name: 'Tendai', avatar_url: null }
+    for (const c of d.world.cards) for (const p of c.problems) p.open = false
+    on('tool.call', { tool: API }, (e: any) => {
+      const answer = e.path === PAUSE_PATH
+        ? { ok: false, status: 428, body: { error: 'behavior_signoffs_required', request_id: 'wr-7' } }
+        : { ok: true, status: 200, body: { paused: true, renewed: false, until: null } }
+      return { result: {}, text: JSON.stringify(answer), isError: false } as any
+    })
+    await startSession($, d, 'desktop')
+    await $.tool.call({ tool: API, method: 'PUT', path: PAUSE_PATH, body: { reason: 'waiting for an answer', waits_on: 'person' } })
+    await d.clock.settle()
+    expect(d.world.appSession.title).toBe(`${UP}Tendai: PLAN-23 Agent mode`)
+    d.world.pause = { ...agentPause(null), waits_on: 'person' }
+    await $.tool.call({ tool: API, method: 'POST', path: '/api/write-requests/wr-7/commit', body: { behavior_rule_signoffs: [] } })
+    await d.clock.settle()
+    expect(d.world.appSession.title).toBe(`${PAUSE}Tendai: PLAN-23 Agent mode`)
   })
 })
 

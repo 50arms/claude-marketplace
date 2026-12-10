@@ -8,7 +8,7 @@ import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVer
 import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, floorBody, floorLines, floorText } from '../hooks/bundle/floor'
+import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
@@ -40,7 +40,7 @@ const bundle = (events: BundleEvent[], version = V1, mechanisms = MECHANISMS): B
 const moment = (key: string, over = {}) => ({ event: key, matchers: {}, slots: {}, card: null as string | null, mechanisms: null as readonly string[] | null, ...over })
 
 describe('reading a bundle answer', () => {
-  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['clock_time'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
+  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
 
   test('reads a bundle', () => {
     const r = readBundleBody(body)
@@ -218,7 +218,7 @@ describe('matching and slots', () => {
   })
 
   test('fills a slot and names one it cannot fill, never leaving a blank', () => {
-    expect(fillSlots('It is {{slot:clock_time}}.', { clock_time: '12:00' })).toEqual({ text: 'It is 12:00.', missing: [] })
+    expect(fillSlots('It is {{slot:disk_free}}.', { disk_free: '12:00' })).toEqual({ text: 'It is 12:00.', missing: [] })
     const r = fillSlots('Hi {{slot:who}} and {{slot:who}}', {})
     expect(r.missing).toEqual(['who'])
     expect(r.text).toBe('Hi [who unavailable] and [who unavailable]')
@@ -277,8 +277,8 @@ describe('deciding an event from the bundle', () => {
   })
 
   test('fills the slots the plugin owns, and a slot it cannot fill is a line naming the slot and the event', () => {
-    const b = bundle([event('prompt.submit', [attachment(1, 'It is {{slot:clock_time}} and {{slot:mood}}.')])])
-    const d = decide(b, moment('prompt.submit', { slots: { clock_time: '12:00' } }), {}).deliveries[0]!
+    const b = bundle([event('prompt.submit', [attachment(1, 'It is {{slot:disk_free}} and {{slot:mood}}.')])])
+    const d = decide(b, moment('prompt.submit', { slots: { disk_free: '12:00' } }), {}).deliveries[0]!
     expect(d.text).toContain('It is 12:00 and [mood unavailable].')
     expect(d.text).toContain('"mood" of the "prompt.submit" event')
     expect(d.missingSlots).toEqual(['mood'])
@@ -346,17 +346,36 @@ describe('the floor', () => {
     expect(new Set(identities).size).toBe(identities.length)
     expect(lines.length).toBeLessThanOrEqual(100)
     for (const l of lines) expect([...l.text].length).toBeLessThanOrEqual(10_000)
-    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.start', text: SIGN_IN_INVITATION })
+    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.bind', text: SIGN_IN_INVITATION })
     // CP-196: every reported event is one the catalog keeps; what an agent is told stays TOLD_ON
     const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
     expect(lines.filter(l => RETIRED.includes(l.event))).toEqual([])
     expect(lines.filter(l => l.reason === 'key_revoked').map(l => l.event)).toEqual([...REPORTED_ON])
     expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...REPORTED_ON])
-    expect(REPORTED_ON).toEqual(['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted'])
-    expect(lines).toHaveLength(72)
+    expect(REPORTED_ON).toEqual(['session.bind', 'subagent.start', 'subagent.compacted'])
+    // CP-262: no line names a retired session key
+    expect(lines.filter(l => ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'].includes(l.event))).toEqual([])
     expect(TOLD_ON).toContain('prompt.submit')
     expect(TOLD_ON).toContain('tool.before')
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
+  })
+
+  // 50 Arms refuses the whole set when one reason is no snake_case key (danxbot src/behavior-delivery/plugin-floor.ts, SNAKE_KEY)
+  test('the machine-registered note and each workflow event are lines of the set, every reason a key 50 Arms takes', () => {
+    const lines = floorLines()
+    for (const l of lines) expect(l.reason).toMatch(/^[a-z][a-z0-9_]{0,63}$/)
+    expect(lines.find(l => l.reason === 'machine_registered')?.text).toContain('{{slot:code}}')
+    // one line under each workflow event, whose reason is the event's key with underscores, and each text is the event's own floor line
+    for (const [event, text] of Object.entries(WORKFLOW_FLOORS)) expect(lines.filter(l => l.event === event)).toEqual([{ reason: event.replaceAll('.', '_'), event, text }])
+  })
+
+  test('a workflow moment is the bundle text when one arrived and the floor line, with its slots filled, when none did', () => {
+    const part = { event: 'turn.stop.ready_cards' as const, slots: { card_count: '2', card_list: 'DX-1 A; DX-2 B' } }
+    expect(workflowText(part, 'From the policy.')).toBe('From the policy.')
+    const filled = workflowText(part, null)
+    expect(filled).toContain('DX-1 A; DX-2 B')
+    expect(filled).not.toContain('{{slot:')
+    expect(workflowText({ ...part, slots: {} }, null)).toContain('[card_count unknown]')
   })
 
   test('a line is filled with this session values, and a missing one is named', () => {
@@ -444,7 +463,7 @@ describe('holds', () => {
     // a hold already persisted by 0.17.189 carries an `event` key of any retired moment: the report ignores it
     for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
       const h = { ...holdOn({}, 'main', failureOf(fail()), 0).main!, event: began }
-      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
+      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.bind')
       expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
     }
     expect(reportStepOf(hold, 'loading', false)).toBe('none')
@@ -454,7 +473,7 @@ describe('holds', () => {
     // a hold that ended inside the loading window was never reported open and needs no report
     expect(reportStepOf(hold, 'loading', true)).toBe('none')
     const item = holdReport(hold, null, '0.17.167', null)
-    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.start', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
+    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.bind', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
     expect(holdReport(hold, 'a1', '0.17.167', '2026-01-01T00:00:00.000Z').ended_at).toBe('2026-01-01T00:00:00.000Z')
   })
 })
@@ -632,7 +651,7 @@ describe('the role read at a moment (CP-236)', () => {
     expect(slotNames(['Plan {{slot:plan_id}} {{slot:plan_name}}.'])).toEqual(['plan_id', 'plan_name'])
     expect(slotNames(['{{slot:owed_list}} then {{slot:owed_list}} again.', 'Cards: {{slot:card_list}}, {{slot:owed_list}}.'])).toEqual(['owed_list', 'card_list'])
     // a marker inside a call-time section counts the same
-    expect(slotNames(['Your open refs at {{slot:clock_time}}: DX-1.'])).toEqual(['clock_time'])
+    expect(slotNames(['Your open refs with {{slot:disk_free}} free: DX-1.'])).toEqual(['disk_free'])
   })
 
   test('the moment a start reads at, by its source; the plugin\'s own clears read as a new session or a clear, and a fork or any other source reads at none', () => {

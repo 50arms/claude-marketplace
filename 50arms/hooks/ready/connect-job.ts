@@ -70,9 +70,12 @@ export const commandFailed = (argv: readonly string[], message: string) => `the 
 // A queued job is named by the card it is for, never by its queue item number, which no screen shows
 const jobOf = (card: string) => `the queued job for ${card}`
 
-// The line the connect's answer gains when the worktree is ready
-export function worktreeReadyLine(card: string, path: string, worktree: Worktree): string {
-  return `The plugin prepared ${jobOf(card)}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}. Work there by its absolute path and \`git -C\`, and never cd into it.`
+// The line the connect's answer gains when the worktree is ready. A session that holds the card is moved into the worktree by the plugin before it edits a file or starts a sub-agent; a plan session that
+// accepts the job beside its plan is not moved (`moved` false) and works there by the path.
+export function worktreeReadyLine(card: string, path: string, worktree: Worktree, moved: boolean): string {
+  const ready = `The plugin prepared ${jobOf(card)}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}.`
+  if (moved) return `${ready} The plugin moves this session there before its first edit or sub-agent start, so edit and start sub-agents as you would in the session's own folder; the move leaves with the card.`
+  return `${ready} Work there by its absolute path and \`git -C\`, and never cd into it.`
 }
 
 // The line it gains when the worktree could not be made. A connect's job went back to the queue with the error (the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan keeps the job with the session, which gives it back itself.

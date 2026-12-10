@@ -6,6 +6,8 @@
 // and the latest `finishedAt` stands only while no activity is later than it by more than the server's resume grace (10 s): a sub-agent
 // resumed after its finish (SendMessage) reopens its row with its next report, and a late write of an earlier finish never closes it.
 
+import { subagentKey } from '../compaction/subagent-key'
+
 export const ACTIVITY_PATH = '/api/plan-sessions/me/activity'
 
 export type ActivityChange = {
@@ -42,6 +44,15 @@ function row(kind: ActivityChange['kind'], activityId: string, agentType: string
 // label is its transcript sidecar's, which the dashboard's own reader reports; the plugin sends none.
 export function agentRow(activityId: string, agentType: string | null, at: number, finishedAt: number | null): ActivityChange {
   return row('agent', activityId, agentType, null, at, finishedAt)
+}
+
+// A new process's live sub-agents report is posted within this, so a dead dashboard never holds the plan load that sends it.
+export const LIVE_AGENTS_DEADLINE_MS = 3_000
+
+// The body that names the sub-agents this process has alive by their activity ids (`agent-<id>`), from the bare ids the engine gives: the dashboard ends every open sub-agent row of the
+// session it leaves out (an empty list ends them all). Sent only by a new process: inside one process (a /clear, a /compact) a background sub-agent is still alive whether this plugin saw it or not.
+export function liveAgentsBody(runningBareIds: readonly string[]): { liveAgents: string[] } {
+  return { liveAgents: runningBareIds.map(subagentKey) }
 }
 
 // One background shell, keyed by its background task id: the id the Bash result names (`backgroundTaskId`) is the id the engine's
