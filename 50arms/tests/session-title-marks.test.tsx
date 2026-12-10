@@ -631,6 +631,27 @@ describe('the pause mark', () => {
     await d.clock.settle()
     expect(d.world.appSession.title).toBe(`${UP}Tendai: PLAN-23 Agent mode`)
   })
+
+  test('a pause held for sign-offs and written by its commit call re-reads the plan at the commit, so the mark shows at once', async ($, on) => {
+    const API = 'mcp__plugin_50arms_platform__50arms_api'
+    const d = dashboard(on)
+    d.world.agent = { id: 9, name: 'Tendai', avatar_url: null }
+    for (const c of d.world.cards) for (const p of c.problems) p.open = false
+    on('tool.call', { tool: API }, (e: any) => {
+      const answer = e.path === PAUSE_PATH
+        ? { ok: false, status: 428, body: { error: 'behavior_signoffs_required', request_id: 'wr-7' } }
+        : { ok: true, status: 200, body: { paused: true, renewed: false, until: null } }
+      return { result: {}, text: JSON.stringify(answer), isError: false } as any
+    })
+    await startSession($, d, 'desktop')
+    await $.tool.call({ tool: API, method: 'PUT', path: PAUSE_PATH, body: { reason: 'waiting for an answer', waits_on: 'person' } })
+    await d.clock.settle()
+    expect(d.world.appSession.title).toBe(`${UP}Tendai: PLAN-23 Agent mode`)
+    d.world.pause = { ...agentPause(null), waits_on: 'person' }
+    await $.tool.call({ tool: API, method: 'POST', path: '/api/write-requests/wr-7/commit', body: { behavior_rule_signoffs: [] } })
+    await d.clock.settle()
+    expect(d.world.appSession.title).toBe(`${PAUSE}Tendai: PLAN-23 Agent mode`)
+  })
 })
 
 describe('the building mark', () => {
