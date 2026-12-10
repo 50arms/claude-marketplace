@@ -19,6 +19,9 @@ export function renameScope(origin: { plugin: string }, sessionId: unknown, ownI
   return sessionId === 'self' || (typeof sessionId === 'string' && sessionId !== '' && ownIds.includes(sessionId)) ? 'own' : 'other'
 }
 
+// the plugin names the thread (a second connect with the title) only for a call the model made, never for one the plugin raised (its second connect would answer naming again and loop) and never for a leave.
+export const namesThread = (origin: { plugin: string }, e: { disconnect?: unknown } = {}): boolean => !raisedByPlugin(origin) && e.disconnect !== true
+
 // the model's own leave of a plan or card (`session_connect` with `disconnect: true`) is a natural break; the band's Disconnect is the plugin's own call, a person's press, and is never one.
 export const isModelLeave = (e: { disconnect?: unknown }, target: unknown, origin: { plugin: string }): boolean => e.disconnect === true && target !== null && !raisedByPlugin(origin)
 

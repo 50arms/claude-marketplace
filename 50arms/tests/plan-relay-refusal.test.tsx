@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { toolName } from '../hooks/plan/config'
 import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
-import { ownServerCheck, raisedByPlugin, renameScope } from '../hooks/relay/refusal'
+import { namesThread, ownServerCheck, raisedByPlugin, renameScope } from '../hooks/relay/refusal'
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { blockedOrigin, optionDashboardUrl } from '../hooks/plan/origin'
 import { test, bandSilent, relayPhase, bandLabelOf, CLASSIFIER_REFUSAL, DASHBOARD_URL, SURFACES, dashboard, footerText, forceRefresh, linksOf, mountIndicator, startSession } from './plan-kit'
@@ -271,5 +271,15 @@ describe('which rename of the session title takes the title lock (CP-94)', () =>
     expect(renameScope(ENGINE, undefined, [OWN_ID])).toBe('other')
     expect(renameScope(ENGINE, '', [''])).toBe('other')
     expect(renameScope(ENGINE, 'local_other', [null])).toBe('other')
+  })
+})
+
+describe('which calls make the plugin name the thread (CP-94)', () => {
+  test("a call the model made names it, unless it is a leave; a call the plugin raised never does", () => {
+    expect(namesThread({ plugin: 'engine' }, {})).toBe(true)
+    expect(namesThread({ plugin: 'engine' })).toBe(true)
+    expect(namesThread({ plugin: 'engine' }, { disconnect: true })).toBe(false)
+    expect(namesThread({ plugin: '50arms' }, {})).toBe(false)
+    expect(namesThread({ plugin: '50arms' })).toBe(false)
   })
 })

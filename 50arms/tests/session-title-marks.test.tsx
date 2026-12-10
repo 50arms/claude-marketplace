@@ -432,6 +432,7 @@ describe("the second naming connect (CP-94)", () => {
     expect(told).toContain(NOT_RENAME)
     expect(told).not.toContain('and connected again with it')
     expect(told).toContain('second connect with that title failed')
+    expect(told).toContain('marked events held for this session as received that you never saw')
     expect(d.toasts.some((t: string) => t.includes('Telling 50 Arms the thread title failed'))).toBe(true)
   })
 
