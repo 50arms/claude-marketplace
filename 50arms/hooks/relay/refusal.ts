@@ -11,6 +11,14 @@ export const ENGINE_ORIGIN = 'engine'
 // a call a plugin raised itself (`$.mcp.call`, `$.tool.call`), any plugin's, not the model's. Its result goes to the plugin, never the model.
 export const raisedByPlugin = (origin: { plugin: string }): boolean => origin.plugin !== ENGINE_ORIGIN
 
+// Whose title a model's `set_session_title` call writes: a call the plugin raised itself (`plugin`, which already holds the title lock), a rename of this session
+// (`own`: the id `self`, or this session's own desktop id, `ownIds`) or of another session (`other`, no concern of this session's title). Only `own` takes the lock.
+export type RenameScope = 'plugin' | 'own' | 'other'
+export function renameScope(origin: { plugin: string }, sessionId: unknown, ownIds: readonly (string | null)[]): RenameScope {
+  if (raisedByPlugin(origin)) return 'plugin'
+  return sessionId === 'self' || (typeof sessionId === 'string' && sessionId !== '' && ownIds.includes(sessionId)) ? 'own' : 'other'
+}
+
 // the model's own leave of a plan or card (`session_connect` with `disconnect: true`) is a natural break; the band's Disconnect is the plugin's own call, a person's press, and is never one.
 export const isModelLeave = (e: { disconnect?: unknown }, target: unknown, origin: { plugin: string }): boolean => e.disconnect === true && target !== null && !raisedByPlugin(origin)
 

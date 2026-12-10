@@ -46,7 +46,7 @@ import { renderFooter } from './plan/footer'
 import type { Handlers } from './plan/handlers'
 import { STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, shownStatus, startupControl } from './plan/startup'
 import type { StartupState } from './plan/startup'
-import { eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, type TitleActivity } from './plan/words'
+import { CONNECTED_TITLE_MARK, eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, type TitleActivity } from './plan/words'
 import {
   CALL_ERROR_MAX,
   COMMAND,
@@ -101,7 +101,7 @@ import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
 import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
-import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, raisedByPlugin, type ApiExtra, type Refusal } from './relay/refusal'
+import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, raisedByPlugin, renameScope, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
@@ -731,14 +731,18 @@ function underTitleLock<T>($: any, step: () => Promise<T>): Promise<T> {
   const held = new Promise<void>(resolve => void (release = resolve))
   const previous = titleChain
   titleChain = held
-  return previous.then(() => {
-    const timer = $.clock.after(TITLE_LOCK_MS, release)
-    return step().finally(() => {
-      timer.cancel()
+  return previous.then(async () => {
+    let timer: { cancel(): void } | null = null
+    try {
+      timer = $.clock.after(TITLE_LOCK_MS, release)
+      return await step()
+    } finally {
+      timer?.cancel()
       release()
-    })
+    }
   })
 }
+
 // the desktop app's title of this session, trimmed; null when it is empty or unreadable as a title
 async function readAppTitle($: any): Promise<string | null> {
   const got = await desktopCall($, 'get_session', { session_id: 'self' })
@@ -785,8 +789,10 @@ async function rememberTitle($: any, held: string): Promise<void> {
 // A connect answer (a session_connect, or a pickup that connected) whose `naming` block is `needed` carries the exact thread title. On a desktop
 // session the plugin sets it itself (with the state mark), then connects again with that title so the server records it. A terminal session has
 // no title tool and keeps the model's instruction. Returns what was done, or null when no title was set.
-// The second connect is a connect like the model's: the server hands it the events held for the session between the two connects (`missedEvents`) and
-// marks them received, so the model, who never sees this answer, is given them in the note (`withNamedNote`).
+// The title is set marked as connected (the answer that named it proves the session holds the work with its agent); the sync that follows moves the mark on to what the view says.
+// The second connect is a connect like the model's: the server hands it the events held for the session between the two connects (`missedEvents`) and marks them received, so the model,
+// who never sees this answer, is given them in the note (`withNamedNote`). An answer that cannot be read whole, or has no events list, is a failed second connect: the events it took are unknown.
+// Its owed comments are not read here: the owed-comments reminder brings them to the model.
 type Named = { title: string; connected: boolean; why: string | null; missed: unknown[] }
 async function applyNaming($: any, target: unknown, naming: any): Promise<Named | null> {
   if (naming?.status !== 'needed' || typeof naming.title !== 'string' || naming.title.trim() === '') return null
@@ -797,7 +803,7 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<Named 
   // the view (which can still read signed out when this same call signed the session in, e.g. a launched session's first connect, which signs in by its grant). The mark
   // follows from the sync the connect's own view refresh runs.
   try {
-    await underTitleLock($, () => setAppTitle($, exact))
+    await underTitleLock($, () => setAppTitle($, `${CONNECTED_TITLE_MARK}${exact}`))
   } catch (err) {
     // a StartupFailure was told with the red band (the start-up record); a second toast for it would name the same failure
     if (err instanceof StartupFailure) return null
@@ -811,8 +817,11 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<Named 
     const result = await $.mcp.call(SERVER, 'session_connect', { ...(typeof target === 'string' && target !== '' ? { target } : {}), title: exact })
     const again = textOutcome(mcpText(result), result.isError === true)
     if (again.ok) {
-      const events = (await wholeAnswer($, again, false)).body?.missedEvents?.events
-      if (Array.isArray(events)) missed = events
+      const whole = await wholeAnswer($, again, false)
+      const events = whole.body?.missedEvents?.events
+      if (!whole.ok) why = errMessage(whole.body?.error ?? whole.status)
+      else if (Array.isArray(events)) missed = events
+      else why = 'its answer carried no list of the events it took'
     } else {
       why = errMessage(again.body?.error ?? again.status)
     }
@@ -841,7 +850,7 @@ const withNamedNote = (ran: any, named: Named) => ({
 // tool pass straight through: they already hold the lock.
 async function onModelSetTitle($: any, e: any, next: any) {
   // another session's rename (the desktop tool takes any session) is no write of this session's title: it neither takes the lock nor is remembered
-  if (raisedByPlugin(next.origin) || e.session_id !== 'self') return next(e)
+  if ((renameScope(next.origin, e.session_id, [await hostSessionId($)])) !== 'own') return next(e)
   const ran = await underTitleLock($, async () => {
     const done = await next(e)
     if (done.isError !== true && done.deny === undefined && typeof e.title === 'string') await rememberTitle($, e.title.trim())

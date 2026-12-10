@@ -379,6 +379,8 @@ describe('the title lock (CP-94)', () => {
     release()
     await other
     await d.clock.settle()
+    // the other session's title was never taken for this session's own
+    expect(d.stateWrites.filter((w: any) => w.key === 'title').map((w: any) => w.value)).not.toContain('Another thread')
   })
 
   test("a rename of this session that never finishes gives the lock up after a bounded wait: the next title write goes on", async ($, on) => {
@@ -413,9 +415,8 @@ describe('the title lock (CP-94)', () => {
     const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } } as any)
     await band.press({ key: 'sign-in' })
     await d.clock.settle()
-    const sent = d.world.signIn.calls.map((c: any) => c.title)
-    expect(sent.length).toBeGreaterThan(0)
-    for (const t of sent) expect(t).toBe(KOFI_TITLE)
+    expect(d.world.signIn.calls).toHaveLength(1)
+    expect(d.world.signIn.calls[0].title).toBe(KOFI_TITLE)
   })
 })
 
@@ -446,6 +447,24 @@ describe("the second naming connect (CP-94)", () => {
     expect(d.toasts.some((t: string) => t.includes('Telling 50 Arms the thread title failed'))).toBe(false)
   })
 
+  test('a second connect whose reply file cannot be read is a failed connect: the events it took are unknown, so the note says it failed', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
+    d.world.connectReplyFile = '/tmp/danx-api/gone.json'
+    const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    const told = JSON.stringify(ran)
+    expect(told).toContain('second connect with that title failed')
+    expect(told).not.toContain('and connected again with it')
+  })
+
+  test('a second connect whose answer carries no events list is a failed connect', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
+    d.world.cardConnect['DX-7061'] = { missedEvents: null }
+    const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+    await d.clock.settle()
+    expect(JSON.stringify(ran)).toContain('second connect with that title failed')
+  })
+
   test('a second connect that took no event adds no events line', async ($, on) => {
     const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
     d.world.cardConnect['DX-7061'] = { missedEvents: { events: [], omitted: 0 } }
@@ -454,16 +473,15 @@ describe("the second naming connect (CP-94)", () => {
     expect(JSON.stringify(ran)).not.toContain('took these events')
   })
 
-  test('the plugin sets the exact title first and the state mark follows: the title is written, then written again marked', async ($, on) => {
+  test("the plugin's first write of the exact title carries the state mark", async ($, on) => {
     const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
     const app = d.world.appSession
     const before = app.set.length
     await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
     await d.clock.settle()
     const written = app.set.slice(before)
-    expect(written[0]).toBe(NEEDED.title)
-    expect(written[written.length - 1]).toBe(`${UP}${NEEDED.title}`)
-    expect(written.length).toBeGreaterThan(1)
+    // the very first write already carries the state mark: a title set with no mark fails here, whatever a later sync would put right
+    expect(written[0]).toBe(`${UP}${NEEDED.title}`)
   })
 })
 
