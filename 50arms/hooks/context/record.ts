@@ -2,6 +2,7 @@
 // this file only works out WHICH agent finished and names it.
 
 import type { FinishedAgent } from '../../types'
+import { PAUSE_PATH } from '../reports/pause'
 
 export type { FinishedAgent }
 
@@ -77,7 +78,22 @@ export function finishedAgentLabel(id: string, agent: SpawnedAgent, cards: reado
   return cards.length === 0 ? label : `${label} (its brief named ${cards.join(', ')})`
 }
 
-/** A call that writes a plan or a card (the session's own, through 50arms_api): the call after which the band and the title's Needs You mark re-read the plan at once. */
+/** A call that writes a plan or a card (the session's own, through 50arms_api). */
 export function isRecordWrite(method: unknown, path: unknown): boolean {
-  return typeof method === 'string' && method.toUpperCase() !== 'GET' && typeof path === 'string' && /^\/api\/(issues|plans)(\/|$)/.test(path)
+  return isWrite(method) && typeof path === 'string' && /^\/api\/(issues|plans)(\/|$)/.test(path)
+}
+
+const HELD_WRITE_COMMIT = /^\/api\/write-requests\/[^/]+\/commit$/
+
+/**
+ * A call of the session's own after which the band and the title's marks re-read the plan at once: a card or plan write, its own pause or resume,
+ * or the commit of a write the dashboard held for sign-offs. A held write is written only by its commit, which names no route of its own, so the
+ * commit re-reads whatever write it carried.
+ */
+export function changesPlanView(method: unknown, path: unknown): boolean {
+  return isRecordWrite(method, path) || (isWrite(method) && (path === PAUSE_PATH || (typeof path === 'string' && HELD_WRITE_COMMIT.test(path))))
+}
+
+function isWrite(method: unknown): boolean {
+  return typeof method === 'string' && method.toUpperCase() !== 'GET'
 }
