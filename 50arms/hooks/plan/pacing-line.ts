@@ -49,6 +49,8 @@ export type PacingEnv = {
   ownAgentTypes: () => Promise<{ type: string; model: string | null; effort: string | null }[]>
   // the reason of a refused start, told to the loop that asked for it (undefined: the main conversation): the words of these events in order, each the bundle's text or its floor line. Never rejects.
   refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => Promise<string>
+  // the effort the Agent call of a structured brief's start names, by the call's id, which its spawn carries as `tool_use_id`; null when no such call holds it
+  callEffort: (toolUseId: string) => string | null
   toast: (text: string) => void
   // called when the slot-refused state (slotWaiting) changes, so the session title is redrawn at once; a host that draws no title leaves it out
   onSlotChange?: () => void

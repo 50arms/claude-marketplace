@@ -10,7 +10,7 @@ import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep,
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, RoleRead, Told } from './bundle/bundle'
-import { SIGN_IN_INVITATION, floorBody, workflowText } from './bundle/floor'
+import { CARD_TYPE_BASE, SIGN_IN_INVITATION, floorBody, workflowText } from './bundle/floor'
 import type { WorkflowPart } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Retell } from './bundle/hold'
@@ -108,6 +108,7 @@ import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { CardTypes, type CardTypeEnv } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -3124,6 +3125,8 @@ async function abortSignInWatch($: any): Promise<void> {
 }
 
 async function onSessionEnd($: any, e: any, next: any) {
+  // a sub-agent's own agent type lives only as long as the session that registered it
+  await cardTypes.endAll()
   if (PROCESS_ENDS.includes(e.reason)) {
     await endOpenHolds($)
     await releaseAgent($)
@@ -5393,12 +5396,44 @@ async function noteCard($: any, card: string | null): Promise<void> {
   if (refused !== null && !/\bno-op\b/i.test(refused.error)) await tellModel($, leaveFailedText(left.card, refused.error))
 }
 
+// A structured brief's start runs as its own agent type (builder/card-type.ts). The types registered live in this module's memory and in the engine's, which drops a plugin's types when it unloads it, so a
+// reload starts with none on both sides. Each load tags its types with a mark of its own, so a start after a reload never takes the name of a type a sub-agent started before it was
+// started as (its resume asks for that name).
+const cardTypes = new CardTypes(Math.random().toString(36).slice(2, 8))
+const CARD_TYPE_FAULT = 'A 50 Arms card agent type'
+
+function cardTypeEnv($: any): CardTypeEnv {
+  return {
+    // one text for every caller: the profile's instruction for the card (and a gate reviewer's gate), read whole from its reply file; a profile, card or gate the dashboard does not
+    // know answers its refusal
+    instruction: async (profile: string, card: string, gate: string | undefined) => {
+      const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query: { card, ...(gate === undefined ? {} : { gate }) }, reply_to_file: true })
+      if (!r.ok) throw new Error(errText(r))
+      const text = r.body?.instruction
+      if (typeof text !== 'string' || text === '') throw new Error('bad_response: the answer carried no instruction')
+      return text
+    },
+    baseText: () => CARD_TYPE_BASE,
+    register: (spec) => $.agent.register(spec),
+    statusOf: async (card: string) => {
+      const r = await api($, 'GET', `/api/issues/${card}`)
+      if (!r.ok) throw new Error(errText(r))
+      const status = r.body?.status
+      if (typeof status !== 'string') throw new Error('bad_response: the card read carried no status')
+      return status
+    },
+    warn: (text: string) => void $.ui.toast(`${CARD_TYPE_FAULT}: ${text}`),
+  }
+}
+
 // the engine calls the pacing guard makes, as closures (the engine follows `$` only into a function in this file). `signal`: whether the engine gave the hook up (`hookBudget`), for the words of a refusal it tells.
 function pacingEnv($: any, signal: AbortSignal | null) {
   return {
     agentGrade: (subagentType: string) => ownAgentGrade($, subagentType),
     ownAgentTypes: () => ownAgentTypes($),
     refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => refusalWords($, parts, agentId, signal),
+    // a structured designer brief's effort is its Agent call's, which that call's own hook holds for the spawn
+    callEffort: (toolUseId: string) => cardTypes.callEffortOf(toolUseId),
     now: () => $.clock.now(),
     within: <T,>(ms: number, work: Promise<T>, late: () => T) => withinDeadline($, ms, work, late),
     // the pacing calls go to the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
@@ -7142,7 +7177,8 @@ export const register: Register = (on, options) => {
     }
     // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
     const env = pacingEnv($, next.signal)
-    const started = await spawnGuard(env)(e, next)
+    // a start whose brief names an agent profile and a card runs as its own type: rewritten beneath the pacing claim, which judges the call's own model (and a designer's, its effort)
+    const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
     if (started.deny === undefined) {
       const now = await $.clock.now()
       await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
@@ -7164,8 +7200,23 @@ export const register: Register = (on, options) => {
     return started
   }).catch(async ($, e, next) => {
     // the id is taken out here after a fault, so a start that threw is found as well as one that ran out of time
-    if (passedStarts.delete(e.tool_use_id) || next.called || !isCheckedStart(e)) return next(e)
-    return afterCheckFault($, e, next)
+    const passed = passedStarts.delete(e.tool_use_id)
+    if (next.called) return next(e)
+    if (!passed && isCheckedStart(e)) {
+      const verdict = await faultVerdict(checkEnv($, next.signal), `the worktree check failed (${next.error.message ?? next.error.kind})`)
+      if (!verdict.go) return { deny: verdict.deny }
+    }
+    // a structured brief is refused, never started as the worker type; any other start goes on
+    return cardTypes.onSpawnFailed(e, next)
+  })
+  // the Agent call of a start whose brief names an agent profile and a card: the start's own type is registered and offered until the spawn it becomes has started; the type is hidden from every
+  // other offer (the model's list included), but for a resume of an agent of it. The hook has a `.catch`: a throw or an overrun refuses such a start with its cause, and any other call goes on
+  on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next)).catch(($, e, next) =>
+    next.called ? next(e) : cardTypes.onAgentCallFailed(e as any, next.error, next),
+  )
+  on('agent.offer', async ($, e, next) => {
+    const offered = cardTypes.offered(e.agent, e.agentId !== undefined)
+    return offered === null ? next(e) : { isOffered: offered }
   })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
