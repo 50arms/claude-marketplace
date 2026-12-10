@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { filesWithCrlf, hasCrlf } from "../check-line-endings.mjs";
 import { claudeCommand, desktopCli, validateModules } from "../check-hooks-modules.mjs";
 import { testArgsFor } from "../check-affected-tests.mjs";
-import { batchRange, CheckFailure, CheckFault, exitFor, FAULT_EXIT } from "../lib/landing-check.mjs";
+import { batchRange, CheckFailure, CheckFault, exitFor, FAULT_EXIT, noVerdictLines } from "../lib/landing-check.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "landing-checks-"));
@@ -37,6 +37,8 @@ test("check-line-endings with no batch range is no verdict (79), never a pass", 
   const r = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts", "check-line-endings.mjs")], { env, encoding: "utf8" });
   assert.equal(r.status, FAULT_EXIT);
   assert.match(r.stderr, /no verdict/);
+  assert.match(r.stdout, /^LANDING_CHECK_OUTCOME=no_verdict$/m);
+  assert.match(r.stdout, /^LANDING_CHECK_REASON=check-line-endings: .*DANX_BATTERY_BASE/m);
 });
 
 test("batchRange needs both commits", () => {
@@ -93,8 +95,22 @@ test("package.json: land, lock-done and add-worktree run the one thin script", (
 });
 
 test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anything else is rethrown", () => {
-  assert.equal(exitFor("c", new CheckFault("npm cannot be run")), FAULT_EXIT);
-  assert.equal(exitFor("c", new CheckFailure("npm ci failed")), 1);
+  const written = [];
+  const realWrite = process.stdout.write;
+  const exitWriting = (error) => {
+    written.length = 0;
+    process.stdout.write = (chunk) => (written.push(String(chunk)), true);
+    try {
+      return exitFor("c", error);
+    } finally {
+      process.stdout.write = realWrite;
+    }
+  };
+  assert.equal(exitWriting(new CheckFault("npm cannot be run")), FAULT_EXIT);
+  assert.match(written.join(""), /^LANDING_CHECK_OUTCOME=no_verdict$/m);
+  assert.equal(exitWriting(new CheckFailure("npm ci failed")), 1);
+  assert.doesNotMatch(written.join(""), /LANDING_CHECK_OUTCOME/);
+  assert.equal(noVerdictLines("a\n  b"), "LANDING_CHECK_OUTCOME=no_verdict\nLANDING_CHECK_REASON=a b\n");
   assert.throws(() => exitFor("c", new Error("bug")), /bug/);
 });
 
