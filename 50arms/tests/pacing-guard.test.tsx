@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // `agent.spawn` only: no tool call is ever held, so an agent can still commit, push and write its card.
 import { describe, expect } from 'claude-code/testing'
 
-import { REFUSAL_PREFIX, designerFloor, decideSpawn, designerCallCheck, designerCardOf, designerFix, designerShortfall, isAgentTool, pacingRefusal, isDesignerBrief, isTight, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
+import { REFUSAL_PREFIX, designerFloor, decideSpawn, designerCallCheck, designerCardOf, designerFix, designerShortfall, designerStartOf, isAgentTool, pacingRefusal, isDesignerBrief, isTight, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
 // boards' plan-design review grades the designer floor follows
 const SONNET_MEDIUM = { model: 'sonnet', effort: 'medium' } as const
 const OPUS_HIGH = { model: 'opus', effort: 'high' } as const
@@ -433,7 +433,7 @@ describe('the agent.spawn hook', () => {
 
   test('a non-designer start on Sonnet with the last free slot is still downgraded, and a brief that names the designer profile only on a later line is not a designer', async ($, on) => {
     await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2 }) } })
-    expect((await spawn($, { prompt: 'work CP-1\ngate-designer CP-1', model: 'sonnet' })).model).toBe('haiku')
+    expect((await spawn($, { prompt: 'Review CP-1\ngate-designer CP-1', model: 'sonnet' })).model).toBe('haiku')
   })
 
   test('a non-designer start on Sonnet with room is started on Sonnet: the model rule only moves a tight start', async ($, on) => {
@@ -1082,18 +1082,29 @@ describe('a second session in the same process', () => {
 describe('what register wires', () => {
   test('agent.spawn carries the pacing guard, and no tool.call handler can carry it', () => {
     const wired: { event: string; matcher: unknown }[] = []
-    register(((event: string, ...rest: unknown[]) => void wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined })) as any, {} as any)
+    // the one agent.spawn hook and the Agent tool.call hook have a catch (the worktree check's own fault is judged by git alone; a structured brief's start is refused when the Agent call hook throws), so `on` answers a registration that takes one
+    register(((event: string, ...rest: unknown[]) => (wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined }), { catch: () => undefined })) as any, {} as any)
     expect(wired.filter(w => w.event === 'agent.spawn')).toHaveLength(1)
     // every tool.call hook is matched to one dashboard tool, but the time stamp (DX-4234), which only adds context to a finished call and
     // answers its result as it came (context-stamp.test.tsx): the guard is no tool.call handler, so none can sit on a commit, push or card write
     const toolCalls = wired.filter(w => w.event === 'tool.call')
     expect(toolCalls.filter(w => w.matcher === undefined)).toHaveLength(1)
-    const matched = toolCalls.filter(w => w.matcher !== undefined)
+    // the worktree check is the one hook matched by a pattern: it sits on a file edit alone, never on Bash, a commit, a push or a card write
+    const patterned = toolCalls.filter(w => (w.matcher as { tool?: unknown } | undefined)?.tool instanceof RegExp)
+    expect(patterned).toHaveLength(1)
+    const edits = (patterned[0].matcher as { tool: RegExp }).tool
+    expect(['Edit', 'Write', 'NotebookEdit'].every(t => edits.test(t))).toBe(true)
+    expect(['Bash', 'Read', 'Skill'].some(t => edits.test(t))).toBe(false)
+    const matched = toolCalls.filter(w => w.matcher !== undefined && !patterned.includes(w))
     expect(matched.length).toBeGreaterThan(0)
     const toolOf = (w: { matcher: unknown }) => (w.matcher as { tool?: string })?.tool ?? ''
     // `Write` and `Skill` are the two other tools: onHandoffWrite and onReadySkill are pass-throughs that only append context after `next` (the skill's, only when the ready skill loads), so the guard never sits on them
     // CP-93: the desktop's `set_session_title` is the third: onModelSetTitle holds the title lock around the model's rename, a tool that writes no commit, push or card
-    for (const w of matched.filter(w => !/__(50arms_api|danxbot_api)$/.test(toolOf(w)) && toolOf(w) !== 'Write' && toolOf(w) !== 'Skill' && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
+    // `EnterWorktree` and `ExitWorktree` are the fourth: onOwnMove is a pass-through that reads the app's answer
+    // CP-200: `Agent` is the fifth: the hook registers a structured brief's start's own agent type and offers it until that call's spawn has started; it acts on no other call and an Agent call writes no commit, push or card
+    for (const w of matched.filter(w => !/__(50arms_api|danxbot_api)$/.test(toolOf(w)) && !['Write', 'Skill', 'EnterWorktree', 'ExitWorktree', 'Agent'].includes(toolOf(w)) && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
+    expect(matched.filter(w => toolOf(w) === 'Agent')).toHaveLength(1)
+    expect(wired.filter(w => w.event === 'agent.offer')).toHaveLength(1)
     // DX-5846: 50arms_api carries every card write, so exactly ONE handler may sit on it: onApiCall (CP-217: onAckCall behind a refusal), a pass-through that acts only on the acknowledgement route and otherwise only refuses a sub-agent's move of the session
     // (POST /api/plan-sessions/me/events/<N>/ack); a second one would reach every card write, push and commit the guard must stay off
     expect(matched.filter(w => /__50arms_api$/.test(toolOf(w)))).toHaveLength(1)

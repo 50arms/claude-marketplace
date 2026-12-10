@@ -10,7 +10,7 @@ import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { NO_AGENT, signInStep } from '../hooks/plan/sign-in'
 import { connectToolOutcome, isSignedOut, textOutcome, toolOutcome } from '../hooks/plan/mcp'
-import { answerEngineClear, engineClears, test, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, DASHBOARD_URL, REVOKER, dashboard, leaveSession, startSession } from './plan-kit'
+import { answerEngineClear, engineClears, test, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, DASHBOARD_URL, REVOKER, dashboard, forceRefresh, leaveSession, startSession } from './plan-kit'
 
 const AGENT = { id: 6, name: 'Tendai', avatar_url: null }
 const REPO = 'acme-app'
@@ -321,6 +321,20 @@ describe('the ready-agent loop', () => {
       await turnEnds($, d)
       expect(d.world.readySteps).toEqual(['clear', `leave ${CARD.id}`, `mark ${REPO}`])
       expect(clearedCalls(d)).toHaveLength(1)
+    })
+
+    test("a session that stands in its card's worktree is taken out of it before the clear, so the folder can be removed", async ($, on) => {
+      let d: any
+      on('tool.call', { tool: 'ExitWorktree' }, () => (d.world.readySteps.push('exit'), { result: {}, text: 'Exited worktree' }) as any)
+      d = await started($, on)
+      handCard(d, 'In Progress')
+      await forceRefresh($, d)
+      d.world.cardStatus[CARD.id] = 'Done'
+      d.world.readySteps.length = 0
+      released(d)
+      await tick(d)
+      expect(d.world.readySteps.slice(0, 2)).toEqual(['exit', 'clear'])
+      expect(d.world.readySteps.filter((s: string) => s === 'exit')).toHaveLength(1)
     })
 
     test('a job on a plan goes the same way: kept while the server says it goes on, cleared and reported once 50 Arms releases the clear', async ($, on) => {

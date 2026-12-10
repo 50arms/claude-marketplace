@@ -156,6 +156,8 @@ for (const surface of SURFACES) {
       d.world.agent = AGENT
       d.world.card = CARD
       d.world.release = { delayMs: 2_000 }
+      // the kit's session stands in its card's worktree, which a Revoke takes it out of
+      on('tool.call', { tool: 'ExitWorktree' }, () => ({ result: {}, text: 'Exited worktree' }) as any)
       const band = await mounted($, d, surface)
       const first = band.press({ key: 'revoke' })
       await d.clock.settle()

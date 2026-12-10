@@ -64,7 +64,7 @@ for (const surface of SURFACES) {
       await firstPrompt($, 'startup')
       await d.clock.settle()
       const sent = d.world.floorSends[0].body.lines as { reason: string; event: string; text: string }[]
-      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable']
+      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable', 'card_type_base']
       for (const reason of NOTICE_REASONS) {
         const line = sent.find(l => l.reason === reason)
         expect(line, `the floor send lacks ${reason}`).toBeDefined()
@@ -320,7 +320,7 @@ for (const surface of SURFACES) {
         const next = ((await $.prompt.submit({ text: 'next' })).context ?? []) as string[]
         expect(roleTold(next)).toEqual([])
         await d.clock.settle()
-        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.start'])
+        expect(reports(d).filter(r => r.kind === 'hold').map(r => r.event)).toEqual(['session.bind'])
       })
 
       test('a role route that answers 426 holds the context with the plugin version to update to', async ($, on) => {
@@ -886,7 +886,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'fetch_failed', event: 'session.bind', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect(holdsNow(d)).toEqual([])
         expect((await tool($)).deny).toBeUndefined()
@@ -939,7 +939,7 @@ for (const surface of SURFACES) {
         await d.clock.settle()
         const holdReports = reports(d).filter(r => r.kind === 'hold')
         expect(holdReports).toHaveLength(1)
-        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.start', agent_id: null })
+        expect(holdReports[0]).toMatchObject({ reason: 'relay_broken', event: 'session.bind', agent_id: null })
         expect(typeof holdReports[0].ended_at).toBe('string')
         expect((await tool($)).deny).toBeUndefined()
         // the kit's relay does not stream, so a failed role read is the failed check for a change, as a failed role fetch is (`answerFailure`)

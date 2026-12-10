@@ -2,6 +2,7 @@ import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
 
 import type { PacingVerdict } from '../../types'
 import type { WorkflowPart } from '../bundle/floor'
+import { briefOf } from '../builder/card-type'
 import { claimSlot, releaseClaim, reportClaimFailure, type ClaimTicket, type RefusalCause } from './pacing-line'
 import { PACING_READ_DEADLINE_MS, reachDashboard } from './pacing-line'
 import type { PacingEnv } from './pacing-line'
@@ -12,7 +13,8 @@ import type { PacingEnv } from './pacing-line'
 // answer. `pacing-line.ts` makes the claim (one deadline-bound call); this module decides which events word a refusal and fills their slots, picks the haiku downgrade for a claimed spawn
 // (`decideSpawn`, pure) and wires the handler (`spawnGuard`); register.tsx only wires the handler in with its dashboard call.
 //
-// A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
+// A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`designerStartOf`): a structured brief whose `profile` is it (`briefOf`, the one reader of that brief), or a
+// brief whose first line does (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
 // board says, so its floor is the higher of Opus and the model of the board's plan-design review grade, at that grade's effort: the model and effort that
 // `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. The floor is judged on the Agent tool's own call, in the `tool.check` hook (`designerCallCheck`),
 // because the start hook is never given the call's `effort` but the tool check sees the whole call: its `model`, its `effort` and its brief. A designer call below the floor
@@ -101,12 +103,21 @@ export function decideSpawn(verdict: PacingVerdict | null, requested: string | u
 // The designer profile's name: a spawn whose brief's first non-empty line starts with it followed by a space (`gate-designer <card id>`).
 const DESIGNER_PROFILE = 'gate-designer'
 // The brief's first non-empty line, or null for a brief that is not a string or has none.
-function firstLine(prompt: unknown): string | null {
+export function firstLine(prompt: unknown): string | null {
   if (typeof prompt !== 'string') return null
   return prompt.split(/\r?\n/).map(line => line.trim()).find(line => line !== '') ?? null
 }
 export function isDesignerBrief(prompt: unknown): boolean {
   return firstLine(prompt)?.startsWith(`${DESIGNER_PROFILE} `) ?? false
+}
+
+// A designer start: the card it names (null when it names none). Null for any other start: a
+// structured brief of another profile, or one that cannot be read (its own Agent call hook has refused it), is no designer whatever its first line says.
+export type DesignerStart = { card: string | null }
+export function designerStartOf(prompt: unknown): DesignerStart | null {
+  const read = briefOf(prompt)
+  if (read !== null) return 'brief' in read && read.brief.profile === DESIGNER_PROFILE ? { card: read.brief.card } : null
+  return isDesignerBrief(prompt) ? { card: designerCardOf(prompt) } : null
 }
 
 // Effort levels, lowest first.
@@ -190,8 +201,9 @@ export function claimFailedReason(failure: string): string {
 export type DesignerVerdict = { decision: 'deny'; reason: string }
 export async function designerCallCheck(env: PacingEnv, input: unknown, agentId?: string): Promise<DesignerVerdict | null> {
   const call = (input !== null && typeof input === 'object' ? input : {}) as Record<string, unknown>
-  if (!isDesignerBrief(call.prompt)) return null
-  const card = designerCardOf(call.prompt)
+  const designer = designerStartOf(call.prompt)
+  if (designer === null) return null
+  const card = designer.card
   if (card === null) return { decision: 'deny', reason: "A designer brief names its card on its first line (gate-designer <card id>); this one names none, so its board's grade cannot be read and the start is refused." }
   const graded = await readDesignerGrade(env, card)
   if ('deny' in graded) return { decision: 'deny', reason: graded.deny }
@@ -202,7 +214,7 @@ export async function designerCallCheck(env: PacingEnv, input: unknown, agentId?
 
 export function spawnGuard(env: PacingEnv) {
   return async (e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> => {
-    const designer = isDesignerBrief(e.prompt)
+    const designer = designerStartOf(e.prompt)
     const claim = await claimSlot(env)
     if (claim.kind === 'failed') {
       reportClaimFailure(env, claim.failure)
@@ -211,7 +223,7 @@ export function spawnGuard(env: PacingEnv) {
     // 50 Arms refused the claim, so the spawn is refused, worded from 50 Arms' own cause whatever the plugin's reading of the verdict says
     if (claim.kind === 'refused') return { deny: await env.refusalWords(pacingRefusal(claim.pacing?.verdict ?? null, claim.why, claim.ticket), e.parentAgentId) }
     let decision: SpawnDecision = { kind: 'allow' }
-    if (claim.kind === 'claimed') decision = decideSpawn(claim.pacing?.verdict ?? null, e.fork ? e.parentModel : e.model, designer)
+    if (claim.kind === 'claimed') decision = decideSpawn(claim.pacing?.verdict ?? null, e.fork ? e.parentModel : e.model, designer !== null)
     try {
       // a fork ignores `model`, so there is nothing to rewrite
       const started = await next(decision.kind === 'downgrade' && !e.fork ? { ...e, model: decision.model } : e)

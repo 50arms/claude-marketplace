@@ -1,0 +1,106 @@
+// A card session works in its card's worktree. The check (guard.ts) moves the main conversation of a session that holds a card into that card's worktree just before it starts a sub-agent or edits a
+// file; the worktree is made with the command the card's repo declares (`worktree_card_command` on its dashboard row), an argument list with a `{card}` token that exits 0 and prints the worktree's
+// absolute path as its last line, the contract a fix job's `worktree_command` has (ready/connect-job.ts `worktreePathOf`). Running it again for a card that has its worktree prints the same path. The plugin
+// names no command of its own. The pure part is here; every `$` call is in the hooks module.
+
+// The repo of a card is its board's `repo_name`: the card's `board_id` (`GET /api/issues/<card>`) and the board's row (`GET /api/boards/<board_id>`). Both reads need only the permission to view cards,
+// where the boards list needs another one an agent's key does not have until a person approves it. An answer that names no board or no type, or a board that names no repo, is a failure, never a default.
+// `isJob`: a Job card of any kind (a red batch, a failed deploy, a runner start, a task), for which no card worktree is ever made.
+export function cardRowOf(issue: unknown, card: string): { boardId: number; isJob: boolean } {
+  const { board_id: boardId, type } = (issue ?? {}) as { board_id?: unknown; type?: unknown }
+  if (typeof boardId !== 'number' || !Number.isSafeInteger(boardId) || boardId <= 0) throw new Error(`bad_response: the read of ${card} answered no board_id`)
+  if (!isText(type)) throw new Error(`bad_response: the read of ${card} answered no type`)
+  return { boardId, isJob: type === 'Job' }
+}
+
+export function repoOfBoard(board: unknown, id: number): string {
+  const repo = (board as { repo_name?: unknown } | null)?.repo_name
+  if (typeof repo !== 'string' || repo === '') throw new Error(`bad_response: the read of board ${id} answered no repo_name`)
+  return repo
+}
+
+// What a card's repo declares: nothing (its sessions are left as they are), or the argument list that makes a card's worktree, and the repo's GitHub remote (`owner/repo`) that the session's checkout is matched with.
+export type CardForm = { kind: 'none' } | { kind: 'declared'; repo: string; template: string[]; remote: string | null }
+
+const isText = (x: unknown): x is string => typeof x === 'string' && x !== ''
+
+// The card form of the repo's worktree command, as `GET /api/repos/:repo` answers it. null is no declaration; anything else that is not an argument list naming `{card}` is a failure, never no declaration.
+export function cardFormOf(repo: string, row: unknown): CardForm {
+  const declared = (row as { worktree_card_command?: unknown } | null)?.worktree_card_command
+  if (declared === null) return { kind: 'none' }
+  if (!Array.isArray(declared) || declared.length === 0 || !declared.every(isText) || !declared.some(arg => arg.includes('{card}'))) {
+    throw new Error('bad_response: the repo row answered no worktree_card_command (null, or an argument list naming {card})')
+  }
+  const remote = (row as { github_remote?: { owner?: unknown; repo?: unknown } | null }).github_remote
+  return { kind: 'declared', repo, template: declared, remote: isText(remote?.owner) && isText(remote?.repo) ? `${remote.owner}/${remote.repo}` : null }
+}
+
+export const cardArgv = (template: readonly string[], card: string): string[] => template.map(arg => arg.replaceAll('{card}', card))
+
+// What the session holds and where it works on it, in `$.state` so a module reload keeps it. `card`: the card 50 Arms last answered the session holds, so a load that could not read it changes nothing (no record: it
+// answered none, or that the session's key has ended). `job`: the worktree a fix job's connect prepared. `tree`: the card's worktree by its path, as the repo's command gave it or a step found the session in it. `stays`: another
+// folder the check settled on after a failure. `last`: what the check's last decision did, until a step finds the session in the card's worktree or the session moves itself; `shut`: it refused, and the app then refused the
+// session its way out.
+export type CardWorktree = { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null }
+export const heldCard = (card: string): CardWorktree => ({ card, job: null, tree: null, stays: null, last: null })
+
+// Where the session stands, from ONE git call: `git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel --abbrev-ref HEAD`. The first two differ in a linked worktree and are equal in a
+// main checkout. The branch is `HEAD` while it is detached (a rebase, a checkout of a commit): then there is none. Git that cannot answer (no checkout, no git, a repo with no commit) is `unknown`, never a guess.
+export const GIT_QUESTION = ['git', 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel', '--abbrev-ref', 'HEAD'] as const
+export type Standing = { kind: 'main'; top: string } | { kind: 'linked'; top: string; branch: string | null } | { kind: 'unknown'; top: ''; why: string }
+export const unknownStanding = (why: string): Standing => ({ kind: 'unknown', top: '', why })
+
+export function standingOf(run: { exitCode: number; stdout: string; stderr: string }): Standing {
+  if (run.exitCode !== 0) return unknownStanding(`git exited ${run.exitCode}${run.stderr.trim() === '' ? '' : `: ${run.stderr.trim().slice(0, 200)}`}`)
+  const lines = run.stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l !== '')
+  if (lines.length !== 4) return unknownStanding(`git answered ${lines.length} lines, not 4`)
+  const [gitDir, common, top, head] = lines
+  return gitDir === common ? { kind: 'main', top } : { kind: 'linked', top, branch: head === 'HEAD' ? null : head }
+}
+
+// The same folder as text: paths differ in slashes and case on Windows. Two texts this cannot match cost one more decision, never a refusal for ever (guard.ts, row 4).
+const plain = (path: string) => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
+export const sameFolder = (a: string, b: string): boolean => plain(a) === plain(b)
+
+const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
+
+// the card whose branch the session stands on, when it is another card's
+export const otherCardOf = (standing: Standing, card: string): string | null => {
+  if (standing.kind !== 'linked' || standing.branch === null) return null
+  const m = CARD_BRANCH.exec(standing.branch)
+  return m !== null && m[1] !== card ? m[1] : null
+}
+
+const isFolder = (standing: Standing, folder: string | null): boolean => folder !== null && sameFolder(folder, standing.top)
+
+// THE question of the check: is this folder the card's worktree? A worktree on the card's branch or named after the card, and, whatever it is called and whatever branch is checked out there, a fix job's own and the path the repo's
+// command gave.
+export const isCardsWorktree = (standing: Standing, { card, job, tree }: CardWorktree): boolean =>
+  standing.kind === 'linked' && (isFolder(standing, job) || isFolder(standing, tree) || standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase())
+
+// Where the session may work on its card: there, or in the folder the check settled on.
+export const isRightPlace = (standing: Standing, record: CardWorktree): boolean => isCardsWorktree(standing, record) || isFolder(standing, record.stays)
+
+// The only places a step is ever refused for a worktree: a repo's main checkout and another card's branch. From both the app lets the session enter a worktree of the same repo.
+export const isRefusable = (standing: Standing, card: string): boolean => standing.kind === 'main' || otherCardOf(standing, card) !== null
+
+// The refusal of a failed move: the cause, then the way out, which needs nothing from 50 Arms. The `cd` is part of it: the app refuses EnterWorktree into the folder the shell is in.
+// Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.
+export function refusedText(card: string, standing: Standing, cause: string): string {
+  const other = otherCardOf(standing, card)
+  const where = other === null ? 'a shared checkout' : `the worktree of ${other}`
+  const leaveFirst = other === null ? '' : ' If the app answers that switching is limited, call ExitWorktree with action keep first.'
+  return `This step is refused: ${cause}, and this session, which holds ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions, go back to this session's own folder with \`cd "${standing.top}"\` (the app refuses to enter the folder the shell is in), then call EnterWorktree with the worktree's path; every step then goes through.${leaveFirst} None of that needs 50 Arms. If the app still refuses that call, repeat this step.`
+}
+
+// Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.
+export const movedText = (card: string, path: string): string =>
+  `This edit was not made: the session has just been moved into ${card}'s worktree at ${path}, so a path chosen before the move may name the shared copy. Repeat the edit: on the same file under ${path}, or on the same path when the file is outside the repo.`
+
+// told once, when a step goes on although the session is not in its card's worktree
+export const wentOnText = (card: string, cause: string): string =>
+  `The plugin could not put this session in ${card}'s worktree (${cause}). Its edits and sub-agent starts go on where it stands, and the plugin does not try again there. Work in ${card}'s worktree by its full path, or enter it with EnterWorktree once that is possible.`
+
+// told when taking the session out of the worktree failed: the one call to make
+export const leaveFailedText = (card: string, cause: string): string =>
+  `The plugin could not take this session out of ${card}'s worktree (${cause}). Call ExitWorktree with action keep when you are done there; nothing is lost.`
