@@ -386,9 +386,7 @@ describe('the agent.spawn hook', () => {
     expect((await spawn($, { model: 'opus' })).model).toBe('haiku')
   })
 
-  const DESIGN = { prompt: 'gate-designer CP-1
-
-Draw the screen.' }
+  const DESIGN = { prompt: 'gate-designer CP-1\n\nDraw the screen.' }
 
   // the designer floor is the Agent tool's tool check (`designerCallCheck`): the start hook reads no grade and no agent file, and only claims the slot
   test('a designer start claims its slot and reads no board grade: the floor was judged on the call before the start', async ($, on) => {
