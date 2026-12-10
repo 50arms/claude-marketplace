@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { toolName } from '../hooks/plan/config'
 import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
-import { ownServerCheck, raisedByPlugin } from '../hooks/relay/refusal'
+import { namesThread, ownServerCheck, raisedByPlugin, renameScope } from '../hooks/relay/refusal'
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { blockedOrigin, optionDashboardUrl } from '../hooks/plan/origin'
 import { test, bandSilent, relayPhase, bandLabelOf, CLASSIFIER_REFUSAL, DASHBOARD_URL, SURFACES, dashboard, footerText, forceRefresh, linksOf, mountIndicator, startSession } from './plan-kit'
@@ -249,5 +249,37 @@ describe('raisedByPlugin (DX-4857)', () => {
     expect(raisedByPlugin({ plugin: 'engine' })).toBe(false)
     expect(raisedByPlugin({ plugin: '50arms' })).toBe(true)
     expect(raisedByPlugin({ plugin: 'someone-else' })).toBe(true)
+  })
+})
+
+describe('which rename of the session title takes the title lock (CP-94)', () => {
+  const ENGINE = { plugin: 'engine' }
+  const OWN_ID = 'local_own-session'
+  test("a call the plugin raised is the plugin's, which already holds the lock, whatever session it names", () => {
+    expect(renameScope({ plugin: '50arms' }, 'self', [OWN_ID])).toBe('plugin')
+    expect(renameScope({ plugin: '50arms' }, 'local_other', [OWN_ID])).toBe('plugin')
+  })
+
+  test("the model's rename of 'self' or of this session's own desktop id is this session's", () => {
+    expect(renameScope(ENGINE, 'self', [OWN_ID])).toBe('own')
+    expect(renameScope(ENGINE, OWN_ID, [OWN_ID])).toBe('own')
+    expect(renameScope(ENGINE, 'self', [null])).toBe('own')
+  })
+
+  test("the model's rename of another session, or one naming no session, is no concern of this session's title", () => {
+    expect(renameScope(ENGINE, 'local_other', [OWN_ID])).toBe('other')
+    expect(renameScope(ENGINE, undefined, [OWN_ID])).toBe('other')
+    expect(renameScope(ENGINE, '', [''])).toBe('other')
+    expect(renameScope(ENGINE, 'local_other', [null])).toBe('other')
+  })
+})
+
+describe('which calls make the plugin name the thread (CP-94)', () => {
+  test("a call the model made names it, unless it is a leave; a call the plugin raised never does", () => {
+    expect(namesThread({ plugin: 'engine' }, {})).toBe(true)
+    expect(namesThread({ plugin: 'engine' })).toBe(true)
+    expect(namesThread({ plugin: 'engine' }, { disconnect: true })).toBe(false)
+    expect(namesThread({ plugin: '50arms' }, {})).toBe(false)
+    expect(namesThread({ plugin: '50arms' })).toBe(false)
   })
 })
