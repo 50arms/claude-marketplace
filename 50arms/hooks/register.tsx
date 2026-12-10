@@ -6908,7 +6908,7 @@ export const register: Register = (on, options) => {
   on('tool.check', async ($, e, next) => {
     // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort)
     if (isAgentTool(String(e.tool))) {
-      const refused = await designerCallCheck(pacingEnv($, null), (e as any).input)
+      const refused = await designerCallCheck(pacingEnv($, null), (e as any).input, (e as any).agentId)
       if (refused !== null) return refused
     }
     return ownServerCheck(e, Object.assign((x: any) => legacyRuleCheck(x, next, () => readLegacySettings($)), { origin: next.origin }))

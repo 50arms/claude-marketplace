@@ -128,7 +128,7 @@ export const WORKFLOW_FLOORS = {
     'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
   'subagent.refused.pacing_ticket_ready':
     'Your place in the queue is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
-  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and the plugin the Agent call ({{slot:agent_type}}) names no effort.`,
+  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and this designer start's Agent call ({{slot:agent_type}}) names no effort.`,
   'subagent.refused.designer_below_floor': `${DESIGNER_HEAD}, and this designer start runs on {{slot:requested_model}} at {{slot:requested_effort}} effort.`,
   'subagent.refused.designer_fix_call':
     'Start the designer again with the Agent call naming a model of {{slot:design_floor_model}} or better and an effort of {{slot:design_floor_effort}} or higher.',

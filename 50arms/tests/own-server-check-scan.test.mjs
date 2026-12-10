@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../hooks/register.tsx', import.meta.url), '
 
 test("register.tsx seats the tool.check hook that judges the designer floor on the Agent call and answers the plugin's own calls through ownServerCheck", () => {
   assert.match(source, /on\('tool\.check', async \(\$, e, next\) => \{/)
-  assert.match(source, /if \(isAgentTool\(String\(e\.tool\)\)\) \{\s+const refused = await designerCallCheck\(pacingEnv\(\$, null\), \(e as any\)\.input\)\s+if \(refused !== null\) return refused\s+\}/)
+  assert.match(source, /if \(isAgentTool\(String\(e\.tool\)\)\) \{\s+const refused = await designerCallCheck\(pacingEnv\(\$, null\), \(e as any\)\.input, \(e as any\)\.agentId\)\s+if \(refused !== null\) return refused\s+\}/)
   assert.match(source, /return ownServerCheck\(e, Object\.assign\(\(x: any\) => legacyRuleCheck\(x, next, \(\) => readLegacySettings\(\$\)\), \{ origin: next\.origin \}\)\)/)
 })
 
