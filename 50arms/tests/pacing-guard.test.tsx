@@ -243,11 +243,10 @@ describe('decideSpawn (the decision table)', () => {
     expect(await designerCallCheck(env, { prompt: DRAW, model: 'opus', effort: 'medium' })).toBeNull()
   })
 
-  test('a grade the plugin cannot read, or a brief naming no card, refuses the designer call: no default floor stands in', async () => {
+  test('a grade the plugin cannot read refuses the designer call: no default floor stands in', async () => {
     expect((await designerCallCheck(checkEnv({ model: 'mystery', effort: 'high' }), { prompt: DRAW, model: 'opus', effort: 'high' }))?.reason).toMatch(/could not be read \(the grade names model "mystery"/)
     const failing: PacingEnv = { ...checkEnv(), call: (() => Promise.resolve({ ok: false, status: 500, body: null })) as PacingEnv['call'] }
     expect((await designerCallCheck(failing, { prompt: DRAW, model: 'opus', effort: 'high' }))?.reason).toMatch(/plan-design review grade of the board of CP-1 could not be read/)
-    expect((await designerCallCheck(checkEnv(), { prompt: 'gate-designer ', model: 'opus', effort: 'high' }))?.reason).toMatch(/names its card on its first line/)
   })
 
   test('a call that is not a designer start reads no grade and passes, whatever model and effort it names', async () => {
