@@ -193,8 +193,8 @@ describe('a start with a structured brief', () => {
     await ends(types, env, { agentId: 'a1', text: 'The card is built.' })
     await running
     expect(answered.result).toEqual(completedAnswer('a1', 'The card is built.', brief(), 0))
-    // a foreground start is answered with the report, and the plugin owes nothing more for it
-    expect(types.ownStart({ subagentType: TYPE, fork: false } as any)).toEqual({ to: null, description: 'build', deliver: false })
+    // a foreground start has reported, so its spawn owes nothing more for it
+    expect(types.ownStart({ subagentType: TYPE, fork: false } as any)).toBeNull()
   })
 
   test('in the foreground, a sub-agent that failed or was stopped answers the call with that, naming what it had written', async () => {
@@ -430,7 +430,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     const first = ownReportReceived(cur, report())
     expect(first.first).toBe(true)
     cur = first.next
-    expect(ownReportsOwed(cur)).toEqual([{ agentId: 'a1', to: null, notice: reportNotice('build', 'a1', 'completed', 'All done.') }])
+    expect(ownReportsOwed(cur)).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'completed', 'All done.') }, notice: reportNotice('build', 'a1', 'completed', 'All done.') }])
     // a resume's report is the engine's to tell
     expect(ownReportReceived(cur, report({ text: 'Resumed.' }))).toEqual({ next: cur, first: false })
     expect(ownReportsOwed(ownReportSettled(cur, 'a1'))).toEqual([])
@@ -445,7 +445,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
 
   test('a failed or stopped sub-agent is told as such, to the sub-agent that made the call', () => {
     const cur = ownStartRecorded({}, 'a1', { to: 'a77', description: 'build', deliver: true })
-    expect(ownReportsOwed(ownReportReceived(cur, report({ status: 'failed', text: '' })).next)).toEqual([{ agentId: 'a1', to: 'a77', notice: reportNotice('build', 'a1', 'failed', '') }])
+    expect(ownReportsOwed(ownReportReceived(cur, report({ status: 'failed', text: '' })).next)).toEqual([{ agentId: 'a1', entry: { to: 'a77', description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'failed', '') }, notice: reportNotice('build', 'a1', 'failed', '') }])
   })
 
   test("the spawn's record never overwrites an entry an early report already wrote", () => {
@@ -569,7 +569,10 @@ const heldEngine = {
   name: 'held-engine',
   tier: 'append',
   register(on: any) {
+    // the Agent call's own start is held; the test's own spawn after it is answered at once, as the engine answers a start it made
+    let calls = 0
     on('agent.spawn', async ($: any) => {
+      if (++calls > 1) return { model: 'm', agentId: 'a1' }
       await $.clock.sleep(60_000)
       return { model: 'm' }
     })
@@ -586,7 +589,8 @@ for (const surface of SURFACES) {
     const owedRecord = (over: Record<string, unknown> = {}) => ({ a1: { to: null, description: 'build', deliver: true, notice: null, ...over } })
     const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, ...over } })
 
-    async function started($: any, on: any, seed: { owed?: Record<string, unknown>; spawned?: Record<string, unknown> } = {}) {
+    // `agents` and `drop` are set before the session starts: a report owed at the load is told by the load's own pass
+    async function started($: any, on: any, seed: { owed?: Record<string, unknown>; spawned?: Record<string, unknown>; agents?: any[]; drop?: boolean; send?: 'refused' } = {}) {
       on('classic.SessionStart', () => ({}) as any)
       // the engine's own answer to a report: the text as it stands
       on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
@@ -594,6 +598,9 @@ for (const surface of SURFACES) {
       d.seedState('ownStartReports', seed.owed ?? owedRecord())
       d.seedState('spawnedAgents', seed.spawned ?? spawned())
       d.seedState('agentBriefs', { pending: [], byAgent: { a1: ['CP-200'] } })
+      if (seed.agents !== undefined) d.world.agents = seed.agents
+      if (seed.drop === true) d.relay.dropPrompts('busy')
+      if (seed.send !== undefined) d.setSendMode(seed.send)
       await startSession($, d, surface)
       return d
     }
@@ -665,6 +672,7 @@ for (const surface of SURFACES) {
       await $.agent.spawn({ subagentType: types[0], prompt: brief(), description: 'build', model: 'sonnet', background: true } as any)
       await d.clock.settle()
       expect(owed(d)['a1']).toBeUndefined()
+      expect(toldReports(d)).toEqual([NOTICE])
       const toldBefore = toldReports(d).length
       const finishesBefore = finishRecords(d).filter((r: { id: string }) => r.id === 'a1').length
       // a resume's report is the engine's: nothing is owed, recorded or told again
@@ -752,9 +760,7 @@ for (const surface of SURFACES) {
     })
 
     test("a refused send to one calling sub-agent holds back no report owed to the main conversation", async ($, on) => {
-      const d = await started($, on, { owed: { ...owedRecord({ to: 'a77', notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } } })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
-      d.setSendMode('refused')
+      const d = await started($, on, { owed: { ...owedRecord({ to: 'a77', notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } }, agents: [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }], send: 'refused' })
       await d.clock.settle()
       expect(toldReports(d)).toEqual([reportNotice('second', 'a2', 'completed', 'Second.')])
       expect(owed(d)['a1']).toMatchObject({ to: 'a77', notice: REPORT })
@@ -762,8 +768,7 @@ for (const surface of SURFACES) {
     })
 
     test("refused reports are shown as a failure once, however many are refused and however often they are tried again", async ($, on) => {
-      const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } } })
-      d.relay.dropPrompts('busy')
+      const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } }, drop: true })
       await d.clock.settle()
       await d.clock.advance(60_000)
       expect(d.toasts.filter((t: string) => /was not told to the session, and is tried again/.test(t))).toHaveLength(1)
