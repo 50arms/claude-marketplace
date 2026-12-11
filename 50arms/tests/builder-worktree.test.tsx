@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from '../hooks/builder/guard'
-import { cardArgv, cardFormOf, cardRowOf, heldCard, isCardsWorktree, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
+import { gitBashCandidates, worktreeProgram, cardArgv, cardFormOf, cardRowOf, heldCard, isCardsWorktree, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
 import { test } from './plan-kit'
 
 // the test engine has the timer; the plugin typings do not name it
@@ -304,5 +304,32 @@ describe('the decision table', () => {
     expect(writes.seen.told).toHaveLength(1)
     expect((await faultVerdict(world({ record: broken }).env, 'boom')).go).toBe(true)
     expect((await faultVerdict(world({ standing: broken }).env, 'boom')).go).toBe(true)
+  })
+})
+
+describe('the program a repo worktree command runs under', () => {
+  const ENV = { ProgramFiles: 'C:\\Program Files', programFilesX86: 'C:\\Program Files (x86)', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }
+  const BASH = ['bash', 'scripts/50arms-command.sh', 'add-worktree', 'ID=AB-7']
+
+  test('the candidates come from the environment only, in order, and an unset folder names none', () => {
+    expect(gitBashCandidates(ENV)).toEqual(['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe', 'C:\\Users\\u\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'])
+    expect(gitBashCandidates({})).toEqual([])
+  })
+
+  test('Windows with a Git bash found runs it by its path with the other arguments untouched', () => {
+    expect(worktreeProgram(BASH, true, gitBashCandidates(ENV), 'C:\\Program Files\\Git\\bin\\bash.exe')).toEqual({ argv: ['C:\\Program Files\\Git\\bin\\bash.exe', ...BASH.slice(1)] })
+  })
+
+  test('Windows with none found fails naming where it looked, never the bare bash', () => {
+    const r = worktreeProgram(BASH, true, gitBashCandidates(ENV), null) as { error: string }
+    expect(r.error).toContain("Git for Windows' bash")
+    expect(r.error).toContain('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(worktreeProgram(BASH, true, [], null)).toHaveProperty('error')
+  })
+
+  test('a WSL or Linux host, and a first word that is not exactly bash, run as given', () => {
+    expect(worktreeProgram(BASH, false, [], null)).toEqual({ argv: BASH })
+    expect(worktreeProgram(['make', 'add-worktree'], true, [], null)).toEqual({ argv: ['make', 'add-worktree'] })
+    expect(worktreeProgram(['bash.exe', 'x'], true, [], null)).toEqual({ argv: ['bash.exe', 'x'] })
   })
 })
