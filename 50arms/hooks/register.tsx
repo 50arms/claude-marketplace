@@ -4439,7 +4439,8 @@ async function hookTells($: any, budget: Budget, key: string, build: () => Promi
     })
     // what follows the delivery never undoes it: a hold that could not be ended here is ended by the next hook that tells something. The hold first, so its report goes out with the role's
     const reports = told.tries.some(t => (t.marked?.reports.length ?? 0) > 0)
-    if (told.tries.length > 0) detach($, 'Reporting what the plugin delivered', releaseWhenDelivered($, MAIN_KEY).then(() => (reports ? flushReports($) : undefined)))
+    // CP-273: the host refuses a call to the model made from a task that began inside this prompt.submit hook, so a report failure told by this flush was refused; a timer callback runs outside the hook's dispatch
+    if (told.tries.length > 0) $.clock.after(0, () => detach($, 'Reporting what the plugin delivered', releaseWhenDelivered($, MAIN_KEY).then(() => (reports ? flushReports($) : undefined))))
     return told
   } finally {
     for (const id of budget.tries) running.delete(id)
@@ -4840,15 +4841,6 @@ async function wslHome($: any): Promise<string | null> {
 // archive that session once its work is finished (the registry's side_session_turn_end text). A finished sub-agent's reminder to record its result,
 // owed by the main session, rides this prompt too when it has not ridden a tool result.
 async function onPromptStamp($: any, e: any, next: any) {
-  promptHooksRunning++
-  try {
-    return await onPromptStampRun($, e, next)
-  } finally {
-    promptHooksRunning--
-  }
-}
-
-async function onPromptStampRun($: any, e: any, next: any) {
   const held = await holdInterimNotice($, e)
   if (held !== null) return { drop: held }
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts after this hook returns, because its own calls to the model (a refusal it must tell) are refused from inside a prompt.submit hook
@@ -7116,7 +7108,6 @@ async function queueFloorIfStale($: any, bundle: Bundle, version: string): Promi
 
 // ---- sending the reports ----
 
-const PROMPT_HOOK_RELEASE_MS = 250
 let flushing: Promise<void> | null = null
 let flushTimer: { cancel: () => void } | null = null
 
@@ -7161,37 +7152,12 @@ async function settleSendFailure($: any, ids: number[], sent: Api, version: stri
 
 // a line for an agent context outside its own hook: the main conversation by the relay's delivery, a sub-agent by a message to it
 async function tellContext($: any, key: string, text: string): Promise<void> {
-  if (key === MAIN_KEY) {
-    // a flush a prompt.submit hook started is still inside that hook's call: the host refuses a call to the model from there, so the line waits until no such hook runs
-    if (promptHooksRunning > 0) {
-      linesAwaitingPromptHook.push(text)
-      armPromptHookRelease($)
-      return
-    }
-    return tellModelAwake($, text)
-  }
+  if (key === MAIN_KEY) return tellModelAwake($, text)
   try {
     await $.session.send({ to: { agentId: key }, text })
   } catch (err: any) {
     notToldToast($, errMessage(err), text)
   }
-}
-
-// the prompt.submit hooks of the main conversation that are running, and the lines a report failure found meanwhile
-let promptHooksRunning = 0
-const linesAwaitingPromptHook: string[] = []
-let promptHookReleaseArmed = false
-
-function armPromptHookRelease($: any): void {
-  if (promptHookReleaseArmed) return
-  promptHookReleaseArmed = true
-  $.clock.after(PROMPT_HOOK_RELEASE_MS, () => detach($, 'Telling a report failure', releaseHeldLines($)))
-}
-
-async function releaseHeldLines($: any): Promise<void> {
-  promptHookReleaseArmed = false
-  if (promptHooksRunning > 0) return armPromptHookRelease($)
-  for (const text of linesAwaitingPromptHook.splice(0)) await tellModelAwake($, text)
 }
 
 // ---- the retry window ----

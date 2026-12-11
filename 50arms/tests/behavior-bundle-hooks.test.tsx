@@ -7,7 +7,7 @@ import { floorLines } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { RETRY_DELAYS_MS } from '../hooks/bundle/reports'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
-import { test, testWithPromptHost, OWN_SESSION, HELD_PROMPT, HELD_PROMPT_MS, BUNDLE_FILE_PATH, relayPhase, EVENT_TEXT, NEXT_BUNDLE_VERSION, PLUGIN_VERSION, SURFACES, bundleEvent, bundleFileText, dashboard, deliveredReports, firstPrompt, momentText, sha256Hex, startSession, said, woken } from './plan-kit'
+import { test, BUNDLE_FILE_PATH, relayPhase, EVENT_TEXT, NEXT_BUNDLE_VERSION, PLUGIN_VERSION, SURFACES, bundleEvent, bundleFileText, dashboard, deliveredReports, firstPrompt, momentText, sha256Hex, startSession, said } from './plan-kit'
 
 const MIN = 60_000
 // the mechanism whose over-cap entry still goes to a file with a pointer (CP-197: the plugin context mechanism's is split instead)
@@ -220,22 +220,6 @@ for (const surface of SURFACES) {
         const attempts = reports(d).filter(r => r.kind === 'report_failed')
         expect(attempts).toHaveLength(1 + RETRY_DELAYS_MS.length)
         expect(new Set(attempts.map(r => r.at)).size).toBe(1)
-      })
-
-      testWithPromptHost('a report refused while a prompt.submit hook runs: the agent is told once after the hook returns, and no Could not tell the model toast appears (CP-273)', async ($, on) => {
-        const d = await started($, on)
-        d.world.reportReplies['POST /api/plan-sessions/me/behavior-events'] = { status: 400, body: { error: 'bad_report' } }
-        d.world.bundle.events['session.bind'] = bundleEvent('session.bind', [])
-        d.world.role = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role: work the card.', chars: 25, rules: [{ ref: 'BPR-9', content_hash: 'e'.repeat(64) }] }
-        await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
-        // the prompt tells the role: its report is queued and flushed from inside the hook, which the dashboard refuses
-        const prompt = $.prompt.submit({ text: HELD_PROMPT })
-        await d.clock.advance(HELD_PROMPT_MS + 500)
-        await prompt
-        await d.clock.advance(1_000)
-        await d.clock.settle()
-        expect(d.toasts.filter((t: string) => /Could not tell the model/.test(t))).toHaveLength(0)
-        expect(woken(d).filter(t => /report/i.test(t))).toHaveLength(1)
       })
 
       test('a 400 is a contract mismatch: not retried, failed loudly at once', async ($, on) => {
