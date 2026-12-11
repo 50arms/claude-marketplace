@@ -162,15 +162,18 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
 export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null }
 export type OwnStartReports = Record<string, OwnStartReport>
 
-// the newest starts kept: a sub-agent that never reports leaves its entry, so the record is bounded
-export const OWN_STARTS_KEPT = 200
-
-// the record after the engine started a sub-agent of the plugin's own start
+// the record after the engine started a sub-agent of the plugin's own start. Every entry is owed something until its report is told, so none is ever evicted: the engine reports a run that ends or is stopped, which ends the entry.
 export function ownStartRecorded(cur: OwnStartReports, agentId: string, entry: Omit<OwnStartReport, 'notice'>): OwnStartReports {
-  const { [agentId]: _replaced, ...rest } = cur
-  const all = Object.entries({ ...rest, [agentId]: { ...entry, notice: null } })
-  return Object.fromEntries(all.slice(Math.max(0, all.length - OWN_STARTS_KEPT)))
+  return { ...cur, [agentId]: { ...entry, notice: null } }
 }
+
+// the record after a refused delivery: the notice is owed again, in the place the record holds
+export function ownReportPutBack(cur: OwnStartReports, agentId: string, entry: OwnStartReport): OwnStartReports {
+  return { ...cur, [agentId]: entry }
+}
+
+// What the main conversation is told of a report whose caller, a sub-agent, has ended: a message to that sub-agent would resume it, so the report comes whole to the conversation that can read it.
+export const endedCallerNotice = (caller: string, notice: string) => `The sub-agent ${caller} that started this one has ended, so its report comes to you.\n\n${notice}`
 
 // the record after a sub-agent's report: the first report of a start the record holds is its finish (`first`); a start that is told gets its notice (`owed`), any other is no longer owed anything. A later report (a resume's) changes nothing.
 export function ownReportReceived(cur: OwnStartReports, r: Report): { next: OwnStartReports; first: boolean } {
@@ -190,11 +193,11 @@ export function ownReportSettled(cur: OwnStartReports, agentId: string): OwnStar
 }
 
 // the notices owed now, oldest first
-export const ownReportsOwed = (cur: OwnStartReports): { agentId: string; to: string | null; notice: string }[] =>
-  Object.entries(cur).flatMap(([agentId, e]) => (e.notice === null ? [] : [{ agentId, to: e.to, notice: e.notice }]))
+export type OwedReport = { agentId: string; entry: OwnStartReport; notice: string }
+export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] => Object.entries(cur).flatMap(([agentId, entry]) => (entry.notice === null ? [] : [{ agentId, entry, notice: entry.notice }]))
 
-// one start's own record in memory: what its spawn and its foreground answer need (a reload ends the call that waits on it, so nothing here outlives one)
-type Start = { brief: Brief; message: string; effort: string; background: boolean; agentId: string | null; ended: (r: Report) => void; end: Promise<Report> }
+// one start's own record in memory: what its spawn and its foreground answer need. A reload of the plugin drops it with the hook that waits on it; whether the engine then ends that waiting call is not measured, and what the plugin owes is in `$.state`.
+type Start = { brief: Brief; message: string; effort: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
 
 export class CardTypes {
   // the type registered for each start, by its short name
@@ -235,7 +238,7 @@ export class CardTypes {
     const parent = isText(e.agentId) ? e.agentId : undefined
     let ended!: (r: Report) => void
     const end = new Promise<Report>(resolve => (ended = resolve))
-    const start: Start = { brief, message: isText(brief.message) ? brief.message : START_MESSAGE, effort, background: await env.isBackground(), agentId: null, ended, end }
+    const start: Start = { brief, message: isText(brief.message) ? brief.message : START_MESSAGE, effort, description, parent: parent ?? null, background: await env.isBackground(), agentId: null, reported: false, ended, end }
     this.starts.set(type, start)
     const began = await env.now()
     let started: Started
@@ -283,15 +286,20 @@ export class CardTypes {
   }
 
   // `agent.spawn`, answered: whether the sub-agent just started is a start of the plugin's own, and whether its report is told by the plugin (a background start) or is the answer of its call (a foreground one); null for any other start
-  ownStart(e: AgentSpawnInput): { deliver: boolean } | null {
+  ownStart(e: AgentSpawnInput): Omit<OwnStartReport, 'notice'> | null {
     const start = e.fork || e.resume !== undefined ? undefined : this.starts.get(e.subagentType)
-    return start === undefined ? null : { deliver: start.background }
+    return start === undefined ? null : { to: start.parent, description: start.description, deliver: start.background }
   }
 
-  // `agent.report`: the report of a start the plugin made answers the call of a foreground start, which waits for it. A background start's is told by the plugin from `$.state` (`ownReportReceived`).
-  onReport(r: Report): void {
+  // `agent.report`: the report of a start the plugin made answers the call of a foreground start, which waits for it. A background start's is told by the plugin from `$.state`. The first report of a start returns its record, so
+  // a report that arrives before the spawn hook has written the owed record (a sub-agent that ends at once) writes it from here; a later report (a resume's) returns none.
+  onReport(r: Report): Omit<OwnStartReport, 'notice'> | null {
     const start = this.starts.get(r.subagentType)
-    if (start !== undefined && !start.background) start.ended(r)
+    if (start === undefined || start.agentId !== r.agentId) return null
+    if (!start.background) start.ended(r)
+    if (start.reported) return null
+    start.reported = true
+    return { to: start.parent, description: start.description, deliver: start.background }
   }
 
   // every type ends with the session. A type the engine fails to drop is gone with the session anyway, so a failed drop is no fault of the session's end.
