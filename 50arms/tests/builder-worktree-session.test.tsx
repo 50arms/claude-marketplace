@@ -84,6 +84,14 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
 }
 
 describe('a card session in its repo\'s main checkout', () => {
+  test('the card command runs with the session environment on a non-Windows host', async ($, on) => {
+    const { d } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    const at = d.runCalls.findIndex((argv: string[]) => argv[0] === 'make')
+    expect(d.runEnvs[at].CLAUDE_CODE_SESSION_ID).toBe(d.world.sessionId)
+  })
+
   test('three sub-agents started together share ONE move, and every claim of a pacing slot is made after it', async ($, on) => {
     const { d, app } = build(on)
     await startSession($, d, 'desktop')
