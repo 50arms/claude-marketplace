@@ -27,7 +27,8 @@ describe('a sign-in the model started', () => {
     await startSession($, d, 'desktop')
     await modelAsks($, d)
     // the watch repeats the model's own arguments, and tells nothing while the request is open
-    expect(connectCalls(d)[0].args).toEqual({ target: 'PLAN-23', title: 'PLAN-23: 50 Arms plugin' })
+    // the desktop model connect carries the thread's real title as the app holds it, never the title the model claimed
+    expect(connectCalls(d)[0].args).toEqual({ target: 'PLAN-23', title: 'PLAN-23 Agent mode' })
     await d.clock.advance(45_000)
     expect([...d.relay.told, ...woken(d)]).toEqual([])
     d.world.signIn.approved = true
