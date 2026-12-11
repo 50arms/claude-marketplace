@@ -315,6 +315,13 @@ export function restartAskText(): string {
   return '[50 ARMS] This session runs a 50 Arms version below the floor, so it restarts itself onto the new version now. Stop your sub-agents (TaskStop) and every background command you started, write a handoff note of where the work stands on the card or plan you hold, then end your turn. Start nothing new. When nothing runs, the plugin forks this session: the fork signs in as this same agent, takes over what you hold and carries on the work, and this session is archived. Do not start, detach or archive any session yourself.'
 }
 
+// What the model is told when a restart it was asked to wrap up for ends with no take-over (it stopped its work for the ask and would otherwise sit idle):
+// the restart did not happen, why, and that it carries on as before. `reason` is the run's own failure text, cut so the line stays one short paragraph.
+export function restartFailedText(reason: string): string {
+  const why = reason.replace(/\s+/g, ' ').trim().slice(0, 300)
+  return `[50 ARMS] The restart onto the new 50 Arms version did not happen (${why}), so this session was not replaced and nothing takes over from it. Carry on your work exactly where it stood before the restart ask: re-read your handoff note and the cards or plan you hold, and start again any sub-agent or background command you stopped for the restart. Do not start, detach or archive any session yourself.`
+}
+
 // The fork's prompt: the whole conversation comes with it, so it says only what the fork does first and that it carries on.
 export function forkPromptText(grant: NonNullable<RestartRun['grant']>): string {
   return `[50 ARMS] You are the restarted continuation of this session, on the new 50 Arms version. Your first call is ${firstConnectOf(grant)}: it signs you in as the same team agent, ${grant.agentName}, and takes over what the previous session held, with no person approving. The previous session is archived once you are connected; never start, detach or archive a session for this. Then carry on the work exactly where the conversation above left it: re-read the newest handoff note and the cards you hold, and restart any sub-agent work that was stopped.`

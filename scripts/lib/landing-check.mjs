@@ -8,6 +8,18 @@ import path from "node:path";
 
 export const FAULT_EXIT = 79;
 
+/**
+ * The runner runs each check as `make <command>`, and a failing make recipe always exits 2, so the exit code 79 never reaches it. The no-verdict signal that
+ * survives make is these lines on standard output: `LANDING_CHECK_OUTCOME=no_verdict` and `LANDING_CHECK_REASON=<why>`. A check that could not run prints them
+ * (and still exits FAULT_EXIT); a check that ran, passed or failed, never does.
+ */
+export const NO_VERDICT_LINE = "LANDING_CHECK_OUTCOME=no_verdict";
+
+/** The two no-verdict lines for `reason`, the reason squeezed onto one line. */
+export function noVerdictLines(reason) {
+  return `${NO_VERDICT_LINE}\nLANDING_CHECK_REASON=${String(reason).replace(/\s+/g, " ").trim()}\n`;
+}
+
 /** The commits the runner sets in every declared check's environment: the batch's base and head. */
 export const BASE_ENV = "DANX_BATTERY_BASE";
 export const HEAD_ENV = "DANX_BATTERY_HEAD";
@@ -21,6 +33,7 @@ export class CheckFailure extends Error {}
 /** Ends the process the way `error` says: FAULT_EXIT for a fault, 1 for a failure; anything else is a bug of the check and is rethrown. */
 export function exitFor(name, error) {
   if (error instanceof CheckFault) {
+    process.stdout.write(noVerdictLines(`${name}: ${error.message}`));
     console.error(`${name}: no verdict: ${error.message}`);
     return FAULT_EXIT;
   }
@@ -41,10 +54,18 @@ export function batchRange(env) {
   return { base, head };
 }
 
+/** `command args` in `root` with its output captured: `{ok, stdout, stderr, out, error}` (`out` both streams joined and trimmed); never throws, so a caller decides what a failure means. */
+export function capture(root, command, args, options = {}) {
+  const r = spawnSync(command, args, { cwd: root, encoding: "utf8", windowsHide: true, maxBuffer: GIT_OUTPUT_MAX_BYTES, ...options });
+  const stdout = r.stdout ?? "";
+  const stderr = r.stderr ?? "";
+  return { ok: !r.error && r.status === 0, stdout, stderr, out: `${stdout}${stderr}`.trim(), error: r.error?.message };
+}
+
 /** `git <args>` in `root`; a git that cannot answer is a fault of the check, never a verdict. */
 export function git(root, ...args) {
-  const r = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true, maxBuffer: GIT_OUTPUT_MAX_BYTES });
-  if (r.error || r.status !== 0) throw new CheckFault(`git ${args.join(" ")} failed: ${r.error?.message ?? r.stderr.trim()}`);
+  const r = capture(root, "git", args);
+  if (!r.ok) throw new CheckFault(`git ${args.join(" ")} failed: ${r.error ?? r.stderr.trim()}`);
   return r.stdout;
 }
 

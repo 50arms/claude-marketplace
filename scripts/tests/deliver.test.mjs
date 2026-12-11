@@ -1,0 +1,198 @@
+import "../../50arms/tests/designated-test-container.mjs";
+// CP-194: the delivery command (scripts/deliver.mjs, `make deliver LANDED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
+// five steps fails the command with its own message and stops the rest, and a complete run leaves the marketplace clone, the records and the main worktree on the landed commit.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { carriedVersions, deliver, DeliveryFailure, gitBash, installedPlugins, mainWorktreeOf } from "../deliver.mjs";
+
+function git(dir, ...args) {
+  const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+const manifest = (version) => `${JSON.stringify({ name: "a", version }, null, 2)}\n`;
+
+/**
+ * A world: a bare `origin`, a landing checkout (a worktree of `main`'s repo, standing on the landed commit), a `preview` worktree with main checked out,
+ * a marketplace clone of origin under a scratch Claude config folder, and installed records and a cache at the OLD version unless `delivered`.
+ */
+function world({ delivered = false, clone = true, installedVersion = "1.0.0" } = {}) {
+  const base = tmp("deliver-");
+  const origin = path.join(base, "origin.git");
+  git(base, "init", "-q", "--bare", "-b", "main", origin);
+  const work = path.join(base, "work");
+  git(base, "clone", "-q", origin, work);
+  git(work, "config", "user.email", "t@example.com");
+  git(work, "config", "user.name", "t");
+  fs.mkdirSync(path.join(work, ".claude-plugin"), { recursive: true });
+  fs.writeFileSync(path.join(work, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "mk", plugins: [{ name: "a", source: "./a" }] }));
+  fs.mkdirSync(path.join(work, "a", ".claude-plugin"), { recursive: true });
+  fs.writeFileSync(path.join(work, "a", ".claude-plugin", "plugin.json"), manifest("1.0.0"));
+  git(work, "add", "-A");
+  git(work, "commit", "-qm", "v1");
+  git(work, "push", "-q", "origin", "main");
+  const config = path.join(base, "claude");
+  if (clone) git(base, "clone", "-q", origin, path.join(config, "plugins", "marketplaces", "mk"));
+  // the landed commit: a bump, pushed
+  fs.writeFileSync(path.join(work, "a", ".claude-plugin", "plugin.json"), manifest("1.0.1"));
+  git(work, "commit", "-qam", "v1.0.1");
+  git(work, "push", "-q", "origin", "main");
+  const landed = git(work, "rev-parse", "HEAD");
+  // `work` becomes the landing checkout, detached on the landed commit; `preview` is a second worktree holding main at the commit before
+  git(work, "checkout", "-q", "--detach", landed);
+  const preview = path.join(base, "preview");
+  git(work, "worktree", "add", "-q", "--detach", preview, "HEAD~1");
+  git(preview, "switch", "-q", "-C", "main");
+  const record = (version) => {
+    fs.mkdirSync(path.join(config, "plugins"), { recursive: true });
+    fs.writeFileSync(path.join(config, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "a@mk": [{ scope: "user", version }] } }));
+    fs.mkdirSync(path.join(config, "plugins", "cache", "mk", "a", version), { recursive: true });
+  };
+  record(delivered ? "1.0.1" : installedVersion);
+  return { work, preview, config, landed, record, env: { CLAUDE_CONFIG_DIR: config } };
+}
+
+const quiet = async (fn) => {
+  const log = console.log;
+  console.log = () => {};
+  try {
+    return fn();
+  } finally {
+    console.log = log;
+  }
+};
+
+const ok = { ok: true, out: "" };
+
+test("mainWorktreeOf names the worktree with main checked out, none when no worktree has", () => {
+  const porcelain = "worktree /r\nHEAD aaa\nbranch refs/heads/card/x\n\nworktree /r/preview\nHEAD bbb\nbranch refs/heads/main\n\nworktree /r/d\nHEAD ccc\ndetached\n";
+  assert.equal(mainWorktreeOf(porcelain), "/r/preview");
+  assert.equal(mainWorktreeOf("worktree /r\nHEAD aaa\nbranch refs/heads/mainline\n"), null);
+});
+
+test("installedPlugins keeps the marketplace's plugins that have an install row", () => {
+  const dir = tmp("installed-");
+  const file = path.join(dir, "installed_plugins.json");
+  fs.writeFileSync(file, JSON.stringify({ plugins: { "a@mk": [{ scope: "user", version: "1" }], "b@mk": [], "c@other": [{ scope: "user", version: "1" }] } }));
+  assert.deepEqual(installedPlugins(file, "mk", ["a", "b", "c"]), ["a"]);
+});
+
+test("carriedVersions reads the versions the checkout's manifests carry", () => {
+  const w = world();
+  assert.deepEqual(carriedVersions(w.work), { marketplace: "mk", plugins: [{ name: "a", version: "1.0.1" }] });
+});
+
+test("a complete delivery: the clone holds the landed commit, the records are verified, main's worktree is fast-forwarded", async () => {
+  const w = world();
+  await quiet(() =>
+    deliver(w.work, w.env, {
+      updateRecords: () => {
+        w.record("1.0.1");
+        return ok;
+      },
+    }),
+  );
+  assert.equal(git(path.join(w.config, "plugins", "marketplaces", "mk"), "rev-parse", "HEAD"), w.landed);
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
+});
+
+test("a delivery run again on what it delivered changes nothing and still succeeds", async () => {
+  const w = world({ delivered: true });
+  const steps = { updateRecords: () => ok };
+  await quiet(() => deliver(w.work, w.env, steps));
+  await quiet(() => deliver(w.work, w.env, steps));
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
+});
+
+test("step 2 fails naming the missing marketplace clone, and the records are never touched", async () => {
+  const w = world({ clone: false });
+  let touched = false;
+  await assert.rejects(
+    quiet(() => deliver(w.work, w.env, { updateRecords: () => ((touched = true), ok) })),
+    (e) => e instanceof DeliveryFailure && /delivery step 2 \(marketplace\) failed: .*no marketplace clone/.test(e.message),
+  );
+  assert.equal(touched, false);
+});
+
+test("step 2 fails when the clone does not hold the landed commit once fast-forwarded", async () => {
+  const w = world();
+  // the landed commit exists locally only: origin does not carry it
+  git(w.work, "commit", "-q", "--allow-empty", "-m", "unpushed");
+  await assert.rejects(
+    quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })),
+    /delivery step 2 \(marketplace\) failed: .*does not hold the landed commit/,
+  );
+});
+
+test("step 3 fails with the update script's own output, and nothing after it runs", async () => {
+  const w = world();
+  await assert.rejects(
+    quiet(() => deliver(w.work, w.env, { updateRecords: () => ({ ok: false, out: "no claude CLI" }) })),
+    /delivery step 3 \(records\) failed: .*no claude CLI/,
+  );
+  assert.notEqual(git(w.preview, "rev-parse", "HEAD"), w.landed);
+});
+
+test("step 4 fails when the records still name the old version", async () => {
+  const w = world();
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 4 \(verify\) failed: a is not running v1\.0\.1/);
+  assert.notEqual(git(w.preview, "rev-parse", "HEAD"), w.landed);
+});
+
+test("step 5 fails when main's worktree cannot be fast-forwarded", async () => {
+  const w = world({ delivered: true });
+  git(w.preview, "config", "user.email", "t@example.com");
+  git(w.preview, "config", "user.name", "t");
+  git(w.preview, "commit", "-q", "--allow-empty", "-m", "a live commit that diverges");
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: .*could not be fast-forwarded/);
+});
+
+test("step 5 leaves a main worktree that is already ahead of the landed commit alone", async () => {
+  const w = world({ delivered: true });
+  git(w.preview, "config", "user.email", "t@example.com");
+  git(w.preview, "config", "user.name", "t");
+  git(w.preview, "merge", "-q", "--ff-only", w.landed);
+  git(w.preview, "commit", "-q", "--allow-empty", "-m", "newer");
+  const newer = git(w.preview, "rev-parse", "HEAD");
+  await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), newer);
+});
+
+test("step 5 fails loudly when no worktree has main checked out", async () => {
+  const w = world({ delivered: true });
+  git(w.preview, "checkout", "-q", "--detach");
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: no worktree .* has main checked out/);
+});
+
+test("gitBash: Git for Windows' bash by path on Windows, failing loudly naming where it looked; bash elsewhere", () => {
+  assert.equal(gitBash("linux", () => false), "bash");
+  assert.equal(gitBash("win32", (p) => p === "C:/Program Files (x86)/Git/bin/bash.exe"), "C:/Program Files (x86)/Git/bin/bash.exe");
+  assert.throws(() => gitBash("win32", () => false), (e) => e instanceof DeliveryFailure && /Git for Windows' bash\.exe was not found \(looked in C:\/Program Files\/Git/.test(e.message));
+});
+
+test("step 4 fails when none of the marketplace's plugins is installed on this machine", async () => {
+  const w = world({ delivered: true });
+  fs.writeFileSync(path.join(w.config, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: {} }));
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 4 \(verify\) failed: none of a is installed from mk/);
+});
+
+test("step 1 fails when the checkout has no landed commit to read", async () => {
+  const w = world();
+  await assert.rejects(quiet(() => deliver(tmp("not-a-repo-"), w.env, { updateRecords: () => ok })), /delivery step 1 \(read\) failed/);
+});
+
+test("the command refuses a landed branch other than main and changes nothing", () => {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "deliver.mjs");
+  for (const args of [["feature"], []]) {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /landed branch must be main/);
+  }
+});

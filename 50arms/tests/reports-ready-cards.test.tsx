@@ -18,7 +18,7 @@ const blockReason = (cards: { id: string; title: string }[]) => workflowText({ e
 const reviewReason = (cards: { id: string; title: string; gate: string }[]) => workflowText({ event: 'turn.stop.review_runnable', slots: reviewCardSlots(cards) }, null)
 
 function card(over: Partial<CardRow> = {}): CardRow {
-  return { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, ...over }
+  return { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, queued_build: false, ...over }
 }
 
 describe('ready (pure)', () => {
@@ -38,6 +38,8 @@ describe('ready (pure)', () => {
       { open_problem_count: 1 },
       { waiting_on: true },
       { conflict_on_active_count: 1 },
+      // DXUI-225: a card the dispatch queue already carries is dispatched, never listed again
+      { queued_build: true },
     ]
     for (const over of cases) expect(isReadyCard(card(over))).toBe(false)
   })
@@ -178,7 +180,7 @@ for (const surface of SURFACES) {
         board: BOARD,
         query: {
           filter: { plan_id: 23, status_derived: 'ToDo' },
-          fields: { dispatch: true, blocked: true, open_problem_count: true, waiting_on: true, conflict_on_active_count: true, review_runnable: true, next_pre_gate: true },
+          fields: { dispatch: true, blocked: true, open_problem_count: true, waiting_on: true, conflict_on_active_count: true, review_runnable: true, next_pre_gate: true, queued_build: true },
           limit: 1000,
           sort: 'priority',
         },

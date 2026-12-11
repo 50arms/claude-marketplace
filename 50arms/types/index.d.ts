@@ -116,7 +116,7 @@ export type RelayState = { phase: 'off' | 'streaming' | 'retrying' | 'held' | 's
 // on the list; `waiting`: on the list; `working`: on a job, or waiting for 50 Arms to ask for and release the clear after it; `resetting`: clearing. `rejoining`: the report that the clear ran is owed. `told`: the last
 // failure shown, so a failure that repeats every minute is shown once. `agentName`: the agent the row last showed, to tell a model on work when a claim hands another. `agentBlockTold`: the agent refusal state (`agent_needed`, `agent_limit_reached`) whose instruction the model was last told, so a retry meeting the same refusal tells nothing. When a job has ended is the dashboard's to say (its `ready_loop`), never the plugin's.
 // a job of the loop as the dashboard names it (`ready_loop.job`)
-export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_land'; accept_id: number }
+export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_merge' | 'docs_land'; accept_id: number }
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null }
 
 // the last time stamp handed to the model: when (epoch ms) and which local day (YYYYMMDD) it was; null before the first.
@@ -357,6 +357,8 @@ declare module 'claude-code' {
       title: string | null
       // the sign-in request waiting for the person (its approval link and confirm code), drawn by the band; null when none.
       signInRequest: { url: string; code: string } | null
+      // when the window of a completed sign-in ends (epoch ms): until then a session whose tool list lacks the dashboard tools is not read as signed out; null when no window is open.
+      signInDueUntil: number | null
       // the machine's registration while the person has not accepted it (the band draws its link and claim code); `noted`: the model was told to send the person to it
       machineRegistration: { url: string; code: string; noted: boolean } | null
       // the plan the model's own successful session_connect named, for the blocked view
@@ -385,6 +387,8 @@ declare module 'claude-code' {
       lastStamp: StampState
       // the sub-agents that finished and whose finish the main session has not been told yet: it rides the main loop's next tool result or prompt, one text however many finished.
       finishedAgentRecords: FinishedAgent[]
+      // what the plugin owes the loop that made a start of its own, by the started sub-agent's id: the caller (null: the main conversation), the description, whether its report is told (a background start) and the notice once the report arrived; an entry goes only when the notice is told (see hooks/builder/card-type.ts).
+      ownStartReports: Record<string, { to: string | null; description: string; deliver: boolean; notice: string | null }>
       // the disk notice last told to each agent (see DiskTold), so a tool call repeats it only on a change or after a few minutes.
       diskTold: DiskTold
       // the last disk measurement (see DiskMeasured), reused by tool calls for a minute.
@@ -444,6 +448,8 @@ declare module 'claude-code' {
       cardWorktree: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null } | null
       // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
+      // a new process still owes 50 Arms the list of its live sub-agents (set by its first start, taken by the first signed-in load).
+      liveAgentsOwed: boolean
       // the briefs of the sub-agents that ended in the last few minutes, with the epoch ms each ended; the held-idle Stop check counts their cards as worked for that long.
       recentBriefs: { ids: string[]; at: number }[]
       // the interim sub-agent notices held back from the model, each with the task id it names and the epoch ms it was first held (see hooks/context/interim-notice.ts).

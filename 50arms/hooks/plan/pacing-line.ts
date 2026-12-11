@@ -38,13 +38,10 @@ export type PacingEnv = {
   reading: () => Promise<UsageBody | null>
   // whether this session is KNOWN to be signed in: a loaded plan view, or any dashboard call that succeeded in this session. Never rejects.
   signedIn: () => Promise<boolean>
+  // whether the session has just completed a sign-in and its 50 Arms tools are not listed yet (the refusal then says so); a host that cannot tell leaves it out. Never rejects.
+  signInDue?: () => Promise<boolean>
   // the wait between looks for a server that has not connected yet; rejects when the plugin is unloaded
   sleep: (ms: number) => Promise<void>
-  // the model and effort an agent type of this plugin names in its own agent file (null: the file names none), undefined when the type is not one this plugin
-  // defines (they cannot be read here). Rejects when the file cannot be read.
-  agentGrade: (subagentType: string) => Promise<{ model: string | null; effort: string | null } | undefined>
-  // every agent type this plugin defines, listed from its agent files with what each names. Rejects when the files cannot be listed or read.
-  ownAgentTypes: () => Promise<{ type: string; model: string | null; effort: string | null }[]>
   // the reason of a refused start, told to the loop that asked for it (undefined: the main conversation): the words of these events in order, each the bundle's text or its floor line. Never rejects.
   refusalWords: (parts: readonly WorkflowPart[], agentId: string | undefined) => Promise<string>
   toast: (text: string) => void
@@ -165,6 +162,11 @@ async function fetchPacing(env: PacingEnv, ms: number): Promise<void> {
       return
     }
     lastReadAt = at
+    // signed out: outside pacing, as for a claim; the session start's sign-in invitation is what tells the person
+    if (isSignedOut(r)) {
+      cache = null
+      return
+    }
     // a call auto mode refused (errText: the sentence and fix) or that never reached the server says why, never `answered 0`
     if (!r.ok) return failRead(env, r.status === 0 ? errText(r) : `the pacing line read answered ${r.status}`)
     const parsed = parsePacing(r.body)
@@ -309,6 +311,7 @@ export async function reachDashboard(env: PacingEnv, startedAt: number, late: st
     if (PACING_READ_DEADLINE_MS - ((await env.now()) - startedAt) <= CONNECT_POLL_MS) {
       // no connection means no claim, and no claim means no spawn, whether or not the
       // session was ever signed in. A spawn allowed here would be an agent the strict cap never counted.
+      if (env.signInDue !== undefined && (await env.signInDue())) return { kind: 'failed', failure: 'the session has just signed in and its 50 Arms tools are not listed yet: try again in a few seconds' }
       return { kind: 'failed', failure: 'the dashboard MCP server never connected in this session' }
     }
     try {

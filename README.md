@@ -1,6 +1,6 @@
 # 50arms marketplace
 
-Source repo and marketplace (`50arms`) of one Claude Code plugin, `50arms`: the worker agents, the ready-all skill, the
+Source repo and marketplace (`50arms`) of one Claude Code plugin, `50arms`: the ready-all skill, the
 dashboard MCP server, and the hooks that tell a session the workflow texts and rules 50 Arms serves.
 
 ## Install
@@ -39,11 +39,11 @@ This is the session's one dashboard server: a connected repo declares no dashboa
 
 ## Tests
 
-`npm test` runs the whole suite inside a Linux Docker container (it needs Docker): the node suites, then the plugin's function-hook tests (`claude plugin test 50arms`). `npm test -- 50arms/tests/capture-screenshot.test.mjs 50arms/tests/plan-band.test.tsx` runs named files. A test file run any other way refuses and names this command. `scripts/publish.sh` runs the same command before it bumps. The machine's test box admits every run: `npm test` asks it for room first and starts no container without its grant, so it needs the box running (CLAUDE.md).
+`npm test` runs the whole suite inside a Linux Docker container (it needs Docker): the node suites, then the plugin's function-hook tests (`claude plugin test 50arms`). `npm test -- 50arms/tests/capture-screenshot.test.mjs 50arms/tests/plan-band.test.tsx` runs named files. A test file run any other way refuses and names this command. The landing runner's test check runs the same command. The machine's test box admits every run: `npm test` asks it for room first and starts no container without its grant, so it needs the box running (CLAUDE.md).
 
-## Editing a plugin — MANDATORY version bump
+## Editing a plugin — the landing runner raises the version
 
-**Every edit to `<plugin>/skills/**/SKILL.md`, `<plugin>/skills/**/*` resources, or any plugin asset MUST bump `<plugin>/.claude-plugin/plugin.json` `version` in the SAME commit.** autoUpdate keys its on-disk cache by version directory (`~/.claude/plugins/cache/50arms/<plugin>/<version>/`); if version stays static, every consumer (host sessions, container workers, dispatched agents) keeps reading the stale cached copy forever — the push went through, the live world did not move. Patch-bump (`0.3.0` → `0.3.1`) is the right size for skill text edits; minor for new skills; major for breaking schema changes. No exemption for "small" edits — small edits are exactly when this gets skipped. Commit message names the bump (`<plugin>: <change> (0.3.0 → 0.3.1)`).
+A change to a plugin reaches consumers only when `<plugin>/.claude-plugin/plugin.json` `version` rises: autoUpdate keys its on-disk cache by version directory (`~/.claude/plugins/cache/50arms/<plugin>/<version>/`), so a static version keeps every consumer on the stale cached copy. **Do not bump it by hand.** The landing runner does it: `make bump RELEASE_SIZE=<patch|minor|major>` raises each plugin the batch changed, inside the checked batch, and `make deliver LANDED_BRANCH=main` brings the landing machine onto the landed commit afterwards (CLAUDE.md, "A release is made by the landing runner"). Set the card's release size above `patch` when sessions already running cannot work with the change.
 
 ## Design notes
 

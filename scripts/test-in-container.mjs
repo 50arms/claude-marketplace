@@ -1,6 +1,6 @@
 /**
  * DX-5648 - the ONE way this repo's tests run: Linux, inside a container started from Dockerfile.test. `npm test` and
- * scripts/publish.sh both come through here; a test file run anywhere else refuses before any test runs
+ * the landing runner's test check both come through here; a test file run anywhere else refuses before any test runs
  * (50arms/tests/designated-test-container.mjs).
  *
  *   npm test                                       the whole suite: the node suites, then `claude plugin test 50arms`
@@ -24,6 +24,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { noVerdictLines } from "./lib/landing-check.mjs";
 import { containerRunArgs } from "./lib/container-run-args.mjs";
 import {
   BOX_DAEMON_PORT,
@@ -74,6 +75,7 @@ export const RUN_NOT_MADE_EXIT = 79;
 const USAGE_EXIT = 64;
 
 const die = (message, code = RUN_NOT_MADE_EXIT) => {
+  if (code === RUN_NOT_MADE_EXIT) process.stdout.write(noVerdictLines(`test-in-container: ${message}`)); // the landing runner's no-verdict line, which survives make (CP-260)
   console.error(`test-in-container: ${message}`);
   process.exit(code);
 };
@@ -257,6 +259,7 @@ async function main() {
     if (ended) return;
     console.error("test-in-container: the test box ended this run's connection, so its grant is gone: stopping the container");
     stopRun("SIGTERM");
+    process.stdout.write(noVerdictLines("the test box ended this run's connection, so its grant is gone"));
     process.exit(RUN_NOT_MADE_EXIT); // the exit handler removes the container
   });
   const image = buildImage();

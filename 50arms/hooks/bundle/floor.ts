@@ -38,13 +38,18 @@ export const HOLD_LINES: Record<HoldReason, string> = {
   classifier_refused: `${HELD_OPENING} The permission classifier refused the plugin's own call to 50 Arms: tell the person to allow the plugin's server in their permissions.`,
 }
 
+// What opens the system prompt of a sub-agent's own agent type, made for its start from a structured brief (hooks/builder/card-type.ts), before the agent profile instruction the plugin places after it: the sub-agent
+// starts with its role and its card's behavior policies already in hand, so it is told not to fetch them and not to hold the card. No bundle event reaches a system prompt.
+export const CARD_TYPE_BASE =
+  "[50 ARMS] You are a sub-agent started by the agent that holds this card, for part of its work. Your agent role and the card's behavior policies follow, below this line, as the agent profile instruction gives them for the card: they are already yours, so never fetch that instruction, and never connect to, pick up or hold the card. Your task is the brief you are given."
+
 // The plugin events a loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
 // other event never passes a hold line through (`textsOf`), except the reason of a refused sub-agent start, which is itself the result of a tool call (`refusalWords`).
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The moments the floor send lists a hold or loading line under: `TOLD_ON` minus `tool.before` and `prompt.submit`, which 50 Arms' catalog retires and which repeat the same
+// The moments the floor send lists a hold or loading line under: the main conversation's role moment (`session.bind`) and the sub-agent moments. The four retired session keys (start, resume, after_compaction, after_clear) are never named, nor `tool.before` and `prompt.submit`, which repeat the same
 // texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
-export const REPORTED_ON = TOLD_ON.filter(e => e !== 'tool.before' && e !== 'prompt.submit')
+export const REPORTED_ON = ['session.bind', 'subagent.start', 'subagent.compacted'] as const
 
 const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, loading: LOADING_LINE, ...HOLD_LINES }
 
@@ -53,7 +58,7 @@ const REASONS = Object.keys(TEXTS) as FloorReason[]
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
 // (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the foreground-lock notice, the disk
-// check's fault lines). Each is reported under `session.start` (set once in `floorLines`).
+// check's fault lines). Each is reported under `session.bind` (set once in `floorLines`).
 const slot = (name: string): string => `{{slot:${name}}}`
 
 export type NoticeReason =
@@ -62,6 +67,7 @@ export type NoticeReason =
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
   | 'permission_expired' | 'machine_registered'
   | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
+  | 'card_type_base'
 
 const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'relay_stopped', text: stoppedLine(slot('detail'), slot('fix')) },
@@ -84,6 +90,7 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
   { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
+  { reason: 'card_type_base', text: CARD_TYPE_BASE },
 ]
 
 export type FloorLine = { reason: string; event: string; text: string }
@@ -93,7 +100,7 @@ export type FloorLine = { reason: string; event: string; text: string }
 export function floorLines(): FloorLine[] {
   const held = REASONS.flatMap(reason => REPORTED_ON.map(event => ({ reason, event, text: TEXTS[reason] })))
   const workflow = Object.entries(WORKFLOW_FLOORS).map(([event, text]) => ({ reason: event.replaceAll('.', '_'), event, text }))
-  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.start' })), ...workflow]
+  return [...held, ...NOTICES.map(n => ({ ...n, event: 'session.bind' })), ...workflow]
 }
 
 export const floorBody = (pluginVersion: string) => ({ plugin_version: pluginVersion, lines: floorLines() })
@@ -117,7 +124,7 @@ export const WORKFLOW_FLOORS = {
   'turn.stop.held_idle':
     'You hold {{slot:card_count}} card(s) nobody is working: {{slot:card_list}}. Work each now (a sub-agent), or record on the card why it waits and release it with `DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.',
   'turn.stop.ready_cards':
-    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now, or record on the card why it cannot run (dependency, problem, block).',
+    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now by adding it to the dispatch queue, or record on the card why it cannot run (dependency, problem, block). A card the queue already carries is never listed here: never open a problem or block a card because it waits in the queue for an agent.',
   'turn.stop.review_runnable':
     'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem, block).',
   'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
@@ -128,11 +135,10 @@ export const WORKFLOW_FLOORS = {
     'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
   'subagent.refused.pacing_ticket_ready':
     'Your place in the queue is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
-  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and the plugin cannot tell which effort the agent type {{slot:agent_type}} runs on.`,
+  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and this designer start's Agent call ({{slot:agent_type}}) names no effort.`,
   'subagent.refused.designer_below_floor': `${DESIGNER_HEAD}, and this designer start runs on {{slot:requested_model}} at {{slot:requested_effort}} effort.`,
-  'subagent.refused.designer_fix_agent_type':
-    "Start the designer again on {{slot:cheapest_agent_type}} (the cheapest of the plugin's agent types that meets it), and drop or change any model parameter so it is not below {{slot:design_floor_model}}.",
-  'subagent.refused.designer_fix_none': "None of the plugin's agent types runs at that floor, so no designer can start on this board until one does.",
+  'subagent.refused.designer_fix_call':
+    'Start the designer again with the Agent call naming a model of {{slot:design_floor_model}} or better and an effort of {{slot:design_floor_effort}} or higher.',
 } as const
 
 // One workflow event the plugin fires, with the slots it fills. A refusal or a Stop block is one or more of them, told in order.

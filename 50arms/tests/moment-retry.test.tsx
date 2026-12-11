@@ -61,7 +61,7 @@ for (const surface of SURFACES) {
           expect(arrived.split(`${moment} moment text`)).toHaveLength(2)
           // the hold ends with the delivery and is reported once, naming the main conversation's start
           await d.clock.settle()
-          expect(holdReports(d).map((h: any) => h.event)).toEqual(['session.start'])
+          expect(holdReports(d).map((h: any) => h.event)).toEqual(['session.bind'])
           expect(said(await tool($))).not.toContain(`${moment} moment text`)
           expect(said(await tool($))).not.toMatch(/CRITICAL|loading/)
           expect(((await $.prompt.submit({ text: 'next' })).context ?? []).join('\n')).not.toContain(`${moment} moment text`)

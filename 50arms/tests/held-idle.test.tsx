@@ -30,6 +30,11 @@ describe('held idle (pure)', () => {
     }
   })
 
+  test("a Job card's JOB-<prefix>-<n> ref in a brief is one card, never the <prefix>-<n> inside it", () => {
+    expect(cardIdsIn('Fix JOB-DX-5, then DX-6 and JOB-DX-5 again')).toEqual(['JOB-DX-5', 'DX-6'])
+    expect(cardIdsIn('work DX-5')).toEqual(['DX-5'])
+  })
+
   test("a card a running sub-agent was briefed on is worked; an agent that ended, or a stale unclaimed brief, covers nothing (CP-49)", () => {
     expect(cardIdsIn('Build DX-1 and CP-49, then DX-1 again; not xDX-2y or 12')).toEqual(['DX-1', 'CP-49'])
     expect(cardIdsIn(undefined)).toEqual([])
@@ -122,7 +127,7 @@ for (const surface of SURFACES) {
     test('the ready-cards report leaves out a card a running sub-agent was briefed on, and says nothing when none is left; once none runs it names it (CP-49)', async ($, on) => {
       on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
       const d = await started($, on)
-      const row = (id: string) => ({ id, type: 'Story', title: `Ready ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null })
+      const row = (id: string) => ({ id, type: 'Story', title: `Ready ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, queued_build: false })
       d.world.readyRows[BOARD] = [row('DX-9'), row('DX-8')]
       await $.agent.spawn({ prompt: 'gate-reviewer DX-9 code-quality', subagentType: 'general-purpose' })
       await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' })
@@ -136,7 +141,7 @@ for (const surface of SURFACES) {
     test('a gate reviewer running a card whose review can start keeps the ready-cards check quiet; a card nobody works still fires (CP-191)', async ($, on) => {
       on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
       const d = await started($, on)
-      const row = (id: string) => ({ id, type: 'Story', title: `Card ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: true, conflict_on_active_count: 0, review_runnable: true, next_pre_gate: 'plan-architecture' })
+      const row = (id: string) => ({ id, type: 'Story', title: `Card ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: true, conflict_on_active_count: 0, review_runnable: true, next_pre_gate: 'plan-architecture', queued_build: false })
       d.world.readyRows[BOARD] = [row('DX-9'), row('DX-8')]
       await $.agent.spawn({ prompt: 'gate-reviewer DX-9 plan-architecture', subagentType: 'general-purpose' })
       await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' })
@@ -171,7 +176,7 @@ for (const surface of SURFACES) {
 
     test('a failed detail read allows the stop with one line and leaves the ready-cards check working', async ($, on) => {
       const d = await started($, on)
-      d.world.readyRows[BOARD] = [{ id: 'DX-9', type: 'Story', title: 'Ready', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null }]
+      d.world.readyRows[BOARD] = [{ id: 'DX-9', type: 'Story', title: 'Ready', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, queued_build: false }]
       d.world.reportReplies[`GET ${DETAIL}`] = { status: 404, body: { error: 'Not found' } }
       expect((await $.classic.Stop(STOP)).block).toBe(blockReason([{ id: 'DX-9', title: 'Ready' }]))
       await d.clock.settle()
@@ -190,7 +195,7 @@ for (const surface of SURFACES) {
     test('idle held cards and ready cards ride the one block', async ($, on) => {
       const d = await started($, on)
       d.world.heldRows = [held('DX-1', null)]
-      d.world.readyRows[BOARD] = [{ id: 'DX-9', type: 'Story', title: 'Ready', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null }]
+      d.world.readyRows[BOARD] = [{ id: 'DX-9', type: 'Story', title: 'Ready', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, queued_build: false }]
       expect((await $.classic.Stop(STOP)).block).toBe(`${reason('DX-1')}\n\n${blockReason([{ id: 'DX-9', title: 'Ready' }])}`)
     })
   })

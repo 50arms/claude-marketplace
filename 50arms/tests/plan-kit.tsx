@@ -217,6 +217,8 @@ export const MOMENT_EVENTS = [
   slotted('band.disconnect', 2040, 'The operator disconnected this session from {{slot:left_ref}} "{{slot:left_name}}" with the band. It is still signed in. Do not call session_connect to join a plan or card, and do not write to /api/plans/mine routes, until the operator asks.', ['left_ref', 'left_name']),
   slotted('permission.granted_all', 2050, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved: granted {{slot:permissions_granted}}. Retry the call that was refused.', [...PERMISSION_SLOTS, 'permissions_granted'], 'plugin.prompt'),
   slotted('permission.granted_part', 2060, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved in part: granted {{slot:permissions_granted}}. Not granted: {{slot:permissions_not_granted}}. Retry the call that was refused.', [...PERMISSION_SLOTS, 'permissions_granted', 'permissions_not_granted'], 'plugin.prompt'),
+  slotted('permission.refused_call_granted_all', 2052, 'The person approved permission request {{slot:permission_code}} that your refused call {{slot:refused_call}} opened (asked: {{slot:permissions_asked}}): granted {{slot:permissions_granted}}. Nothing made that call again.', [...PERMISSION_SLOTS, 'permissions_granted', 'refused_call'], 'plugin.prompt'),
+  slotted('permission.refused_call_granted_part', 2062, 'The person approved permission request {{slot:permission_code}} that your refused call {{slot:refused_call}} opened (asked: {{slot:permissions_asked}}): granted {{slot:permissions_granted}}. Not granted: {{slot:permissions_not_granted}}. Nothing made that call again.', [...PERMISSION_SLOTS, 'permissions_granted', 'permissions_not_granted', 'refused_call'], 'plugin.prompt'),
   slotted('permission.granted_none', 2070, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved but granted none of it: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
   slotted('permission.denied', 2080, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was denied: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
   slotted('session.agent_changed', 2090, 'Your team agent lapsed and this session signed in again as {{slot:agent_name}}. Sign as {{slot:agent_name}} from now on.', ['agent_name'], 'plugin.prompt'),
@@ -456,8 +458,6 @@ export function dashboard(
     pacingLine?: { body: unknown } | { status: number }
     // the board's plan-design review grade the gate instruction route answers (model and effort; opus at high by default), or an error status
     designerGrade?: { model: unknown; effort: unknown } | { status: number }
-    // the plugin's agent folder cannot be listed
-    agentListFails?: boolean
     // DX-4631: each pacing line read answers only after this long on the harness clock (a slow or hung dashboard); the read is counted when it starts
     pacingHoldMs?: number
     // DX-5593 (C1): what DELETE /api/pacing/agents/claim (the claim given back) answers instead of the real release: an error status, or any body (a 200)
@@ -560,6 +560,8 @@ export function dashboard(
     releaseId: null as string | null,
     // DX-4400: the 50arms_api paths whose answer the MCP sends as `reply_file`, with the body written whole to a local file (a call that asks for one, `reply_to_file`, gets it whatever its path; an answer over the MCP's 40,000-character inline limit comes as one too)
     replyFilePaths: [] as string[],
+    // the reply file the title-carrying connect (the plugin's second naming connect) answers with: one the plugin cannot read
+    connectReplyFile: null as string | null,
     // the reply file is gone before the plugin reads it (a cleaned temp folder, say)
     replyFileLost: false,
     // the session's MCP relay is older than the clear handshake (0.1.426 or older): it writes no clear file. A current one writes it at every stream connect, nothing released included
@@ -637,7 +639,11 @@ export function dashboard(
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
     connectors: { reconnects: [] as string[] },
     // DX-4233: the plugin server's tools the session lists (see toolListAnswer)
-    tools: 'full' as 'full' | 'old' | 'none',
+    // 'signed-out': the server a session with no key has connected, which lists only `session_connect` and `restart_notice`, so the engine rejects every other tool as "no connected MCP tool";
+    // once the key is stored the list follows `listDelayMs` later on the fake clock (the app updates its tool list a little after the sign-in); `keyStoredAt` is when the key was stored (a sign-in's approval sets it, else the first read of the list that finds the key stored)
+    tools: 'full' as 'full' | 'old' | 'none' | 'signed-out',
+    listDelayMs: 0,
+    keyStoredAt: null as number | null,
     // DX-4234: the engine's file-exists check rejects with this text (a disk fault), when set
     fsError: undefined as string | undefined,
     // DX-4234: other sessions that hold a connection record on disk (a session a /clear ended that was on a plan)
@@ -663,8 +669,8 @@ export function dashboard(
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-166: what the role read (`GET /api/plan-sessions/me/role`) answers as its `computed` (null: a session on neither a plan nor a card), each read's query and whether it asked for a file, and a whole-answer override
     role: null as unknown,
-    // DX-8624: the card's policy parts the role read answers as `card_policies` (undefined: a dashboard that does not serve the key yet)
-    cardPolicies: undefined as unknown,
+    // DX-8624: the card's policy parts the role read answers as `card_policies` (empty for a session holding no card; undefined: a malformed answer without the key)
+    cardPolicies: [] as unknown,
     roleReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     roleOverride: undefined as undefined | { status: number; body?: unknown },
     // CP-236: the role read made at a moment (`moment`, `moment_id` in its query) answers `{computed: role, moment_texts}`. `momentTexts` are the texts a test made up for a moment (a moment it does not set answers the kit's default: the
@@ -742,6 +748,8 @@ export function dashboard(
     permissionClaim: 'pending' as 'pending' | 'approved' | 'claimed' | 'denied' | 'expired' | 'notFound' | 'boom',
     // DX-4530: the subset the owner granted, which the claim answers once approved (and on every later, `claimed`, claim)
     permissionGranted: ['team.members.view'] as string[],
+    // the call a refusal opened the request for, which the claim answers as `refused_call`; null for a request asked for with request_permission
+    permissionRefusedCall: null as { method: string; path: string } | null,
     cards: [
       {
         id: 'DX-1',
@@ -878,7 +886,7 @@ export function dashboard(
       if (world.permissionClaim === 'notFound') return reply({ error: 'Not found' }, 404)
       if (world.permissionClaim === 'boom') return reply({ error: 'boom' }, 500)
       const decided = world.permissionClaim === 'approved' || world.permissionClaim === 'claimed'
-      return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null })
+      return reply({ status: world.permissionClaim, granted: decided ? world.permissionGranted : null, refused_call: world.permissionRefusedCall })
     }
     // DX-9227: the session's report that its /clear ran (`POST /api/plan-sessions/me/cleared {release_id}`, plan-sessions-routes handleCleared). While the release stands (the job ended, the session agreed, the release is the one the
     // stream named) the ended job the session still holds is left and the session is marked ready for the loop's repo, in one step; any other release changes nothing. The answer is the mark the session holds now, so a repeat after a lost reply reads it again.
@@ -1231,6 +1239,13 @@ export function dashboard(
       if (!sessionServers().includes(e.server)) return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "${e.server}"` }
       e = { ...e, server: SERVER }
     }
+    // a server that lists only its bootstrap tools: the engine rejects any other tool with the same words as a missing server
+    if (e.server === SERVER && world.tools === 'signed-out' && e.tool !== 'session_connect' && e.tool !== 'restart_notice') {
+      // a held call (`apiHolds`) is refused only once its hold is released, so a test can change the world while the call is out
+      const held = e.tool === '50arms_api' ? world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path) : -1
+      if (held !== -1) await world.apiHolds.splice(held, 1)[0].hold
+      return { deny: `$.mcp.call: no connected MCP tool "${e.tool}" on a server named "plugin:50arms:platform"` }
+    }
     // DX-4997 / DX-5033: the dashboard's rule for the agent pause, applied to every 50arms_api call the plugin makes
     if (e.server === SERVER && e.tool === '50arms_api') {
       if (options.mcp === 'strictKeys' && 'background' in e.args) {
@@ -1542,6 +1557,7 @@ export function dashboard(
         // approved: the key is stored, and the call goes on to connect the plan it was given (or answers signed_in)
         const approvedAnswer = () => {
           world.signedOut = null
+          world.keyStoredAt = clock.now()
           if (e.args.target === undefined) return { value: text({ state: 'signed_in', instruction: 'This session is signed in. Call `session_connect` with `target` to connect it to a plan or a card.' }) }
           world.titleSeen = e.args.title
           if (planNumberOf(e.args.target) === undefined) return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target } } }) }
@@ -1670,12 +1686,13 @@ export function dashboard(
           return { value: text({ state: 'agent_held', agent: world.agent, instruction: 'Use this name.' }) }
         }
         world.titleSeen = e.args.title
+        if (world.connectReplyFile !== null && e.args.title !== undefined) return { value: text({ ok: true, status: 200, reply_file: { path: world.connectReplyFile, sha256: 'ab'.repeat(32) } }) }
         if (planNumberOf(e.args.target) === undefined) {
           world.card = { id: e.args.target, title: 'x' }
-          return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target }, ...(world.cardConnect[e.args.target] ?? {}) } }) }
+          return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target }, missedEvents: { events: [], omitted: 0 }, ...(world.cardConnect[e.args.target] ?? {}) } }) }
         }
         world.planId = planNumberOf(e.args.target)
-        return { value: text({ ok: true, status: 200, body: { session: { planId: world.planId } } }) }
+        return { value: text({ ok: true, status: 200, body: { session: { planId: world.planId }, missedEvents: { events: [], omitted: 0 } } }) }
       }
       api.push({ method: e.args.method, path: e.args.path, body: e.args.body, query: e.args.query })
       const apiHold = world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path)
@@ -1820,6 +1837,11 @@ export function dashboard(
   const toolListAnswer = () => {
     const tool = (server: string, name: string) => ({ name: serverToolName(server, name), description: '', mcp: true })
     if (notConnected() || world.tools === 'none') return { value: [] } as any
+    if (world.tools === 'signed-out' && world.signedOut === null) {
+      world.keyStoredAt ??= clock.now()
+      if (clock.now() - world.keyStoredAt >= world.listDelayMs) world.tools = 'full'
+    }
+    if (world.tools === 'signed-out') return { value: sessionServers().flatMap(server => [tool(server, 'session_connect'), tool(server, 'restart_notice')]) } as any
     return { value: sessionServers().flatMap(server => (world.tools === 'old' ? [tool(server, '50arms_api')] : [tool(server, '50arms_api'), tool(server, 'plan_events_wait')])) } as any
   }
   on('tool.list', () => (toolLists.n++, world.bound ? toolListAnswer() : unboundCall('$.tool.list')))
@@ -1848,7 +1870,6 @@ export function dashboard(
   })
   // a directory listing from the fixture's disk: the first path segment under it of every file held there. An entry is a dir when something lies deeper or its text is empty
   on('fs.list', (_$: any, e: any) => {
-    if (options.agentListFails && fsKey(e.path).endsWith('/agents')) return { deny: 'EIO: the agent folder cannot be listed' } as any
     const dir = fsKey(e.path).replace(/\/$/, '')
     const kinds = new Map<string, 'file' | 'dir'>()
     for (const [path, text] of Object.entries(world.files)) {
@@ -1892,11 +1913,15 @@ export function dashboard(
   // Every `$.process.run` the plugin makes, as its argv, and the folder each ran in
   const runCalls: string[][] = []
   const runFolders: { argv: string[]; cwd: string | undefined }[] = []
+  // the `env` each `$.process.run` was given, in the order of runCalls (undefined: none given)
+  const runEnvs: (Record<string, string> | undefined)[] = []
   // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
   // no implementation of its own)
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
+  const hookEnvFails = { on: false }
+  on('process.hookEnv', () => hookEnvFails.on ? ({ deny: 'the plugin data folder cannot be made' }) as any : ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
   on('process.run', async (_$: any, e: any) => {
     runCalls.push([...e.argv])
+    runEnvs.push(e.init?.env)
     runFolders.push({ argv: [...e.argv], cwd: e.init?.cwd })
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))
     if (processHold !== -1) await world.processHolds.splice(processHold, 1)[0].hold
@@ -2058,7 +2083,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, runFolders, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, runFolders, runEnvs, hookEnvFails: (on = true) => void (hookEnvFails.on = on), toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.
@@ -2222,7 +2247,9 @@ export async function forceRefresh($: any, d: Dashboard) {
 }
 
 // DX-4235: what the reports sent, read off the kit's `reports` list: every activity row posted, in order
-export const activityRows = (d: Dashboard): any[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity').flatMap(r => r.body.activities)
+export const activityRows = (d: Dashboard): any[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity').flatMap(r => r.body.activities ?? [])
+// CP-258: the live sub-agent lists a new process sent, one per activity report that carried one
+export const liveAgentLists = (d: Dashboard): string[][] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity' && r.body.liveAgents !== undefined).map(r => r.body.liveAgents)
 // ... and the finished ones among them
 export const finishes = (d: Dashboard): any[] => activityRows(d).filter(r => r.finishedAt !== null)
 

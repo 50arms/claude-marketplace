@@ -99,16 +99,18 @@ describe('reading a bundle answer', () => {
 
   test('reads the role answer: its computed role text, or null for a session on neither a plan nor a card', () => {
     const computed = { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] }
-    expect(readRoleBody({ computed }).role).toEqual(computed)
-    expect(readRoleBody({ computed: null }).role).toBeNull()
+    expect(readRoleBody({ computed, card_policies: [] }).role).toEqual(computed)
+    expect(readRoleBody({ computed: null, card_policies: [] }).role).toBeNull()
     expect(() => readRoleBody({})).toThrow(/no computed/)
     expect(() => readRoleBody({ computed: { ...computed, key: 'other' } })).toThrow(BundleShapeError)
   })
 
-  test('reads the policy parts of the role answer: every part in order, none without the key, and anything but a list is an error', () => {
+  test('reads the policy parts of the role answer: every part in order, and an answer without the key or with anything but a list is an error', () => {
     const part = (text: string) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars: text.length, rules: [RULE] })
     expect(readRoleBody({ computed: null, card_policies: [part('A'), part('B')] }).parts).toEqual([part('A'), part('B')])
-    expect(readRoleBody({ computed: null }).parts).toEqual([])
+    expect(readRoleBody({ computed: null, card_policies: [] }).parts).toEqual([])
+    expect(() => readRoleBody({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text: 'Your role', chars: 9, rules: [RULE] } })).toThrow(/no card_policies/)
+    expect(() => readRoleBody({ computed: null })).toThrow(/no card_policies/)
     expect(() => readRoleBody({ computed: null, card_policies: 'text' })).toThrow(BundleShapeError)
   })
 
@@ -344,13 +346,15 @@ describe('the floor', () => {
     expect(new Set(identities).size).toBe(identities.length)
     expect(lines.length).toBeLessThanOrEqual(100)
     for (const l of lines) expect([...l.text].length).toBeLessThanOrEqual(10_000)
-    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.start', text: SIGN_IN_INVITATION })
+    expect(lines.find(l => l.reason === 'signed_out')).toEqual({ reason: 'signed_out', event: 'session.bind', text: SIGN_IN_INVITATION })
     // CP-196: every reported event is one the catalog keeps; what an agent is told stays TOLD_ON
     const RETIRED = ['tool.before', 'prompt.submit', 'signed_out', 'dashboard.unreachable', 'relay.broken', 'key.revoked']
     expect(lines.filter(l => RETIRED.includes(l.event))).toEqual([])
     expect(lines.filter(l => l.reason === 'key_revoked').map(l => l.event)).toEqual([...REPORTED_ON])
     expect(lines.filter(l => l.reason === 'loading').map(l => l.event)).toEqual([...REPORTED_ON])
-    expect(REPORTED_ON).toEqual(['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted'])
+    expect(REPORTED_ON).toEqual(['session.bind', 'subagent.start', 'subagent.compacted'])
+    // CP-262: no line names a retired session key
+    expect(lines.filter(l => ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'].includes(l.event))).toEqual([])
     expect(TOLD_ON).toContain('prompt.submit')
     expect(TOLD_ON).toContain('tool.before')
     expect(floorBody('0.17.167').plugin_version).toBe('0.17.167')
@@ -459,7 +463,7 @@ describe('holds', () => {
     // a hold already persisted by 0.17.189 carries an `event` key of any retired moment: the report ignores it
     for (const began of ['tool.before', 'prompt.submit', 'tool.after', 'turn.stop', 'skill.loaded']) {
       const h = { ...holdOn({}, 'main', failureOf(fail()), 0).main!, event: began }
-      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.start')
+      expect(holdReport(h, null, '0.17.167', null).event).toBe('session.bind')
       expect(holdReport(h, 'a1', '0.17.167', null).event).toBe('subagent.start')
     }
     expect(reportStepOf(hold, 'loading', false)).toBe('none')
@@ -469,7 +473,7 @@ describe('holds', () => {
     // a hold that ended inside the loading window was never reported open and needs no report
     expect(reportStepOf(hold, 'loading', true)).toBe('none')
     const item = holdReport(hold, null, '0.17.167', null)
-    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.start', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
+    expect(item).toEqual({ kind: 'hold', reason: 'fetch_failed', event: 'session.bind', agent_id: null, plugin_version: '0.17.167', started_at: new Date(0).toISOString() })
     expect(holdReport(hold, 'a1', '0.17.167', '2026-01-01T00:00:00.000Z').ended_at).toBe('2026-01-01T00:00:00.000Z')
   })
 })
@@ -629,16 +633,16 @@ describe('the role read at a moment (CP-236)', () => {
 
   test('reads the role and the moment texts in their order, each of any kind the dashboard names, and a session with no role', () => {
     const texts = [text('moment_text', 'Mantra.'), text('plan_event_text', 'Plan text.'), text('requested_endpoints', 'Endpoints.'), text('open_refs', 'Refs.', 'plugin.context')]
-    expect(readMomentBody({ computed: ROLE, moment_texts: texts })).toEqual({ role: ROLE, parts: [], texts })
-    expect(readMomentBody({ computed: null, moment_texts: [] })).toEqual({ role: null, parts: [], texts: [] })
+    expect(readMomentBody({ computed: ROLE, card_policies: [], moment_texts: texts })).toEqual({ role: ROLE, parts: [], texts })
+    expect(readMomentBody({ computed: null, card_policies: [], moment_texts: [] })).toEqual({ role: null, parts: [], texts: [] })
     const part = text('card_policies', 'Part.')
     expect(readMomentBody({ computed: ROLE, card_policies: [part], moment_texts: texts })).toEqual({ role: ROLE, parts: [part], texts })
   })
 
   test('refuses an answer with no moment_texts list, a text it cannot read, and a role of another key', () => {
-    expect(() => readMomentBody({ computed: null })).toThrow(BundleShapeError)
-    expect(() => readMomentBody({ computed: null, moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
-    expect(() => readMomentBody({ computed: text('moment_text', 'x'), moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
+    expect(() => readMomentBody({ computed: null, card_policies: [] })).toThrow(BundleShapeError)
+    expect(() => readMomentBody({ computed: null, card_policies: [], moment_texts: [{ key: 'moment_text', text: 'no mechanism' }] })).toThrow(/moment_texts\[0\]/)
+    expect(() => readMomentBody({ computed: text('moment_text', 'x'), card_policies: [], moment_texts: [] })).toThrow(/key "moment_text", not "role"/)
   })
 
   test('lists the slots texts name, each once, in the order of first use', () => {
@@ -664,15 +668,14 @@ describe('the role a connect reply carries (CP-197)', () => {
   const computed = (text: string, chars = [...text].length) => ({ computed: { key: 'role', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] } })
 
   test('a reply whose role is read whole counts as the role told', () => {
-    expect(roleOfConnectReply({ session: { planId: 5 }, role: computed('Your role.') })?.role.text).toBe('Your role.')
+    expect(roleOfConnectReply({ session: { planId: 5 }, role: { ...computed('Your role.'), card_policies: [] } })?.role.text).toBe('Your role.')
   })
 
-  test('the policy parts of a reply are whole, left out (an error, a cut or unreadable part) or not served (no key)', () => {
+  test('the policy parts of a reply are whole or left out (an error, a cut or unreadable part)', () => {
     const part = (text: string, chars = [...text].length) => ({ key: 'card_policies', mechanism: 'plugin.context', frequency: 'every', text, chars, rules: [] })
     const role = computed('Your role.')
     expect(roleOfConnectReply({ role: { ...role, card_policies: [part('A'), part('B')] } })?.parts).toEqual({ kind: 'whole', parts: [part('A'), part('B')] })
     expect(roleOfConnectReply({ role: { ...role, card_policies: [] } })?.parts).toEqual({ kind: 'whole', parts: [] })
-    expect(roleOfConnectReply({ role })?.parts).toEqual({ kind: 'unserved' })
     expect(roleOfConnectReply({ role, card_policies_error: 'too big' })?.parts).toEqual({ kind: 'left_out' })
     expect(roleOfConnectReply({ role: { ...role, card_policies: [part('cut', 50)] } })?.parts).toEqual({ kind: 'left_out' })
     expect(roleOfConnectReply({ role: { ...role, card_policies: 'text' } })?.parts).toEqual({ kind: 'left_out' })
@@ -686,13 +689,17 @@ describe('the role a connect reply carries (CP-197)', () => {
     expect(new Set(entries.map(e => e.group)).size).toBe(3)
   })
 
+  test('a role with neither card_policies nor card_policies_error is none, never the role alone', () => {
+    expect(roleOfConnectReply({ role: computed('Your role.') })).toBeNull()
+  })
+
   test('no role, a null role, a role that cannot be read and a role shorter than its own count (a cut preview) are none', () => {
     expect(roleOfConnectReply({ session: {} })).toBeNull()
     expect(roleOfConnectReply({ role: null })).toBeNull()
     expect(roleOfConnectReply({ role: { computed: null } })).toBeNull()
     expect(roleOfConnectReply({ role: 'text' })).toBeNull()
     expect(roleOfConnectReply({ role: { computed: { key: 'other' } } })).toBeNull()
-    expect(roleOfConnectReply({ role: computed('Your ro', 200) })).toBeNull()
+    expect(roleOfConnectReply({ role: { ...computed('Your ro', 200), card_policies: [] } })).toBeNull()
     expect(roleOfConnectReply(undefined)).toBeNull()
   })
 })
