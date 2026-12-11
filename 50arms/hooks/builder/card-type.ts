@@ -1,4 +1,4 @@
-import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
+import type { AgentSpawnInput, AgentSpawnResult, BuiltinToolResults } from 'claude-code'
 
 // A sub-agent holds its agent role and its card's behavior policies in its system prompt, where its own compaction cannot remove them and nothing has to fetch them.
 // The orchestrator states what it wants in the Agent call's brief, a JSON object: `{"profile": "<agent profile>", "card": "<card id>", "gate": "...", "system_message": "...",
@@ -11,7 +11,8 @@ import type { AgentSpawnInput, AgentSpawnResult } from 'claude-code'
 // never in it, so a start left to the engine is denied as naming no agent it can dispatch (a type registered in an earlier turn is in the list). The plugin's own start of a type is checked against
 // no list, so the hook registers the type, starts the sub-agent with it and answers the model's call itself, with a result of the Agent tool's own shape (the engine refuses any other).
 // Two things the engine does not do for such a start, and the hook does: it gives the orchestrator no task for it, so a background start's final text is delivered by the plugin
-// when the sub-agent ends, and a call whose sub-agent runs in the foreground (background tasks off) is answered with the final text when it ends.
+// when the sub-agent ends (kept in `$.state` from the start until it is delivered, `OwnStartReports`), and a call whose sub-agent runs in the foreground (background tasks off) is answered
+// with the final text when it ends. The Agent call's `name` is carried to the start; its `isolation` cannot be (a start of the plugin takes none), so a call that names one is refused.
 //
 // Hidden from the model, resumable. The registered type never joins the orchestrator's list: `agent.offer` answers false for it, but for the resume of an agent of it (a SendMessage),
 // which the engine does give a task of its own.
@@ -41,13 +42,12 @@ export type CardTypeEnv = {
   isBackground: () => Promise<boolean>
   // waits for a report without spending the calling hook's own budget
   wait: <T>(run: Promise<T>) => Promise<T>
-  // tells the loop that started a sub-agent (a sub-agent's id, or the main conversation when undefined) its report; rejects with the reason
-  deliver: (to: string | undefined, text: string) => Promise<void>
   now: () => Promise<number>
 }
 
-export type StartInput = { subagentType: string; prompt: string; description: string; model: string; parentAgentId?: string }
-export type Started = { agentId: string } | { deny: string }
+export type StartInput = { subagentType: string; prompt: string; description: string; model: string; parentAgentId?: string; name?: string }
+// the start's answer: nothing, or the refusal. The new sub-agent's id is read where the spawn hooks see the engine's answer (`CardTypes.onSpawn`), the one place it is known.
+export type Started = { deny?: string }
 
 // what a sub-agent's report is: how its run ended and its final text
 export type Report = { agentId: string; subagentType: string; status: 'completed' | 'failed' | 'stopped'; text: string }
@@ -125,6 +125,10 @@ export const typeFailedReason = (brief: Brief) =>
   `This ${what(brief)} is refused: the check that starts it as its own agent type failed or ran past its budget, so it is not started without its role and behavior policies. Start it again; if it keeps failing, tell the person.`
 
 
+// Refusal (section 565 "Refusals" of the event-system plan): the call names an isolation, which the plugin's own start cannot give (its spawn input has none), so the sub-agent is never started without it; stays code.
+export const isolationRefusedReason = (brief: Brief, isolation: string) =>
+  `This ${what(brief)} is refused: it names isolation "${isolation}", which a sub-agent started from a brief cannot take. Start it again without "isolation" (a card's work has its own worktree), or as an ordinary sub-agent with plain text as its brief.`
+
 // Refusal (section 565 "Refusals" of the event-system plan): the engine could not start the sub-agent as its type; the cause is named; stays code.
 export const startFailedReason = (brief: Brief, failure: string) =>
   `This ${what(brief)} is refused: its sub-agent could not be started as its own agent type (${failure}). Start it again; if it keeps failing, tell the person.`
@@ -137,13 +141,14 @@ export const reportNotice = (description: string, agentId: string, status: Repor
   `[50 Arms sub-agent report] "${description}" (agent ${agentId}) ${status === 'completed' ? 'finished' : status === 'stopped' ? 'was stopped' : 'failed'}.${text.trim() === '' ? '' : `\n\n${text}`}`
 
 // What the model reads for a background start, in the Agent tool's own output shape (the engine refuses any other). The plugin's start has no output file to read.
-export const launchedAnswer = (agentId: string, description: string, prompt: string) => ({ status: 'async_launched' as const, isAsync: true as const, agentId, description, prompt, outputFile: '', canReadOutputFile: false })
+export type AgentToolResult = BuiltinToolResults['Agent']
+export const launchedAnswer = (agentId: string, description: string, prompt: string): Extract<AgentToolResult, { status: 'async_launched' }> => ({ status: 'async_launched', isAsync: true, agentId, description, prompt, outputFile: '', canReadOutputFile: false })
 
 // What the model reads for a foreground start, in the Agent tool's own output shape: the sub-agent's final text. The counts the plugin cannot see (tool uses, tokens) are 0.
-export const completedAnswer = (agentId: string, text: string, prompt: string, durationMs: number) => ({
-  status: 'completed' as const,
+export const completedAnswer = (agentId: string, text: string, prompt: string, durationMs: number): Extract<AgentToolResult, { status: 'completed' }> => ({
+  status: 'completed',
   agentId,
-  content: [{ type: 'text' as const, text }],
+  content: [{ type: 'text', text }],
   totalToolUseCount: 0,
   totalDurationMs: durationMs,
   totalTokens: 0,
@@ -151,8 +156,45 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
   prompt,
 })
 
-// one start's own record: what its spawn and its report need
-type Start = { brief: Brief; message: string; effort: string; description: string; background: boolean; parent: string | undefined; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
+// What the plugin owes the loop that made a start of its own, kept in `$.state` (`ownStartReports`) so a reload of the plugin loses none of it: written when the engine starts the sub-agent, given its notice
+// when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
+// `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), so nothing is told.
+export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null }
+export type OwnStartReports = Record<string, OwnStartReport>
+
+// the newest starts kept: a sub-agent that never reports leaves its entry, so the record is bounded
+export const OWN_STARTS_KEPT = 200
+
+// the record after the engine started a sub-agent of the plugin's own start
+export function ownStartRecorded(cur: OwnStartReports, agentId: string, entry: Omit<OwnStartReport, 'notice'>): OwnStartReports {
+  const { [agentId]: _replaced, ...rest } = cur
+  const all = Object.entries({ ...rest, [agentId]: { ...entry, notice: null } })
+  return Object.fromEntries(all.slice(Math.max(0, all.length - OWN_STARTS_KEPT)))
+}
+
+// the record after a sub-agent's report: the first report of a start the record holds is its finish (`first`); a start that is told gets its notice (`owed`), any other is no longer owed anything. A later report (a resume's) changes nothing.
+export function ownReportReceived(cur: OwnStartReports, r: Report): { next: OwnStartReports; first: boolean } {
+  const entry = cur[r.agentId]
+  if (entry === undefined || entry.notice !== null) return { next: cur, first: false }
+  if (!entry.deliver) {
+    const { [r.agentId]: _answered, ...rest } = cur
+    return { next: rest, first: true }
+  }
+  return { next: { ...cur, [r.agentId]: { ...entry, notice: reportNotice(entry.description, r.agentId, r.status, r.text) } }, first: true }
+}
+
+// the record after a notice was delivered (or its caller was found gone): the one place an owed notice is removed
+export function ownReportSettled(cur: OwnStartReports, agentId: string): OwnStartReports {
+  const { [agentId]: _settled, ...rest } = cur
+  return rest
+}
+
+// the notices owed now, oldest first
+export const ownReportsOwed = (cur: OwnStartReports): { agentId: string; to: string | null; notice: string }[] =>
+  Object.entries(cur).flatMap(([agentId, e]) => (e.notice === null ? [] : [{ agentId, to: e.to, notice: e.notice }]))
+
+// one start's own record in memory: what its spawn and its foreground answer need (a reload ends the call that waits on it, so nothing here outlives one)
+type Start = { brief: Brief; message: string; effort: string; background: boolean; agentId: string | null; ended: (r: Report) => void; end: Promise<Report> }
 
 export class CardTypes {
   // the type registered for each start, by its short name
@@ -160,7 +202,7 @@ export class CardTypes {
   // the starts the plugin made itself, by the type's full name (one start's own type)
   private readonly starts = new Map<string, Start>()
   // the number of this load's last start, which names its type with the load's tag
-  private starts_n = 0
+  private startCount = 0
 
   // `load`: a tag no other load of the plugin in the session has (lowercase letters and digits). A reload numbers its starts from 1 again, and the engine's resume of a sub-agent
   // started before it asks for that sub-agent's type by name: the tag keeps a new start's type from taking that name, so the resume never runs under another start's prompt.
@@ -184,6 +226,7 @@ export class CardTypes {
     const { brief } = read
     const missing = [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
+    if (e.isolation !== undefined) return { deny: isolationRefusedReason(brief, String(e.isolation)) }
     const effort = e.effort as string
     const made = await this.prepare(env, brief, effort)
     if ('deny' in made) return made
@@ -192,24 +235,29 @@ export class CardTypes {
     const parent = isText(e.agentId) ? e.agentId : undefined
     let ended!: (r: Report) => void
     const end = new Promise<Report>(resolve => (ended = resolve))
-    const start: Start = { brief, message: isText(brief.message) ? brief.message : START_MESSAGE, effort, description, background: await env.isBackground(), parent, reported: false, ended, end }
+    const start: Start = { brief, message: isText(brief.message) ? brief.message : START_MESSAGE, effort, background: await env.isBackground(), agentId: null, ended, end }
     this.starts.set(type, start)
     const began = await env.now()
     let started: Started
     try {
-      started = await env.start({ subagentType: type, prompt: e.prompt as string, description, model: e.model as string, ...(parent === undefined ? {} : { parentAgentId: parent }) })
+      started = await env.start({ subagentType: type, prompt: e.prompt as string, description, model: e.model as string, ...(parent === undefined ? {} : { parentAgentId: parent }), ...(isText(e.name) ? { name: e.name } : {}) })
     } catch (err) {
       this.starts.delete(type)
       return { deny: startFailedReason(brief, messageOf(err)) }
     }
-    if ('deny' in started) {
+    if (started.deny !== undefined) {
       this.starts.delete(type)
       return { deny: started.deny }
     }
-    if (start.background) return { result: launchedAnswer(started.agentId, description, e.prompt as string) }
+    const agentId = start.agentId
+    if (agentId === null) {
+      this.starts.delete(type)
+      return { deny: startFailedReason(brief, 'the engine answered no agent id') }
+    }
+    if (start.background) return { result: launchedAnswer(agentId, description, e.prompt as string) }
     const report = await env.wait(end)
-    if (report.status !== 'completed') return { deny: subAgentFailedReason(started.agentId, report.status, report.text) }
-    return { result: completedAnswer(started.agentId, report.text, e.prompt as string, (await env.now()) - began) }
+    if (report.status !== 'completed') return { deny: subAgentFailedReason(agentId, report.status, report.text) }
+    return { result: completedAnswer(agentId, report.text, e.prompt as string, (await env.now()) - began) }
   }
 
   // `tool.call` of the Agent tool, failed (threw, or ran past its budget): a structured brief is refused with the cause, never left to the engine, which could only deny its type.
@@ -223,7 +271,9 @@ export class CardTypes {
   // read); any other start, a resume included, goes on unchanged.
   async onSpawn(e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> {
     const start = e.fork || e.resume !== undefined ? undefined : this.starts.get(e.subagentType)
-    return next(start === undefined ? e : { ...e, prompt: start.message })
+    const started = await next(start === undefined ? e : { ...e, prompt: start.message })
+    if (start !== undefined && started.deny === undefined && isText(started.agentId)) start.agentId = started.agentId
+    return started
   }
 
   // `agent.spawn`, failed: the plugin's own start is refused, never started on the brief as its first message.
@@ -232,17 +282,16 @@ export class CardTypes {
     return start === undefined ? next(e) : { deny: typeFailedReason(start.brief) }
   }
 
-  // `agent.report`: the first report of a start the plugin made. A foreground start's call is answered with it; a background start's is returned for the plugin to deliver, since the engine gives such
-  // a start no task and tells the orchestrator nothing. A later report of that sub-agent (a resume, which has a task of its own) is the engine's to deliver.
-  onReport(r: Report): { to: string | undefined; text: string } | null {
+  // `agent.spawn`, answered: whether the sub-agent just started is a start of the plugin's own, and whether its report is told by the plugin (a background start) or is the answer of its call (a foreground one); null for any other start
+  ownStart(e: AgentSpawnInput): { deliver: boolean } | null {
+    const start = e.fork || e.resume !== undefined ? undefined : this.starts.get(e.subagentType)
+    return start === undefined ? null : { deliver: start.background }
+  }
+
+  // `agent.report`: the report of a start the plugin made answers the call of a foreground start, which waits for it. A background start's is told by the plugin from `$.state` (`ownReportReceived`).
+  onReport(r: Report): void {
     const start = this.starts.get(r.subagentType)
-    if (start === undefined || start.reported) return null
-    start.reported = true
-    if (!start.background) {
-      start.ended(r)
-      return null
-    }
-    return { to: start.parent, text: reportNotice(start.description, r.agentId, r.status, r.text) }
+    if (start !== undefined && !start.background) start.ended(r)
   }
 
   // every type ends with the session. A type the engine fails to drop is gone with the session anyway, so a failed drop is no fault of the session's end.
@@ -263,8 +312,8 @@ export class CardTypes {
     }
     await this.removeFinished(env, brief.card)
     try {
-      this.starts_n += 1
-      const spec = cardTypeSpec(brief, `${this.load}-${this.starts_n}`, env.baseText(), instruction, effort)
+      this.startCount += 1
+      const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), instruction, effort)
       const registered = await env.register(spec)
       this.types.set(spec.name, { ...registered, card: brief.card })
       return registered

@@ -19,7 +19,7 @@ import type { Loud } from './bundle/reports'
 import { NO_BEHAVIOR, heldNow, hookTold, isHeard, keepItems, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startStateOfEarlierRelease, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, EarlierBehavior, EarlierPendingStart, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
-import { announcedBy, endedWithParent, finishedAgentLabel, isRecordWrite, spawnedAfter } from './context/record'
+import { announcedBy, endedWithParent, finishedAgentLabel, isRecordWrite, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -108,7 +108,7 @@ import type { UsageBody } from './plan/usage'
 import { agentFileEffort, agentFileModel, ownAgentFile, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
-import { CardTypes, type CardTypeEnv } from './builder/card-type'
+import { CardTypes, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -182,6 +182,8 @@ const bootEngineId = atom({ plugin: '50arms', key: 'bootEngineId' } as const, nu
 const turn = atom({ plugin: '50arms', key: 'turn' } as const, IDLE as TurnState)
 // the sub-agents (named by description, id and brief cards) that finished and whose finish the main session has not been told yet: it rides the main loop's next tool result or prompt, one text however many finished.
 const finishedAgents = atom({ plugin: '50arms', key: 'finishedAgentRecords' } as const, [] as FinishedAgent[])
+// what the plugin owes the loops that made a start of its own (builder/card-type.ts): from the start until its report is told (or its caller is found gone). Kept here so a reload of the module loses none of it; the one step that removes an entry is `deliverOwnReports`.
+const ownStartReports = atom({ plugin: '50arms', key: 'ownStartReports' } as const, {} as OwnStartReports)
 // the last time stamp handed to the model (a prompt's), which the next one counts its +delta and its date from.
 const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as StampState)
 // where an earlier release kept the start to be told; moved into `behavior.pendingStart` as this module loads (settleMoments), and null from then on. It goes with that conversion, once no session can hold the earlier form
@@ -310,6 +312,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     bootEngineId: read($, bootEngineId),
     turn: read($, turn),
     finishedAgents: read($, finishedAgents),
+    ownStartReports: read($, ownStartReports),
     lastStamp: read($, lastStamp),
     mantraOwed: read($, mantraOwed),
     diskTold: read($, diskTold),
@@ -381,6 +384,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, bootEngineId, () => carried.bootEngineId),
     update($, turn, () => carried.turn),
     update($, finishedAgents, () => carried.finishedAgents),
+    update($, ownStartReports, () => carried.ownStartReports),
     update($, lastStamp, () => carried.lastStamp),
     update($, mantraOwed, () => carried.mantraOwed),
     update($, diskTold, () => carried.diskTold),
@@ -3077,6 +3081,8 @@ async function onSessionStart($: any, e: any, next: any) {
   await update($, busy, () => [])
   await update($, modelPlan, () => null)
   await update($, connectHeld, () => null)
+  // the reports owed to the loops that made a start of the plugin's own survive a reload (their state does); a timer does not, so they are told again from here (after this hook: the session is not bound inside it)
+  $.clock.after(0, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
@@ -5110,12 +5116,65 @@ async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<Fin
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
   if (announcedBy(agent) !== 'notice' || agent === undefined) return []
-  // the final notice is a background sub-agent's real end: its holds and owed texts end with it, a hold past the hold line reported
-  await endAgentContext($, notice.taskId, true)
+  return endBackgroundAgent($, notice.taskId, agent)
+}
+
+// A background sub-agent's real end (its final task notice, or the first report of a start of the plugin's own, which has no task notice): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
+// The label of its finish is returned when the main loop spawned it (announcedBy), for the next prompt or tool result to name.
+async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<FinishedAgent[]> {
+  await endAgentContext($, id, true)
   if (!(await signedInWithAgent($))) return []
-  const cards = cardsOf(await read($, agentBriefs), notice.taskId)
-  await endBrief($, notice.taskId)
-  return [{ id: notice.taskId, label: finishedAgentLabel(notice.taskId, agent, cards) }]
+  const cards = cardsOf(await read($, agentBriefs), id)
+  await endBrief($, id)
+  return announcedBy(agent) === 'notice' && agent !== undefined ? [{ id, label: finishedAgentLabel(id, agent, cards) }] : []
+}
+
+// A start of the plugin's own gets no task from the engine, so its end is its first report: the finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
+// and the report's own text is told by `deliverOwnReports`.
+async function finishOwnStart($: any, id: string): Promise<void> {
+  const labels = await endBackgroundAgent($, id, (await read($, spawnedAgents))[id])
+  if (labels.length > 0) await update($, finishedAgents, cur => [...cur, ...labels])
+}
+
+const OWN_REPORT_RETRY_MS = 15_000
+let ownReportPump: Promise<void> | null = null
+let ownReportRetry: { cancel: () => void } | null = null
+
+// Tells each owed report of a start of the plugin's own to the loop that made the call, oldest first, one pump at a time. A report is removed from `$.state` only once it is told (or its caller is found gone: told to the person, since a
+// message would resume a sub-agent that ended); any failure, a prompt the session dropped included, is a toast and is tried again every OWN_REPORT_RETRY_MS, and after a reload by the session start's own call.
+function deliverOwnReports($: any): Promise<void> {
+  if (ownReportPump !== null) return ownReportPump
+  ownReportPump = (async () => {
+    try {
+      // read again after each report told, so one that arrives meanwhile is told by this pump too
+      for (let owed = ownReportsOwed(await read($, ownStartReports))[0]; owed !== undefined; owed = ownReportsOwed(await read($, ownStartReports))[0]) {
+        if (owed.to !== null && !(await callerRuns($, owed.to))) {
+          $.ui.toast(`A sub-agent's report was not told: the sub-agent that started it (${owed.to}) has ended, and a message would resume it. The report: ${owed.notice.slice(0, FAILURE_TOAST_MAX)}`)
+        } else if (owed.to !== null) {
+          const sent = await $.session.send({ to: { agentId: owed.to }, text: owed.notice })
+          if (sent?.isDelivered !== true) throw new Error(`the report to ${owed.to} was not delivered (${sent?.reason ?? 'no reason given'})`)
+        } else {
+          const failure = await submitEvent($, owed.notice)
+          if (failure !== null) throw new Error(failure)
+        }
+        await update($, ownStartReports, cur => ownReportSettled(cur, owed.agentId))
+      }
+    } catch (err) {
+      ownReportRetry?.cancel()
+      ownReportRetry = $.clock.after(OWN_REPORT_RETRY_MS, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
+      throw err
+    } finally {
+      ownReportPump = null
+    }
+  })()
+  return ownReportPump
+}
+
+// whether the sub-agent that made a call still runs (a message to one that ended would resume it); a list that cannot be read is a failure, tried again
+async function callerRuns($: any, agentId: string): Promise<boolean> {
+  const listed: { id: string; status: string }[] = await $.agent.list()
+  const found = listed.find(a => a.id === agentId)
+  return found !== undefined && !['completed', 'failed', 'killed'].includes(found.status)
 }
 
 // the main loop's turn ended (a sub-agent's `turn.complete` carries its agentId and is not this).
@@ -5367,11 +5426,12 @@ async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string }
 }
 
 // Waits for what another hook is doing. A hook's own 10 s stand still only while a `$` call of its own is in flight, and `$.clock.sleep` is the one call that does not stop them, so the wait is a process that does nothing
-// for a few seconds, again until the other hook is done. Where that process does not run, what is left of the 10 s is the wait.
-const WAIT_ARGV = ['node', '-e', 'setTimeout(() => {}, 5000)']
+// for a minute, again until the other hook is done (the wait ends the moment that hook does: the process left behind only finishes its minute). Where that process does not run, what is left of the 10 s is the wait.
+const WAIT_ARGV = ['node', '-e', 'setTimeout(() => {}, 60000)']
+const WAIT_RUN = { timeoutMs: 90_000 }
 async function waitForHook<T>($: any, run: Promise<T>): Promise<T> {
   const done = run.then(() => 'done', () => 'done')
-  const waited = () => $.process.run(WAIT_ARGV).then((r: any) => (r.exitCode === 0 ? 'waited' : 'broken'), () => 'broken')
+  const waited = () => $.process.run(WAIT_ARGV, WAIT_RUN).then((r: any) => (r.exitCode === 0 ? 'waited' : 'broken'), () => 'broken')
   while ((await Promise.race([done, waited()])) === 'waited');
   return run
 }
@@ -5470,11 +5530,6 @@ function cardTypeEnv($: any): CardTypeEnv {
     start: input => $.agent.spawn(input),
     isBackground: async () => (await $.agent.limits()).isBackgroundEnabled === true,
     wait: run => waitForHook($, run),
-    deliver: async (to: string | undefined, text: string) => {
-      if (to !== undefined) return void (await $.session.send({ to: { agentId: to }, text }))
-      const failure = await submitEvent($, text)
-      if (failure !== null) throw new Error(failure)
-    },
     now: () => $.clock.now(),
   }
 }
@@ -7247,6 +7302,9 @@ export const register: Register = (on, options) => {
         })
         // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
         for (const gone of evicted) await endAgentContext($, gone, false)
+        // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told
+        const own = cardTypes.ownStart(e)
+        if (own !== null) await update($, ownStartReports, cur => ownStartRecorded(cur, started.agentId, { to: parent, description: spawned.description, deliver: own.deliver }))
       }
     }
     passedStarts.delete(e.tool_use_id)
@@ -7273,9 +7331,24 @@ export const register: Register = (on, options) => {
     return offered === null ? next(e) : { isOffered: offered }
   })
   // the engine gives the plugin's own start no task, so a background sub-agent's report reaches the orchestrator only as this hook delivers it; a foreground start's call is answered with it
-  on('agent.report', ($, e, next) => {
-    const due = cardTypes.onReport({ agentId: e.agentId, subagentType: e.subagentType, status: e.status, text: e.text })
-    if (due !== null) detach($, 'Delivering a sub-agent report', cardTypeEnv($).deliver(due.to, due.text))
+  on('agent.report', async ($, e, next) => {
+    const report = { agentId: e.agentId, subagentType: e.subagentType, status: e.status, text: e.text }
+    cardTypes.onReport(report)
+    let first = false
+    await update($, ownStartReports, cur => {
+      const received = ownReportReceived(cur, report)
+      first = received.first
+      return received.next
+    })
+    if (first) {
+      // the finish is recorded before the report is told, so the report's prompt carries the `Finished:` line as a task notice's does
+      try {
+        await finishOwnStart($, report.agentId)
+      } catch (err: any) {
+        $.ui.toast(`A sub-agent started by the plugin could not be ended: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
+      }
+      detach($, 'Telling a sub-agent report', deliverOwnReports($))
+    }
     return next(e)
   })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
