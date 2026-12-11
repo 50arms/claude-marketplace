@@ -470,6 +470,14 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })).toEqual({ to: 'a77', description: 'build', deliver: true })
     expect(types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })).toBeNull()
   })
+
+  test('a start that has already reported owes nothing more from its spawn, so the spawn writes no entry after an early report', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    await agentCall(types, env, w, call({ agentId: 'a77' }))
+    types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })
+    expect(types.ownStart({ subagentType: TYPE, fork: false } as any)).toBeNull()
+  })
 })
 
 describe('the types a session holds', () => {
@@ -721,12 +729,13 @@ for (const surface of SURFACES) {
       expect(owed(d)['a2']).toBeUndefined()
     })
 
-    test("a refused report is shown as a failure once, however often it is tried again", async ($, on) => {
-      const d = await started($, on, { owed: owedRecord({ notice: REPORT }) })
+    test("refused reports are shown as a failure once, however many are refused and however often they are tried again", async ($, on) => {
+      const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } } })
       d.relay.dropPrompts('busy')
       await d.clock.settle()
       await d.clock.advance(60_000)
       expect(d.toasts.filter((t: string) => /was not told to the session, and is tried again/.test(t))).toHaveLength(1)
+      expect(Object.keys(owed(d)).sort()).toEqual(['a1', 'a2'])
     })
 
     test("two reports that come while the first is being told are both told, in order, once", async ($, on) => {

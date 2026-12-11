@@ -5140,16 +5140,22 @@ const OWN_REPORT_RETRY_MS = 15_000
 let ownReportPump: Promise<void> | null = null
 let ownReportRetry: { cancel: () => void } | null = null
 
+// reports the session refused, held out of every pass until the retry: a pass still running would otherwise tell a put-back report again at once
+const heldOwnReports = new Set<string>()
+
 function retryOwnReports($: any): void {
   ownReportRetry?.cancel()
-  ownReportRetry = $.clock.after(OWN_REPORT_RETRY_MS, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
+  ownReportRetry = $.clock.after(OWN_REPORT_RETRY_MS, () => {
+    heldOwnReports.clear()
+    detach($, 'Telling a sub-agent report', deliverOwnReports($))
+  })
 }
 
-// the next report owed that this pass has not failed on, read inside an `update` so it is the state as it stands now (a `read` shows the state as the hook began), null when none
+// the next report owed that this pass has not failed on and that waits for no retry, read inside an `update` so it is the state as it stands now (a `read` shows the state as the hook began), null when none
 async function nextOwedReport($: any, failed: ReadonlyMap<string, string>): Promise<OwedReport | null> {
   let next: OwedReport | null = null
   await update($, ownStartReports, cur => {
-    next = ownReportsOwed(cur).find(o => !failed.has(o.agentId)) ?? null
+    next = ownReportsOwed(cur).find(o => !failed.has(o.agentId) && !heldOwnReports.has(o.agentId)) ?? null
     return cur
   })
   return next
@@ -5176,7 +5182,8 @@ function deliverOwnReports($: any): Promise<void> {
             await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
             continue
           }
-          // the call is made here (the prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal
+          // the call is made here (the prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
+          // tells it again and its refusal goes unwatched: the one repeat, as the relay's after a reload between its call and its cursor write.
           const done = submitEvent($, to === null ? owed.notice : endedCallerNotice(to, owed.notice))
           await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
           void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, owed, failure))).catch(err => lostOwnReport($, owed, err))
@@ -5195,10 +5202,11 @@ function deliverOwnReports($: any): Promise<void> {
   return ownReportPump
 }
 
-// the session refused a report the engine call carried: it is owed again, and said so once
+// the session refused a report the engine call carried: it is owed again, held until the retry, and said so once. The text names no sub-agent, so refusals of several reports for one cause are one failure, not toasts that alternate.
 async function refusedOwnReport($: any, owed: OwedReport, failure: string): Promise<void> {
+  heldOwnReports.add(owed.agentId)
   await update($, ownStartReports, cur => ownReportPutBack(cur, owed.agentId, owed.entry))
-  detach($, REFUSED_REPORT, Promise.reject(new Error(`the report of sub-agent ${owed.agentId} was not told to the session, and is tried again: ${failure}`)))
+  detach($, REFUSED_REPORT, Promise.reject(new Error(`a sub-agent's report was not told to the session, and is tried again: ${failure}`)))
   retryOwnReports($)
 }
 
@@ -7325,9 +7333,15 @@ export const register: Register = (on, options) => {
     // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
     const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
     if (started.deny === undefined) {
-      // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it
-      const own = cardTypes.ownStart(e)
-      if (own !== null && typeof started.agentId === 'string' && started.agentId !== '') await update($, ownStartReports, cur => ownStartRecorded(cur, started.agentId as string, own))
+      // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
+      // Whether the start has already reported is asked inside the write, the same step the report's own write takes, so a report that lands first (and may already be told) is never followed by a fresh entry.
+      if (typeof started.agentId === 'string' && started.agentId !== '') {
+        const agentId = started.agentId
+        await update($, ownStartReports, cur => {
+          const own = cardTypes.ownStart(e)
+          return own === null ? cur : ownStartRecorded(cur, agentId, own)
+        })
+      }
       const now = await $.clock.now()
       await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
       // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs is kept under it

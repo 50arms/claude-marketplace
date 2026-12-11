@@ -287,9 +287,10 @@ export class CardTypes {
   }
 
   // `agent.spawn`, answered: whether the sub-agent just started is a start of the plugin's own, and whether its report is told by the plugin (a background start) or is the answer of its call (a foreground one); null for any other start
+  // A start that has already reported owes nothing more from its spawn: its report wrote (and may have settled) the owed record, so a record written now would turn a resume's report into a first one.
   ownStart(e: AgentSpawnInput): Omit<OwnStartReport, 'notice'> | null {
     const start = e.fork || e.resume !== undefined ? undefined : this.starts.get(e.subagentType)
-    return start === undefined ? null : { to: start.parent, description: start.description, deliver: start.background }
+    return start === undefined || start.reported ? null : { to: start.parent, description: start.description, deliver: start.background }
   }
 
   // `agent.report`: the report of a start the plugin made answers the call of a foreground start, which waits for it. A background start's is told by the plugin from `$.state`. A report is matched by its type alone, which belongs to one start,
