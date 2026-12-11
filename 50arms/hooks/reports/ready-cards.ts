@@ -21,6 +21,8 @@ export type CardRow = {
   conflict_on_active_count: number
   review_runnable: boolean
   next_pre_gate: string | null
+  // DXUI-225 (hotfix): a live build item of the dispatch queue carries the card (its own or a parent card's; never its plan's)
+  queued_build: boolean
 }
 
 // The dispatchable card types: Epic and Feature are containers, a Task is a leaf nobody dispatches.
@@ -36,6 +38,7 @@ const JUDGED_FIELDS: Record<string, (value: unknown) => boolean> = {
   conflict_on_active_count: v => typeof v === 'number',
   review_runnable: v => typeof v === 'boolean',
   next_pre_gate: v => v === null || typeof v === 'string',
+  queued_build: v => typeof v === 'boolean',
 }
 
 // `GET /api/issues` page size (its maximum): a plan's ToDo cards never approach it, and a truncated page fails loudly below.
@@ -69,14 +72,16 @@ export function parseCardRow(raw: unknown): CardRow | null {
   return r as unknown as CardRow
 }
 
-// Whether a ToDo card could be claimed right now: a dispatchable type, nobody holding it (no assigned agent, no live dispatch), and
-// nothing in its way (no hold, no open problem, no unmet depends_on, no active conflict_on). A card whose reason it cannot run is recorded
-// on it stops counting, which is what makes the block's "dispatch it, or record why not" satisfiable.
+// Whether a ToDo card could be claimed right now: a dispatchable type, nobody holding it (no assigned agent, no live dispatch), not
+// already carried by the dispatch queue, and nothing in its way (no hold, no open problem, no unmet depends_on, no active conflict_on).
+// A card whose reason it cannot run is recorded on it stops counting, which is what makes the block's "dispatch it, or record why not" satisfiable.
+// DXUI-225 (hotfix): a queued card waiting for an agent is already dispatched; listing it pushed an orchestrator to open a problem for nothing.
 export function isReadyCard(card: CardRow): boolean {
   return (
     DISPATCHABLE_TYPES.has(card.type) &&
     card.assigned_agent === null &&
     card.dispatch === null &&
+    !card.queued_build &&
     card.blocked === null &&
     card.open_problem_count === 0 &&
     !card.waiting_on &&
@@ -85,10 +90,10 @@ export function isReadyCard(card: CardRow): boolean {
 }
 
 // Whether a card's plan review can run now and nobody is working it: the dashboard's `review_runnable` (readied, live, unheld, unblocked, its
-// next PRE gate needing neither a build nor a person, so never `plan-design`) holds, with no session holding the card and no live dispatch on it.
+// next PRE gate needing neither a build nor a person, so never `plan-design`) holds, with no session holding the card, no live dispatch on it and no queue item carrying it (the queue runs its gates, DXUI-225).
 // Its `depends_on` / `conflict_on` edges are no part of it: that is the case this names, a build waiting while its review can start.
 export function isReviewableCard(card: CardRow): boolean {
-  return card.review_runnable && card.next_pre_gate !== null && card.assigned_agent === null && card.dispatch === null
+  return card.review_runnable && card.next_pre_gate !== null && card.assigned_agent === null && card.dispatch === null && !card.queued_build
 }
 
 export type Read<T> = { ok: true; value: T } | { ok: false; reason: string }
