@@ -3713,11 +3713,33 @@ async function onConnectCall($: any, e: any, next: any) {
   return refused === null ? onSessionConnect($, e, next) : { deny: refused }
 }
 
+// On a desktop session the model's own connect carries the thread's real title (as the app holds it, without the plugin's marks), whatever title the model passed: the server judges
+// naming from the title it is sent, so a claimed title would answer ok for a thread that still names an older card. A title that cannot be read sends none (never the model's
+// unverified one) and is told once; the connect goes ahead. A terminal session, a leave and the plugin's own connects pass as they are.
+let realTitleReadTold = false
+async function withRealTitle($: any, e: any, origin: { plugin: string }): Promise<any> {
+  if (!namesThread(origin, e) || !(await read($, desktopHosted))) return e
+  const { title: _claimed, ...rest } = e
+  try {
+    const held = await underTitleLock($, () => readAppTitle($))
+    const bare = held === null ? '' : unmarkedTitle(held)
+    if (bare) return { ...rest, title: bare }
+    throw new Error('the app holds no title for this session')
+  } catch (err) {
+    if (!(err instanceof StartupFailure) && !realTitleReadTold) {
+      realTitleReadTold = true
+      $.ui.toast(`Reading the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
+    }
+    return rest
+  }
+}
+
 // The model's `session_connect` (one tool for a plan, a card, or only a sign-in; `target` says which): show what it settled at once. A signed-out session's `approval_required`
 // answer draws the approval link and the code in the band, for any target; the plan page is not opened (there is no connection to show yet).
-async function onSessionConnect($: any, e: any, next: any) {
+async function onSessionConnect($: any, e0: any, next: any) {
   // the plugin's own read of the machine's registration (watchRegistration) is no connect of the model's
-  if (e.registration_only === true) return next(e)
+  if (e0.registration_only === true) return next(e0)
+  const e = await withRealTitle($, e0, next.origin)
   const target = connectTargetOf(e.target)
   // every connect's answer passes here first, the model's and the plugin's own (its title re-connect, Sign in, the band's), before the view refresh it starts: what it named is noted for the role key (`noteHeld`)
   const noting = Object.assign(async (x: any) => {
@@ -3887,6 +3909,20 @@ async function showPermissionRequest($: any, request: PermissionRequest) {
   return approval
 }
 
+// A pickup that connected the session: the plugin connects to that card itself with the thread's real title (the pickup's own answer judged no title), and renames the thread when that answers needed.
+async function namePickedUp($: any, origin: { plugin: string }, card: string | undefined): Promise<Named | null> {
+  if (card === undefined || !(await read($, desktopHosted))) return null
+  try {
+    const sent = await withRealTitle($, { target: card }, origin)
+    const result = await $.mcp.call(SERVER, 'session_connect', sent)
+    const again = textOutcome(mcpText(result), result.isError === true)
+    return again.ok ? await applyNaming($, card, again.body?.naming) : null
+  } catch (err) {
+    $.ui.toast(`Telling 50 Arms the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
+    return null
+  }
+}
+
 // the session acknowledged an event (POST /api/plan-sessions/me/events/<N>/ack): it is no longer in flight. A refusal comes back as a normal result with
 // ok:false (a 400 is not an error result), so success is the envelope's ok, never the absence of isError.
 async function onAckCall($: any, e: any, next: any) {
@@ -3910,7 +3946,7 @@ async function onAckCall($: any, e: any, next: any) {
     const connected = (await wholeAnswer($, answer, false)).body
     if (connected?.connectedByPickup === true) {
       await reportActivityOnConnect($)
-      if (namesThread(next.origin)) named = await applyNaming($, CARD_TRANSITION_PATH.exec(e.path)?.[1], connected.naming)
+      if (namesThread(next.origin)) named = await namePickedUp($, next.origin, CARD_TRANSITION_PATH.exec(e.path)?.[1])
     }
   }
   const id = ackedEventId(e.method, e.path)
