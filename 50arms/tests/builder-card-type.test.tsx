@@ -8,7 +8,6 @@ import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
 import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, startFailedReason, subAgentFailedReason, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
-import { relayLine } from '../hooks/relay/delivery'
 import { test, SURFACES, dashboard, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
@@ -449,6 +448,12 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(ownReportsOwed(ownReportReceived(cur, report({ status: 'failed', text: '' })).next)).toEqual([{ agentId: 'a1', to: 'a77', notice: reportNotice('build', 'a1', 'failed', '') }])
   })
 
+  test("the spawn's record never overwrites an entry an early report already wrote", () => {
+    const early = ownReportReceived(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), report()).next
+    expect(ownStartRecorded(early, 'a1', { to: null, description: 'build', deliver: true })).toBe(early)
+    expect(ownReportsOwed(ownStartRecorded(early, 'a1', { to: 'a77', description: 'other', deliver: false }))).toHaveLength(1)
+  })
+
   test('the record evicts nothing: every start is owed until its report is told', () => {
     let cur = {}
     for (let i = 0; i < 300; i++) cur = ownStartRecorded(cur, `a${i}`, { to: null, description: 'x', deliver: true })
@@ -460,7 +465,8 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     const types = fresh()
     const { env, w } = worldOf(types)
     await agentCall(types, env, w, call({ agentId: 'a77' }))
-    expect(types.onReport({ agentId: 'a9', subagentType: TYPE, status: 'completed', text: 'x' })).toBeNull()
+    // a type belongs to one start, so the report is matched by its type alone
+    expect(types.onReport({ agentId: 'a9', subagentType: 'Explore', status: 'completed', text: 'x' })).toBeNull()
     expect(types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })).toEqual({ to: 'a77', description: 'build', deliver: true })
     expect(types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })).toBeNull()
   })
@@ -567,8 +573,8 @@ for (const surface of SURFACES) {
   describe(`the end of a structured start on ${surface}`, () => {
     const TYPE_OF_START = '50arms:work-cp-200-l-1'
     const REPORT = reportNotice('build', 'a1', 'completed', 'All done.')
-    // told to the main conversation, a report comes as a session event
-    const NOTICE = relayLine(REPORT)
+    // told to the main conversation, a report is a sub-agent's report, not a plan event
+    const NOTICE = REPORT
     const owedRecord = (over: Record<string, unknown> = {}) => ({ a1: { to: null, description: 'build', deliver: true, notice: null, ...over } })
     const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, ...over } })
 
@@ -657,7 +663,7 @@ for (const surface of SURFACES) {
       d.relay.dropPrompts('busy')
       await reportOf($)
       await d.clock.settle()
-      expect(d.toasts.some((t: string) => /sub-agent's report was not told to the session/.test(t))).toBe(true)
+      expect(d.toasts.some((t: string) => /was not told to the session, and is tried again/.test(t))).toBe(true)
       expect(owed(d)['a1']).toMatchObject({ notice: REPORT })
       d.relay.acceptPrompts()
       await d.clock.advance(60_000)
@@ -688,14 +694,45 @@ for (const surface of SURFACES) {
       await reportOf($)
       await d.clock.settle()
       expect(d.sends).toEqual([])
-      expect(toldReports(d)).toEqual([relayLine(endedCallerNotice('a77', REPORT))])
+      expect(toldReports(d)).toEqual([endedCallerNotice('a77', REPORT)])
       expect(owed(d)).toEqual({})
+    })
+
+    test("a report that arrives while another is being told is told too, though the first prompt settles only at the turn's end", async ($, on) => {
+      const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: null } } })
+      const held = d.relay.holdPrompts()
+      await d.clock.settle()
+      expect(d.relay.attempts.map((a: { text: string }) => a.text)).toEqual([REPORT])
+      await reportOf($, { agentId: 'a2', text: 'Second.' })
+      await d.clock.settle()
+      expect(d.relay.attempts.map((a: { text: string }) => a.text)).toEqual([REPORT, reportNotice('second', 'a2', 'completed', 'Second.')])
+      held.release()
+      await d.clock.settle()
+      expect(owed(d)).toEqual({})
+    })
+
+    test("a refused send to one calling sub-agent holds back no report owed to the main conversation", async ($, on) => {
+      const d = await started($, on, { owed: { ...owedRecord({ to: 'a77', notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } } })
+      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
+      d.setSendMode('refused')
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([reportNotice('second', 'a2', 'completed', 'Second.')])
+      expect(owed(d)['a1']).toMatchObject({ to: 'a77', notice: REPORT })
+      expect(owed(d)['a2']).toBeUndefined()
+    })
+
+    test("a refused report is shown as a failure once, however often it is tried again", async ($, on) => {
+      const d = await started($, on, { owed: owedRecord({ notice: REPORT }) })
+      d.relay.dropPrompts('busy')
+      await d.clock.settle()
+      await d.clock.advance(60_000)
+      expect(d.toasts.filter((t: string) => /was not told to the session, and is tried again/.test(t))).toHaveLength(1)
     })
 
     test("two reports that come while the first is being told are both told, in order, once", async ($, on) => {
       const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } } })
       await d.clock.settle()
-      expect(toldReports(d)).toEqual([relayLine(REPORT), relayLine(reportNotice('second', 'a2', 'completed', 'Second.'))])
+      expect(toldReports(d)).toEqual([REPORT, reportNotice('second', 'a2', 'completed', 'Second.')])
       expect(owed(d)).toEqual({})
     })
 

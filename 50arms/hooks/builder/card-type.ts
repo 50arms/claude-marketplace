@@ -164,10 +164,11 @@ export type OwnStartReports = Record<string, OwnStartReport>
 
 // the record after the engine started a sub-agent of the plugin's own start. Every entry is owed something until its report is told, so none is ever evicted: the engine reports a run that ends or is stopped, which ends the entry.
 export function ownStartRecorded(cur: OwnStartReports, agentId: string, entry: Omit<OwnStartReport, 'notice'>): OwnStartReports {
-  return { ...cur, [agentId]: { ...entry, notice: null } }
+  // a sub-agent that ended at once can have reported before this: its entry, notice and all, is left as it is
+  return cur[agentId] !== undefined ? cur : { ...cur, [agentId]: { ...entry, notice: null } }
 }
 
-// the record after a refused delivery: the notice is owed again, in the place the record holds
+// the record after a refused delivery: the notice is owed again, after the ones now owed (a record keeps no place for what left it)
 export function ownReportPutBack(cur: OwnStartReports, agentId: string, entry: OwnStartReport): OwnStartReports {
   return { ...cur, [agentId]: entry }
 }
@@ -291,11 +292,11 @@ export class CardTypes {
     return start === undefined ? null : { to: start.parent, description: start.description, deliver: start.background }
   }
 
-  // `agent.report`: the report of a start the plugin made answers the call of a foreground start, which waits for it. A background start's is told by the plugin from `$.state`. The first report of a start returns its record, so
-  // a report that arrives before the spawn hook has written the owed record (a sub-agent that ends at once) writes it from here; a later report (a resume's) returns none.
+  // `agent.report`: the report of a start the plugin made answers the call of a foreground start, which waits for it. A background start's is told by the plugin from `$.state`. A report is matched by its type alone, which belongs to one start,
+  // so one that comes before the spawn's answer is kept. The first report of a start returns its record, so a report that arrives before the spawn hook has written the owed record (a sub-agent that ends at once) writes it from here; a later report (a resume's) returns none.
   onReport(r: Report): Omit<OwnStartReport, 'notice'> | null {
     const start = this.starts.get(r.subagentType)
-    if (start === undefined || start.agentId !== r.agentId) return null
+    if (start === undefined) return null
     if (!start.background) start.ended(r)
     if (start.reported) return null
     start.reported = true

@@ -5145,52 +5145,66 @@ function retryOwnReports($: any): void {
   ownReportRetry = $.clock.after(OWN_REPORT_RETRY_MS, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
 }
 
-// the next report owed, read inside an `update` so it is the state as it stands now (a `read` shows the state as the hook began), null when none
-async function nextOwedReport($: any): Promise<OwedReport | null> {
+// the next report owed that this pass has not failed on, read inside an `update` so it is the state as it stands now (a `read` shows the state as the hook began), null when none
+async function nextOwedReport($: any, failed: ReadonlyMap<string, string>): Promise<OwedReport | null> {
   let next: OwedReport | null = null
   await update($, ownStartReports, cur => {
-    next = ownReportsOwed(cur)[0] ?? null
+    next = ownReportsOwed(cur).find(o => !failed.has(o.agentId)) ?? null
     return cur
   })
   return next
 }
 
-// Tells each owed report of a start of the plugin's own, oldest first, one pump at a time. A report is DELIVERED when the engine call that carries it is made (as the relay's events are, `issueEvent`): it leaves `$.state` then, so a reload
-// of the plugin neither strands it nor tells it twice, and the pump does not wait for a prompt that settles only when the turn ends. A report to the main conversation that the session then refuses is put back and tried again;
-// a send to a calling sub-agent that fails, or a caller list that cannot be read, leaves the report where it is and is tried again. Every failure is a toast. A calling sub-agent that has ended is sent nothing, since a message would resume it:
-// its report comes whole to the main conversation instead.
+const REFUSED_REPORT = 'A sub-agent report the session refused'
+
+// Tells each owed report of a start of the plugin's own, oldest first, one pump at a time. A report is DELIVERED when the engine call that carries it is made (as the relay's events are): it leaves `$.state` then, so a reload
+// of the plugin neither strands it nor tells it twice, and the pump does not wait for a prompt that settles only when the turn ends. A report to the main conversation that the session then refuses is put back (after the ones now owed)
+// and tried again. A send to a calling sub-agent that fails, or a caller list that cannot be read, leaves that report where it is for the next try and holds no other report back. A failure is shown once however often it is tried again.
+// A calling sub-agent that has ended is sent nothing, since a message would resume it: its report comes whole to the main conversation instead.
 function deliverOwnReports($: any): Promise<void> {
   if (ownReportPump !== null) return ownReportPump
   ownReportPump = (async () => {
+    const failed = new Map<string, string>()
     try {
-      for (let owed = await nextOwedReport($); owed !== null; owed = await nextOwedReport($)) {
-        const to = owed.entry.to
-        const live = to === null ? false : await callerRuns($, to)
-        if (to !== null && live) {
-          const sent = await $.session.send({ to: { agentId: to }, text: owed.notice })
-          if (sent?.isDelivered !== true) throw new Error(`the report to ${to} was not delivered (${sent?.reason ?? 'no reason given'})`)
-          await update($, ownStartReports, cur => ownReportSettled(cur, owed.agentId))
-          continue
+      for (let owed = await nextOwedReport($, failed); owed !== null; owed = await nextOwedReport($, failed)) {
+        const agentId = owed.agentId
+        try {
+          const to = owed.entry.to
+          if (to !== null && (await callerRuns($, to))) {
+            const sent = await $.session.send({ to: { agentId: to }, text: owed.notice })
+            if (sent?.isDelivered !== true) throw new Error(`the report of ${agentId} to ${to} was not delivered (${sent?.reason ?? 'no reason given'})`)
+            await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
+            continue
+          }
+          // the call is made here (the prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal
+          const done = submitEvent($, to === null ? owed.notice : endedCallerNotice(to, owed.notice))
+          await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
+          void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, owed, failure))).catch(err => lostOwnReport($, owed, err))
+        } catch (err: any) {
+          failed.set(agentId, errMessage(err))
         }
-        const issued = await issueEvent($, to === null ? owed.notice : endedCallerNotice(to, owed.notice), false)
-        await update($, ownStartReports, cur => ownReportSettled(cur, owed.agentId))
-        void issued.done.then(failure => (failure === null ? undefined : refusedOwnReport($, owed, failure)))
       }
-    } catch (err) {
-      retryOwnReports($)
-      throw err
     } finally {
       ownReportPump = null
+    }
+    if (failed.size > 0) {
+      retryOwnReports($)
+      throw new Error(`a sub-agent's report was not told, and is tried again: ${[...failed.values()].join('; ')}`)
     }
   })()
   return ownReportPump
 }
 
-// the session refused a report the engine call carried: it is owed again, and said so
+// the session refused a report the engine call carried: it is owed again, and said so once
 async function refusedOwnReport($: any, owed: OwedReport, failure: string): Promise<void> {
   await update($, ownStartReports, cur => ownReportPutBack(cur, owed.agentId, owed.entry))
-  $.ui.toast(`A sub-agent's report was not told to the session, and is tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
+  detach($, REFUSED_REPORT, Promise.reject(new Error(`the report of sub-agent ${owed.agentId} was not told to the session, and is tried again: ${failure}`)))
   retryOwnReports($)
+}
+
+// a refused report that could not be put back is lost: said loudly, naming it
+function lostOwnReport($: any, owed: OwedReport, err: unknown): void {
+  detach($, `A sub-agent report was lost (${owed.agentId})`, Promise.reject(new Error(`the report of sub-agent ${owed.agentId} ("${owed.entry.description}") was refused by the session and could not be put back (${errMessage(err)}), so it is lost: ${owed.notice.slice(0, FAILURE_TOAST_MAX)}`)))
 }
 
 // whether the sub-agent that made a call still runs (a message to one that ended would resume it); a list that cannot be read is a failure, tried again
