@@ -645,6 +645,38 @@ for (const surface of SURFACES) {
       await running
     })
 
+    testWithHeldEngine("a start whose report came before the spawn hook recorded it owes nothing afterwards: a resume's report adds no second finish record and tells no second report", async ($, on) => {
+      on('classic.SessionStart', () => ({}) as any)
+      on('classic.SubagentStart', () => ({}) as any)
+      on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
+      on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
+      const types: string[] = []
+      on('agent.register', (_$: any, e: any) => (types.push(`50arms:${e.name}`), { value: { agent: `50arms:${e.name}` } }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
+      const d = dashboard(on)
+      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: INSTRUCTION } }
+      await startSession($, d, surface)
+      const running = $.tool.call({ tool: 'Agent', ...call() } as any)
+      await d.clock.settle()
+      expect(types).toHaveLength(1)
+      // the start's report arrives before the spawn hook has recorded its owed entry
+      await reportOf($, { subagentType: types[0] })
+      await d.clock.settle()
+      await $.agent.spawn({ subagentType: types[0], prompt: brief(), description: 'build', model: 'sonnet', background: true } as any)
+      await d.clock.settle()
+      expect(owed(d)['a1']).toBeUndefined()
+      const toldBefore = toldReports(d).length
+      const finishesBefore = finishRecords(d).filter((r: { id: string }) => r.id === 'a1').length
+      // a resume's report is the engine's: nothing is owed, recorded or told again
+      await reportOf($, { subagentType: types[0], text: 'Resumed.' })
+      await d.clock.settle()
+      expect(owed(d)).toEqual({})
+      expect(toldReports(d)).toHaveLength(toldBefore)
+      expect(finishRecords(d).filter((r: { id: string }) => r.id === 'a1')).toHaveLength(finishesBefore)
+      await d.clock.advance(60_000)
+      await running
+    })
+
     test("a start made from a sub-agent ends its brief and context, and names no finish: the main session did not start it", async ($, on) => {
       const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: spawned({ direct: false, parent: 'a77' }) })
       d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
