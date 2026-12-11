@@ -55,6 +55,37 @@ const personStops = {
 }
 export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
 
+/**
+ * CP-273: the host refuses a call to the model made from inside a prompt.submit hook (it would wait on the turn the hook holds). A prompt whose text is `HELD_PROMPT` keeps its hook open for HELD_PROMPT_MS after
+ * the hooks beneath answered, and a prompt the plugin submits meanwhile is refused with the host's words. `testWithPromptHost` is `test` with that hook loaded.
+ */
+export const HELD_PROMPT = 'held prompt hook'
+export const HELD_PROMPT_MS = 2_000
+export const PROMPT_HOOK_REFUSAL = 'prompt.submit: called from a prompt.submit hook, it would wait on the turn this hook is holding'
+const promptHost = {
+  name: 'prompt-host',
+  tier: 'append',
+  register(on: any) {
+    on('prompt.submit', async ($: any, e: any, next: any) => {
+      const g = globalThis as any
+      if (e.text !== 'held prompt hook') {
+        if ((g.__heldPromptHooks ?? 0) > 0 && next.origin.plugin !== 'engine') throw new Error('prompt.submit: called from a prompt.submit hook, it would wait on the turn this hook is holding')
+        return next(e)
+      }
+      g.__heldPromptHooks = (g.__heldPromptHooks ?? 0) + 1
+      try {
+        const r = await next(e)
+        await $.clock.sleep(2000)
+        return r
+      } finally {
+        g.__heldPromptHooks--
+      }
+    })
+  },
+}
+export const testWithPromptHost = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [promptHost] }, body))
+
+
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x
 const fsKey = (path: string): string => path.replace(/^(?:.*\/)?[A-Za-z]:/, '').replaceAll('\\', '/')
