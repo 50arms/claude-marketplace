@@ -22,7 +22,7 @@ import type { PacingEnv } from './pacing-line'
 // stands in for it. The model a spawn runs on is read as the engine resolves it (`requestedModelOf`): the call's `model`, else the agent type's own model
 // from its agent file (`agentFileModel`), else the parent's. Its effort is the agent type's own (`agentFileEffort`): the Agent tool's own `effort`
 // argument is not in the spawn hook's input, so a lower one cannot be seen here. A structured brief's start runs as its own agent type, which carries no model and no effort: its
-// model is the call's `model` and its effort the call's `effort`, which the Agent call's own hook holds for its spawn (`callEffort`).
+// model is the call's `model` and its effort the call's `effort`, which the start's own agent type holds for its spawn (`callEffort`).
 //
 // BEHAVIOUR GUARD ONLY: it hooks `agent.spawn` and nothing else, never `tool.call`, so an agent can always save its work (commits, pushes, card
 // writes) however tight the budget. It FAILS CLOSED for a signed-in session: a claim that cannot be made (the deadline passed, an error or malformed
@@ -275,7 +275,7 @@ export function spawnGuard(env: PacingEnv) {
       if ('deny' in graded) return { deny: graded.deny }
       // a structured brief's start runs as its own type, which names no model or effort: the call's own stand. A fork inherits the parent's model and runs on no agent file of its own:
       // its effort cannot be told
-      let own: Own | undefined = { model: null, effort: designer.structured ? env.callEffort(e.tool_use_id) : null }
+      let own: Own | undefined = { model: null, effort: designer.structured ? env.callEffort(e.subagentType) : null }
       if (!designer.structured && !e.fork) {
         const read = await readOwnGrade(env, e)
         if ('deny' in read) return { deny: read.deny }
