@@ -110,13 +110,13 @@ export const typeCallFailedReason = (brief: Brief, failure: string) =>
 export const typeFailedReason = (brief: Brief) =>
   `This ${what(brief)} is refused: the check that starts it as its own agent type failed or ran past its budget, so it is not started without its role and behavior policies. Start it again; if it keeps failing, tell the person.`
 
-type Hold = { agent: string; message: string; effort: string }
+type Hold = { agent: string; message: string }
 
 export class CardTypes {
   // the type registered for each start, by its short name
   private readonly types = new Map<string, Registered & { card: string }>()
   // the offers held open now, by the id of the Agent call that holds each (the engine gives the call's every event, and the spawn it becomes, that one id): the type's full name, the
-  // sub-agent's first message and the call's effort, from the start's `tool.call` hook until its own spawn has answered or its call has ended. While any is open, every agent listing
+  // sub-agent's first message, from the start's `tool.call` hook until its own spawn has answered or its call has ended. While any is open, every agent listing
   // can name its type.
   private readonly holds = new Map<string, Hold>()
   // the number of this load's last start, which names its type with the load's tag
@@ -130,11 +130,6 @@ export class CardTypes {
   offered(agent: string, resuming: boolean): boolean | null {
     if (![...this.types.values()].some(t => t.agent === agent)) return null
     return resuming || [...this.holds.values()].some(h => h.agent === agent)
-  }
-
-  // the effort the Agent call of a structured brief names, while its offer is held (the spawn hook's input carries no effort, so the usage-pacing guard reads it here); null for any other call
-  callEffortOf(toolUseId: string): string | null {
-    return this.holds.get(toolUseId)?.effort ?? null
   }
 
   // `tool.call` of the Agent tool: a structured brief is read, its start's own type registered, and the type offered until the spawn the call becomes has started. Any other call goes on.
@@ -152,7 +147,7 @@ export class CardTypes {
     try {
       const made = await this.prepare(env, brief)
       if ('deny' in made) return made
-      this.holds.set(id, { agent: made.agent, message: isText(brief.message) ? brief.message : START_MESSAGE, effort: e.effort as string })
+      this.holds.set(id, { agent: made.agent, message: isText(brief.message) ? brief.message : START_MESSAGE })
       return await next(e)
     } finally {
       // already gone when its own spawn answered

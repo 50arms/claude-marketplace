@@ -113,11 +113,11 @@ for (const surface of SURFACES) {
 
     test('a sub-agent still running means nothing new happens, and the break is spent', async ($, on) => {
       const d = await started($, on)
-      await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+      await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: 'general-purpose' } as any)
       await leave($)
       await endTurn($, d)
       expect(d.clearRuns).toHaveLength(0)
-      await $.classic.SubagentStop({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high', stop_hook_active: false, agent_transcript_path: '/x/agent-a1b2c3.jsonl', background_tasks: [] } as any)
+      await $.classic.SubagentStop({ agent_id: 'a1b2c3', agent_type: 'general-purpose', stop_hook_active: false, agent_transcript_path: '/x/agent-a1b2c3.jsonl', background_tasks: [] } as any)
       await endTurn($, d)
       expect(d.clearRuns).toHaveLength(0)
     })

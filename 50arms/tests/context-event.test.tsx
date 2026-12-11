@@ -9,7 +9,7 @@ import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CONTEXT_DEADLINE_MS } from '../hooks/context/events'
 import { test, EVENT_TEXT, SURFACES, dashboard, deliveredReports, firstPrompt, startSession, said } from './plan-kit'
 
-const START = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
+const START = { agent_id: 'a1', agent_type: 'general-purpose' }
 const BUNDLE_PATH = '/api/behavior-events/bundle'
 const MIN = 60_000
 const BUNDLE_WAIT_MS = 4_000

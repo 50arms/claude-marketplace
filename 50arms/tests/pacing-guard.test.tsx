@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // `agent.spawn` only: no tool call is ever held, so an agent can still commit, push and write its card.
 import { describe, expect } from 'claude-code/testing'
 
-import { REFUSAL_PREFIX, designerFloor, agentFileEffort, agentFileModel, decideSpawn, designerCallFix, designerCardOf, designerFix, designerShortfall, designerStartOf, pacingRefusal, isDesignerBrief, isTight, ownAgentFile, requestedModelOf, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
+import { REFUSAL_PREFIX, designerFloor, decideSpawn, designerCallCheck, designerCardOf, designerFix, designerShortfall, designerStartOf, isAgentTool, pacingRefusal, isDesignerBrief, isTight, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
 // boards' plan-design review grades the designer floor follows
 const SONNET_MEDIUM = { model: 'sonnet', effort: 'medium' } as const
 const OPUS_HIGH = { model: 'opus', effort: 'high' } as const
@@ -148,7 +148,7 @@ describe('decideSpawn (the decision table)', () => {
 
   test('a designer below the grade on model is refused with an event carrying the grade, the floor and what it runs on; it is not a pacing refusal', () => {
     for (const model of ['haiku', 'claude-haiku-5-5']) {
-      const part = designerShortfall(SONNET_MEDIUM, model, 'high', '50arms:worker-haiku-high')
+      const part = designerShortfall(SONNET_MEDIUM, model, 'high', 'general-purpose')
       expect(part).toEqual({ event: 'subagent.refused.designer_below_floor', slots: { design_grade_model: 'sonnet', design_grade_effort: 'medium', design_floor_model: 'opus', design_floor_effort: 'medium', requested_model: model, requested_effort: 'high' } })
       expect(workflowText(part!, null).startsWith(REFUSAL_PREFIX)).toBe(false)
     }
@@ -173,26 +173,24 @@ describe('decideSpawn (the decision table)', () => {
     expect(designerShortfall({ model: 'fable', effort: 'high' }, 'opus', 'high', 'x')).not.toBeNull()
   })
 
-  // what the plugin's agent files name, as the env lists them
-  const TYPES = [
-    { type: '50arms:worker-haiku-low', model: 'haiku', effort: 'low' },
-    { type: '50arms:worker-fable-high', model: 'fable', effort: 'high' },
-    { type: '50arms:worker-opus-high', model: 'opus', effort: 'high' },
-    { type: '50arms:worker-sonnet-medium', model: 'sonnet', effort: 'medium' },
-    { type: '50arms:worker-sonnet-high', model: 'sonnet', effort: 'high' },
-  ]
-  test('the refusal names the cheapest of the plugin own agent types that meets the floor, whatever order they are listed in, or says none does', () => {
-    const cheapest = (model: string, type: string) => ({ event: 'subagent.refused.designer_fix_agent_type', slots: { design_floor_model: model, cheapest_agent_type: type } })
-    expect(designerFix({ model: 'opus', effort: 'medium' }, TYPES)).toEqual(cheapest('opus', '50arms:worker-opus-high'))
-    expect(designerFix(SONNET_MEDIUM, TYPES)).toEqual(cheapest('opus', '50arms:worker-opus-high'))
-    expect(designerFix({ model: 'fable', effort: 'high' }, TYPES)).toEqual(cheapest('fable', '50arms:worker-fable-high'))
-    expect(designerFix({ model: 'opus', effort: 'max' }, TYPES)).toEqual({ event: 'subagent.refused.designer_fix_none', slots: {} })
+  test('the refusal names the model and effort to pass in the Agent call: the floor, whatever the board grade', () => {
+    const fix = (model: string, effort: string) => ({ event: 'subagent.refused.designer_fix_call', slots: { design_floor_model: model, design_floor_effort: effort } })
+    expect(designerFix({ model: 'opus', effort: 'medium' })).toEqual(fix('opus', 'medium'))
+    expect(designerFix(SONNET_MEDIUM)).toEqual(fix('opus', 'medium'))
+    expect(designerFix({ model: 'fable', effort: 'high' })).toEqual(fix('fable', 'high'))
   })
 
-  test('an effort the plugin cannot tell is refused; an unknown model name is left alone as before', () => {
+  test('a call naming no effort or no model is refused; an unknown model name is left alone as before', () => {
     expect(designerShortfall(SONNET_MEDIUM, 'sonnet', null, 'general-purpose')).toMatchObject({ event: 'subagent.refused.designer_effort_unknown', slots: { agent_type: 'general-purpose' } })
     expect(designerShortfall(SONNET_MEDIUM, 'mystery-model', 'medium', 'x')).toBeNull()
-    expect(designerShortfall(SONNET_MEDIUM, undefined, 'medium', 'x')).toBeNull()
+    expect(designerShortfall(SONNET_MEDIUM, undefined, 'medium', 'x')).toMatchObject({ event: 'subagent.refused.designer_below_floor' })
+  })
+
+  test('the Agent tool is told by its name, Task included', () => {
+    expect(isAgentTool('Agent')).toBe(true)
+    expect(isAgentTool('Task')).toBe(true)
+    expect(isAgentTool('Bash')).toBe(false)
+    expect(isAgentTool('mcp__x__Agent')).toBe(false)
   })
 
   test('the card a designer brief names is the word after the profile on its first line', () => {
@@ -202,108 +200,67 @@ describe('decideSpawn (the decision table)', () => {
     expect(designerCardOf('work CP-1')).toBeNull()
   })
 
-  test('an agent file names its effort in the frontmatter only', () => {
-    expect(agentFileEffort('---\nmodel: sonnet\neffort: high\n---\neffort: low')).toBe('high')
-    expect(agentFileEffort('---\nmodel: sonnet\n---\n')).toBeUndefined()
-  })
-
-  // CP-162 fix pass (code-architecture round 1): the model a spawn runs on is the call's `model`, else the agent type's own model, else the parent's
-  test('the model a spawn runs on is the call\'s model, else the agent type\'s own, else the parent\'s; a fork always inherits the parent\'s', () => {
-    const base = { fork: false, parentModel: 'opus' }
-    expect(requestedModelOf({ ...base, model: 'haiku' }, 'sonnet')).toBe('haiku')
-    expect(requestedModelOf({ ...base, model: undefined }, 'sonnet')).toBe('sonnet')
-    expect(requestedModelOf({ ...base, model: undefined }, null)).toBe('opus')
-    expect(requestedModelOf({ fork: true, parentModel: 'opus', model: 'haiku' }, 'sonnet')).toBe('opus')
-  })
-
-  test('a plugin\'s own agent type is read from its agent file under the plugin root; any other type has none', () => {
-    expect(ownAgentFile('50arms', '/p/50arms', '50arms:worker-sonnet-high')).toBe('/p/50arms/agents/worker-sonnet-high.md')
-    expect(ownAgentFile('50arms', '/p/50arms', '50arms:team:worker-sonnet-high')).toBe('/p/50arms/agents/team/worker-sonnet-high.md')
-    expect(ownAgentFile('50arms', '/p/50arms', 'general-purpose')).toBeNull()
-    expect(ownAgentFile('50arms', '/p/50arms', 'Explore')).toBeNull()
-    expect(ownAgentFile('50arms', '/p/50arms', 'other:worker-sonnet-high')).toBeNull()
-  })
-
-  test('the model an agent file names is read from its frontmatter; inherit or none names the parent\'s', () => {
-    expect(agentFileModel('---\nname: worker-sonnet-high\nmodel: sonnet\neffort: high\n---\n\nbody model: haiku')).toBe('sonnet')
-    expect(agentFileModel('---\r\nmodel: "claude-opus-4-8"\r\n---\r\n')).toBe('claude-opus-4-8')
-    expect(agentFileModel('---\nmodel: inherit\n---\n')).toBeUndefined()
-    expect(agentFileModel('---\nname: x\n---\n')).toBeUndefined()
-    expect(agentFileModel('no frontmatter, model: sonnet')).toBeUndefined()
-  })
-
-  // a claim the plugin can make (the figures carry no cap), the board's grade (Opus at high) and an env whose agent file names `agentGrade`, and whose Agent call named `callEffort`
-  const guardEnv = (agentGrade: { model: string | null; effort: string | null } | undefined, call: () => Promise<unknown>, callEffort: string | null = null): PacingEnv => ({
+  // the board's grade (Opus at high), the words of the floor lines and no claim: the tool check makes none
+  const checkEnv = (grade: unknown = OPUS_HIGH, asked: [string[], string | undefined][] = []): PacingEnv => ({
     now: () => Promise.resolve(0), within: (_ms, work) => work, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true),
-    call: ((method: string, path: string) =>
-      path.endsWith('/quality-gates/plan-design/instruction') ? Promise.resolve({ ok: true, status: 200, body: OPUS_HIGH })
-      : call()) as PacingEnv['call'],
-    sleep: () => Promise.resolve(), toast: () => {}, agentGrade: () => Promise.resolve(agentGrade), callEffort: () => callEffort,
-    ownAgentTypes: () => Promise.resolve([{ type: '50arms:worker-opus-high', model: 'opus', effort: 'high' }]), refusalWords,
+    call: ((_method: string, path: string) =>
+      path.endsWith('/quality-gates/plan-design/instruction') ? Promise.resolve({ ok: true, status: 200, body: grade }) : Promise.reject(new Error('the tool check claims nothing'))) as PacingEnv['call'],
+    sleep: () => Promise.resolve(), toast: () => {},
+    refusalWords: async (parts, agentId) => { asked.push([parts.map(p => p.event), agentId]); return parts.map(p => workflowText(p, null)).join('\n\n') },
   })
-  const claimedBody = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 2, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [], worst_limit: null, reason: null, claimed: true, claim_id: 'claim-1', ticket: null }
+  const DRAW = 'gate-designer CP-1\n\nDraw.'
 
-  test('a designer whose agent type runs on Sonnet is refused under an Opus session when it names no model: no claim is made (CP-162 fix pass)', async () => {
-    resetPacing()
-    const env = guardEnv({ model: 'sonnet', effort: 'high' }, () => Promise.reject(new Error('never reached: a refused designer claims nothing')))
-    const e = { prompt: 'gate-designer CP-1\n\nDraw.', subagentType: '50arms:worker-sonnet-high', description: 'd', tool_use_id: 't', fork: false, parentModel: 'opus', background: false } as any
-    let started = false
-    const r = await spawnGuard(env)(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
-    expect(started).toBe(false)
-    expect(r.deny).toMatch(/runs on sonnet at high effort/)
-    expect(r.deny?.startsWith(REFUSAL_PREFIX)).toBe(false)
+  test('a designer call at or above the board grade passes the check', async () => {
+    const env = checkEnv()
+    for (const call of [{ model: 'opus', effort: 'high' }, { model: 'claude-opus-4-8', effort: 'xhigh' }, { model: 'fable', effort: 'max' }]) {
+      expect(await designerCallCheck(env, { prompt: DRAW, ...call })).toBeNull()
+    }
   })
 
-  test('a designer whose agent type runs on Opus is started under a Sonnet session when it names no model (CP-162 fix pass)', async () => {
-    resetPacing()
-    const env = guardEnv({ model: 'opus', effort: 'high' }, () => Promise.resolve({ ok: true, status: 200, body: claimedBody }))
-    const e = { prompt: 'gate-designer CP-1\n\nDraw.', subagentType: '50arms:worker-opus-high', description: 'd', tool_use_id: 't', fork: false, parentModel: 'sonnet', background: false } as any
-    let started: any = null
-    const r = await spawnGuard(env)(e, async (x: any) => { started = x; return { model: 'opus', agentId: 'a' } as any })
-    expect(r.deny).toBeUndefined()
-    expect(started?.model).toBeUndefined()
+  test('a designer call below the grade on model, or on effort, is refused naming the model and effort to pass; it is no pacing refusal', async () => {
+    const env = checkEnv()
+    for (const call of [{ model: 'sonnet', effort: 'high' }, { model: 'opus', effort: 'medium' }, { model: 'haiku', effort: 'max' }]) {
+      const r = await designerCallCheck(env, { prompt: DRAW, ...call })
+      expect(r?.decision).toBe('deny')
+      expect(r?.reason).toMatch(/grade is opus at high effort/)
+      expect(r?.reason).toContain(`runs on ${call.model} at ${call.effort} effort`)
+      expect(r?.reason).toMatch(/model of opus or better and an effort of high or higher/)
+      expect(r?.reason.startsWith(REFUSAL_PREFIX)).toBe(false)
+    }
   })
 
-  // CP-200 (code-architecture round 4): a structured brief whose profile is the designer's is a designer start, read through the one brief reader; its model and effort are its call's
-  test('a designer start is a structured brief of the designer profile, or a first line naming it; another profile or an unreadable brief is none', () => {
-    expect(designerStartOf(JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' }))).toEqual({ card: 'CP-1', structured: true })
-    expect(designerStartOf('gate-designer CP-1\n\nDraw.')).toEqual({ card: 'CP-1', structured: false })
-    expect(designerStartOf('gate-designer ')).toBeNull()
-    expect(designerStartOf(JSON.stringify({ profile: 'work', card: 'CP-1', message: 'gate-designer CP-1' }))).toBeNull()
-    expect(designerStartOf('{"profile": "gate-designer", "card": "cp-1"}')).toBeNull()
-    expect(designerStartOf('Draw it.')).toBeNull()
+  test('a designer call naming no effort, or no model, is refused', async () => {
+    const env = checkEnv()
+    const noEffort = await designerCallCheck(env, { prompt: DRAW, model: 'opus', subagent_type: 'general-purpose' })
+    expect(noEffort?.reason).toMatch(/\(general-purpose\) names no effort/)
+    expect((await designerCallCheck(env, { prompt: DRAW, effort: 'high' }))?.decision).toBe('deny')
+    expect((await designerCallCheck(env, { prompt: DRAW }))?.decision).toBe('deny')
   })
 
-  const structuredDesigner = (model: string) => ({ prompt: JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' }), subagentType: '50arms:worker-haiku-low', model, description: 'd', tool_use_id: 't', fork: false, parentModel: 'opus', background: false }) as any
-
-  test('a structured designer brief below the floor on its call\'s effort is refused before any claim, naming what to pass in its call; no agent file is read', async () => {
-    resetPacing()
-    const env = { ...guardEnv({ model: 'haiku', effort: 'low' }, () => Promise.reject(new Error('never reached: a refused designer claims nothing')), 'medium'), agentGrade: () => Promise.reject(new Error('never read: the type carries no grade')) }
-    let started = false
-    const r = await spawnGuard(env)(structuredDesigner('opus'), async () => { started = true; return { model: 'm', agentId: 'a' } as any })
-    expect(started).toBe(false)
-    expect(r.deny).toBe(`${workflowText(designerShortfall(OPUS_HIGH, 'opus', 'medium', '50arms:worker-haiku-low')!, null)} ${designerCallFix(OPUS_HIGH)}`)
+  test('a board naming Sonnet at medium still refuses a designer below Opus, and passes an Opus one at that effort', async () => {
+    const env = checkEnv(SONNET_MEDIUM)
+    expect((await designerCallCheck(env, { prompt: DRAW, model: 'sonnet', effort: 'high' }))?.decision).toBe('deny')
+    expect(await designerCallCheck(env, { prompt: DRAW, model: 'opus', effort: 'medium' })).toBeNull()
   })
 
-  test('a structured designer brief at the floor on its call\'s model and effort is started and never moved down, however tight the budget', async () => {
-    resetPacing()
-    const tight = { ...claimedBody, budget: 3, sub_agents: 2 }
-    const env = guardEnv({ model: 'haiku', effort: 'low' }, () => Promise.resolve({ ok: true, status: 200, body: tight }), 'high')
-    let started: any = null
-    const r = await spawnGuard(env)(structuredDesigner('opus'), async (x: any) => { started = x; return { model: 'opus', agentId: 'a' } as any })
-    expect(r.deny).toBeUndefined()
-    expect(started?.model).toBe('opus')
+  test('a grade the plugin cannot read refuses the designer call: no default floor stands in', async () => {
+    expect((await designerCallCheck(checkEnv({ model: 'mystery', effort: 'high' }), { prompt: DRAW, model: 'opus', effort: 'high' }))?.reason).toMatch(/could not be read \(the grade names model "mystery"/)
+    const failing: PacingEnv = { ...checkEnv(), call: (() => Promise.resolve({ ok: false, status: 500, body: null })) as PacingEnv['call'] }
+    expect((await designerCallCheck(failing, { prompt: DRAW, model: 'opus', effort: 'high' }))?.reason).toMatch(/plan-design review grade of the board of CP-1 could not be read/)
   })
 
-  test('a designer whose agent type is not the plugin\'s own, and names no model, is refused before any claim: the plugin cannot tell its model', async () => {
-    resetPacing()
-    const env = guardEnv(undefined, () => Promise.reject(new Error('never reached: a refused designer claims nothing')))
-    const e = { prompt: 'gate-designer CP-1\n\nDraw.', subagentType: 'general-purpose', description: 'd', tool_use_id: 't', fork: false, parentModel: 'opus', background: false } as any
-    let started = false
-    const r = await spawnGuard(env)(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
-    expect(started).toBe(false)
-    expect(r.deny).toMatch(/cannot tell which effort the agent type general-purpose runs on/)
-    expect(r.deny?.startsWith(REFUSAL_PREFIX)).toBe(false)
+  test('a call that is not a designer start reads no grade and passes, whatever model and effort it names', async () => {
+    const env = checkEnv({ unreadable: true })
+    for (const input of [{ prompt: 'work CP-1', model: 'haiku', effort: 'low' }, { prompt: 'work CP-1\ngate-designer CP-1' }, {}, null, 'text']) {
+      expect(await designerCallCheck(env, input)).toBeNull()
+    }
+  })
+
+  test('the reason asks for the words of the shortfall event, then of the fix event', async () => {
+    const asked: [string[], string | undefined][] = []
+    const r = await designerCallCheck(checkEnv(OPUS_HIGH, asked), { prompt: DRAW, model: 'sonnet', effort: 'high' }, 'a7')
+    expect(r?.decision).toBe('deny')
+    expect(asked).toEqual([[['subagent.refused.designer_below_floor', 'subagent.refused.designer_fix_call'], 'a7']])
   })
 })
 
@@ -315,7 +272,7 @@ const NO_SLOT = floorRe('subagent.refused.pacing_budget')
 describe('the agent.spawn hook', () => {
   // what the cache holds, as a new sub-agent sees it: the line of the last answer, as an UNFORCED read serves it inside the minute after any read
   const subagentLine = async ($: any, d: any): Promise<string | null> => {
-    const r = await $.classic.SubagentStart({ agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' } as any)
+    const r = await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' } as any)
     // DX-4686: the start's live check is detached from the hook; let it end before the test does
     await d.clock.settle()
     return (r.additionalContext ?? []).find((t: string) => t === 'Pacing line.') ?? null
@@ -428,99 +385,15 @@ describe('the agent.spawn hook', () => {
     expect((await spawn($, { model: 'opus' })).model).toBe('haiku')
   })
 
-  // CP-162 round 2: a plugin agent type's model and effort are read from its agent file under `$.plugin.root`, which the test runtime gives as /app/50arms (the
-  // plugin folder holding agents/; plan-kit.tsx). The fixture's fs.read answers only the files seeded in `d.world.files`.
-  const PLUGIN_ROOT = '/app/50arms'
-  const agentFile = (name: string) => `${PLUGIN_ROOT}/agents/${name}.md`
-  const agentReads = (d: any) => d.world.fsReads.filter((p: string) => p.includes('/agents/'))
   const DESIGN = { prompt: 'gate-designer CP-1\n\nDraw the screen.' }
-  const seed = (d: any, name: string, model: string, effort: string) => { d.world.files[agentFile(name)] = `---\nname: ${name}\nmodel: ${model}\neffort: ${effort}\n---\n` }
 
-  test('a designer whose agent type runs below the board grade on model is refused before any claim, reading that agent file and the board grade', async ($, on) => {
+  // the designer floor is the Agent tool's tool check (`designerCallCheck`): the start hook reads no grade and no agent file, and only claims the slot
+  test('a designer start claims its slot and reads no board grade: the floor was judged on the call before the start', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: OPUS_HIGH })
-    seed(d, 'worker-sonnet-high', 'sonnet', 'high')
-    const r = await spawn($, { ...DESIGN, subagentType: '50arms:worker-sonnet-high', parentModel: 'opus' })
-    expect(r.deny).toMatch(/grade is opus at high effort/)
-    expect(r.deny).toMatch(/runs on sonnet at high effort/)
-    expect(r.deny?.startsWith(REFUSAL_PREFIX)).toBe(false)
-    expect(agentReads(d)).toContain(agentFile('worker-sonnet-high'))
-    expect(d.designerGradeReads).toEqual(['/api/issues/CP-1/quality-gates/plan-design/instruction'])
-    expect(d.claimsAllowed).toEqual([])
-  })
-
-  test('a designer below the board grade on effort only is refused', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: OPUS_HIGH })
-    seed(d, 'worker-opus-medium', 'opus', 'medium')
-    const r = await spawn($, { ...DESIGN, subagentType: '50arms:worker-opus-medium' })
-    expect(r.deny).toMatch(/runs on opus at medium effort/)
-    expect(d.claimsAllowed).toEqual([])
-  })
-
-  test('a designer at the board grade is started, its agent file read', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: OPUS_HIGH })
-    seed(d, 'worker-opus-high', 'opus', 'high')
-    const r = await spawn($, { ...DESIGN, subagentType: '50arms:worker-opus-high', parentModel: 'sonnet' })
+    const r = await spawn($, { ...DESIGN, model: 'sonnet' })
     expect(r.deny).toBeUndefined()
-    expect(agentReads(d)).toEqual([agentFile('worker-opus-high')])
-  })
-
-  test('a board whose grade is Sonnet at medium still refuses a designer below Opus, and starts an Opus one at that effort', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: SONNET_MEDIUM })
-    seed(d, 'worker-sonnet-medium', 'sonnet', 'medium')
-    seed(d, 'worker-opus-high', 'opus', 'high')
-    const refused = await spawn($, { ...DESIGN, subagentType: '50arms:worker-sonnet-medium' })
-    expect(refused.deny).toMatch(/grade is sonnet at medium effort/)
-    expect(refused.deny).toContain('50arms:worker-opus-high')
-    expect(d.claimsAllowed).toEqual([])
-    expect((await spawn($, { ...DESIGN, subagentType: '50arms:worker-opus-high' })).deny).toBeUndefined()
-  })
-
-  test('the refusal lists the agent files and names the cheapest that meets the floor; files that cannot be listed still refuse', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: SONNET_MEDIUM })
-    seed(d, 'worker-sonnet-medium', 'sonnet', 'medium')
-    seed(d, 'worker-opus-high', 'opus', 'high')
-    seed(d, 'worker-fable-high', 'fable', 'high')
-    const r = await spawn($, { ...DESIGN, subagentType: '50arms:worker-sonnet-medium' })
-    expect(r.deny).toContain('Start the designer again on 50arms:worker-opus-high')
-    delete d.world.files[agentFile('worker-opus-high')]
-    delete d.world.files[agentFile('worker-fable-high')]
-    expect((await spawn($, { ...DESIGN, subagentType: '50arms:worker-sonnet-medium' })).deny).toMatch(/None of the plugin's agent types runs at that floor/)
-  })
-
-  test('an agent folder that cannot be listed still refuses the start, naming that', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: SONNET_MEDIUM, agentListFails: true })
-    seed(d, 'worker-sonnet-medium', 'sonnet', 'medium')
-    const r = await spawn($, { ...DESIGN, subagentType: '50arms:worker-sonnet-medium' })
-    expect(r.deny).toMatch(/agent types could not be listed (.*cannot be listed)/)
-    expect(r.deny).toContain('at the floor above')
-    expect(d.claimsAllowed).toEqual([])
-  })
-
-  test('a grade the plugin cannot read refuses the designer start, with no default floor and no claim', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: { status: 500 } })
-    seed(d, 'worker-opus-high', 'opus', 'high')
-    expect((await spawn($, { ...DESIGN, subagentType: '50arms:worker-opus-high' })).deny).toMatch(/plan-design review grade of the board of CP-1 could not be read/)
-    d.setDesignerGrade({ model: 'mystery', effort: 'high' })
-    expect((await spawn($, { ...DESIGN, subagentType: '50arms:worker-opus-high' })).deny).toMatch(/could not be read \(the grade names model "mystery"/)
-    expect(d.claimsAllowed).toEqual([])
-  })
-
-  test('a designer whose agent file cannot be read is refused: what it runs on cannot be judged (fail closed)', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
-    const r = await spawn($, { ...DESIGN, subagentType: '50arms:worker-sonnet-high' })
-    expect(r.deny).toMatch(/could not be read from its agent file/)
-    expect(d.claimsAllowed).toEqual([])
-  })
-
-  test('a designer on a non-plugin agent type is refused before any claim, with the plugin unable to read its effort, even when it names a model', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
-    for (const extra of [{}, { model: 'opus' }]) {
-      const r = await spawn($, { ...DESIGN, subagentType: 'general-purpose', parentModel: 'opus', ...extra })
-      expect(r.deny).toMatch(/cannot tell which effort the agent type general-purpose runs on/)
-      expect(r.deny?.startsWith(REFUSAL_PREFIX)).toBe(false)
-    }
-    expect(agentReads(d)).toEqual([])
-    expect(d.claimsAllowed).toEqual([])
+    expect(d.claimsAllowed).toHaveLength(1)
+    expect(d.designerGradeReads).toEqual([])
   })
 
   test('a non-designer on a non-plugin agent type is unchanged and reads no grade', async ($, on) => {
@@ -530,33 +403,29 @@ describe('the agent.spawn hook', () => {
     expect(d.designerGradeReads).toEqual([])
   })
 
-  test('a start with free slots reads no agent file, so an unreadable one cannot refuse it', async ($, on) => {
+  test('a start with free slots is allowed', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
-    expect((await spawn($, { subagentType: '50arms:worker-sonnet-high' })).deny).toBeUndefined()
+    expect((await spawn($, { subagentType: 'general-purpose' })).deny).toBeUndefined()
     expect(d.claimsAllowed).toHaveLength(1)
-    expect(agentReads(d)).toEqual([])
   })
 
-  test('a signed-out session reads no agent file and lets the spawn through, however tight its verdict would be', async ($, on) => {
+  test('a signed-out session lets the spawn through, however tight its verdict would be', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ level: 'critical', budget: 0 }) } })
     d.world.signedOut = 'lapsed'
-    expect((await spawn($, { subagentType: '50arms:worker-sonnet-high' })).deny).toBeUndefined()
-    expect(agentReads(d)).toEqual([])
+    expect((await spawn($, { subagentType: 'general-purpose' })).deny).toBeUndefined()
   })
 
-  test('a tight non-designer start on a plugin agent type is moved to Haiku and reads no agent file', async ($, on) => {
+  test('a tight non-designer start is moved to Haiku', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2 }) } })
-    const r = await spawn($, { subagentType: '50arms:worker-sonnet-high', parentModel: 'opus' })
+    const r = await spawn($, { subagentType: 'general-purpose', parentModel: 'opus' })
     expect(r.deny).toBeUndefined()
     expect(r.model).toBe('haiku')
     expect(d.claimsReleased).toEqual([])
-    expect(agentReads(d)).toEqual([])
   })
 
-  test('a designer start that takes the last free slot is started on the agent type it asked for, and is never moved to a smaller model (DEC-2387)', async ($, on) => {
+  test('a designer start that takes the last free slot is started on the model it asked for, and is never moved to a smaller model (DEC-2387)', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2 }) } })
-    seed(d, 'worker-opus-high', 'opus', 'high')
-    const r = await spawn($, { ...DESIGN, subagentType: '50arms:worker-opus-high', model: 'opus' })
+    const r = await spawn($, { ...DESIGN, model: 'opus' })
     expect(r.deny).toBeUndefined()
     expect(r.model).toBe('opus')
     expect(d.claimsAllowed).toHaveLength(1)
@@ -798,7 +667,6 @@ describe('the agent.spawn hook', () => {
         resetPacing()
         const toasts: string[] = []
         const env: PacingEnv = {
-        agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
           now: () => Promise.resolve(0),
           within: mode === 'times out' ? (_ms, _work, onTimeout) => onTimeout() : (_ms, work) => work,
           call: mode === 'times out' ? () => new Promise<never>(() => {}) : () => Promise.reject(new Error('boom')),
@@ -822,7 +690,6 @@ describe('the agent.spawn hook', () => {
       let clock = 0
       let n = 0
       const env: PacingEnv = {
-        agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
         now: () => Promise.resolve(clock),
         within: (_ms, work) => work,
         call: () => {
@@ -848,7 +715,7 @@ describe('the agent.spawn hook', () => {
     test('a give-back still in flight across a new session start tells nothing', async () => {
       resetPacing()
       const toasts: string[] = []
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => { resetPacing(); return Promise.reject(new Error('boom')) }, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
+      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => { resetPacing(); return Promise.reject(new Error('boom')) }, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
       await releaseClaim(env, 'c1')
       expect(toasts).toEqual([])
     })
@@ -857,7 +724,7 @@ describe('the agent.spawn hook', () => {
       resetPacing()
       const toasts: string[] = []
       const answers = [{ ok: false, status: 500, body: { error: 'boom' } }, { ok: true, status: 200, body: { released: true } }, { ok: false, status: 500, body: { error: 'boom' } }]
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve(answers.shift()!), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
+      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve(answers.shift()!), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
       await releaseClaim(env, 'c1')
       await releaseClaim(env, 'c2')
       await releaseClaim(env, 'c3')
@@ -1072,7 +939,7 @@ describe('failures of the guard itself', () => {
   test('a hook error (a rejecting clock) is told once per text, never a toast per spawn, and the spawn is refused: it could not claim its slot', async () => {
     resetPacing()
     const toasts: string[] = []
-    const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.reject(new Error('clock down')), within: (_ms, work) => work, call: () => Promise.reject(new Error('never reached')), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(false), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
+    const env: PacingEnv = { now: () => Promise.reject(new Error('clock down')), within: (_ms, work) => work, call: () => Promise.reject(new Error('never reached')), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(false), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
     const started = { model: 'm', agentId: 'a' }
     const guard = spawnGuard(env)
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
@@ -1086,7 +953,7 @@ describe('failures of the guard itself', () => {
   test('a claim 50 Arms refused whose verdict the plugin would allow is still refused, worded as held slots', async () => {
     resetPacing()
     const refused = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal: 'reserved', ticket: null }
-    const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: refused } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
+    const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: refused } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     let started = false
     const r = await spawnGuard(env)(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
@@ -1099,7 +966,7 @@ describe('failures of the guard itself', () => {
   test('a claim refused with a queue ticket names the ticket; an answer with no ticket names none', async () => {
     resetPacing()
     const queued = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 3, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [], worst_limit: null, reason: null, claimed: false, claim_id: null, refusal: 'budget', ticket: { id: 'tkt-7', place: 1, state: 'waiting', hold_minutes: 10 } }
-    const env = (body: object): PacingEnv => ({ agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords })
+    const env = (body: object): PacingEnv => ({ now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords })
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     const started = async () => ({ model: 'm', agentId: 'a' }) as any
     const r = await spawnGuard(env(queued))(e, started)
@@ -1121,7 +988,6 @@ describe('failures of the guard itself', () => {
     const tokens: string[] = []
     const granted = { account: null, level: null, budget: null, resets_at: null, main_agents: null, sub_agents: null, reserved_agents: null, line: null, spend: null, limits: null, worst_limit: null, reason: null, claimed: true, claim_id: 'claim-9', refusal: null, ticket: null }
     const env: PacingEnv = {
-      agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
       now: () => Promise.resolve(0),
       within: (_ms, work) => work,
       call: (method: string, path: string, body?: object) => {
@@ -1148,7 +1014,6 @@ describe('failures of the guard itself', () => {
     resetPacing()
     const calls: Array<[string, string, any]> = []
     const env: PacingEnv = {
-      agentGrade: () => Promise.resolve(undefined), callEffort: () => null,
       now: () => Promise.resolve(0),
       within: (_ms, work) => work,
       call: (method: string, path: string, body?: object) => {
@@ -1173,7 +1038,7 @@ describe('failures of the guard itself', () => {
     const answer = (refusal: unknown) => ({ account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal, ticket: null })
     const deny = async (refusal: unknown) => {
       resetPacing()
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: answer(refusal) } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
+      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: answer(refusal) } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
       return (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
     }
@@ -1186,7 +1051,7 @@ describe('failures of the guard itself', () => {
     for (const refusal of [undefined, null, 'full']) {
       resetPacing()
       const body = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal, ticket: null }
-      const env: PacingEnv = { agentGrade: () => Promise.resolve(undefined), callEffort: () => null, now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
+      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
       const denied = (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
       expect(denied).toMatch(/could not claim its slot.*without naming a valid cause/)
@@ -1287,20 +1152,5 @@ describe('the designer refusal events', () => {
       event: 'subagent.refused.designer_below_floor',
       slots: { design_grade_model: 'opus', design_grade_effort: 'high', design_floor_model: 'opus', design_floor_effort: 'high', requested_model: 'haiku', requested_effort: 'low' },
     })
-  })
-
-  test('the reason asks for the words of the shortfall event, then of the fix event, for the loop that asked for the start', async () => {
-    resetPacing()
-    const asked: [string[], string | undefined][] = []
-    const env: PacingEnv = {
-      now: () => Promise.resolve(0), within: (_ms, work) => work, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true),
-      call: (() => Promise.resolve({ ok: true, status: 200, body: OPUS_HIGH })) as PacingEnv['call'], sleep: () => Promise.resolve(), toast: () => {},
-      agentGrade: () => Promise.resolve({ model: 'sonnet', effort: 'high' }), ownAgentTypes: () => Promise.resolve([{ type: '50arms:worker-opus-high', model: 'opus', effort: 'high' }]),
-      refusalWords: async (parts, agentId) => { asked.push([parts.map(p => p.event), agentId]); return 'the words' },
-    }
-    const e = { prompt: 'gate-designer CP-1\n\nDraw.', subagentType: '50arms:worker-sonnet-high', description: 'd', tool_use_id: 't', fork: false, parentModel: 'opus', parentAgentId: 'a7', background: false } as any
-    const r = await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)
-    expect(r.deny).toBe('the words')
-    expect(asked).toEqual([[['subagent.refused.designer_below_floor', 'subagent.refused.designer_fix_agent_type'], 'a7']])
   })
 })

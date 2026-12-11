@@ -135,11 +135,10 @@ export const WORKFLOW_FLOORS = {
     'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
   'subagent.refused.pacing_ticket_ready':
     'Your place in the queue is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
-  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and the plugin cannot tell which effort the agent type {{slot:agent_type}} runs on.`,
+  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and this designer start's Agent call ({{slot:agent_type}}) names no effort.`,
   'subagent.refused.designer_below_floor': `${DESIGNER_HEAD}, and this designer start runs on {{slot:requested_model}} at {{slot:requested_effort}} effort.`,
-  'subagent.refused.designer_fix_agent_type':
-    "Start the designer again on {{slot:cheapest_agent_type}} (the cheapest of the plugin's agent types that meets it), and drop or change any model parameter so it is not below {{slot:design_floor_model}}.",
-  'subagent.refused.designer_fix_none': "None of the plugin's agent types runs at that floor, so no designer can start on this board until one does.",
+  'subagent.refused.designer_fix_call':
+    'Start the designer again with the Agent call naming a model of {{slot:design_floor_model}} or better and an effort of {{slot:design_floor_effort}} or higher.',
 } as const
 
 // One workflow event the plugin fires, with the slots it fills. A refusal or a Stop block is one or more of them, told in order.

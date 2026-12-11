@@ -7,7 +7,7 @@ import { test, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, startS
 
 const MIN = 60_000
 const ROLE_TEXT = 'Your role: work the plan.'
-const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
+const SUB = { agent_id: 'a1', agent_type: 'general-purpose' }
 const bash = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
 const read = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Read', path: '/work/a.ts' } as any)) as any).context ?? []) as string[]
 const count = (lines: string[], text: string) => lines.filter(l => l.includes(text)).length

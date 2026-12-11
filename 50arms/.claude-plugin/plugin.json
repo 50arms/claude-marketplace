@@ -1,6 +1,6 @@
 {
   "name": "50arms",
-  "description": "50 Arms' way of working: worker tiers, the ready-all skill and plan event hooks.",
+  "description": "50 Arms' way of working: the ready-all skill and plan event hooks.",
   "version": "0.22.5",
   "author": {
     "name": "Dan Newman",

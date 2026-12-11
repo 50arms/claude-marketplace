@@ -7,7 +7,7 @@ import { describe, expect } from 'claude-code/testing'
 import { SIGN_IN_INVITATION } from '../hooks/bundle/floor'
 import { test, EVENT_TEXT, SURFACES, dashboard, firstPrompt, forceRefresh, startSession, STAMP_LINE } from './plan-kit'
 
-const START = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
+const START = { agent_id: 'a1', agent_type: 'general-purpose' }
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
 // the prompt's context without its time stamp (a signed-out prompt has none: the stamp is the bundle's)
 const prompt = async ($: any) => ((await $.prompt.submit({ text: 'next' })).context ?? []).filter((l: string) => !STAMP_LINE.test(l)) as string[]

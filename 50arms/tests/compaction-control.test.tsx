@@ -241,7 +241,7 @@ describe('the resume briefing slots (pure)', () => {
     expect(text).toContain('DX-25 Card 25, and 3 more')
     // a list longer than the cap is cut at it and the rest counted
     expect(cardListSlot(ok({ cards: [...rows, card('DX-26', 'Card 26')], total: 26 }))).toContain('DX-25 Card 25, and 1 more')
-    expect(agentListSlot(ok([{ id: 'a1', type: '50arms:worker-sonnet-high', description: 'Build the thing' }]))).toBe('a1 (50arms:worker-sonnet-high) Build the thing')
+    expect(agentListSlot(ok([{ id: 'a1', type: 'general-purpose', description: 'Build the thing' }]))).toBe('a1 (general-purpose) Build the thing')
     const agents = Array.from({ length: 10 }, (_, i) => ({ id: `a${i + 1}`, type: 't', description: `Agent ${i + 1}` }))
     expect(agentListSlot(ok(agents))).toContain('a8 (t) Agent 8, and 2 more')
     expect(agentListSlot(ok(agents))).not.toContain('a9 ')
@@ -795,7 +795,7 @@ for (const surface of SURFACES) {
       on('classic.SessionStart', () => ({}) as any)
       const d = dashboard(on)
       d.world.agents = [
-        { id: 'a1', type: '50arms:worker-sonnet-high', description: 'Build the thing', status: 'running' },
+        { id: 'a1', type: 'general-purpose', description: 'Build the thing', status: 'running' },
         { id: 'a2', type: 'Explore', description: 'Done already', status: 'completed' },
       ]
       d.world.gitStatus = { exitCode: 0, stdout: '## card/x...origin/card/x [ahead 2]\n M a.ts\n' }
@@ -807,7 +807,7 @@ for (const surface of SURFACES) {
       expect(told).toHaveLength(1)
       expect(told[0]!.startsWith(EVENT_TEXT('after_compaction'))).toBe(true)
       expect(told[0]).toContain(COMPACTED_MARK)
-      expect(told[0]).toContain('a1 (50arms:worker-sonnet-high) Build the thing')
+      expect(told[0]).toContain('a1 (general-purpose) Build the thing')
       expect(told[0]).not.toContain('Done already')
       expect(told[0]).toContain('(branch card/x): 1 uncommitted path, 2 unpushed commits')
       // told once

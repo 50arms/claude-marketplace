@@ -17,7 +17,7 @@ const INSTRUCTION = '# The mantra\n\nThe role and the card behavior policies at 
 const BRIEF: Brief = { profile: 'work', card: 'CP-200' }
 const fresh = () => new CardTypes('l')
 const brief = (over: Record<string, unknown> = {}) => JSON.stringify({ profile: 'work', card: 'CP-200', message: 'Build acceptance item 95937.', ...over })
-const call = (over: Record<string, unknown> = {}) => ({ tool_use_id: 'toolu_1', subagent_type: '50arms:worker-sonnet-medium', prompt: brief(), description: 'build', model: 'sonnet', effort: 'medium', ...over })
+const call = (over: Record<string, unknown> = {}) => ({ tool_use_id: 'toolu_1', subagent_type: 'general-purpose', prompt: brief(), description: 'build', model: 'sonnet', effort: 'medium', ...over })
 
 type World = { registered: CardTypeSpec[]; disposed: string[]; reads: string[]; statusReads: string[]; warned: string[] }
 
@@ -117,7 +117,7 @@ describe('a start with a structured brief', () => {
     // a resume of an agent of it is offered, so the agent can be messaged again
     expect(types.offered(TYPE, true)).toBe(true)
     // a type that is no one's is left to the other offers
-    expect(types.offered('50arms:worker-sonnet-medium', false)).toBeNull()
+    expect(types.offered('general-purpose', false)).toBeNull()
   })
 
   test('with no message starts on the fixed first message, any profile is read for its card, and a gate is read with it', async () => {
@@ -192,15 +192,6 @@ describe('a start with a structured brief', () => {
     release()
     await first
     expect(types.offered(nth(1, 'gate-reviewer-cp-200'), false)).toBe(false)
-  })
-
-  test('holds the call\'s effort for its spawn while its offer is open, and no other call\'s', async () => {
-    const types = fresh()
-    const { env } = envOf()
-    const efforts: (string | null)[] = []
-    await types.onAgentCall(env, call({ effort: 'xhigh' }), async e => (efforts.push(types.callEffortOf(e.tool_use_id), types.callEffortOf('toolu_other')), { ok: 1 }))
-    expect(efforts).toEqual(['xhigh', null])
-    expect(types.callEffortOf('toolu_1')).toBeNull()
   })
 
   test('a spawn another plugin rewrote the prompt of is still admitted: it is tied to its call by the call id, never by its words', async () => {
@@ -295,7 +286,7 @@ describe('a start with a structured brief', () => {
     const types = fresh()
     const passed: any[] = []
     const next = async (e: any) => (passed.push(e), { model: 'm', agentId: 'a1' })
-    const spawn = (prompt: string) => ({ tool_use_id: 't1', prompt, description: 'x', subagentType: '50arms:worker-sonnet-medium', background: false, fork: false }) as any
+    const spawn = (prompt: string) => ({ tool_use_id: 't1', prompt, description: 'x', subagentType: 'general-purpose', background: false, fork: false }) as any
     expect((await types.onSpawnFailed(spawn(brief()), next)).deny).toBe(typeFailedReason(BRIEF))
     expect(passed).toEqual([])
     expect(await types.onSpawnFailed(spawn('Look around.'), next)).toEqual({ model: 'm', agentId: 'a1' })
@@ -346,7 +337,7 @@ describe('a start with a structured brief', () => {
   test('that reaches its spawn with no type made in its call is refused, never started as the worker type', async () => {
     const types = fresh()
     const passed: any[] = []
-    const spawn = { tool_use_id: 't1', prompt: brief(), description: 'build', subagentType: '50arms:worker-sonnet-medium', model: 'sonnet', background: false, fork: false } as any
+    const spawn = { tool_use_id: 't1', prompt: brief(), description: 'build', subagentType: 'general-purpose', model: 'sonnet', background: false, fork: false } as any
     const out = await types.onSpawn(spawn, async x => (passed.push(x), { model: 'm', agentId: 'a1' }))
     expect(out.deny).toBe(notPreparedReason())
     expect(passed).toEqual([])
