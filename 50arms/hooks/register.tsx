@@ -99,13 +99,13 @@ import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, ga
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, deliveryMode, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
 import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
 import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, type ApiExtra, type Refusal } from './relay/refusal'
-import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
+import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, RELAY_NO_IDLE_ONLY_NOTICE, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
@@ -269,6 +269,7 @@ const earlierOverflow = atom({ plugin: '50arms', key: 'overflow' } as const, {} 
 // told on when the stored view said otherwise (it has not loaded yet, or is older: `sessionContext`), until the first `ready` load that began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
 const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
+const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as { planId: number | null; text: string } | null)
 // the worktree failures of a connected fix job already told to the model (ready/connect-job.ts): a repeat of the same job's identical failure adds no line to its connect answer
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
@@ -353,6 +354,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     agentBriefs: read($, agentBriefs),
     spawnedAgents: read($, spawnedAgents),
     relayOutbox: read($, relayOutbox),
+    heldNudge: read($, heldNudge),
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
     cardWorktree: read($, cardWorktree),
@@ -429,6 +431,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, agentBriefs, () => carried.agentBriefs),
     update($, spawnedAgents, () => carried.spawnedAgents),
     update($, relayOutbox, () => carried.relayOutbox),
+    update($, heldNudge, () => carried.heldNudge),
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, cardWorktree, () => carried.cardWorktree),
@@ -2769,6 +2772,12 @@ async function issueOutbox($: any): Promise<void> {
       let outcome: Promise<string | null> | null = null
       try {
         next.triedAt = await hostCall($, 'reading the clock', Promise.resolve($.clock.now()))
+        // meant only for an idle session: it leaves the stream here (the events behind it go on) and is judged once the session has stayed idle (lookAtHeldNudge)
+        if (next.event.idleOnly) {
+          await hostCall($, 'holding the nudge', holdNudge($, next))
+          if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
+          continue
+        }
         // a re-send of an event the session already holds, while its turn runs, is delivered in effect (its cursor moves, it leaves the outbox) but not issued again
         // (a record that asks for no acknowledgement, the common case, reads nothing and awaits nothing extra)
         const asks = next.event.acks.length > 0
@@ -2811,6 +2820,45 @@ async function issueOutbox($: any): Promise<void> {
   } finally {
     outboxIssuing = false
   }
+}
+
+// Whether the relay's last wait ended with the session idle and neither a turn started nor a nudge was held nor an event came since: the wait that ends next was idle throughout. A reload starts it again.
+let idleSinceLastWait = false
+
+async function holdNudge($: any, next: Queued): Promise<void> {
+  idleSinceLastWait = false
+  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text }))
+}
+
+// Anything of the session at work besides its main turn: a sub-agent, a background command, or a sub-agent that stopped with a command of its own still running (its finish is still to come).
+async function isWorkRunning($: any): Promise<boolean> {
+  return (await read($, runningAgents)).length > 0 || (await read($, readyShells)).length > 0 || (await read($, heldNotices)).length > 0
+}
+
+// The held nudge, looked at as a wait of the relay ends with no event (delivery.ts, `idleOnlyStep`, says why then). It is out of `heldNudge` before its prompt is submitted, so nothing submits it twice; a
+// refused one is held again, unless a newer one came.
+async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
+  const held = await read($, heldNudge)
+  if (held === null) return
+  const isTurnRunning = (await read($, turn)).isRunning
+  const isWorking = await isWorkRunning($)
+  const step = idleOnlyStep({ isTurnRunning, wasIdleForAWait: idleSinceLastWait, isWorkRunning: isWorking })
+  if (step === 'wait') {
+    idleSinceLastWait = !isTurnRunning
+    return
+  }
+  idleSinceLastWait = false
+  await update($, heldNudge, () => null)
+  // a move to another plan leaves the nudge of the one before behind, as it does the outbox's events
+  if (step === 'deliver' && held.planId === run.planId) detach($, 'Plan event delivery', submitHeldNudge($, held))
+}
+
+async function submitHeldNudge($: any, nudge: { planId: number | null; text: string }): Promise<void> {
+  const failure = await submitEvent($, relayLine(nudge.text))
+  if (failure === null) return
+  await update($, heldNudge, cur => cur ?? nudge)
+  // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
+  if (!heldForInput(failure)) $.ui.toast(`Plan event delivery: a nudge was refused and is tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // The retrying state of an outbox failure clears once no put-back event waits. A delivery's call does this too, not only its settle: a re-issued put-back
@@ -2990,6 +3038,9 @@ async function waitForEvents($: any, run: RelayRun, cursor: string | null): Prom
 // delivery failed) or `end` (signed out, or the server said it cannot go on). `cursor` is the loop's, moved by the events delivered.
 type Handled = { next: 'again' | 'retry' | 'end'; cursor: string | null }
 
+// the person was told, once per module instance, that this session's server does not mark idle-only records
+let idleOnlyLackTold = false
+
 async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: string | null, startedAt: number): Promise<Handled> {
   if (got.kind === 'events') {
     // an ended run takes nothing (its events are the new run's to ask for)
@@ -2998,6 +3049,12 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     // a wait answered, so the calls are allowed again: a blocked view is replaced by a real load
     if ((await read($, view)).phase === 'blocked') detach($, 'Plan refresh', refresh($, true))
     await queueEvents($, run, got.events)
+    if (got.lacksIdleOnly && !idleOnlyLackTold) {
+      idleOnlyLackTold = true
+      $.ui.toast(RELAY_NO_IDLE_ONLY_NOTICE)
+    }
+    if (got.events.length > 0) idleSinceLastWait = false
+    else if (outbox.length === 0) await lookAtHeldNudge($, run)
     const last = got.events[got.events.length - 1]
     // the refresh is detached: the environment going away under it is not a failure
     if (last !== undefined) detach($, 'Plan refresh', refresh($, true))
@@ -5683,6 +5740,7 @@ async function onTurnStart($: any, e: any, next: any) {
   if (e.agentId !== undefined) return next(e)
   // a look of the ready loop acts on nothing it read before a turn began (lookGoesOn)
   readyTurns++
+  idleSinceLastWait = false
   cancelKeepalive()
   const since = await read($, idleSince)
   const now = await $.clock.now()
