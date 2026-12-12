@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
@@ -35,7 +35,7 @@ import { machineRegisteredNote, registrationFailedToast, registrationOf, registr
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME_TEXT, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME_TEXT, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, movedBackText, moveRefusedText, movingText, notBackText, repoMoveFailed, settleVerdict } from './ready/repo-move'
 import { sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath, type SessionRepo } from './ready/session-repos'
@@ -171,6 +171,7 @@ const readyLoop = atom({ plugin: '50arms', key: 'readyLoop' } as const, null as 
 // Each stopping sub-agent's refusals in a row (reports/bg-wait-guard.ts), per `<session>-<agent>`; an entry goes once its stop goes through. $.state, so a module reload keeps the count.
 const bgWaitCounts = atom({ plugin: '50arms', key: 'bgWaitCounts' } as const, {} as BgWaitCounts)
 const readyShells = atom({ plugin: '50arms', key: 'readyShells' } as const, [] as string[])
+const shellStarts = atom({ plugin: '50arms', key: 'shellStarts' } as const, {} as Record<string, ShellStart>)
 // the events warning last stored (null: none), so its reason is told once on the transition into it.
 const eventsWarned = atom({ plugin: '50arms', key: 'eventsWarned' } as const, null as string | null)
 // the start (epoch ms) of the last turn activity sent to the dashboard, so the next one starts strictly later (it keeps only the newest start). $.state, so a reload keeps it.
@@ -322,6 +323,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     relay: read($, relay),
     readyLoop: read($, readyLoop),
     readyShells: read($, readyShells),
+    shellStarts: read($, shellStarts),
     bgWaitCounts: read($, bgWaitCounts),
     eventsWarned: read($, eventsWarned),
     turnReportedAt: read($, turnReportedAt),
@@ -400,6 +402,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, relay, () => carried.relay),
     update($, readyLoop, () => carried.readyLoop),
     update($, readyShells, () => carried.readyShells),
+    update($, shellStarts, () => carried.shellStarts),
     update($, bgWaitCounts, () => carried.bgWaitCounts),
     update($, eventsWarned, () => carried.eventsWarned),
     update($, turnReportedAt, () => carried.turnReportedAt),
@@ -4035,7 +4038,7 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
     return true
   }
   if (!(await goesOn())) {
-    if ((await read($, readyShells)).length > 0) await tellReadyOnce($, READY_SHELL_HOLDS_RESET)
+    await tellTasksHoldClear($, releaseId)
     return false
   }
   try {
@@ -4043,6 +4046,20 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
   } finally {
     clearInProgress = false
   }
+}
+
+// Background tasks alone hold the released clear (a running turn or sub-agent ends by itself, and the look after it decides again): the model is told once per release which run and since when. Nothing here stops one.
+// Detached: a prompt's promise is not known to settle when it merges into a queued turn.
+async function tellTasksHoldClear($: any, releaseId: string): Promise<void> {
+  const shells = await read($, readyShells)
+  if (shells.length === 0 || !(await readyIsIdle($))) return
+  const starts = await read($, shellStarts)
+  let first = false
+  await update($, readyLoop, cur => {
+    first = cur !== null && cur.tasksHoldTold !== releaseId
+    return cur !== null && first ? { ...cur, tasksHoldTold: releaseId } : cur
+  })
+  if (first) detach($, 'Ready list', tellModelAwake($, readyTasksHoldClear(shells.map(id => runningTask(id, starts[id])).join('; '))))
 }
 
 async function resetCleared($: any, sessionId: string, releaseId: string): Promise<boolean> {
@@ -5073,6 +5090,8 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   // a background shell a ready-agent loop must not reset under, whether or not the loop is on yet: `reportShellEnds` clears the list
   if (r.deny === undefined && typeof r.result?.backgroundTaskId === 'string') {
     const started = r.result.backgroundTaskId as string
+    const startedAt = await $.clock.now()
+    await update($, shellStarts, cur => (cur[started] === undefined ? { ...cur, [started]: { label: labelOf(e.description), startedAt } } : cur))
     await update($, readyShells, cur => (cur.includes(started) ? cur : [...cur, started]))
   }
   // the main loop's result carries the notes appended so far: they are read (a sub-agent's or a fork's result is not the main loop's)
@@ -6343,7 +6362,10 @@ async function reportSubagentAlive($: any, agentId: string): Promise<void> {
 async function reportShellEnds($: any, event: 'Stop' | 'SubagentStop', e: any): Promise<void> {
   if (Array.isArray(e.background_tasks)) {
     const ended = endedShells(await read($, readyShells), e.background_tasks)
-    if (ended.length > 0) await update($, readyShells, cur => cur.filter(s => !ended.includes(s)))
+    if (ended.length > 0) {
+      await update($, readyShells, cur => cur.filter(s => !ended.includes(s)))
+      await update($, shellStarts, cur => Object.fromEntries(Object.entries(cur).filter(([id]) => !ended.includes(id))))
+    }
   }
   const state = await reportingState($)
   if (state === 'off') return forgetReports($)
