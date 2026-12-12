@@ -211,6 +211,8 @@ export async function launchPage(executable, timeoutMs, dpr) {
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-gpu",
+        // Edge on Windows otherwise starts itself again and exits at once, leaving a browser nothing here can stop; Chrome ignores it.
+        "--edge-skip-compat-layer-relaunch",
         "--hide-scrollbars",
         // The page's own scale can be set later, but a frame in a process of its own refuses that and takes the browser's.
         `--force-device-scale-factor=${dpr}`,
