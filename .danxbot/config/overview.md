@@ -31,6 +31,6 @@ This repo is a **host-mode** danxbot connected repo. The worker runs on the
 operator host (`make launch-worker-host BOARD=claude-plugins-main`). A card
 reaches `origin/main` only through `npm run land`: the landing runner, which
 runs on the operator host with the operator's `git@github-newms87` SSH key,
-checks the batch on the checks `.danxbot/config/landing.json` declares and
-pushes it. There is no Docker worker for this repo (a container would lack the
+runs the checks that the steps of the board's landing profile name on the batch
+and pushes it. There is no Docker worker for this repo (a container would lack the
 SSH key).
