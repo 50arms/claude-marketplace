@@ -8,6 +8,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 import { CAPTURE_DEFAULTS, parseCaptureArgs } from "../scripts/lib/capture-args.mjs";
 import { MAX_ERROR_CHARS, MAX_PAGE_ERRORS, PageErrors, describeException, redactUrls } from "../scripts/lib/page-errors.mjs";
 import { WAIT_FOR_NOTICE, attachStep } from "../scripts/lib/capture-notices.mjs";
@@ -129,6 +130,33 @@ function pngSize(file) {
   return [b.readUInt32BE(16), b.readUInt32BE(20)];
 }
 
+/** The [r, g, b] of one device pixel of an 8-bit, non-interlaced PNG, which is what the browser writes. */
+function pngPixel(file, x, y) {
+  const b = readFileSync(file);
+  const channels = { 2: 3, 6: 4 }[b[25]];
+  const stride = b.readUInt32BE(16) * channels;
+  const data = [];
+  for (let at = 8; at < b.length; at += 12 + b.readUInt32BE(at)) {
+    if (b.toString("latin1", at + 4, at + 8) === "IDAT") data.push(b.subarray(at + 8, at + 8 + b.readUInt32BE(at)));
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  let above = new Uint8Array(stride);
+  for (let row = 0; ; row++) {
+    const start = row * (stride + 1);
+    const line = new Uint8Array(raw.subarray(start + 1, start + 1 + stride));
+    for (let i = 0; i < stride; i++) {
+      const left = i < channels ? 0 : line[i - channels];
+      const corner = i < channels ? 0 : above[i - channels];
+      const p = left + above[i] - corner;
+      const [dl, da, dc] = [left, above[i], corner].map((v) => Math.abs(p - v));
+      const paeth = dl <= da && dl <= dc ? left : da <= dc ? above[i] : corner;
+      line[i] += [0, left, above[i], (left + above[i]) >> 1, paeth][raw[start]];
+    }
+    if (row === y) return [...line.subarray(x * channels, x * channels + 3)];
+    above = line;
+  }
+}
+
 const html = (res, body, status = 200) => void res.writeHead(status, { "content-type": "text/html" }).end(body);
 const GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const SVG_IMAGE = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2720%27 height=%2720%27%3E%3Crect width=%2720%27 height=%2720%27/%3E%3C/svg%3E";
@@ -158,6 +186,24 @@ const PAGES = {
     res.writeHead(200, { "content-type": "image/svg+xml" }).end(`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="60" height="60"/></svg>`),
   "/frameset": (res) => html(res, `<frameset><frame src="/"></frameset>`),
 };
+// A frame's document that loads empty and shows its content later, as a large design does: `background` is a script expression.
+const PAINTED = [0, 128, 0];
+const paintsLate = (background) => (res) =>
+  html(res, `<script>setTimeout(() => { document.body.innerHTML = '<p>design</p>'; document.body.style.background = ${background}; }, 700)</script>`);
+const framed = (attributes) => `<h1 id="ready" style="margin:0;height:50px">page</h1><iframe width="300" height="200" style="border:0;display:block" ${attributes}></iframe>`;
+Object.assign(PAGES, {
+  "/late": paintsLate("'rgb(0, 128, 0)'"),
+  "/late-at-2x": paintsLate("devicePixelRatio === 2 ? 'rgb(0, 128, 0)' : 'rgb(200, 0, 0)'"),
+  "/never-paints": (res) => html(res, `<div id="root"></div>`),
+  "/nests-late": (res) => html(res, `<body style="margin:0"><iframe sandbox="allow-scripts" width="300" height="200" style="border:0" src="/late"></iframe>`),
+  "/f/sandboxed": (res) => html(res, framed(`sandbox="allow-scripts" src="/late"`)),
+  "/f/same-origin": (res) => html(res, framed(`src="/late"`)),
+  "/f/nested": (res) => html(res, framed(`sandbox="allow-scripts" src="/nests-late"`)),
+  "/f/scale": (res) => html(res, framed(`sandbox="allow-scripts" src="/late-at-2x"`)),
+  "/f/never-paints": (res) => html(res, framed(`sandbox="allow-scripts" aria-label="Empty design" src="/never-paints"`)),
+  "/f/never-paints-out-of-view": (res) =>
+    html(res, `<h1 id="ready" style="margin:0;height:5000px">page</h1><iframe sandbox="allow-scripts" src="/never-paints"></iframe>`),
+});
 // Pages whose content a person would see: each must capture.
 const RENDERS = {
   "/r/text": `<p>hello</p>`,
@@ -271,6 +317,45 @@ test("pages with nothing to see fail by default, naming the missing content", { 
       assert.ok(!r.stderr.includes("uncaught page error"), `${route}: nothing threw, so none is claimed`);
     }
     assert.deepEqual(leftovers(), []);
+  }));
+
+// Inside the frame of every `framed` page at 2x: below its 50px heading, away from the frame's text. The width is a desktop one: below the phone
+// threshold the browser lays the page out wider and scales it down.
+const IN_FRAME = [400, 300];
+const FRAMED_SIZE = ["--width", "800", "--height", "400", "--dpr", "2", "--wait-for", "#ready"];
+
+// CP-289, EV-1130: the page is ready long before the document of a frame in it, which a browser may run in a process of its own.
+test("a frame in view that paints after its page is ready is painted in the capture", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    for (const route of ["/f/sandboxed", "/f/same-origin", "/f/nested"]) {
+      const out = path.join(dir, "f.png");
+      const r = await run([`${base}${route}`, out, ...FRAMED_SIZE]);
+      assert.equal(r.status, 0, `${route}: ${r.stderr}`);
+      assert.deepEqual(pngPixel(out, ...IN_FRAME), PAINTED, route);
+    }
+  }));
+
+test("a sandboxed frame is drawn at the scale the capture asked for", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    const out = path.join(dir, "s.png");
+    const r = await run([`${base}/f/scale`, out, ...FRAMED_SIZE]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(pngPixel(out, ...IN_FRAME), PAINTED);
+  }));
+
+test("a frame in view that never shows content fails the capture, naming the frame and the next step", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run, leftovers }) => {
+    const r = await run([`${base}/f/never-paints`, path.join(dir, "e.png"), ...FRAMED_SIZE, ...FAST]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /timed out after 1500ms waiting for .*"Empty design"/);
+    assert.match(r.stderr, /^next: /m);
+    assert.deepEqual(leftovers(), []);
+  }));
+
+test("a frame out of view does not hold the capture", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    const r = await run([`${base}/f/never-paints-out-of-view`, path.join(dir, "o.png"), ...FRAMED_SIZE, ...FAST]);
+    assert.equal(r.status, 0, r.stderr);
   }));
 
 test("--wait-for replaces the visible-content wait: a blank page it is satisfied by captures", { skip: !browser }, () =>

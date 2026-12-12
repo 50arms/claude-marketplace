@@ -28,6 +28,8 @@ export function failureStep(stage, { hasLogin = false, waitFor = null } = {}) {
       return waitFor
         ? `next: check that --wait-for ${JSON.stringify(waitFor)} matches an element the app really renders, and that the app is healthy (see the page error lines, if any); then re-run.`
         : "next: the page never became ready; check the app is healthy and not stuck loading, or pass --wait-for <css selector> for the element that proves it is ready, then re-run.";
+    case "frames":
+      return "next: the page is ready but the named frame in view shows nothing; open the page and check that frame loads and draws its content, then re-run.";
     default:
       return "next: fix the cause named above, then re-run the capture.";
   }
