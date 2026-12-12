@@ -1,5 +1,9 @@
 // the programs capture-screenshot.mjs runs inside the page (via Runtime.evaluate).
 // Kept apart from argument parsing: this is page-side code, not node-side.
+import { BUSY_SELECTOR } from "./capture-args.mjs";
+
+/** True while no part of the document says it is still loading. */
+export const NOTHING_BUSY = `!document.querySelector(${JSON.stringify(BUSY_SELECTOR)})`;
 
 /**
  * True when the page shows something a person would see. Generic, no app-specific selector. Counts: text
@@ -67,3 +71,34 @@ function pageRendersContent() {
 }
 
 export const PAGE_RENDERS_CONTENT = `(${pageRendersContent.toString()})()`;
+
+/**
+ * The iframe and frame elements of this document a person can see in the window: an observer with no root also
+ * clips by every document around this one, whichever process runs it. Open shadow roots are walked. A one-pixel frame
+ * (a tracker's) is none. Serialised like the program above, so it references nothing outside itself.
+ */
+function framesInView() {
+  const framesOf = (root) =>
+    [...root.querySelectorAll("*")].flatMap((el) => [
+      ...(el.localName === "iframe" || el.localName === "frame" ? [el] : []),
+      ...(el.shadowRoot ? framesOf(el.shadowRoot) : []),
+    ]);
+  const shown = framesOf(document).filter((el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+  if (shown.length === 0) return [];
+  return new Promise((resolve) => {
+    const observer = new IntersectionObserver((entries) => {
+      observer.disconnect();
+      resolve(entries.filter((e) => e.intersectionRect.width > 1 && e.intersectionRect.height > 1).map((e) => e.target));
+    });
+    for (const el of shown) observer.observe(el);
+  });
+}
+
+export const FRAMES_IN_VIEW = `(${framesInView.toString()})()`;
+
+/** Resolves true once a frame's document has loaded, shows content, and has drawn it: two animation frames later it is on screen. */
+export const FRAME_HAS_PAINTED = `(async () => {
+  if (document.readyState !== "complete" || !(${NOTHING_BUSY}) || !${PAGE_RENDERS_CONTENT}) return false;
+  await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+  return true;
+})()`;
