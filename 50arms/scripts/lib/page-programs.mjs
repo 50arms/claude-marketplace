@@ -6,6 +6,13 @@ import { BUSY_SELECTOR } from "./capture-args.mjs";
 export const NOTHING_BUSY = `!document.querySelector(${JSON.stringify(BUSY_SELECTOR)})`;
 
 /**
+ * True while no transition or animation that ends is still running. One that repeats forever (a spinner's) or follows
+ * the scroll position never ends by itself, so it is not waited for.
+ */
+export const NOTHING_MOVING = `!document.getAnimations().some((a) =>
+  a.playState === "running" && a.timeline instanceof DocumentTimeline && a.effect.getComputedTiming().endTime !== Infinity)`;
+
+/**
  * True when the page shows something a person would see. Generic, no app-specific selector. Counts: text
  * with a box, a loaded image larger than 1x1, an svg shape, a canvas, a video with a source or poster, a
  * form control, a CSS background image, and an iframe/frame whose own document renders (or which is
@@ -95,6 +102,38 @@ function framesInView() {
 }
 
 export const FRAMES_IN_VIEW = `(${framesInView.toString()})()`;
+
+/**
+ * Where to click the first element of `selector` a person can see, scrolled into the window when it must be: null while there is
+ * none or something else lies over it. Serialised like the programs above.
+ */
+function clickPoint(selector) {
+  const target = [...document.querySelectorAll(selector)].find((el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+  if (!target) return null;
+  const centre = () => {
+    const r = target.getBoundingClientRect();
+    const point = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const hit = document.elementFromPoint(point.x, point.y);
+    return hit && target.contains(hit) ? point : null;
+  };
+  const inPlace = centre();
+  if (inPlace) return inPlace;
+  target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  return centre();
+}
+
+export const clickPointOf = (selector) => `(${clickPoint.toString()})(${JSON.stringify(selector)})`;
+
+/** True while a person can see an element of `selector` in the window. Serialised like the programs above. */
+function inView(selector) {
+  return [...document.querySelectorAll(selector)].some((el) => {
+    const r = el.getBoundingClientRect();
+    const inWindow = r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
+    return inWindow && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  });
+}
+
+export const isInView = (selector) => `(${inView.toString()})(${JSON.stringify(selector)})`;
 
 /** Resolves true once a frame's document has loaded, shows content, and has drawn it: two animation frames later it is on screen. */
 export const FRAME_HAS_PAINTED = `(async () => {

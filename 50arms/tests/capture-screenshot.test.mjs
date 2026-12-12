@@ -21,7 +21,7 @@ const { width, height, dpr, mobileBelowWidth } = CAPTURE_DEFAULTS;
 
 test("defaults to the desktop capture", () => {
   assert.deepEqual(parseCaptureArgs(["http://x/", "a.png"]), {
-    url: "http://x/", out: "a.png", login: null, loginCmd: null, waitFor: null, width, height, dpr, isMobile: false, readyTimeoutMs: CAPTURE_DEFAULTS.readyTimeoutMs,
+    url: "http://x/", out: "a.png", login: null, loginCmd: null, clicks: [], waitFor: null, width, height, dpr, isMobile: false, readyTimeoutMs: CAPTURE_DEFAULTS.readyTimeoutMs,
   });
 });
 
@@ -56,6 +56,7 @@ for (const [argv, message] of [
   [["u", "o.png", "--login", "http://l/", "--login-cmd", "x"], /--login and --login-cmd are mutually exclusive/],
   [["u", "o.png", "--login-cmd"], /--login-cmd needs a value/],
   [["u", "o.png", "--scale", "1"], /unknown flag --scale/],
+  [["u", "o.png", "--click", "#menu"], /--click needs --wait-for/],
 ]) {
   test(`refuses ${JSON.stringify(argv)}`, () => assert.throws(() => parseCaptureArgs(argv), message));
 }
@@ -204,6 +205,13 @@ Object.assign(PAGES, {
   "/f/never-paints-out-of-view": (res) =>
     html(res, `<h1 id="ready" style="margin:0;height:5000px">page</h1><iframe sandbox="allow-scripts" src="/never-paints"></iframe>`),
 });
+// A menu as component libraries build one: it opens on pointerdown, not on click, a moment later, and fades in. A row of it opens a submenu.
+const OPENED = [0, 128, 0];
+PAGES["/menu"] = (res) =>
+  html(res, `<style>body{margin:0}button{display:block;width:200px;height:50px}.panel{width:200px;height:50px;background:rgb(0,128,0);animation:fade .5s}@keyframes fade{from{opacity:0}}</style>
+    <button id="actions">Actions</button><div id="menu"></div><div id="submenu"></div><p id="unopened" hidden>never shown</p><script>
+    actions.addEventListener("pointerdown", () => setTimeout(() => { menu.innerHTML = '<div class="panel"><button id="more">More</button></div>'; more.onclick = () => { submenu.innerHTML = '<div class="panel"></div>'; }; }, 200));
+    </script>`);
 // Pages whose content a person would see: each must capture.
 const RENDERS = {
   "/r/text": `<p>hello</p>`,
@@ -357,6 +365,33 @@ test("a frame out of view does not hold the capture", { skip: !browser }, () =>
     const r = await run([`${base}/f/never-paints-out-of-view`, path.join(dir, "o.png"), ...FRAMED_SIZE, ...FAST]);
     assert.equal(r.status, 0, r.stderr);
   }));
+
+const DESKTOP = ["--width", "800", "--height", "400", "--dpr", "2"];
+
+test("--click opens menus in order, and the capture shows what the last one opened, fully faded in", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    const out = path.join(dir, "m.png");
+    const r = await run([`${base}/menu`, out, ...DESKTOP, "--click", "#actions", "--click", "#more", "--wait-for", "#submenu .panel"]);
+    assert.equal(r.status, 0, r.stderr);
+    // The submenu lies below the 50px button and the 50px menu.
+    assert.deepEqual(pngPixel(out, 200, 250), OPENED);
+  }));
+
+for (const [what, args, message] of [
+  ["a --click element that is not on the page", ["--click", "#absent", "--wait-for", "#menu .panel"], /waiting for --click #absent to be on screen/],
+  ["a click that does not bring the --wait-for element on screen", ["--click", "#actions", "--wait-for", "#unopened"], /waiting for #unopened to be on screen after the clicks/],
+  ["a --wait-for element on screen before any click", ["--click", "#actions", "--wait-for", "#actions"], /--wait-for #actions is on screen before any click/],
+]) {
+  test(`${what} fails the capture with a next step`, { skip: !browser }, () =>
+    withServer(async ({ base, dir, run }) => {
+      const out = path.join(dir, "x.png");
+      const r = await run([`${base}/menu`, out, ...DESKTOP, ...args, ...FAST]);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, message);
+      assert.match(r.stderr, /^next: /m);
+      assert.equal(existsSync(out), false);
+    }));
+}
 
 test("--wait-for replaces the visible-content wait: a blank page it is satisfied by captures", { skip: !browser }, () =>
   withServer(async ({ base, dir, run }) => {

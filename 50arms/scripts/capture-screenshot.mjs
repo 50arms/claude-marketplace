@@ -7,12 +7,14 @@
 //
 // usage  node "${CLAUDE_PLUGIN_ROOT}/scripts/capture-screenshot.mjs" <url> <out.png>
 //          [--login <single-use sign-in url> | --login-cmd <command whose last stdout line is that url>] [--wait-for <css selector>]
+//          [--click <css selector>]...   (a menu, popover or dialog: each click in order, then --wait-for names what they open)
 //          [--width 1440] [--height 900] [--dpr 2]      (phone: --width 390 --height 844 --dpr 3)
 import { writeFileSync } from "node:fs";
 import { BUSY_SELECTOR, CAPTURE_DEFAULTS, SIGN_IN_FORM_SELECTOR, parseCaptureArgs } from "./lib/capture-args.mjs";
 import { WAIT_FOR_NOTICE, attachStep, failureStep } from "./lib/capture-notices.mjs";
 import { runLoginCmd } from "./lib/login-cmd.mjs";
 import { PageErrors, redactUrls } from "./lib/page-errors.mjs";
+import { clickEach, waitForOpened } from "./lib/page-clicks.mjs";
 import { PageFrames } from "./lib/page-frames.mjs";
 import { NOTHING_BUSY, PAGE_RENDERS_CONTENT } from "./lib/page-programs.mjs";
 import { findBrowser, launchPage, poll, requireNode } from "./lib/cdp-browser.mjs";
@@ -53,6 +55,15 @@ async function visit({ session, mainFrameId, frames }, url, what, timeoutMs) {
 
 const present = (selector) => `!!document.querySelector(${JSON.stringify(selector)})`;
 
+/** The app's own selector first, then nothing on screen may still be loading. */
+async function waitUntilReady(session, waitFor, timeoutMs) {
+  if (waitFor) await poll(`${waitFor} to appear`, timeoutMs, () => session.evaluate(present(waitFor)));
+  await poll(`no ${BUSY_SELECTOR} element`, timeoutMs, () => session.evaluate(NOTHING_BUSY));
+  // Without --wait-for (the escape hatch for unusual pages): an app that threw while loading never mounts and
+  // shows no busy element, so a blank page must not count as ready.
+  if (!waitFor) await poll("the page to render visible content", timeoutMs, () => session.evaluate(PAGE_RENDERS_CONTENT));
+}
+
 async function main() {
   requireNode();
   const parsed = parseCaptureArgs(process.argv.slice(2));
@@ -91,14 +102,16 @@ async function main() {
       throw new Error("the page shows the sign-in form: the sign-in ticket did not sign this capture in");
     }
     // Apps that hold an open stream never go network-idle: wait on readiness signals instead, bounded.
-    // The app's own selector first, then nothing on screen may still be loading.
-    stage = "ready";
     const ready = args.readyTimeoutMs;
-    if (args.waitFor) await poll(`${args.waitFor} to appear`, ready, () => session.evaluate(present(args.waitFor)));
-    await poll(`no ${BUSY_SELECTOR} element`, ready, () => session.evaluate(NOTHING_BUSY));
-    // Without --wait-for (the escape hatch for unusual pages): an app that threw while loading never mounts and
-    // shows no busy element, so a blank page must not count as ready.
-    if (!args.waitFor) await poll("the page to render visible content", ready, () => session.evaluate(PAGE_RENDERS_CONTENT));
+    if (args.clicks.length > 0) {
+      stage = "click";
+      await clickEach(session, args.clicks, args.waitFor, ready);
+      stage = "opened";
+      await waitForOpened(session, args.waitFor, ready);
+    } else {
+      stage = "ready";
+      await waitUntilReady(session, args.waitFor, ready);
+    }
     // The page cannot say whether a frame in it has painted, --wait-for or not: each one in view is asked itself.
     stage = "frames";
     await frames.waitForPaint(ready);
