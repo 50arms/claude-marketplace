@@ -1,5 +1,5 @@
-// CP-249 (DEC-5448 v2): which repos a session on this machine may move into, and where each one's checkout is. The desktop app moves a session into a folder with no person asked only when the person has trusted that
-// folder (EV-827): the trust is the folder's own `hasTrustDialogAccepted` in the Claude config file (`~/.claude.json`, under `$CLAUDE_CONFIG_DIR` when that is set), checked again when the move is applied and in every permission
+// which repos a session on this machine may move into, and where each one's checkout is. The desktop app moves a session into a folder with no person asked only when the person has trusted that
+// folder: the trust is the folder's own `hasTrustDialogAccepted` in the Claude config file (`~/.claude.json`, under `$CLAUDE_CONFIG_DIR` when that is set), checked again when the move is applied and in every permission
 // mode. So the list is never written by hand: the plugin builds it from that trust record and the git checkouts it names, and writes it to `~/.config/danxbot/session-repos.json` as its output, for the dashboard to show
 // read-only. The plugin itself never reads the file back: each check builds the list again. The pure part is here; the reads, the git calls and the write are in the hooks module.
 
@@ -22,7 +22,7 @@ export const trustFilePath = (home: string, configDir: string | null | undefined
 const isLocalFolder = (key: string) => /^[A-Za-z]:[\\/]/.test(key) || (key.startsWith('/') && !key.startsWith('//'))
 
 // The folders the trust record trusts by their own entry. The app reads a folder's entry under the key as written and under its forward-slash form, trusted when either is, so the two spellings of one folder are one folder
-// here too, kept as the first trusted spelling. An ancestor's trust is never counted: a repo checkout has its own `.claude` settings, and for such a folder the app asks for the folder's own entry (EV-827 · B2).
+// here too, kept as the first trusted spelling. An ancestor's trust is never counted: a repo checkout has its own `.claude` settings, and for such a folder the app asks for the folder's own entry.
 // No file (null) trusts nothing; a file that is not the record's JSON object fails loud, naming the file, never an empty list.
 export function trustedFoldersOf(text: string | null, file: string): string[] {
   if (text === null) return []
