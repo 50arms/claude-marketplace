@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { claudeCommand } from "./check-hooks-modules.mjs";
 import { capture } from "./lib/landing-check.mjs";
 import { manifestPath, readMarketplace, versionOf } from "./lib/marketplace.mjs";
+import { liveCheckOf, mainWorktreeOf } from "./lib/worktrees.mjs";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,15 +28,6 @@ export class DeliveryFailure extends Error {
 }
 
 const gitIn = (cwd, ...args) => capture(cwd, "git", args);
-
-/** The worktree directory with `refs/heads/main` checked out, from `git worktree list --porcelain`; null when none has. */
-export function mainWorktreeOf(porcelain) {
-  for (const block of porcelain.split(/\r?\n\r?\n/)) {
-    const lines = block.split(/\r?\n/);
-    if (lines.includes("branch refs/heads/main")) return lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length) ?? null;
-  }
-  return null;
-}
 
 /** The marketplace's plugins with the version the checkout's manifests carry. */
 export function carriedVersions(root) {
@@ -129,6 +121,9 @@ function verifyInstalled(root, claudeDir, carried) {
 function moveMainWorktree(root, landed) {
   const listed = gitIn(root, "worktree", "list", "--porcelain");
   if (!listed.ok) throw new DeliveryFailure("5 (preview)", `the worktrees cannot be listed: ${listed.out || listed.error}`);
+  // CP-277: a live check holds the folder on purpose and its end brings main to origin's main, so this failure must not send anyone to check main out under it.
+  const check = liveCheckOf(listed.out);
+  if (check !== null) throw new DeliveryFailure("5 (preview)", `a live check of ${check.card} has ${check.path}, so the live plugin folder was not moved to ${landed.slice(0, 10)}; make live-check-end, run when that check is done, moves it, and nothing else of this delivery is left`);
   const preview = mainWorktreeOf(listed.out);
   // CP-194: a delivery that moved nothing must not read as delivered, so no worktree on main is a failure.
   if (preview === null) throw new DeliveryFailure("5 (preview)", `no worktree of ${root} has main checked out, so the live plugin folder was not moved to ${landed.slice(0, 10)}; check main out in the preview worktree and deliver again`);
