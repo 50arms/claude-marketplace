@@ -1,12 +1,14 @@
 // A sub-agent acts only on Browser pane tabs it opened itself. The pane also holds the person's own tabs, a call that names no `tabId` lands on the tab in
 // front, and a written rule against both was broken (a sub-agent changed the viewport and theme of the tab the person was reading). So each pane call of a sub-agent
 // is judged before it runs. Nothing here tells which tab is the person's: a tab no sub-agent is known to have opened is never a sub-agent's to use.
-import { BROWSER_SERVER, createdTab, type BrowserResult } from './browser'
+import { BROWSER_SERVER, createdTab, paneState, type BrowserResult, type PaneState } from './browser'
 
 const PANE_TOOL_PREFIX = `mcp__${BROWSER_SERVER}__`
 
 // The tabs sub-agents opened: the agent that opened each, by tab id. The app numbers tabs from 1 again in every pane it opens, and names the pane by a random
 // `paneGeneration` in the answer of each call that opens a tab: an answer naming another generation means every tab recorded here is gone, and its id may be the person's now.
+// The list of open tabs names no generation, so a record also ends as soon as a look at the pane finds it closed or without the tab (`tabsSeen`), and a sub-agent's call is
+// run only after such a look. Left over: a person who closes the pane, opens it and opens a tab that gets the same id, all between two calls of one sub-agent.
 export type BrowserTabs = { generation: string | null; owners: Record<string, string> }
 export const NO_BROWSER_TABS: BrowserTabs = { generation: null, owners: {} }
 
@@ -23,6 +25,8 @@ export const FRONT_REFUSAL =
   "`preview_start`, `tabs_select` and `tabs_create` with `foreground` bring a tab to the front of the person's Browser pane, so a sub-agent never calls them. Call `tabs_create` with no `foreground`, then `navigate` with the `tabId` it answers. Start a dev server you need with a background shell command."
 
 export const BATCH_CREATE_REFUSAL = "a sub-agent's `tabs_create` is a call of its own, made before the batch: the actions after it need the `tabId` it answers."
+
+export const PANE_OPENING_REFUSAL = 'Another sub-agent is opening the Browser pane right now, so this call did not run. Call `tabs_create` in a moment to open your own tab.'
 
 // Told beside the answer of the one call with no `tabId` a sub-agent may make: the `navigate` that opens the closed pane.
 export const PANE_OPENED_LINE =
@@ -45,9 +49,9 @@ function refusalOf({ tool, input }: PaneCall, agentId: string, tabs: BrowserTabs
   return typeof input.tabId === 'string' && tabs.owners[input.tabId] === agentId ? null : OWN_TAB_REFUSAL
 }
 
-export type PaneVerdict = { kind: 'run' } | { kind: 'opens-pane' } | { kind: 'refused'; why: string }
+export type PaneVerdict = { kind: 'run' } | { kind: 'acts-on-pane' } | { kind: 'opens-pane' } | { kind: 'refused'; why: string }
 
-// What a sub-agent's pane call does. `opens-pane`: a `navigate` with no `tabId`, which runs only while the pane is closed (the app's `tabs_create` opens no tab then
+// What a sub-agent's pane call does, by the record `tabs`. `run`: it acts on no tab. `acts-on-pane`: it runs if this still holds by the record a look at the pane leaves. `opens-pane`: a `navigate` with no `tabId`, which runs only while the pane is closed (the app's `tabs_create` opens no tab then
 // and answers that `navigate` opens the pane), where there is no tab of the person's to touch.
 export function paneVerdict(e: Record<string, unknown>, agentId: string, tabs: BrowserTabs): PaneVerdict {
   const tool = paneToolOf(String(e.tool))
@@ -58,27 +62,38 @@ export function paneVerdict(e: Record<string, unknown>, agentId: string, tabs: B
       const why = action.tool === 'tabs_create' ? BATCH_CREATE_REFUSAL : refusalOf(action, agentId, tabs)
       if (why !== null) return { kind: 'refused', why: `No action of this \`browser_batch\` ran, because of action ${i + 1} (\`${action.tool}\`): ${why}` }
     }
-    return { kind: 'run' }
+    return { kind: 'acts-on-pane' }
   }
+  if (TABLESS_TOOLS.has(tool)) return { kind: 'run' }
   if (tool === 'navigate' && e.tabId === undefined) return { kind: 'opens-pane' }
   const why = refusalOf({ tool, input: e }, agentId, tabs)
-  return why === null ? { kind: 'run' } : { kind: 'refused', why }
+  return why === null ? { kind: 'acts-on-pane' } : { kind: 'refused', why }
+}
+
+// The record after a look at the pane: a tab recorded before the look began (`before`) that the look did not find is gone. One recorded while the look was out is not judged by it.
+export function tabsSeen(cur: BrowserTabs, before: BrowserTabs, pane: PaneState): BrowserTabs {
+  if (pane.kind === 'unreadable' || cur.generation !== before.generation) return cur
+  const open = pane.kind === 'open' ? pane.tabIds : []
+  const owners = Object.entries(cur.owners).filter(([id]) => open.includes(id) || before.owners[id] === undefined)
+  return { ...cur, owners: Object.fromEntries(owners) }
 }
 
 const GENERATION = /"paneGeneration":\s*"([^"]+)"/g
 // the calls whose answer names the pane's generation. A page whose own text imitates one in a batch's answer only makes its sub-agent open a new tab.
 const GENERATION_TOOLS = new Set(['tabs_create', 'navigate', 'preview_start', 'browser_batch'])
 
-// The record after a pane call ran, whoever made it (`agentId` null: the main conversation or a plugin, which own no tab here but whose answers also name the generation).
-export function tabsAfter(cur: BrowserTabs, e: Record<string, unknown>, agentId: string | null, ran: { text?: unknown; isError?: unknown; deny?: unknown }): BrowserTabs {
+// The record after a pane call ran, whoever made it (`agentId` null: the main conversation or a plugin, which own no tab here but whose answers also tell which tabs are gone).
+// `before`: the record as the call began.
+export function tabsAfter(cur: BrowserTabs, before: BrowserTabs, e: Record<string, unknown>, agentId: string | null, ran: { text?: unknown; isError?: unknown; deny?: unknown }): BrowserTabs {
   if (ran.deny !== undefined) return cur
   const tool = paneToolOf(String(e.tool))
   const answer = typeof ran.text === 'string' ? ran.text : ''
+  const result: BrowserResult = { content: [{ type: 'text', text: answer }], isError: ran.isError === true }
+  if (tool === 'tabs_context') return tabsSeen(cur, before, paneState(result))
   const generation = GENERATION_TOOLS.has(tool) ? ([...answer.matchAll(GENERATION)].at(-1)?.[1] ?? null) : null
   const tabs: BrowserTabs = generation === null || generation === cur.generation ? cur : { generation, owners: {} }
-  if (agentId === null || ran.isError === true) return tabs
+  if (agentId === null || result.isError) return tabs
   if (tool === 'tabs_create') {
-    const result: BrowserResult = { content: [{ type: 'text', text: answer }], isError: false }
     const made = createdTab(result)
     return made.kind === 'created' ? { ...tabs, owners: { ...tabs.owners, [made.tabId]: agentId } } : tabs
   }
