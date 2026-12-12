@@ -972,7 +972,8 @@ export function dashboard(
   async function planEventsWaitOnce(args: any) {
     server.calls.push(args)
     if (server.refusesRoot !== null && args.session_root !== undefined) {
-      const refusal = `MCP error -32602: Input validation error: Invalid arguments for tool plan_events_wait: [ { "code": "unrecognized_keys", "keys": [ "session_root" ], "path": [], "message": "Unrecognized key(s) in object: 'session_root'" } ]`
+      // the words of the real server (0.1.805), its list printed over several lines
+      const refusal = `MCP error -32602: Input validation error: Invalid arguments for tool plan_events_wait: ${JSON.stringify([{ code: 'unrecognized_keys', keys: ['session_root'], path: [], message: "Unrecognized key(s) in object: 'session_root'" }], null, 2)}`
       return server.refusesRoot === 'rejection' ? { deny: refusal } : { value: { content: [{ type: 'text', text: refusal }], isError: true } }
     }
     // DX-4993 / DX-6692: the stream's first frames on a connect are the session's compaction control, then its clear control. Every relay the plugin serves writes the compaction file, and
