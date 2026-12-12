@@ -8,6 +8,8 @@ import path from "node:path";
 
 /** Interval of every wait in this tool: the one `poll` loop. */
 export const POLL_MS = 100;
+/** How long the last probe of a wait, which may start at its deadline, has to answer. */
+const LAST_PROBE_MS = 1000;
 export const PROFILE_PREFIX = "50arms-capture-";
 /** Windows holds a profile's files briefly after the browser exits (Crashpad); rmSync retries EBUSY/EPERM/ENOTEMPTY with this. */
 const RM_RETRY = { maxRetries: 10, retryDelay: 200 };
@@ -21,26 +23,26 @@ const EXIT_SIGTERM = 143;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * The single wait loop: resolves with the first truthy probe, throws once `timeoutMs` has passed, a probe that never
- * answers included (a page or frame whose script never ends). `what` may be a function, asked only for that message.
+ * The single wait loop: resolves with the first truthy probe, throws once `timeoutMs` has passed, also when a probe never
+ * answers (a page or frame whose script never ends). `what` may be a function, asked only for that message.
  */
 export async function poll(what, timeoutMs, probe) {
   const deadline = Date.now() + timeoutMs;
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`timed out after ${timeoutMs}ms waiting for ${typeof what === "function" ? what() : what}`));
-    }, timeoutMs);
-  });
-  const probing = async () => {
+  const timedOut = () => new Error(`timed out after ${timeoutMs}ms waiting for ${typeof what === "function" ? what() : what}`);
+  const answered = async () => {
     for (;;) {
       const v = await probe();
-      if (v || Date.now() > deadline) return v;
+      if (v) return v;
+      if (Date.now() > deadline) throw timedOut();
       await sleep(POLL_MS);
     }
   };
+  let timer;
+  const neverAnswered = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(timedOut()), timeoutMs + LAST_PROBE_MS);
+  });
   try {
-    return (await Promise.race([probing(), timeout])) || (await timeout);
+    return await Promise.race([answered(), neverAnswered]);
   } finally {
     clearTimeout(timer);
   }

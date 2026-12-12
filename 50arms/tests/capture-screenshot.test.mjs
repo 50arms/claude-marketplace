@@ -319,9 +319,10 @@ test("pages with nothing to see fail by default, naming the missing content", { 
     assert.deepEqual(leftovers(), []);
   }));
 
-// Inside the frame of every `framed` page at 2x: below its 50px heading, away from the frame's text.
+// Inside the frame of every `framed` page at 2x: below its 50px heading, away from the frame's text. The width is a desktop one: below the phone
+// threshold the browser lays the page out wider and scales it down.
 const IN_FRAME = [400, 300];
-const FRAMED_SIZE = ["--width", "600", "--height", "300", "--dpr", "2", "--wait-for", "#ready"];
+const FRAMED_SIZE = ["--width", "800", "--height", "400", "--dpr", "2", "--wait-for", "#ready"];
 
 // CP-289, EV-1130: the page is ready long before the document of a frame in it, which a browser may run in a process of its own.
 test("a frame in view that paints after its page is ready is painted in the capture", { skip: !browser }, () =>
