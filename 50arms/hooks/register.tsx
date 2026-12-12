@@ -97,6 +97,7 @@ import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
+import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
 import { IDLE, deliveryMode, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
@@ -104,7 +105,7 @@ import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
 import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
-import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, type ApiExtra, type Refusal } from './relay/refusal'
+import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
@@ -286,6 +287,8 @@ const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] a
 const restartRun = atom({ plugin: '50arms', key: 'restartRun' } as const, null as RestartRun | null)
 // this session, a restart's fork that took over, following its predecessor's detach and archive (restart/handshake.ts). $.state, so a reload mid-watch picks it up again.
 const forkWatch = atom({ plugin: '50arms', key: 'forkWatch' } as const, null as ForkWatch | null)
+// the Browser pane tabs sub-agents opened (relay/browser-guard.ts): $.state outlives a reload of this module, so a sub-agent keeps its tab across one
+const browserTabs = atom({ plugin: '50arms', key: 'browserTabs' } as const, NO_BROWSER_TABS as BrowserTabs)
 
 // Every $.state value of the plugin is carried across a /clear (a scan test holds the two lists below to the atoms declared above). claude.exe 2.1.317 empties a plugin's
 // whole $.state when a /clear opens the next conversation (measured with a probe module: `session.end` still reads the ending conversation's values, `classic.SessionStart` (source `clear`)
@@ -337,6 +340,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     olderDashboardTold: read($, olderDashboardTold),
     appVersion: read($, appVersion),
     browserMissingTold: read($, browserMissingTold),
+    browserTabs: read($, browserTabs),
     leftoverArmingCleared: read($, leftoverArmingCleared),
     armedPercent: read($, armedPercent),
     sessionCompactSeen: read($, sessionCompactSeen),
@@ -413,6 +417,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, olderDashboardTold, () => carried.olderDashboardTold),
     update($, appVersion, () => carried.appVersion),
     update($, browserMissingTold, () => carried.browserMissingTold),
+    update($, browserTabs, () => carried.browserTabs),
     update($, leftoverArmingCleared, () => carried.leftoverArmingCleared),
     update($, armedPercent, () => carried.armedPercent),
     update($, sessionCompactSeen, () => carried.sessionCompactSeen),
@@ -2458,6 +2463,19 @@ async function browserCall($: any, tool: BrowserTool, args: Record<string, unkno
     // auto mode refusing the pane's tool is told in a sentence, not the engine's raw text
     if (classifierRefusal(message) !== null) throw new Error(`${tool}: auto mode refused the call to the Browser pane; allow its tools in /permissions`)
     throw new Error(`${tool}: ${message}`)
+  }
+}
+
+// the tab guard's reads and writes (relay/browser-guard.ts judges every call to the pane's tools)
+function paneGuardEnv($: any): PaneGuardEnv {
+  return {
+    read: () => read($, browserTabs),
+    update: step => update($, browserTabs, step),
+    look: async () => {
+      const looked = await browserCall($, 'tabs_context', {})
+      if (looked === null) throw new Error('the Browser pane has no server in this session')
+      return paneState(looked)
+    },
   }
 }
 
@@ -7758,6 +7776,10 @@ export const register: Register = (on, options) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
     return afterCheckFault($, e, next)
   })
+  // a check that failed before the call ran refuses a sub-agent's call: an unjudged one could land on the person's tab
+  on('tool.call', { tool: PANE_TOOLS }, ($, e, next) => guardPaneCall(paneGuardEnv($), e as any, subagentOf(e as any, next.origin), next)).catch(($, e, next) =>
+    next.called || subagentOf(e as any, next.origin) === null ? next(e) : { deny: guardFailedRefusal(String(next.error.message ?? next.error.kind)) },
+  )
   on('tool.call', { tool: 'EnterWorktree' }, onOwnMove)
   on('tool.call', { tool: 'ExitWorktree' }, onOwnMove)
   // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a
