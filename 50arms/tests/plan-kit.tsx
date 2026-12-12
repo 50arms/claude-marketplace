@@ -281,6 +281,8 @@ export const NO_DASHBOARD_URL = Symbol('no dashboard_url')
 // for a key a PERSON revoked, which EVERY tool answers, session_connect included, with no access request. These are the server's
 // words, for the agent: the plugin must never show them to the person.
 // DX-4805: what the engine says when auto mode's classifier gave no verdict on a hook-initiated `$.mcp.call` (the incident's text)
+// the folder the session stands in until a test moves it
+export const SESSION_ROOT = '/work/repo'
 export const CLASSIFIER_REFUSAL = 'The server-side auto mode classifier gave no verdict for mcp__plugin_50arms_platform__plan_events_wait'
 export const SIGN_IN_HALT = "Not signed in to the 50 Arms dashboard. Call `session_connect` (with `title`: your session's own title) to request access; the user approves it in their browser, then this tool works."
 export const KEY_LAPSED_HALT = `The dashboard no longer accepts this session's key (it lapsed after a day unused), so this session is signed out. ${SIGN_IN_HALT}`
@@ -731,8 +733,8 @@ export function dashboard(
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv and the folder it runs in, for a program a test answers per command.
     processes: {} as Record<string, ProcessAnswer | ((argv: string[], cwd: string | undefined) =>ProcessAnswer | Promise<ProcessAnswer>)>,
     // the folder the session's shell is in, and the session's project root
-    cwd: '/work/repo',
-    root: '/work/repo',
+    cwd: SESSION_ROOT,
+    root: SESSION_ROOT,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     // DX-4423: null while the session holds a key
