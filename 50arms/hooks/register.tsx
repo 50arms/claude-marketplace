@@ -4049,7 +4049,6 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
 }
 
 // Background tasks alone hold the released clear (a running turn or sub-agent ends by itself, and the look after it decides again): the model is told once per release which run and since when. Nothing here stops one.
-// Detached: a prompt's promise is not known to settle when it merges into a queued turn.
 async function tellTasksHoldClear($: any, releaseId: string): Promise<void> {
   const shells = await read($, readyShells)
   if (shells.length === 0 || !(await readyIsIdle($))) return
@@ -4059,7 +4058,7 @@ async function tellTasksHoldClear($: any, releaseId: string): Promise<void> {
     first = cur !== null && cur.tasksHoldTold !== releaseId
     return cur !== null && first ? { ...cur, tasksHoldTold: releaseId } : cur
   })
-  if (first) detach($, 'Ready list', tellModelAwake($, readyTasksHoldClear(shells.map(id => runningTask(id, starts[id])).join('; '))))
+  if (first) tellModelAwake(readyTasksHoldClear(shells.map(id => runningTask(id, starts[id])).join('; ')))
 }
 
 async function resetCleared($: any, sessionId: string, releaseId: string): Promise<boolean> {
