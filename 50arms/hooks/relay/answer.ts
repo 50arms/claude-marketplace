@@ -6,7 +6,7 @@ import { classifierRefusal } from './refusal'
 import type { AckRef } from '../../types'
 
 // What one `plan_events_wait` call came to. The tool answers:
-//   {events: [{cursor: string, text: string, urgent: boolean, acks: {eventId, attempt}[]}]}   (events empty when the wait timed out)
+//   {events: [{cursor: string, text: string, urgent: boolean, idleOnly: boolean, acks: {eventId, attempt}[]}]}   (events empty when the wait timed out)
 //   {stopped: {reason, detail, fix}}             (the relay cannot go on: the server's own detail and fix; the reason is for the server's logs)
 // as JSON text. Anything else is a failure shown as one, never an empty list (Core Principle 1).
 // A record's `cursor` is an opaque string the server minted: what to send back, and store, once that record is delivered. The plugin
@@ -16,9 +16,12 @@ import type { AckRef } from '../../types'
 // without a boolean one is refused, never read as false.
 // `acks` is required on every record too (empty for most): the events the record asks the session to acknowledge. A record without it comes from a
 // server older than the release that adds it, which stops the relay with a remedy; a record whose `acks` is not a list of {eventId, attempt} is malformed.
-export type RelayEvent = { cursor: string; text: string; urgent: boolean; acks: AckRef[] }
+// `idleOnly` is the server's decision by kind too: the record (a nudge to go on with held work) is meant only for a session with nothing running, so it is held and judged
+// (delivery.ts, `idleOnlyStep`). A server older than the release that adds it sends none: its records are delivered as ordinary ones and the answer says so (`lacksIdleOnly`),
+// for a plugin keeps working beside any older server. A value that is there and no boolean is malformed.
+export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[] }
 export type WaitAnswer =
-  | { kind: 'events'; events: RelayEvent[] }
+  | { kind: 'events'; events: RelayEvent[]; lacksIdleOnly: boolean }
   | { kind: 'stopped'; detail: string; fix: string }
   // the auto mode classifier refused the call: the relay keeps retrying (the refusal ends when the rule is allowed), telling the session once
   | { kind: 'refused'; detail: string; fix: string }
@@ -43,7 +46,8 @@ const isRecord = (x: any): boolean =>
   x !== null && typeof x === 'object' && typeof x.text === 'string' && x.text !== '' && typeof x.cursor === 'string' && x.cursor !== ''
 export const isAckList = (x: any): x is AckRef[] =>
   Array.isArray(x) && x.every(a => a !== null && typeof a === 'object' && Number.isSafeInteger(a.eventId) && a.eventId > 0 && Number.isSafeInteger(a.attempt) && a.attempt >= 1)
-const isEvent = (x: any): x is RelayEvent => isRecord(x) && typeof x.urgent === 'boolean' && isAckList(x.acks)
+const isEvent = (x: any): x is Omit<RelayEvent, 'idleOnly'> & { idleOnly?: boolean } =>
+  isRecord(x) && typeof x.urgent === 'boolean' && (x.idleOnly === undefined || typeof x.idleOnly === 'boolean') && isAckList(x.acks)
 
 // a malformed answer is a loud failure, never an empty list (Core Principle 1)
 export function readWaitAnswer(r: any): WaitAnswer {
@@ -65,7 +69,11 @@ export function readWaitAnswer(r: any): WaitAnswer {
   }
   const list: any[] | null = parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.events) ? parsed.events : null
   if (list !== null && list.every(isEvent)) {
-    return { kind: 'events', events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, acks: x.acks })) }
+    return {
+      kind: 'events',
+      events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, idleOnly: x.idleOnly === true, acks: x.acks })),
+      lacksIdleOnly: list.some(x => x.idleOnly === undefined),
+    }
   }
   if (list !== null && list.every(isRecord)) {
     // a record with NO `urgent` is a dashboard server older than the release that adds it: the relay cannot go on until the session is
@@ -73,7 +81,7 @@ export function readWaitAnswer(r: any): WaitAnswer {
     if (list.some(x => x.urgent === undefined)) return { kind: 'stopped', detail: NO_URGENT_DETAIL, fix: NO_URGENT_FIX }
     // the same for `acks`: a record with none is a dashboard server older than the release that adds it (a record whose `acks` is there and wrong is malformed)
     if (list.some(x => typeof x.urgent === 'boolean' && x.acks === undefined)) return { kind: 'stopped', detail: NO_ACKS_DETAIL, fix: NO_ACKS_FIX }
-    return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent is not a boolean or whose acks is not a list of {eventId, attempt}: ${cut(text, SNIPPET_MAX)}` }
+    return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent or idleOnly is not a boolean or whose acks is not a list of {eventId, attempt}: ${cut(text, SNIPPET_MAX)}` }
   }
   return { kind: 'failed', message: `${RELAY_TOOL} answered neither {events} nor {stopped}: ${cut(text, SNIPPET_MAX)}` }
 }

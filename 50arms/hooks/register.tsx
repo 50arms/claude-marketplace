@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
@@ -35,7 +35,7 @@ import { machineRegisteredNote, registrationFailedToast, registrationOf, registr
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME_TEXT, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME_TEXT, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, movedBackText, moveRefusedText, movingText, notBackText, repoMoveFailed, settleVerdict } from './ready/repo-move'
 import { sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath, type SessionRepo } from './ready/session-repos'
@@ -97,15 +97,16 @@ import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
+import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, deliveryMode, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
 import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
-import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, type ApiExtra, type Refusal } from './relay/refusal'
-import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
+import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
+import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, RELAY_NO_IDLE_ONLY_NOTICE, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
@@ -170,6 +171,7 @@ const readyLoop = atom({ plugin: '50arms', key: 'readyLoop' } as const, null as 
 // Each stopping sub-agent's refusals in a row (reports/bg-wait-guard.ts), per `<session>-<agent>`; an entry goes once its stop goes through. $.state, so a module reload keeps the count.
 const bgWaitCounts = atom({ plugin: '50arms', key: 'bgWaitCounts' } as const, {} as BgWaitCounts)
 const readyShells = atom({ plugin: '50arms', key: 'readyShells' } as const, [] as string[])
+const shellStarts = atom({ plugin: '50arms', key: 'shellStarts' } as const, {} as Record<string, ShellStart>)
 // the events warning last stored (null: none), so its reason is told once on the transition into it.
 const eventsWarned = atom({ plugin: '50arms', key: 'eventsWarned' } as const, null as string | null)
 // the start (epoch ms) of the last turn activity sent to the dashboard, so the next one starts strictly later (it keeps only the newest start). $.state, so a reload keeps it.
@@ -269,6 +271,7 @@ const earlierOverflow = atom({ plugin: '50arms', key: 'overflow' } as const, {} 
 // told on when the stored view said otherwise (it has not loaded yet, or is older: `sessionContext`), until the first `ready` load that began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
 const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
+const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as { planId: number | null; text: string } | null)
 // the worktree failures of a connected fix job already told to the model (ready/connect-job.ts): a repeat of the same job's identical failure adds no line to its connect answer
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
@@ -286,6 +289,8 @@ const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] a
 const restartRun = atom({ plugin: '50arms', key: 'restartRun' } as const, null as RestartRun | null)
 // this session, a restart's fork that took over, following its predecessor's detach and archive (restart/handshake.ts). $.state, so a reload mid-watch picks it up again.
 const forkWatch = atom({ plugin: '50arms', key: 'forkWatch' } as const, null as ForkWatch | null)
+// the Browser pane tabs sub-agents opened (relay/browser-guard.ts): $.state outlives a reload of this module, so a sub-agent keeps its tab across one
+const browserTabs = atom({ plugin: '50arms', key: 'browserTabs' } as const, NO_BROWSER_TABS as BrowserTabs)
 
 // Every $.state value of the plugin is carried across a /clear (a scan test holds the two lists below to the atoms declared above). claude.exe 2.1.317 empties a plugin's
 // whole $.state when a /clear opens the next conversation (measured with a probe module: `session.end` still reads the ending conversation's values, `classic.SessionStart` (source `clear`)
@@ -318,6 +323,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     relay: read($, relay),
     readyLoop: read($, readyLoop),
     readyShells: read($, readyShells),
+    shellStarts: read($, shellStarts),
     bgWaitCounts: read($, bgWaitCounts),
     eventsWarned: read($, eventsWarned),
     turnReportedAt: read($, turnReportedAt),
@@ -337,6 +343,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     olderDashboardTold: read($, olderDashboardTold),
     appVersion: read($, appVersion),
     browserMissingTold: read($, browserMissingTold),
+    browserTabs: read($, browserTabs),
     leftoverArmingCleared: read($, leftoverArmingCleared),
     armedPercent: read($, armedPercent),
     sessionCompactSeen: read($, sessionCompactSeen),
@@ -353,6 +360,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     agentBriefs: read($, agentBriefs),
     spawnedAgents: read($, spawnedAgents),
     relayOutbox: read($, relayOutbox),
+    heldNudge: read($, heldNudge),
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
     cardWorktree: read($, cardWorktree),
@@ -394,6 +402,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, relay, () => carried.relay),
     update($, readyLoop, () => carried.readyLoop),
     update($, readyShells, () => carried.readyShells),
+    update($, shellStarts, () => carried.shellStarts),
     update($, bgWaitCounts, () => carried.bgWaitCounts),
     update($, eventsWarned, () => carried.eventsWarned),
     update($, turnReportedAt, () => carried.turnReportedAt),
@@ -413,6 +422,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, olderDashboardTold, () => carried.olderDashboardTold),
     update($, appVersion, () => carried.appVersion),
     update($, browserMissingTold, () => carried.browserMissingTold),
+    update($, browserTabs, () => carried.browserTabs),
     update($, leftoverArmingCleared, () => carried.leftoverArmingCleared),
     update($, armedPercent, () => carried.armedPercent),
     update($, sessionCompactSeen, () => carried.sessionCompactSeen),
@@ -429,6 +439,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, agentBriefs, () => carried.agentBriefs),
     update($, spawnedAgents, () => carried.spawnedAgents),
     update($, relayOutbox, () => carried.relayOutbox),
+    update($, heldNudge, () => carried.heldNudge),
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, cardWorktree, () => carried.cardWorktree),
@@ -2486,6 +2497,19 @@ async function browserCall($: any, tool: BrowserTool, args: Record<string, unkno
   }
 }
 
+// the tab guard's reads and writes (relay/browser-guard.ts judges every call to the pane's tools)
+function paneGuardEnv($: any): PaneGuardEnv {
+  return {
+    read: () => read($, browserTabs),
+    update: step => update($, browserTabs, step),
+    look: async () => {
+      const looked = await browserCall($, 'tabs_context', {})
+      if (looked === null) throw new Error('the Browser pane has no server in this session')
+      return paneState(looked)
+    },
+  }
+}
+
 // a desktop-hosted, plan-connected session whose tool list has no callable Browser pane is never kept alive, and nothing else would say so:
 // told once per session, in words that name the consequence. No prompt stands in for the pane (it could not tell whether the tab is missing, so it
 // would ask every idle period again).
@@ -2789,6 +2813,12 @@ async function issueOutbox($: any): Promise<void> {
       let outcome: Promise<string | null> | null = null
       try {
         next.triedAt = await hostCall($, 'reading the clock', Promise.resolve($.clock.now()))
+        // meant only for an idle session: it leaves the stream here (the events behind it go on) and is judged once the session has stayed idle (lookAtHeldNudge)
+        if (next.event.idleOnly) {
+          await hostCall($, 'holding the nudge', holdNudge($, next))
+          if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
+          continue
+        }
         // a re-send of an event the session already holds, while its turn runs, is delivered in effect (its cursor moves, it leaves the outbox) but not issued again
         // (a record that asks for no acknowledgement, the common case, reads nothing and awaits nothing extra)
         const asks = next.event.acks.length > 0
@@ -2831,6 +2861,45 @@ async function issueOutbox($: any): Promise<void> {
   } finally {
     outboxIssuing = false
   }
+}
+
+// Whether the relay's last wait ended with the session idle and neither a turn started nor a nudge was held nor an event came since: the wait that ends next was idle throughout. A reload starts it again.
+let idleSinceLastWait = false
+
+async function holdNudge($: any, next: Queued): Promise<void> {
+  idleSinceLastWait = false
+  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text }))
+}
+
+// Anything of the session at work besides its main turn: a sub-agent, a background command, or a sub-agent that stopped with a command of its own still running (its finish is still to come).
+async function isWorkRunning($: any): Promise<boolean> {
+  return (await read($, runningAgents)).length > 0 || (await read($, readyShells)).length > 0 || (await read($, heldNotices)).length > 0
+}
+
+// The held nudge, looked at as a wait of the relay ends with no event (delivery.ts, `idleOnlyStep`, says why then). It is out of `heldNudge` before its prompt is submitted, so nothing submits it twice; a
+// refused one is held again, unless a newer one came.
+async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
+  const held = await read($, heldNudge)
+  if (held === null) return
+  const isTurnRunning = (await read($, turn)).isRunning
+  const isWorking = await isWorkRunning($)
+  const step = idleOnlyStep({ isTurnRunning, wasIdleForAWait: idleSinceLastWait, isWorkRunning: isWorking })
+  if (step === 'wait') {
+    idleSinceLastWait = !isTurnRunning
+    return
+  }
+  idleSinceLastWait = false
+  await update($, heldNudge, () => null)
+  // a move to another plan leaves the nudge of the one before behind, as it does the outbox's events
+  if (step === 'deliver' && held.planId === run.planId) detach($, 'Plan event delivery', submitHeldNudge($, held))
+}
+
+async function submitHeldNudge($: any, nudge: { planId: number | null; text: string }): Promise<void> {
+  const failure = await submitEvent($, relayLine(nudge.text))
+  if (failure === null) return
+  await update($, heldNudge, cur => cur ?? nudge)
+  // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
+  if (!heldForInput(failure)) $.ui.toast(`Nudge not delivered, tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // The retrying state of an outbox failure clears once no put-back event waits. A delivery's call does this too, not only its settle: a re-issued put-back
@@ -3010,6 +3079,9 @@ async function waitForEvents($: any, run: RelayRun, cursor: string | null): Prom
 // delivery failed) or `end` (signed out, or the server said it cannot go on). `cursor` is the loop's, moved by the events delivered.
 type Handled = { next: 'again' | 'retry' | 'end'; cursor: string | null }
 
+// the person was told, once per module instance, that this session's server does not mark idle-only records
+let idleOnlyLackTold = false
+
 async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: string | null, startedAt: number): Promise<Handled> {
   if (got.kind === 'events') {
     // an ended run takes nothing (its events are the new run's to ask for)
@@ -3018,6 +3090,12 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     // a wait answered, so the calls are allowed again: a blocked view is replaced by a real load
     if ((await read($, view)).phase === 'blocked') detach($, 'Plan refresh', refresh($, true))
     await queueEvents($, run, got.events)
+    if (got.lacksIdleOnly && !idleOnlyLackTold) {
+      idleOnlyLackTold = true
+      $.ui.toast(RELAY_NO_IDLE_ONLY_NOTICE)
+    }
+    if (got.events.length > 0) idleSinceLastWait = false
+    else if (outbox.length === 0) await lookAtHeldNudge($, run)
     const last = got.events[got.events.length - 1]
     // the refresh is detached: the environment going away under it is not a failure
     if (last !== undefined) detach($, 'Plan refresh', refresh($, true))
@@ -3960,7 +4038,7 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
     return true
   }
   if (!(await goesOn())) {
-    if ((await read($, readyShells)).length > 0) await tellReadyOnce($, READY_SHELL_HOLDS_RESET)
+    await tellTasksHoldClear($, releaseId)
     return false
   }
   try {
@@ -3968,6 +4046,19 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
   } finally {
     clearInProgress = false
   }
+}
+
+// Background tasks alone hold the released clear (a running turn or sub-agent ends by itself, and the look after it decides again): the model is told once per release which run and since when. Nothing here stops one.
+async function tellTasksHoldClear($: any, releaseId: string): Promise<void> {
+  const shells = await read($, readyShells)
+  if (shells.length === 0 || !(await readyIsIdle($))) return
+  const starts = await read($, shellStarts)
+  let first = false
+  await update($, readyLoop, cur => {
+    first = cur !== null && cur.tasksHoldTold !== releaseId
+    return cur !== null && first ? { ...cur, tasksHoldTold: releaseId } : cur
+  })
+  if (first) tellModelAwake(readyTasksHoldClear(shells.map(id => runningTask(id, starts[id])).join('; ')))
 }
 
 async function resetCleared($: any, sessionId: string, releaseId: string): Promise<boolean> {
@@ -4998,6 +5089,8 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   // a background shell a ready-agent loop must not reset under, whether or not the loop is on yet: `reportShellEnds` clears the list
   if (r.deny === undefined && typeof r.result?.backgroundTaskId === 'string') {
     const started = r.result.backgroundTaskId as string
+    const startedAt = await $.clock.now()
+    await update($, shellStarts, cur => (cur[started] === undefined ? { ...cur, [started]: { label: labelOf(e.description), startedAt } } : cur))
     await update($, readyShells, cur => (cur.includes(started) ? cur : [...cur, started]))
   }
   // the main loop's result carries the notes appended so far: they are read (a sub-agent's or a fork's result is not the main loop's)
@@ -5707,6 +5800,7 @@ async function onTurnStart($: any, e: any, next: any) {
   if (e.agentId !== undefined) return next(e)
   // a look of the ready loop acts on nothing it read before a turn began (lookGoesOn)
   readyTurns++
+  idleSinceLastWait = false
   cancelKeepalive()
   const since = await read($, idleSince)
   const now = await $.clock.now()
@@ -6267,7 +6361,10 @@ async function reportSubagentAlive($: any, agentId: string): Promise<void> {
 async function reportShellEnds($: any, event: 'Stop' | 'SubagentStop', e: any): Promise<void> {
   if (Array.isArray(e.background_tasks)) {
     const ended = endedShells(await read($, readyShells), e.background_tasks)
-    if (ended.length > 0) await update($, readyShells, cur => cur.filter(s => !ended.includes(s)))
+    if (ended.length > 0) {
+      await update($, readyShells, cur => cur.filter(s => !ended.includes(s)))
+      await update($, shellStarts, cur => Object.fromEntries(Object.entries(cur).filter(([id]) => !ended.includes(id))))
+    }
   }
   const state = await reportingState($)
   if (state === 'off') return forgetReports($)
@@ -7782,6 +7879,10 @@ export const register: Register = (on, options) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
     return afterCheckFault($, e, next)
   })
+  // a check that failed before the call ran refuses a sub-agent's call: an unjudged one could land on the person's tab
+  on('tool.call', { tool: PANE_TOOLS }, ($, e, next) => guardPaneCall(paneGuardEnv($), e as any, subagentOf(e as any, next.origin), next)).catch(($, e, next) =>
+    next.called || subagentOf(e as any, next.origin) === null ? next(e) : { deny: guardFailedRefusal(String(next.error.message ?? next.error.kind)) },
+  )
   on('tool.call', { tool: 'EnterWorktree' }, onOwnMove)
   on('tool.call', { tool: 'ExitWorktree' }, onOwnMove)
   // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a

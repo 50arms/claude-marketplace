@@ -1,3 +1,4 @@
+import "./run-tests-with-npm-test.generated"
 // CP-273: the engine refuses a plugin prompt submitted by anything a still running hook started (a detached task and a timer included), the test engine as Claude Code does (EV-1169). A report the dashboard
 // refuses is found by exactly such a task, so its telling is handed to the courier, which no hook started.
 import { describe, expect } from 'claude-code/testing'

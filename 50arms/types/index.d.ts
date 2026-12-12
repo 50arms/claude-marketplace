@@ -114,10 +114,13 @@ export type RelayState = { phase: 'off' | 'streaming' | 'retrying' | 'held' | 's
 
 // a session waiting in its team's list of ready agents and rejoining after each job (hooks/ready/loop.ts); it runs from the session's sign-in to its sign-out, a person's Stop or a held bundle (DEC-4888). `joining`: signed in, not yet seen
 // on the list; `waiting`: on the list; `working`: on a job, or waiting for 50 Arms to ask for and release the clear after it; `resetting`: clearing. `rejoining`: the report that the clear ran is owed. `told`: the last
-// failure shown, so a failure that repeats every minute is shown once. `agentName`: the agent the row last showed, to tell a model on work when a claim hands another. `agentBlockTold`: the agent refusal state (`agent_needed`, `agent_limit_reached`) whose instruction the model was last told, so a retry meeting the same refusal tells nothing. When a job has ended is the dashboard's to say (its `ready_loop`), never the plugin's.
+// failure shown, so a failure that repeats every minute is shown once. `agentName`: the agent the row last showed, to tell a model on work when a claim hands another. `agentBlockTold`: the agent refusal state (`agent_needed`, `agent_limit_reached`) whose instruction the model was last told, so a retry meeting the same refusal tells nothing. `tasksHoldTold`: the release whose clear background tasks held when the model was told so, so it is told once per release. When a job has ended is the dashboard's to say (its `ready_loop`), never the plugin's.
 // a job of the loop as the dashboard names it (`ready_loop.job`)
 export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_merge' | 'docs_land'; accept_id: number }
-export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null }
+export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null }
+
+// what a background task's start leaves for the line that names it while it holds the ready loop's clear: its call's redacted description (null: it gave none) and when it started (epoch ms)
+export type ShellStart = { label: string | null; startedAt: number }
 
 // the last time stamp handed to the model: when (epoch ms) and which local day (YYYYMMDD) it was; null before the first.
 export type StampState = { at: number; day: string } | null
@@ -173,7 +176,8 @@ export type ReportState = { agents: Record<string, number>; shells: string[]; pl
 // It is listed only while it is NOT delivered: from being taken until `$.prompt.submit` (or the note append) is called for it, and again when the
 // session refused it. `again`: it was delivered once at its call (its cursor is stored, maybe behind later ones), so issuing it again stores no cursor.
 // `acks`: the events the record asks the session to acknowledge (empty for most records); required, so one written by the previous plugin version (which has none) is a fault when it is read back (fromPending).
-export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; acks: AckRef[]; again?: true }
+// `idleOnly`: the record is meant only for an idle session (written only when it is, like `again`).
+export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; again?: true }
 
 // one event the dashboard needs the session to acknowledge; `attempt` is how many times it has been sent (1 = the first send).
 export type AckRef = { eventId: number; attempt: number }
@@ -381,6 +385,8 @@ declare module 'claude-code' {
       readyLoop: ReadyLoop | null
       // the background shells the session started and the engine still lists as running: the ready loop's clear waits for them
       readyShells: string[]
+      // how each of those shells started, by its task id, for the text that names the ones holding the clear
+      shellStarts: Record<string, ShellStart>
       // Each stopping sub-agent's refusals in a row by the background-wait guard (see Counts in hooks/reports/bg-wait-guard.ts), per `<session>-<agent>`.
       bgWaitCounts: Record<string, { n: number; calls: number }>
       // the last time stamp handed to the model (see StampState): the next one counts its +delta and its date from it.
@@ -440,6 +446,8 @@ declare module 'claude-code' {
       turnReportedAt: number | null
       // the relay's undelivered events, in the order the server sent them (see PendingEvent).
       relayOutbox: PendingEvent[]
+      // the newest record meant only for an idle session, taken from the stream and held until the session has stayed idle for a whole wait of the relay (null: none); a newer one replaces it.
+      heldNudge: { planId: number | null; text: string } | null
       // the events issued to the session whose acknowledgement call has not succeeded yet (see AckInFlight): the relay drops a re-send of one the session already holds while its turn runs.
       ackInFlight: AckInFlight
       // the worktree failures of a connected fix job already told to the model, one entry per job and error (the newest few): an identical failure of the same job at its next connect adds no line to its answer.
@@ -473,6 +481,8 @@ declare module 'claude-code' {
       repoMove: { card: string; repo: string; folder: string; origin: string; failed: boolean; backAsked: boolean; until: number } | null
       // the repos a move was refused for, by repo, with the reason: no later card of such a repo is taken by this session.
       repoMoveRefused: Record<string, string>
+      // the Browser pane tabs sub-agents opened: the pane's generation as its last answer named it, and the sub-agent that opened each tab, by tab id (see hooks/relay/browser-guard.ts).
+      browserTabs: { generation: string | null; owners: Record<string, string> }
     }
   }
 }

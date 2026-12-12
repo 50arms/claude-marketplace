@@ -18,11 +18,13 @@ export const SIGN_IN_FORM_SELECTOR = 'input[type="password"]';
 /** Present while any part of the page is still loading; the default readiness wait is for it to go. */
 export const BUSY_SELECTOR = '[aria-busy="true"]';
 
-const FLAG_VALUES = { login: "<url>", "login-cmd": "<command>", width: "<px>", height: "<px>", dpr: "<ratio>", "wait-for": "<css selector>", "ready-timeout": "<milliseconds>" };
+const FLAG_VALUES = { login: "<url>", "login-cmd": "<command>", width: "<px>", height: "<px>", dpr: "<ratio>", click: "<css selector>", "wait-for": "<css selector>", "ready-timeout": "<milliseconds>" };
 const FLAGS = Object.keys(FLAG_VALUES);
+/** The flag given once per click, in order; any other flag given twice keeps its last value. */
+const REPEATED_FLAG = "click";
 
 export const CAPTURE_USAGE =
-  "usage: node capture-screenshot.mjs <url> <out.png> " + FLAGS.map((f) => `[--${f} ${FLAG_VALUES[f]}]`).join(" ");
+  "usage: node capture-screenshot.mjs <url> <out.png> " + FLAGS.map((f) => `[--${f} ${FLAG_VALUES[f]}]${f === REPEATED_FLAG ? "..." : ""}`).join(" ");
 
 function positive(flag, raw) {
   const n = Number(raw);
@@ -32,10 +34,11 @@ function positive(flag, raw) {
   return n;
 }
 
-/** @returns {{url:string,out:string,login:string|null,loginCmd:string|null,waitFor:string|null,width:number,height:number,dpr:number,isMobile:boolean,readyTimeoutMs:number}} */
+/** @returns {{url:string,out:string,login:string|null,loginCmd:string|null,clicks:string[],waitFor:string|null,width:number,height:number,dpr:number,isMobile:boolean,readyTimeoutMs:number}} */
 export function parseCaptureArgs(argv) {
   const positionals = [];
   const flags = {};
+  const clicks = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) {
@@ -48,7 +51,8 @@ export function parseCaptureArgs(argv) {
     if (value === undefined || value.startsWith("--")) {
       throw new Error(`${a} needs a value, got ${value === undefined ? "nothing" : `"${value}"`}. ${CAPTURE_USAGE}`);
     }
-    flags[name] = value;
+    if (name === REPEATED_FLAG) clicks.push(value);
+    else flags[name] = value;
   }
   if (positionals.length !== 2) throw new Error(`need exactly <url> and <out.png>. ${CAPTURE_USAGE}`);
   const [url, out] = positionals;
@@ -58,12 +62,16 @@ export function parseCaptureArgs(argv) {
   if (flags.login !== undefined && flags["login-cmd"] !== undefined) {
     throw new Error(`--login and --login-cmd are mutually exclusive. ${CAPTURE_USAGE}`);
   }
+  if (clicks.length > 0 && flags["wait-for"] === undefined) {
+    throw new Error(`--click needs --wait-for, naming what the clicks open: without it a click that opened nothing would be captured. ${CAPTURE_USAGE}`);
+  }
   const width = flags.width === undefined ? CAPTURE_DEFAULTS.width : positive("width", flags.width);
   return {
     url,
     out,
     login: flags.login ?? null,
     loginCmd: flags["login-cmd"] ?? null,
+    clicks,
     waitFor: flags["wait-for"] ?? null,
     width,
     height: flags.height === undefined ? CAPTURE_DEFAULTS.height : positive("height", flags.height),

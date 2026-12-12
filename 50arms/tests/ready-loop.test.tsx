@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
+import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_RELAY_OLDER, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { NO_AGENT, signInStep } from '../hooks/plan/sign-in'
@@ -452,24 +452,36 @@ describe('the ready-agent loop', () => {
       expect(d.clearRuns).toHaveLength(1)
     })
 
-    test('a background shell holds the clear until a Stop no longer lists it, and keeps the session on its work', async ($, on) => {
-      on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+    test('background tasks hold an agreed clear: the agent is told once which and since when, and the clear and the rejoin follow by themselves once a Stop lists none of them', async ($, on) => {
+      const running = (id: string) => ({ id, status: 'running', type: 'shell' })
+      on('tool.call', { tool: 'Bash' }, (_$: any, e: any) => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: e.command }, text: 'running' }) as any)
       on('classic.Stop', () => ({}) as any)
       const d = await started($, on)
-      await $.tool.call({ tool: 'Bash', command: 'sleep 100', run_in_background: true, description: 'sleep' } as any)
+      const told = () => d.relay.submitted.filter((t: string) => t.includes('bg1') || t.includes('bg2'))
+      const firstStart = new Date(d.clock.now()).toISOString()
+      await $.tool.call({ tool: 'Bash', command: 'bg1', run_in_background: true, description: 'Wait for the server' } as any)
+      await d.clock.advance(5_000)
+      const secondStart = new Date(d.clock.now()).toISOString()
+      await $.tool.call({ tool: 'Bash', command: 'bg2', run_in_background: true } as any)
       handCard(d, 'Done')
       released(d)
       await turnEnds($, d)
       await tick(d)
       expect(d.clearRuns).toEqual([])
-      expect(d.toasts.filter((t: string) => t === READY_SHELL_HOLDS_RESET)).toHaveLength(1)
       expect(d.world.card).toEqual(CARD)
-      await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'bg1', status: 'running', type: 'shell' }] } as any)
+      expect(told()).toHaveLength(1)
+      for (const part of ['bg1', 'Wait for the server', firstStart, 'bg2', secondStart, 'TaskStop']) expect(told()[0]).toContain(part)
+      // one of the two ended: the other still holds the clear, and nothing is told again
+      await $.classic.Stop({ stop_hook_active: false, background_tasks: [running('bg2')] } as any)
+      await turnEnds($, d)
       await tick(d)
       expect(d.clearRuns).toEqual([])
+      expect(told()).toHaveLength(1)
       await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
-      await tick(d)
+      await turnEnds($, d)
       expect(d.clearRuns).toHaveLength(1)
+      expect(d.world.clearedReports).toEqual(['r1'])
+      expect(d.world.readyMark).toBe(REPO)
     })
 
     test('a /clear that fails keeps the session off the list, since it would report itself back holding its last job, and it tries again', async ($, on) => {

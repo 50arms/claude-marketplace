@@ -46,7 +46,7 @@ server or long-running process for this repo.
   the machine; `make live-check-end` puts `main` back (CLAUDE.md, "Live-checking a plugin change").
 - `npm run land -- ID=<CARD-ID> TITLE='<commit title>' RETRO_FILE=<retro json>`
   — the only way a card reaches `main`: registers the pushed `card/<CARD-ID>` with the
-  landing runner, which checks the batch (`.danxbot/config/landing.json`) and moves
+  landing runner, which runs the landing checks on the batch and moves
   `main` itself. Prints `STACKED <sha> landing` on success. `npm run lock-done` and
   `npm run add-worktree` are the install's other agent commands, from the same script.
 

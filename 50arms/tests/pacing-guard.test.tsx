@@ -1089,12 +1089,18 @@ describe('what register wires', () => {
     // answers its result as it came (context-stamp.test.tsx): the guard is no tool.call handler, so none can sit on a commit, push or card write
     const toolCalls = wired.filter(w => w.event === 'tool.call')
     expect(toolCalls.filter(w => w.matcher === undefined)).toHaveLength(1)
-    // the worktree check is the one hook matched by a pattern: it sits on a file edit alone, never on Bash, a commit, a push or a card write
+    // two hooks are matched by a pattern: the worktree check, on a file edit alone, and the Browser pane guard (CP-65), on the pane's tools alone; neither sits on Bash, a commit, a push or a card write
     const patterned = toolCalls.filter(w => (w.matcher as { tool?: unknown } | undefined)?.tool instanceof RegExp)
-    expect(patterned).toHaveLength(1)
-    const edits = (patterned[0].matcher as { tool: RegExp }).tool
-    expect(['Edit', 'Write', 'NotebookEdit'].every(t => edits.test(t))).toBe(true)
-    expect(['Bash', 'Read', 'Skill'].some(t => edits.test(t))).toBe(false)
+    const onlyOn = (tools: string[], others: string[]) => patterned.filter(w => {
+      const { tool } = w.matcher as { tool: RegExp }
+      return tools.every(t => tool.test(t)) && !others.some(t => tool.test(t))
+    })
+    const apart = ['Bash', 'Read', 'Skill', 'mcp__plugin_50arms_platform__50arms_api']
+    const edits = ['Edit', 'Write', 'NotebookEdit']
+    const pane = ['mcp__Claude_Browser__navigate', 'mcp__Claude_Browser__browser_batch']
+    expect(onlyOn(edits, [...apart, ...pane])).toHaveLength(1)
+    expect(onlyOn(pane, [...apart, ...edits])).toHaveLength(1)
+    expect(patterned).toHaveLength(2)
     const matched = toolCalls.filter(w => w.matcher !== undefined && !patterned.includes(w))
     expect(matched.length).toBeGreaterThan(0)
     const toolOf = (w: { matcher: unknown }) => (w.matcher as { tool?: string })?.tool ?? ''

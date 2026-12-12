@@ -11,6 +11,9 @@ export const ENGINE_ORIGIN = 'engine'
 // a call a plugin raised itself (`$.mcp.call`, `$.tool.call`), any plugin's, not the model's. Its result goes to the plugin, never the model.
 export const raisedByPlugin = (origin: { plugin: string }): boolean => origin.plugin !== ENGINE_ORIGIN
 
+// the sub-agent whose own call this is, null for the main conversation's and for a call a plugin raised (from a hook running in a sub-agent's loop it carries an `agentId` too).
+export const subagentOf = (e: { agentId?: unknown }, origin: { plugin: string }): string | null => (typeof e.agentId === 'string' && e.agentId !== '' && !raisedByPlugin(origin) ? e.agentId : null)
+
 // Whose title a model's `set_session_title` call writes: a call the plugin raised itself (`plugin`, which already holds the title lock), a rename of this session
 // (`own`: the id `self`, or this session's own desktop id, `ownIds`) or of another session (`other`, no concern of this session's title). Only `own` takes the lock.
 export type RenameScope = 'plugin' | 'own' | 'other'

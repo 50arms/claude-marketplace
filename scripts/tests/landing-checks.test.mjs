@@ -1,6 +1,6 @@
 import "../../50arms/tests/designated-test-container.mjs";
-// CP-193: the landing checks of .danxbot/config/landing.json: the line-ending check, the hooks-module check's no-verdict rule, the test
-// check's scope, and the file's own shape (each check names a script this repo holds).
+// CP-193: the landing checks (the Makefile's check targets): the line-ending check, the hooks-module check's no-verdict rule and the test
+// check's scope, with what they share (lib/landing-check.mjs) and the repo's land commands.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
