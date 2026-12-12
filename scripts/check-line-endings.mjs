@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CP-193: the line-ending check of the landing runner's batch (.danxbot/config/landing.json). Fails when a file of the batch (a file the
+// CP-193: the line-ending check of the landing runner's batch (`make line-endings`). Fails when a file of the batch (a file the
 // range DANX_BATTERY_BASE..DANX_BATTERY_HEAD adds or changes) holds a CRLF line ending, naming each file. CP-135 turned 19 files into about
 // 10,000 diff lines this way, and `50arms/** -text` (.gitattributes) means git never rewrites a plugin file's endings, so only a check refuses it.
 // Exit 0 clean, 1 files with CRLF, 79 the check could not run (lib/landing-check.mjs).

@@ -25,8 +25,8 @@ For every code dispatch, in order:
 
    `npm run land` is the only way a card reaches `main`: never merge a card
    branch into `main`, never push `main` by hand. It registers the card with the
-   landing runner, which batches it, checks the batch on the checks declared in
-   `.danxbot/config/landing.json`, raises the version of each plugin the batch changed
+   landing runner, which batches it, runs the checks that the steps of the
+   board's landing profile name, raises the version of each plugin the batch changed
    (`make bump`), moves `main` itself and then delivers the landed commit to this machine
    (`make deliver`). `STACKED <sha> landing` on stdout is the proof it registered; the
    landed sha is on the card once the runner has pushed. A refusal names its next step.
