@@ -2,15 +2,15 @@
 // The bump command (`make bump RELEASE_SIZE=<patch|minor|major>`), a command step of the repo's landing profile that runs before the merge: the landing
 // runner runs it in a clean worktree at the batch's head and commits what it changed into the batch's one release commit, so the version rides in the checked batch.
 // For each plugin whose directory the batch changed (its files between the merge base with origin/main and HEAD) it raises `version` in that plugin's
-// manifest by the size, and changes nothing else. A batch that changed no plugin's directory changes nothing. It bumps what a batch has not already bumped:
-// a plugin whose manifest version at HEAD is not the one at the merge base was raised by this batch and is left as it is, so running it again changes nothing.
+// manifest above the highest version origin/main ever carried for it, by the size, and changes nothing else. A batch that changed no plugin's directory changes
+// nothing. A plugin whose manifest version at HEAD is already above that highest one was raised by this batch and is left as it is, so running it again changes nothing.
 // It commits, pushes, tests and validates nothing: the landing checks judge the batch and the runner lands it.
 // Exit 0 done (nothing to bump included), 1 refused or failed, with the reason on stderr. The last line it prints names what was raised.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { capture, git } from "./lib/landing-check.mjs";
-import { RELEASE_SIZES, manifestPath, raise, readMarketplace, versionOf } from "./lib/marketplace.mjs";
+import { git } from "./lib/landing-check.mjs";
+import { RELEASE_SIZES, compareVersions, manifestPath, raise, readMarketplace, versionOf } from "./lib/marketplace.mjs";
 
 /** The repo-relative paths that changed between `base` and HEAD, deletions included: a plugin whose files were removed changed too. */
 export function changedPaths(root, base) {
@@ -20,6 +20,16 @@ export function changedPaths(root, base) {
 /** The plugins (of `marketplace`) with at least one changed path under their directory. */
 export function changedPlugins(marketplace, paths) {
   return marketplace.plugins.filter((p) => paths.some((f) => f.startsWith(`${p.dir}/`)));
+}
+
+/**
+ * The highest version any commit of origin/main gave the plugin's `manifest`, or null when main never held it.
+ * CP-288: never main's current version alone. An installed plugin keeps the first copy it fetched of a version number, so a number main carried once is used up, even after main fell back below it.
+ */
+export function highestReleased(root, manifest) {
+  const added = git(root, "log", "--format=", "-p", "--unified=0", "origin/main", "--", manifest);
+  const versions = [...added.matchAll(/^\+.*"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"/gm)].map((m) => m[1]);
+  return versions.sort(compareVersions).at(-1) ?? null;
 }
 
 /** `text` with the one `"version": "<from>"` value replaced by `to`, every other byte as it was. A manifest that does not hold exactly one such value is an error, never a guess. */
@@ -45,17 +55,17 @@ export function bump(root, size) {
     const file = path.join(root, manifest);
     const text = fs.readFileSync(file, "utf8");
     const current = versionOf(text, manifest);
-    const baseText = capture(root, "git", ["show", `${baseRev}:${manifest}`]);
-    if (!baseText.ok) {
-      console.log(`${plugin.name}: new in this batch (no manifest at ${baseRev.slice(0, 10)}), its version ${current} stands`);
+    const released = highestReleased(root, manifest);
+    if (released === null) {
+      console.log(`${plugin.name}: new in this batch (origin/main never held its manifest), its version ${current} stands`);
       continue;
     }
     // CP-194: the runner may run the bump again on a batch it already released; a second raise would skip a version.
-    if (versionOf(baseText.stdout, `${manifest} at ${baseRev.slice(0, 10)}`) !== current) {
+    if (compareVersions(current, released) > 0) {
       console.log(`${plugin.name}: already raised by this batch to ${current}`);
       continue;
     }
-    const next = raise(current, size);
+    const next = raise(released, size);
     fs.writeFileSync(file, withVersion(text, current, next, manifest));
     raised.push({ plugin: plugin.name, from: current, to: next });
   }
