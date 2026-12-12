@@ -8,13 +8,13 @@ import { describe, expect } from 'claude-code/testing'
 import { connectedPlanOf, textOutcome } from '../hooks/plan/mcp'
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { OLD_SERVER_FIX } from '../hooks/relay/text'
-import { test, bandSilent, relayPhase, eventsWarned, SURFACES, SIGN_IN_HALT, answerPlanConnect, dashboard, forceRefresh, startSession } from './plan-kit'
+import { test, SESSION_ROOT, bandSilent, relayPhase, eventsWarned, SURFACES, SIGN_IN_HALT, answerPlanConnect, dashboard, forceRefresh, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
 const raw = (t: string, isError = false) => ({ value: { content: [{ type: 'text', text: t }], isError } })
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
 const TEN_MINUTES = 600_000
-const FIRST_WAIT = { plan_id: 23, cursor: null, timeout_ms: 20_000 }
+const FIRST_WAIT = { plan_id: 23, cursor: null, timeout_ms: 20_000, session_root: SESSION_ROOT }
 const NOT_CONNECTED = '$.mcp.call: no connected MCP tool "plan_events_wait" on a server named "plugin:50arms:platform"'
 const UNBOUND = '$.mcp.call is not available in this mode: no session is bound in this process (the REPL has not mounted and no headless session is built); catch it and carry on'
 
@@ -80,7 +80,7 @@ for (const surface of SURFACES) {
       d.holdApi(3_600_000)
       await $.tool.call({ tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-24' } as any)
       await d.clock.advance(1_000)
-      expect(d.relay.calls.filter(c => c.plan_id !== null)).toEqual([{ plan_id: 24, cursor: null, timeout_ms: 20_000 }])
+      expect(d.relay.calls.filter(c => c.plan_id !== null)).toEqual([{ plan_id: 24, cursor: null, timeout_ms: 20_000, session_root: SESSION_ROOT }])
     })
 
     test('a view that cannot load does not keep the relay from starting at session start', async ($, on) => {

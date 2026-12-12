@@ -37,9 +37,9 @@ import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
-import { CHANGE_DIRECTORY_TOOL, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME_TEXT, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME_TEXT, clearFailedText, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, moveNotShownText, movedBackText, moveRefusedText, movingText, notBackText, repoMoveFailed, settleVerdict } from './ready/repo-move'
+import { BECAME_BUSY, CHANGE_DIRECTORY_TOOL, HOLDS_MORE, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME, clearFailed, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, movedBackText, moveNotShown, moveRefused, movingText, notBackText, repoMoveFailed, settleVerdict } from './ready/repo-move'
 import { sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath, type SessionRepo } from './ready/session-repos'
-import type { RepoMove, RepoMoveJudgement } from './ready/repo-move'
+import type { GiveBack, RepoMove, RepoMoveJudgement } from './ready/repo-move'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, refusalPermissionRequestOf, settle } from './plan/permission'
 import type { Telling } from './plan/permission'
@@ -106,7 +106,7 @@ import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay,
 import type { HeadWatch, Queued } from './relay/outbox'
 import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
 import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
-import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, RELAY_NO_IDLE_ONLY_NOTICE, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
+import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, RELAY_NO_IDLE_ONLY_NOTICE, RELAY_NO_SESSION_ROOT_NOTICE, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
@@ -282,7 +282,7 @@ const personSpoke = atom({ plugin: '50arms', key: 'personSpoke' } as const, true
 // the move the plugin asked of the app and has not seen through, with the folder the conversation began in (ready/repo-move.ts RepoMove). $.state, so a reload keeps it and a later look settles a move that landed late.
 const repoMove = atom({ plugin: '50arms', key: 'repoMove' } as const, null as RepoMove | null)
 // the repos a move was refused for (the app refused it, or never showed the session there), with why, so no later card of that repo is taken here again. $.state, so a reload keeps it.
-const repoMoveRefused = atom({ plugin: '50arms', key: 'repoMoveRefused' } as const, {} as Record<string, string>)
+const refusedRepoMoves = atom({ plugin: '50arms', key: 'refusedRepoMoves' } as const, {} as Record<string, GiveBack>)
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
 // this session's restart onto a new version (restart/handshake.ts), once a release below the floor started one. $.state, so a reload mid-restart neither starts a second fork nor loses the one started.
@@ -365,7 +365,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     jobFailuresTold: read($, jobFailuresTold),
     cardWorktree: read($, cardWorktree),
     personSpoke: read($, personSpoke),
-    repoMoveRefused: read($, repoMoveRefused),
+    refusedRepoMoves: read($, refusedRepoMoves),
     repoMove: read($, repoMove),
     restartRun: read($, restartRun),
     forkWatch: read($, forkWatch),
@@ -444,7 +444,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, cardWorktree, () => carried.cardWorktree),
     update($, personSpoke, () => carried.personSpoke),
-    update($, repoMoveRefused, () => carried.repoMoveRefused),
+    update($, refusedRepoMoves, () => carried.refusedRepoMoves),
     update($, repoMove, () => carried.repoMove),
     update($, restartRun, () => carried.restartRun),
     update($, forkWatch, () => carried.forkWatch),
@@ -471,7 +471,8 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
 // `lacking`: the run's failed waits in a row whose evidence is "the plugin server lists tools but not plan_events_wait" (count, and when the first came).
 // `planId: null` is the relay of a signed-in session on no plan (session records only: pacing, auto-resume).
 // `beat` is the wall-clock time of the loop's last step (0 before the first), what the stall watch judges.
-type RelayRun = { planId: number | null; dead: boolean; told: string | null; lacking: { count: number; since: number } | null; beat: number }
+// `namesRoot`: each wait names the folder the session stands in, until the session's server refuses the argument (it is older than the release that takes it).
+type RelayRun = { planId: number | null; dead: boolean; told: string | null; lacking: { count: number; since: number } | null; beat: number; namesRoot: boolean }
 let relayRun: RelayRun | null = null
 // the events the poll loop has taken and the pump has not delivered yet (relay/outbox.ts says why they are not delivered by the loop). Handles
 // (the delivery promises), so a module variable: a reload starts with none, and `restoreOutbox` rebuilds it from the `relayOutbox` atom, the copy $.state keeps.
@@ -2270,7 +2271,7 @@ function startRelay($: any, planId: number | null): void {
   if (outbox[0] !== head) outboxFailure = null
   // every start of a run (a stall restart, a replacing session_connect, a plan move) starts the refusal backoff afresh: earlier refusals do not lengthen the new run's first wait
   outboxRefusals = 0
-  const run: RelayRun = { planId, dead: false, told: null, lacking: null, beat: 0 }
+  const run: RelayRun = { planId, dead: false, told: null, lacking: null, beat: 0, namesRoot: true }
   relayRun = run
   if (stallTicker === null) stallTicker = $.clock.every(RELAY_STALL_CHECK_MS, () => detach($, 'Plan event relay stall check', checkRelayStall($)))
   detach($, 'Plan event relay', relayLoop($, run))
@@ -3056,10 +3057,25 @@ async function oldServerVerdict($: any, run: RelayRun): Promise<WaitAnswer | nul
   return same ? { kind: 'old-server' } : { kind: 'signed-out' }
 }
 
-async function waitForEvents($: any, run: RelayRun, cursor: string | null): Promise<WaitAnswer> {
+// One wait of the loop. A server too old to take the session's folder still brings every event, so the same wait is made again without it and the person is told what is off.
+async function waitForEvents($: any, run: RelayRun, cursor: string | null): Promise<LoopAnswer> {
+  let got = await waitOnce($, run, cursor)
+  while (got.kind === 'no-session-root') {
+    run.namesRoot = false
+    tellOlderServer($, RELAY_NO_SESSION_ROOT_NOTICE)
+    got = await waitOnce($, run, cursor)
+  }
+  // a failed wait may be the server being replaced by a newer one, which takes the folder
+  if (got.kind === 'failed') run.namesRoot = true
+  return got
+}
+
+async function waitOnce($: any, run: RelayRun, cursor: string | null): Promise<WaitAnswer> {
   const path = await read($, transcript)
   try {
-    const got = readWaitAnswer(await $.mcp.call(SERVER, RELAY_TOOL, waitArgs(run.planId, cursor, path)))
+    // read at each call: the session moves into another folder while this loop runs on
+    const root = run.namesRoot ? String(await $.session.root()) : null
+    const got = readWaitAnswer(await $.mcp.call(SERVER, RELAY_TOOL, waitArgs(run.planId, cursor, path, root)))
     run.lacking = null
     return got
   } catch (err: any) {
@@ -3075,14 +3091,22 @@ async function waitForEvents($: any, run: RelayRun, cursor: string | null): Prom
   }
 }
 
+// What the loop is handed: every answer of a wait but the refused folder, which waitForEvents settles itself
+type LoopAnswer = Exclude<WaitAnswer, { kind: 'no-session-root' }>
+
 // What one answer to a wait asks of the loop: `again` (the next wait, at once), `retry` (the next wait after the backoff: the answer or its
 // delivery failed) or `end` (signed out, or the server said it cannot go on). `cursor` is the loop's, moved by the events delivered.
 type Handled = { next: 'again' | 'retry' | 'end'; cursor: string | null }
 
-// the person was told, once per module instance, that this session's server does not mark idle-only records
-let idleOnlyLackTold = false
+// what the person was told, once per module instance, that this session's server is too old for
+const olderServerTold = new Set<string>()
+function tellOlderServer($: any, notice: string): void {
+  if (olderServerTold.has(notice)) return
+  olderServerTold.add(notice)
+  $.ui.toast(notice)
+}
 
-async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: string | null, startedAt: number): Promise<Handled> {
+async function handleAnswer($: any, run: RelayRun, got: LoopAnswer, cursor: string | null, startedAt: number): Promise<Handled> {
   if (got.kind === 'events') {
     // an ended run takes nothing (its events are the new run's to ask for)
     if (run.dead) return { next: 'end', cursor }
@@ -3090,10 +3114,7 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     // a wait answered, so the calls are allowed again: a blocked view is replaced by a real load
     if ((await read($, view)).phase === 'blocked') detach($, 'Plan refresh', refresh($, true))
     await queueEvents($, run, got.events)
-    if (got.lacksIdleOnly && !idleOnlyLackTold) {
-      idleOnlyLackTold = true
-      $.ui.toast(RELAY_NO_IDLE_ONLY_NOTICE)
-    }
+    if (got.lacksIdleOnly) tellOlderServer($, RELAY_NO_IDLE_ONLY_NOTICE)
     if (got.events.length > 0) idleSinceLastWait = false
     else if (outbox.length === 0) await lookAtHeldNudge($, run)
     const last = got.events[got.events.length - 1]
@@ -3695,7 +3716,7 @@ async function judgeCardRepo($: any, card: string, holds: readonly string[] | nu
     repoRemote: 'remote' in remote ? remote.remote : null,
     folders: other ? await sessionRepos($) : [],
     mode: other ? permissionModeOf(await appSelf($)) : null,
-    refused: new Map(Object.entries(await read($, repoMoveRefused))),
+    refused: new Map(Object.entries(await read($, refusedRepoMoves))),
     conversation: await read($, personSpoke),
     holds,
     standing: move !== null && sameFolder(root, move.folder) ? move : null,
@@ -3711,20 +3732,20 @@ async function isQueueHanded($: any, card: string): Promise<boolean> {
   return job?.kind === 'card' && job.id === card
 }
 
-// The card goes back to the queue (the session's own leave of it, the same call a failed worktree makes), and the text that says so
-async function giveCardBack($: any, card: string, reason: string): Promise<string> {
-  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: card } })
+// The card goes back to the queue (the session's own leave of it, the same call a failed worktree makes) with the coded reason the queue decides its later offers by, and the text that says so
+async function giveCardBack($: any, card: string, why: GiveBack): Promise<string> {
+  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: card }, body: { reason: why.reason } })
   detach($, 'Plan refresh', refresh($, true))
   await noteCard($, null)
-  return gave.ok ? gaveBackText(card, reason) : gaveBackFailedText(card, reason, errText(gave))
+  return gave.ok ? gaveBackText(card, why.text) : gaveBackFailedText(card, why.text, errText(gave))
 }
 
 // A move that failed after the card was taken: the card goes back, and the person and the model are told. `move`: the record of the move the app was asked for (null when the app never took it); its `origin` is the folder the
 // conversation began in, which the session is asked to return to (the folder and the conversation's instructions must agree, so a half-moved session is never left). The move back is observed, never assumed: the app is asked once and
 // the session is waited for in `origin`; when it is not shown there the person is told and no look asks again (`backAsked`). The record stays, marked failed, until it expires, so a move the app accepted and lands late is found by a
 // later look (`settleRepoMove`). `remember`: no later card of that repo is taken here (the app refused the move or never showed it).
-async function moveFailed($: any, card: string, repo: string, why: string, how: { move: RepoMove | null; remember: boolean }): Promise<void> {
-  if (how.remember) await update($, repoMoveRefused, cur => ({ ...cur, [repo]: why }))
+async function moveFailed($: any, card: string, repo: string, why: GiveBack, how: { move: RepoMove | null; remember: boolean }): Promise<void> {
+  if (how.remember) await update($, refusedRepoMoves, cur => ({ ...cur, [repo]: why }))
   const gaveBack = await giveCardBack($, card, why)
   const back = how.move === null ? null : await moveBack($, how.move.origin)
   await update($, repoMove, () => (how.move === null ? null : { ...how.move, failed: true, backAsked: back?.confirmed === false }))
@@ -3755,15 +3776,15 @@ async function moveBack($: any, origin: string): Promise<{ text: string; confirm
 
 // Whether a move that has arrived may be cleared, read as the last step before the clear (the one question every clear into a repo asks): null when it may, else why not. The clear wipes the conversation, so it never runs when a
 // person spoke, when a turn began since the look began (`lookGoesOn`, a take-over counts) or when anything runs in the session.
-async function whyNotCleared($: any, token: LookToken): Promise<string | null> {
-  if (await read($, personSpoke)) return PERSON_CAME_TEXT
+async function whyNotCleared($: any, token: LookToken): Promise<GiveBack | null> {
+  if (await read($, personSpoke)) return PERSON_CAME
   try {
     await lookGoesOn($, token)
   } catch (err: any) {
-    if (err instanceof LookTakenOver) return TURN_CAME_TEXT
+    if (err instanceof LookTakenOver) return TURN_CAME
     throw err
   }
-  return (await sessionIsIdleForClear($)) ? null : BUSY_TEXT
+  return (await sessionIsIdleForClear($)) ? null : BECAME_BUSY
 }
 
 // What follows a move the session stands in: the new repo has its own worktree for the card, so nothing the old folder decided is kept, and the clear is the compaction clear's. It runs wholly under `clearInProgress`, which
@@ -3783,7 +3804,7 @@ async function clearIntoRepo($: any, token: LookToken, move: RepoMove): Promise<
     await clearForCompaction($, 'repo-move', [move.card])
   } catch (err: any) {
     if (String(await $.session.id()) !== idBefore) return
-    await moveFailed($, move.card, move.repo, clearFailedText(errMessage(err)), { move, remember: false })
+    await moveFailed($, move.card, move.repo, clearFailed(errMessage(err)), { move, remember: false })
   }
 }
 
@@ -3806,7 +3827,7 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
   }
   const answer = (body: object) => ({ ...ran, text: JSON.stringify({ ok: true, status: 200, body }, null, 2), context: [] })
   if (judged.kind === 'move') return answer({ session: { cardId: card }, repoMove: movingText(card, judged.repo, judged.folder) })
-  const told = await giveCardBack($, card, judged.reason)
+  const told = await giveCardBack($, card, judged)
   $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
   return answer({ leftCard: { id: card }, message: told })
 }
@@ -3837,7 +3858,7 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
     return false
   }
   if (judged.kind === 'give-back') {
-    const told = await giveCardBack($, card, judged.reason)
+    const told = await giveCardBack($, card, judged)
     $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
     await tellModel($, told)
     return true
@@ -3856,11 +3877,11 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
     await update($, repoMove, () => move)
     const refused = await moveSession($, { tool: CHANGE_DIRECTORY_TOOL, path: judged.folder })
     if (refused !== null) {
-      await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, refused.error), { move: null, remember: true })
+      await moveFailed($, card, judged.repo, moveRefused(judged.repo, refused.error), { move: null, remember: true })
       return true
     }
     if ((await waitForRoot($, judged.folder)) !== null) {
-      await moveFailed($, card, judged.repo, moveRefusedText(judged.repo, moveNotShownText(judged.folder)), { move, remember: true })
+      await moveFailed($, card, judged.repo, moveNotShown(judged.repo, judged.folder), { move, remember: true })
       return true
     }
     // The app moves a session when a turn ends, so the wait may have run through a person's turn: whether it may be cleared is asked as the last step before the clear (`clearIntoRepo`), which sends the card back otherwise
@@ -3916,7 +3937,7 @@ async function settleRepoMove($: any, token: LookToken, server: ServerLoop | nul
         return true
       }
     }
-    if (!move.failed && server?.job?.kind === 'card' && server.job.id === move.card) await moveFailed($, move.card, move.repo, verdict === 'clear' ? 'the session holds more than the card, so a clear would wipe what else it holds' : PERSON_CAME_TEXT, { move, remember: false })
+    if (!move.failed && server?.job?.kind === 'card' && server.job.id === move.card) await moveFailed($, move.card, move.repo, verdict === 'clear' ? HOLDS_MORE : PERSON_CAME, { move, remember: false })
     else {
       const back = await moveBack($, move.origin)
       await update($, repoMove, () => ({ ...move, failed: true, backAsked: !back.confirmed }))

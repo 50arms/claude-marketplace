@@ -479,8 +479,8 @@ declare module 'claude-code' {
       personSpoke: boolean
       // the move to a card's repo folder the plugin asked of the app and has not seen through (see RepoMove in hooks/ready/repo-move.ts); null when none is open. Kept across a module reload, so a move that lands late is still settled.
       repoMove: { card: string; repo: string; folder: string; origin: string; failed: boolean; backAsked: boolean; until: number } | null
-      // the repos a move was refused for, by repo, with the reason: no later card of such a repo is taken by this session.
-      repoMoveRefused: Record<string, string>
+      // the repos a move was refused for, by repo, with why (GiveBack in hooks/ready/repo-move.ts): no later card of such a repo is taken by this session.
+      refusedRepoMoves: Record<string, { reason: string; text: string }>
       // the Browser pane tabs sub-agents opened: the pane's generation as its last answer named it, and the sub-agent that opened each tab, by tab id (see hooks/relay/browser-guard.ts).
       browserTabs: { generation: string | null; owners: Record<string, string> }
     }
