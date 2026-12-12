@@ -20,14 +20,29 @@ const EXIT_SIGTERM = 143;
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** The single wait loop: resolves with the first truthy probe, throws once `timeoutMs` has passed. */
+/**
+ * The single wait loop: resolves with the first truthy probe, throws once `timeoutMs` has passed, a probe that never
+ * answers included (a page or frame whose script never ends). `what` may be a function, asked only for that message.
+ */
 export async function poll(what, timeoutMs, probe) {
   const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const v = await probe();
-    if (v) return v;
-    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs}ms waiting for ${what}`);
-    await sleep(POLL_MS);
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`timed out after ${timeoutMs}ms waiting for ${typeof what === "function" ? what() : what}`));
+    }, timeoutMs);
+  });
+  const probing = async () => {
+    for (;;) {
+      const v = await probe();
+      if (v || Date.now() > deadline) return v;
+      await sleep(POLL_MS);
+    }
+  };
+  try {
+    return (await Promise.race([probing(), timeout])) || (await timeout);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -88,21 +103,39 @@ class Session {
         if (msg.error) p.reject(new Error(`${p.method}: ${msg.error.message}`));
         else p.resolve(msg.result);
       } else {
+        // A request in flight on a session that ended is never answered.
+        if (msg.method === "Target.detachedFromTarget") this.#rejectPending("the frame went away", (p) => p.sessionId === msg.params.sessionId);
         for (const l of this.#listeners) l(msg.method, msg.params);
       }
     });
-    ws.addEventListener("close", () => {
-      for (const p of this.#pending.values()) p.reject(new Error("the browser closed the connection"));
-      this.#pending.clear();
+    ws.addEventListener("close", () => this.#rejectPending("the browser closed the connection", () => true));
+  }
+
+  #rejectPending(reason, isEnded) {
+    for (const [id, p] of this.#pending) {
+      if (!isEnded(p)) continue;
+      this.#pending.delete(id);
+      p.reject(new Error(reason));
+    }
+  }
+
+  /** `sessionId` names the attached frame the request is for; without one it is for the page. */
+  send(method, params = {}, sessionId = undefined) {
+    const id = this.#next++;
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, { method, sessionId, resolve, reject });
+      this.#ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
 
-  send(method, params = {}) {
-    const id = this.#next++;
-    return new Promise((resolve, reject) => {
-      this.#pending.set(id, { method, resolve, reject });
-      this.#ws.send(JSON.stringify({ id, method, params }));
-    });
+  /** Runs a page program and returns its value (its remote object with `returnByValue: false`). */
+  async evaluate(expression, options = {}, sessionId = undefined) {
+    const params = { expression, returnByValue: true, ...options };
+    const r = await this.send("Runtime.evaluate", params, sessionId);
+    if (r.exceptionDetails) {
+      throw new Error(`page script failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+    }
+    return params.returnByValue ? r.result.value : r.result;
   }
 
   /** Subscribes to protocol events; returns the unsubscribe function. */
@@ -140,10 +173,10 @@ async function stopBrowser(child, exited, exitWaitMs) {
 }
 
 /**
- * Launches a headless browser on a throwaway profile; returns a page session and a close().
+ * Launches a headless browser on a throwaway profile, drawing at `dpr`; returns a page session and a close().
  * Whatever fails, and on SIGINT/SIGTERM, the browser is killed and the profile removed.
  */
-export async function launchPage(executable, timeoutMs) {
+export async function launchPage(executable, timeoutMs, dpr) {
   let profile = null;
   let child = null;
   let session = null;
@@ -179,6 +212,8 @@ export async function launchPage(executable, timeoutMs) {
         "--no-default-browser-check",
         "--disable-gpu",
         "--hide-scrollbars",
+        // The page's own scale can be set later, but a frame in a process of its own refuses that and takes the browser's.
+        `--force-device-scale-factor=${dpr}`,
         "about:blank",
       ],
       { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
