@@ -694,6 +694,8 @@ export function dashboard(
     carrierWriteFails: false,
     // only the carrier files whose path holds this text (an event's name) cannot be written
     carrierWriteFailsFor: null as string | null,
+    // CP-249: a path part whose write the machine refuses (any file)
+    fsWriteDeniedFor: null as string | null,
     replySha256: undefined as string | undefined,
     floorSends: [] as { body: any }[],
     // DX-4234: what the server's `restart_notice` tool answers (DX-4632): `{notice: null}` unless a test sets a JSON answer (`json`), a raw
@@ -1881,6 +1883,7 @@ export function dashboard(
   })
   // a file the plugin writes lands in `world.files`
   on('fs.write', (_$: any, e: any) => {
+    if (world.fsWriteDeniedFor !== null && fsKey(e.path).includes(world.fsWriteDeniedFor)) return { deny: 'EACCES: permission denied' } as any
     if ((world.carrierWriteFails || (world.carrierWriteFailsFor !== null && fsKey(e.path).includes(world.carrierWriteFailsFor))) && fsKey(e.path).includes('/behavior-text/')) return { deny: 'EACCES: permission denied' } as any
     world.files[fsKey(e.path)] = e.text
     return { value: undefined } as any
