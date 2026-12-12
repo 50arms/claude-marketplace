@@ -4,6 +4,8 @@
 import { BROWSER_SERVER, createdTab, paneState, type BrowserResult, type PaneState } from './browser'
 
 const PANE_TOOL_PREFIX = `mcp__${BROWSER_SERVER}__`
+// every tool of the pane's server, one the app adds later included
+export const PANE_TOOLS = new RegExp(`^${PANE_TOOL_PREFIX}`)
 
 // The tabs sub-agents opened: the agent that opened each, by tab id. The app numbers tabs from 1 again in every pane it opens, and names the pane by a random
 // `paneGeneration` in the answer of each call that opens a tab: an answer naming another generation means every tab recorded here is gone, and its id may be the person's now.

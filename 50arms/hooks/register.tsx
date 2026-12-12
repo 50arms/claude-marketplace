@@ -97,7 +97,7 @@ import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
-import { NO_BROWSER_TABS, OWN_TAB_REFUSAL, PANE_OPENED_LINE, PANE_OPENING_REFUSAL, guardFailedRefusal, paneVerdict, tabsAfter, tabsSeen, type BrowserTabs } from './relay/browser-guard'
+import { NO_BROWSER_TABS, OWN_TAB_REFUSAL, PANE_OPENED_LINE, PANE_OPENING_REFUSAL, PANE_TOOLS, guardFailedRefusal, paneVerdict, tabsAfter, tabsSeen, type BrowserTabs } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool, type PaneState } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
 import { IDLE, deliveryMode, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
@@ -7817,7 +7817,7 @@ export const register: Register = (on, options) => {
     return afterCheckFault($, e, next)
   })
   // a check that failed before the call ran refuses a sub-agent's call: an unjudged one could land on the person's tab
-  on('tool.call', { tool: /^mcp__Claude_Browser__/ }, onBrowserCall).catch(($, e, next) =>
+  on('tool.call', { tool: PANE_TOOLS }, onBrowserCall).catch(($, e, next) =>
     next.called || subagentOf(e as any, next.origin) === null ? next(e) : { deny: guardFailedRefusal(String(next.error.message ?? next.error.kind)) },
   )
   on('tool.call', { tool: 'EnterWorktree' }, onOwnMove)
