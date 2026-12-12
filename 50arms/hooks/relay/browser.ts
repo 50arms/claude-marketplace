@@ -82,7 +82,7 @@ export type CreatedTab = { kind: 'created'; tabId: string } | { kind: 'refused';
 export function createdTab(result: BrowserResult): CreatedTab {
   const body = result.isError ? null : jsonOf(result)
   if (body === null) return { kind: 'refused', why: `tabs_create answered an unknown shape: ${answerText(result)}` }
-  if (body.reused === true) return { kind: 'refused', why: 'tabs_create handed back a tab that already existed, which may be one the person holds' }
+  if (body.reused !== false) return { kind: 'refused', why: 'tabs_create answered no new tab: it may have already existed and be one the person holds' }
   return typeof body.tabId === 'string' && body.tabId !== '' ? { kind: 'created', tabId: body.tabId } : { kind: 'refused', why: 'tabs_create named no tab' }
 }
 

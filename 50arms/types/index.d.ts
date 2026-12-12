@@ -467,6 +467,8 @@ declare module 'claude-code' {
       restartRun: RestartRun | null
       // this session, a restart's fork that took over, following its predecessor's detach and archive; null when it follows none. Kept across a module reload, so a reload mid-watch picks it up again.
       forkWatch: ForkWatch | null
+      // the Browser pane tabs sub-agents opened: the pane's generation as its last answer named it, and the sub-agent that opened each tab, by tab id (see hooks/relay/browser-guard.ts).
+      browserTabs: { generation: string | null; owners: Record<string, string> }
     }
   }
 }

@@ -1,0 +1,87 @@
+// A sub-agent acts only on Browser pane tabs it opened itself. The pane also holds the person's own tabs, a call that names no `tabId` lands on the tab in
+// front, and a written rule against both was broken (a sub-agent changed the viewport and theme of the tab the person was reading). So each pane call of a sub-agent
+// is judged before it runs. Nothing here tells which tab is the person's: a tab no sub-agent is known to have opened is never a sub-agent's to use.
+import { BROWSER_SERVER, createdTab, type BrowserResult } from './browser'
+
+const PANE_TOOL_PREFIX = `mcp__${BROWSER_SERVER}__`
+
+// The tabs sub-agents opened: the agent that opened each, by tab id. The app numbers tabs from 1 again in every pane it opens, and names the pane by a random
+// `paneGeneration` in the answer of each call that opens a tab: an answer naming another generation means every tab recorded here is gone, and its id may be the person's now.
+export type BrowserTabs = { generation: string | null; owners: Record<string, string> }
+export const NO_BROWSER_TABS: BrowserTabs = { generation: null, owners: {} }
+
+type PaneCall = { tool: string; input: Record<string, unknown> }
+
+// the pane tools that act on no tab. A tool missing from every list here is judged as one that acts on a tab, so one the app adds later is held too.
+const TABLESS_TOOLS = new Set(['tabs_context', 'preview_list', 'preview_logs', 'preview_stop', 'request_access'])
+const FRONTING_TOOLS = new Set(['preview_start', 'tabs_select'])
+
+export const OWN_TAB_REFUSAL =
+  "A sub-agent acts only on Browser pane tabs it opened itself: any other tab may be the person's, and a call with no `tabId` lands on the tab they have in front. Call `tabs_create` on its own (it opens a tab in the background), then pass the `tabId` it answers on every browser call, each action of a `browser_batch` included. A tab you opened before the pane was closed is gone: open a new one."
+
+export const FRONT_REFUSAL =
+  "`preview_start`, `tabs_select` and `tabs_create` with `foreground` bring a tab to the front of the person's Browser pane, so a sub-agent never calls them. Call `tabs_create` with no `foreground`, then `navigate` with the `tabId` it answers. Start a dev server you need with a background shell command."
+
+export const BATCH_CREATE_REFUSAL = "a sub-agent's `tabs_create` is a call of its own, made before the batch: the actions after it need the `tabId` it answers."
+
+// Told beside the answer of the one call with no `tabId` a sub-agent may make: the `navigate` that opens the closed pane.
+export const PANE_OPENED_LINE =
+  "This opened the Browser pane. The tab it made is the pane's own first tab, not yours: call `tabs_create` now and pass the `tabId` it answers on every browser call."
+
+export const guardFailedRefusal = (why: string): string => `Whose Browser pane tab this call acts on could not be checked (${why}), so it did not run. Try it again; if it is refused the same way again, report that to the session that started you.`
+
+const paneToolOf = (name: string): string => (name.startsWith(PANE_TOOL_PREFIX) ? name.slice(PANE_TOOL_PREFIX.length) : name)
+
+// the actions of a `browser_batch` (`{name, input}` each), or null for a list that cannot be read
+function actionsOf(e: Record<string, unknown>): PaneCall[] | null {
+  if (!Array.isArray(e.actions)) return null
+  return e.actions.map((action: any) => ({ tool: paneToolOf(String(action?.name)), input: action?.input !== null && typeof action?.input === 'object' ? action.input : {} }))
+}
+
+function refusalOf({ tool, input }: PaneCall, agentId: string, tabs: BrowserTabs): string | null {
+  if (TABLESS_TOOLS.has(tool)) return null
+  if (FRONTING_TOOLS.has(tool)) return FRONT_REFUSAL
+  if (tool === 'tabs_create') return input.foreground === undefined || input.foreground === false ? null : FRONT_REFUSAL
+  return typeof input.tabId === 'string' && tabs.owners[input.tabId] === agentId ? null : OWN_TAB_REFUSAL
+}
+
+export type PaneVerdict = { kind: 'run' } | { kind: 'opens-pane' } | { kind: 'refused'; why: string }
+
+// What a sub-agent's pane call does. `opens-pane`: a `navigate` with no `tabId`, which runs only while the pane is closed (the app's `tabs_create` opens no tab then
+// and answers that `navigate` opens the pane), where there is no tab of the person's to touch.
+export function paneVerdict(e: Record<string, unknown>, agentId: string, tabs: BrowserTabs): PaneVerdict {
+  const tool = paneToolOf(String(e.tool))
+  if (tool === 'browser_batch') {
+    const actions = actionsOf(e)
+    if (actions === null) return { kind: 'refused', why: 'The `actions` of this `browser_batch` are not a list, so it did not run.' }
+    for (const [i, action] of actions.entries()) {
+      const why = action.tool === 'tabs_create' ? BATCH_CREATE_REFUSAL : refusalOf(action, agentId, tabs)
+      if (why !== null) return { kind: 'refused', why: `No action of this \`browser_batch\` ran, because of action ${i + 1} (\`${action.tool}\`): ${why}` }
+    }
+    return { kind: 'run' }
+  }
+  if (tool === 'navigate' && e.tabId === undefined) return { kind: 'opens-pane' }
+  const why = refusalOf({ tool, input: e }, agentId, tabs)
+  return why === null ? { kind: 'run' } : { kind: 'refused', why }
+}
+
+const GENERATION = /"paneGeneration":\s*"([^"]+)"/g
+// the calls whose answer names the pane's generation. A page whose own text imitates one in a batch's answer only makes its sub-agent open a new tab.
+const GENERATION_TOOLS = new Set(['tabs_create', 'navigate', 'preview_start', 'browser_batch'])
+
+// The record after a pane call ran, whoever made it (`agentId` null: the main conversation or a plugin, which own no tab here but whose answers also name the generation).
+export function tabsAfter(cur: BrowserTabs, e: Record<string, unknown>, agentId: string | null, ran: { text?: unknown; isError?: unknown; deny?: unknown }): BrowserTabs {
+  if (ran.deny !== undefined) return cur
+  const tool = paneToolOf(String(e.tool))
+  const answer = typeof ran.text === 'string' ? ran.text : ''
+  const generation = GENERATION_TOOLS.has(tool) ? ([...answer.matchAll(GENERATION)].at(-1)?.[1] ?? null) : null
+  const tabs: BrowserTabs = generation === null || generation === cur.generation ? cur : { generation, owners: {} }
+  if (agentId === null || ran.isError === true) return tabs
+  if (tool === 'tabs_create') {
+    const result: BrowserResult = { content: [{ type: 'text', text: answer }], isError: false }
+    const made = createdTab(result)
+    return made.kind === 'created' ? { ...tabs, owners: { ...tabs.owners, [made.tabId]: agentId } } : tabs
+  }
+  const closed = (tool === 'browser_batch' ? (actionsOf(e) ?? []) : [{ tool, input: e }]).filter(call => call.tool === 'tabs_close').map(call => call.input.tabId)
+  return closed.length === 0 ? tabs : { ...tabs, owners: Object.fromEntries(Object.entries(tabs.owners).filter(([id]) => !closed.includes(id))) }
+}
