@@ -2,7 +2,7 @@ import { SIGNED_OUT_PATTERN } from '../plan/config'
 import { RELAY_TOOL, FAILURE_MAX, WAIT_MS } from './config'
 import { NO_ACKS_DETAIL, NO_ACKS_FIX, NO_URGENT_DETAIL, NO_URGENT_FIX } from './text'
 import { keyRevokedBy, mcpText } from '../plan/mcp'
-import { classifierRefusal } from './refusal'
+import { classifierRefusal, refusedKeys } from './refusal'
 import type { AckRef } from '../../types'
 
 // What one `plan_events_wait` call came to. The tool answers:
@@ -30,12 +30,15 @@ export type WaitAnswer =
   | { kind: 'signed-out' }
   // the session's dashboard server answered that it has no such tool (an older release, or a repo's own pinned copy)
   | { kind: 'old-server' }
+  // the session's dashboard server refused `session_root`, so it is older than the release that takes it: the wait is made again without it
+  | { kind: 'no-session-root' }
   | { kind: 'failed'; message: string }
 
 // The arguments of one `plan_events_wait` call, built here and nowhere else: the plan the relay serves (the server starts clean
-// whenever it changes), the cursor, how long the server may hold the call, and the transcript path when one is known.
-export function waitArgs(planId: number | null, cursor: string | null, transcriptPath: string | null) {
-  return { plan_id: planId, cursor, timeout_ms: WAIT_MS, ...(transcriptPath !== null ? { transcript_path: transcriptPath } : {}) }
+// whenever it changes), the cursor, how long the server may hold the call, the transcript path when one is known,
+// and the folder the session stands in now (null for a server too old to take it): 50 Arms lists the session under that folder's repo, and only a session that names it is offered queued cards of other repos.
+export function waitArgs(planId: number | null, cursor: string | null, transcriptPath: string | null, sessionRoot: string | null) {
+  return { plan_id: planId, cursor, timeout_ms: WAIT_MS, ...(transcriptPath !== null ? { transcript_path: transcriptPath } : {}), ...(sessionRoot !== null ? { session_root: sessionRoot } : {}) }
 }
 
 // how much of a malformed answer's text one failure line quotes
@@ -93,6 +96,7 @@ export function readWaitAnswer(r: any): WaitAnswer {
 export function classifyText(text: string): WaitAnswer {
   if (keyRevokedBy(text) !== null || SIGNED_OUT_PATTERN.test(text)) return { kind: 'signed-out' }
   if (/unknown tool|no such tool|not found/i.test(text) && text.includes(RELAY_TOOL)) return { kind: 'old-server' }
+  if (refusedKeys(text).includes('session_root')) return { kind: 'no-session-root' }
   // the auto mode classifier refused the plugin's own call: the relay says why and keeps retrying, so it resumes by itself once the rule is added
   const refused = classifierRefusal(text)
   if (refused !== null) return { kind: 'refused', ...refused }

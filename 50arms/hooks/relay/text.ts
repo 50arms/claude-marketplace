@@ -54,5 +54,9 @@ export const STALE_PENDING_FIX = 'restart the session so the plugin starts with 
 export const RELAY_NO_IDLE_ONLY_NOTICE =
   'The 50 Arms dashboard MCP server of this session is older than the 50 Arms plugin, so a nudge to continue held work may arrive while a sub-agent or background command still runs. Reconnect the 50 Arms dashboard MCP server (/mcp) or start a new session to fix it.'
 
+// the same older-release case for `session_root`, which stops nothing: events still arrive, only the folder the session stands in is not named. Told to the person once.
+export const RELAY_NO_SESSION_ROOT_NOTICE =
+  'The 50 Arms dashboard MCP server of this session is older than the 50 Arms plugin, so 50 Arms is not told which folder this session stands in, and offers it queued cards of its first repo only. Reconnect the 50 Arms dashboard MCP server (/mcp) or start a new session to fix it.'
+
 // The relay's own loop hit an error nothing above anticipated: it stops for that plan until something asks for it again.
 export const RELAY_ERROR_FIX = 'call session_connect to start the relay again'

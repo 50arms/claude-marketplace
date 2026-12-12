@@ -38,6 +38,21 @@ export function settleVerdict(move: RepoMove, at: { now: number; root: string; q
 const MACHINE_ORIGINS: ReadonlySet<unknown> = new Set(['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer', 'observer-activity', 'plugin'])
 export const isPersonsPrompt = (origin: { kind?: unknown } | undefined | null): boolean => !MACHINE_ORIGINS.has(origin?.kind)
 
+// Why a queue card the session cannot work goes back: the code the queue decides by (a lasting reason ends its offers of that repo's cards to this session, a passing one ends nothing) and the words the person and the model are told.
+// The codes are the ones 50 Arms' give-back takes; another is refused.
+export type GiveBackReason =
+  | 'app_refused_move'
+  | 'move_not_shown'
+  | 'no_folder_for_repo'
+  | 'several_folders_for_repo'
+  | 'permission_mode_asks'
+  | 'move_back_owed'
+  | 'person_in_conversation'
+  | 'session_holds_more'
+  | 'session_became_busy'
+  | 'clear_failed'
+export type GiveBack = { reason: GiveBackReason; text: string }
+
 // What the plugin knows when it decides. `folderIs`: whether the session's folder is proven to be the card's repo (`same`), proven to be another repo's (`other`), or neither (`unknown`: an origin or a remote that cannot
 // be read); only a proof of `other` ever moves a session. `holds`: what the session holds now as `session_connect` names it, null while that is not read yet (the card's own connect answer).
 export type RepoMoveFacts = {
@@ -49,15 +64,15 @@ export type RepoMoveFacts = {
   folders: readonly SessionRepo[]
   // the session's permission mode as the desktop app reports it (null when that is not read): only a mode that asks no person lets the plugin's own move go through
   mode: string | null
-  // repos an earlier move was refused for, with the reason
-  refused: ReadonlyMap<string, string>
+  // repos an earlier move was refused for, with why
+  refused: ReadonlyMap<string, GiveBack>
   conversation: boolean
   holds: readonly string[] | null
   // the recorded move (`repoMove`) when the session stands in that move's card folder now, else null. Such a session's folder and conversation disagree.
   standing: RepoMove | null
 }
 
-export type RepoMoveJudgement = { kind: 'stay' } | { kind: 'move'; repo: string; folder: string } | { kind: 'give-back'; reason: string }
+export type RepoMoveJudgement = { kind: 'stay' } | { kind: 'move'; repo: string; folder: string } | ({ kind: 'give-back' } & GiveBack)
 
 // THE question: does the session stay where it is, move to the card's repo, or give the card back? A session moves only when it is proven to stand in another repo, nobody is talking with it, it holds nothing but this card, its
 // permission mode asks no person, and the machine has exactly one trusted checkout of the card's repo. Any doubt about where it stands leaves it where it is, as before. Every other no gives the card back with the reason, so the card is never held by a session that cannot work it.
@@ -65,23 +80,23 @@ export type RepoMoveJudgement = { kind: 'stay' } | { kind: 'move'; repo: string;
 // move is not given up, is the move under way (the look clears into it); every other card goes back with the reason.
 export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
   if (f.standing !== null) {
-    if (f.standing.failed || f.standing.card !== f.card) return { kind: 'give-back', reason: moveBackOwedText(f.standing) }
-    if (f.conversation) return { kind: 'give-back', reason: PERSON_TALKING_TEXT }
+    if (f.standing.failed || f.standing.card !== f.card) return { kind: 'give-back', reason: 'move_back_owed', text: moveBackOwedText(f.standing) }
+    if (f.conversation) return { kind: 'give-back', ...PERSON_TALKING }
     return { kind: 'move', repo: f.standing.repo, folder: f.standing.folder }
   }
   if (f.folderIs !== 'other') return { kind: 'stay' }
   const refused = f.refused.get(f.repo)
-  if (refused !== undefined) return { kind: 'give-back', reason: `an earlier move of this session into ${f.repo} was refused (${refused})` }
-  if (f.conversation) return { kind: 'give-back', reason: PERSON_TALKING_TEXT }
-  if (f.holds !== null && !(f.holds.length === 1 && f.holds[0] === f.card)) return { kind: 'give-back', reason: `this session holds ${f.holds.length === 0 ? 'nothing' : f.holds.join(' and ')}, not only ${f.card}, and a move clears what it holds` }
-  if (!permitsRestart(f.mode)) return { kind: 'give-back', reason: `this session's permission mode (${f.mode ?? 'not known'}) asks a person before the app moves it into another folder` }
+  if (refused !== undefined) return { kind: 'give-back', reason: refused.reason, text: `an earlier move of this session into ${f.repo} was refused (${refused.text})` }
+  if (f.conversation) return { kind: 'give-back', ...PERSON_TALKING }
+  if (f.holds !== null && !(f.holds.length === 1 && f.holds[0] === f.card)) return { kind: 'give-back', reason: 'session_holds_more', text: `this session holds ${f.holds.length === 0 ? 'nothing' : f.holds.join(' and ')}, not only ${f.card}, and a move clears what it holds` }
+  if (!permitsRestart(f.mode)) return { kind: 'give-back', reason: 'permission_mode_asks', text: `this session's permission mode (${f.mode ?? 'not known'}) asks a person before the app moves it into another folder` }
   const folders = f.repoRemote === null ? [] : checkoutsOf(f.folders, f.repoRemote)
-  if (folders.length === 0) return { kind: 'give-back', reason: `this machine has no checkout of the repo ${f.repo}${f.repoRemote === null ? '' : ` (${f.repoRemote})`} in a folder the person trusted for Claude (${SESSION_REPOS_FILE})` }
-  if (folders.length > 1) return { kind: 'give-back', reason: `this machine has ${folders.length} trusted checkouts of the repo ${f.repo} (${folders.join(', ')}), and the plugin does not choose between them` }
+  if (folders.length === 0) return { kind: 'give-back', reason: 'no_folder_for_repo', text: `this machine has no checkout of the repo ${f.repo}${f.repoRemote === null ? '' : ` (${f.repoRemote})`} in a folder the person trusted for Claude (${SESSION_REPOS_FILE})` }
+  if (folders.length > 1) return { kind: 'give-back', reason: 'several_folders_for_repo', text: `this machine has ${folders.length} trusted checkouts of the repo ${f.repo} (${folders.join(', ')}), and the plugin does not choose between them` }
   return { kind: 'move', repo: f.repo, folder: folders[0]! }
 }
 
-const PERSON_TALKING_TEXT = 'a person is talking with this session, and a move clears the conversation'
+const PERSON_TALKING: GiveBack = { reason: 'person_in_conversation', text: 'a person is talking with this session, and a move clears the conversation' }
 const moveBackOwedText = (move: RepoMove): string =>
   `this session stands in ${move.folder}, where it was moved for ${move.card}, while its conversation began in ${move.origin}, so it takes no other card until it is moved back or a conversation starts there`
 
@@ -91,14 +106,16 @@ export function movingText(card: string, repo: string, folder: string): string {
 }
 
 // The words a card handed back is told in, to the person and the model
-export const gaveBackText = (card: string, reason: string): string => `${card} was given back to the queue: ${reason}.`
-export const gaveBackFailedText = (card: string, reason: string, why: string): string => `${card} should be given back to the queue (${reason}), but giving it back failed: ${why}. Call session_connect with target ${card} and disconnect true.`
-export const moveRefusedText = (repo: string, why: string): string => `The app did not move this session into the ${repo} folder: ${why}`
-export const moveNotShownText = (folder: string): string => `the session did not show in ${folder} within ${MOVE_WAIT_MS / 1000} seconds of the move`
-export const clearFailedText = (why: string): string => `the move was made, but clearing the session afterwards failed: ${why}`
-export const PERSON_CAME_TEXT = 'a person began talking with this session while it moved, and a clear would wipe that conversation'
-export const BUSY_TEXT = 'the session became busy after it moved, so it could not be cleared'
-export const TURN_CAME_TEXT = 'the session began another turn while it moved, so it was not cleared'
+export const gaveBackText = (card: string, why: string): string => `${card} was given back to the queue: ${why}.`
+export const gaveBackFailedText = (card: string, why: string, error: string): string => `${card} should be given back to the queue (${why}), but giving it back failed: ${error}. Call session_connect with target ${card} and disconnect true.`
+const notMovedText = (repo: string, why: string): string => `The app did not move this session into the ${repo} folder: ${why}`
+export const moveRefused = (repo: string, why: string): GiveBack => ({ reason: 'app_refused_move', text: notMovedText(repo, why) })
+export const moveNotShown = (repo: string, folder: string): GiveBack => ({ reason: 'move_not_shown', text: notMovedText(repo, `the session did not show in ${folder} within ${MOVE_WAIT_MS / 1000} seconds of the move`) })
+export const clearFailed = (why: string): GiveBack => ({ reason: 'clear_failed', text: `the move was made, but clearing the session afterwards failed: ${why}` })
+export const HOLDS_MORE: GiveBack = { reason: 'session_holds_more', text: 'the session holds more than the card, so a clear would wipe what else it holds' }
+export const PERSON_CAME: GiveBack = { reason: 'person_in_conversation', text: 'a person began talking with this session while it moved, and a clear would wipe that conversation' }
+export const BECAME_BUSY: GiveBack = { reason: 'session_became_busy', text: 'the session became busy after it moved, so it could not be cleared' }
+export const TURN_CAME: GiveBack = { reason: 'session_became_busy', text: 'the session began another turn while it moved, so it was not cleared' }
 export const notBackText = (origin: string, standing: string): string =>
   `The session could not be shown back in ${origin}: it stands in ${standing}. Its conversation began in ${origin}, so its instructions and its folder disagree until it is moved back. The plugin does not ask again: move it back with the app's own folder change.`
 export const movedBackText = (folder: string): string => `The session was asked to move back to ${folder}, where its conversation began, so its folder and its instructions agree again.`

@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 import { compactionClearMarkKey } from '../hooks/compaction/control'
 import { LOCK_STALE_MS } from '../hooks/plan/config'
 import { READY_TICK_MS } from '../hooks/ready/loop'
-import { PERSON_CAME_TEXT, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, settleVerdict } from '../hooks/ready/repo-move'
+import { PERSON_CAME, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, settleVerdict } from '../hooks/ready/repo-move'
 import { SESSION_REPOS_FILE, sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath } from '../hooks/ready/session-repos'
 import type { RepoMove, RepoMoveFacts } from '../hooks/ready/repo-move'
 import { test, dashboard, startSession, HOME_DIR, OWN_SESSION, SESSION_ID, CLOCK_START } from './plan-kit'
@@ -110,26 +110,28 @@ describe('the machine names the repos a session may move to, and the one judgeme
     expect(settleVerdict(move, at({ personSpoke: true }))).toBe('back')
   })
 
-  test('a session moves only when it is proven to stand in another repo and nothing says no; every other no gives the card back with its reason', () => {
+  test('a session moves only when it is proven to stand in another repo and nothing says no; every other no gives the card back with its coded reason and its words', () => {
     expect(judgeRepoMove(facts())).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
     // where it stands is not proven to be another repo's: it stays, as it always did
     expect(judgeRepoMove(facts({ folderIs: 'same' }))).toEqual({ kind: 'stay' })
     expect(judgeRepoMove(facts({ folderIs: 'unknown', conversation: true }))).toEqual({ kind: 'stay' })
-    expect(judgeRepoMove(facts({ conversation: true }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('person is talking') })
-    expect(judgeRepoMove(facts({ refused: new Map([['plugins', 'the app said no']]) }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('the app said no') })
+    expect(judgeRepoMove(facts({ conversation: true }))).toMatchObject({ kind: 'give-back', reason: 'person_in_conversation', text: expect.stringContaining('person is talking') })
+    // an earlier refused move's own reason goes with every later card of that repo
+    for (const reason of ['app_refused_move', 'move_not_shown'] as const) expect(judgeRepoMove(facts({ refused: new Map([['plugins', { reason, text: 'the app said no' }]]) }))).toMatchObject({ kind: 'give-back', reason, text: expect.stringContaining('the app said no') })
     // no trusted checkout of the card's repo, or several: the card goes back, naming the list
-    expect(judgeRepoMove(facts({ folders: [] }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining(SESSION_REPOS_FILE) })
-    expect(judgeRepoMove(facts({ folders: [{ remote: 'acme/app', folder: APP }] }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('acme/plugins') })
+    expect(judgeRepoMove(facts({ folders: [] }))).toMatchObject({ kind: 'give-back', reason: 'no_folder_for_repo', text: expect.stringContaining(SESSION_REPOS_FILE) })
+    expect(judgeRepoMove(facts({ folders: [{ remote: 'acme/app', folder: APP }] }))).toMatchObject({ kind: 'give-back', reason: 'no_folder_for_repo', text: expect.stringContaining('acme/plugins') })
     expect(judgeRepoMove(facts({ folders: [{ remote: 'acme/plugins', folder: PLUGINS }, { remote: 'acme/plugins', folder: '/elsewhere/plugins' }] }))).toMatchObject({
       kind: 'give-back',
-      reason: expect.stringContaining('2 trusted checkouts'),
+      reason: 'several_folders_for_repo',
+      text: expect.stringContaining('2 trusted checkouts'),
     })
     // the remote is matched whatever its case
     expect(judgeRepoMove(facts({ repoRemote: 'Acme/Plugins' }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
     // only a permission mode that asks no person lets the app move the session
     expect(judgeRepoMove(facts({ mode: 'auto' }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
-    for (const mode of ['default', 'acceptEdits', 'plan', null]) expect(judgeRepoMove(facts({ mode }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('permission mode') })
-    expect(judgeRepoMove(facts({ holds: [CARD, 'PLAN-23'] }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('PLAN-23') })
+    for (const mode of ['default', 'acceptEdits', 'plan', null]) expect(judgeRepoMove(facts({ mode }))).toMatchObject({ kind: 'give-back', reason: 'permission_mode_asks', text: expect.stringContaining('permission mode') })
+    expect(judgeRepoMove(facts({ holds: [CARD, 'PLAN-23'] }))).toMatchObject({ kind: 'give-back', reason: 'session_holds_more', text: expect.stringContaining('PLAN-23') })
     expect(judgeRepoMove(facts({ holds: [OTHER_CARD] }))).toMatchObject({ kind: 'give-back' })
     // the connect's own answer has not refreshed what the session holds: that is not read yet, and is no refusal
     expect(judgeRepoMove(facts({ holds: null }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
@@ -137,7 +139,7 @@ describe('the machine names the repos a session may move to, and the one judgeme
 
   test("a session standing in the card folder of a recorded move works no card there: every other card, of any repo, goes back with the reason; the record's own card, while the move is not given up, is the move under way", () => {
     const move: RepoMove = { card: CARD, repo: 'plugins', folder: PLUGINS, origin: APP, failed: true, backAsked: true, until: 1000 }
-    const owed = { kind: 'give-back', reason: expect.stringContaining(`stands in ${PLUGINS}, where it was moved for ${CARD}, while its conversation began in ${APP}`) }
+    const owed = { kind: 'give-back', reason: 'move_back_owed', text: expect.stringContaining(`stands in ${PLUGINS}, where it was moved for ${CARD}, while its conversation began in ${APP}`) }
     // a card of the folder's own repo (proven the same) and a card of a third repo alike
     expect(judgeRepoMove(facts({ card: OTHER_CARD, folderIs: 'same', standing: move }))).toMatchObject(owed)
     expect(judgeRepoMove(facts({ card: 'DC-1', repo: 'docs', repoRemote: 'acme/docs', folders: [{ remote: 'acme/docs', folder: DOCS }], standing: move }))).toMatchObject(owed)
@@ -145,7 +147,7 @@ describe('the machine names the repos a session may move to, and the one judgeme
     expect(judgeRepoMove(facts({ folderIs: 'same', standing: move }))).toMatchObject(owed)
     // the record's own card while the move is under way: the look clears into it, unless a person spoke
     expect(judgeRepoMove(facts({ folderIs: 'same', standing: { ...move, failed: false, backAsked: false } }))).toEqual({ kind: 'move', repo: 'plugins', folder: PLUGINS })
-    expect(judgeRepoMove(facts({ folderIs: 'same', conversation: true, standing: { ...move, failed: false, backAsked: false } }))).toMatchObject({ kind: 'give-back', reason: expect.stringContaining('person is talking') })
+    expect(judgeRepoMove(facts({ folderIs: 'same', conversation: true, standing: { ...move, failed: false, backAsked: false } }))).toMatchObject({ kind: 'give-back', reason: 'person_in_conversation', text: expect.stringContaining('person is talking') })
   })
 })
 
@@ -214,6 +216,8 @@ describe('a ready session takes a card of another repo', () => {
     await d.clock.settle()
   }
   const givenBack = (d: any) => d.api.filter((a: any) => a.method === 'DELETE' && a.path === '/api/plan-sessions/me/connect')
+  // CP-296: the code each give-back sent, which the queue decides its later offers by
+  const reasonsSent = (d: any) => givenBack(d).map((a: any) => a.body.reason)
   const textOf = (r: any) => JSON.parse(r.text)
 
   test('the connect is answered without the card, nothing moves while the turn runs, and the look at its end moves the session, waits until it stands there and clears it holding the card', async ($, on) => {
@@ -267,7 +271,7 @@ describe('a ready session takes a card of another repo', () => {
     handCard(d)
     const answer = await connect($)
     expect(textOf(answer).body.message).toContain('person is talking')
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['person_in_conversation'])
     expect(givenBack(d)[0].query).toEqual({ target: CARD })
     await turnEnds($, d)
     expect(app.moves).toEqual([])
@@ -319,7 +323,7 @@ describe('a ready session takes a card of another repo', () => {
     const answer = await connect($)
     expect(textOf(answer).body.message).toContain(SESSION_REPOS_FILE)
     expect(textOf(answer).body.message).toContain('acme/plugins')
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['no_folder_for_repo'])
     await turnEnds($, d)
     expect(app.moves).toEqual([])
   })
@@ -330,7 +334,7 @@ describe('a ready session takes a card of another repo', () => {
     handCard(d)
     const answer = await connect($)
     expect(textOf(answer).body.message).toContain('permission mode (default)')
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['permission_mode_asks'])
     await turnEnds($, d)
     expect(app.moves).toEqual([])
     expect(d.clearRuns).toEqual([])
@@ -343,7 +347,7 @@ describe('a ready session takes a card of another repo', () => {
     await turnEnds($, d)
     expect(app.moves).toEqual([])
     expect(d.clearRuns).toEqual([])
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['session_holds_more'])
     expect(d.toasts.some((t: string) => t.includes(CARD) && t.includes('given back'))).toBe(true)
   })
 
@@ -353,14 +357,14 @@ describe('a ready session takes a card of another repo', () => {
     handCard(d)
     await connect($)
     await turnEnds($, d)
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['app_refused_move'])
     expect(d.toasts.some((t: string) => t.includes('the folder is outside the trusted workspace'))).toBe(true)
     expect(d.clearRuns).toEqual([])
     // the next card of the same repo is given back at its connect, with no move asked of the app
     handCard(d, OTHER_CARD)
     const again = await connect($, OTHER_CARD)
     expect(textOf(again).body.message).toContain('refused')
-    expect(givenBack(d)).toHaveLength(2)
+    expect(reasonsSent(d)).toEqual(['app_refused_move', 'app_refused_move'])
     expect(app.moves).toEqual([])
   })
 
@@ -374,7 +378,7 @@ describe('a ready session takes a card of another repo', () => {
     await d.clock.settle()
     // the app was asked to move it, and then to move it back, so a late move cannot leave it in the other folder
     expect(app.moves).toEqual([PLUGINS, APP])
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['move_not_shown'])
     expect(d.clearRuns).toEqual([])
   })
 
@@ -549,7 +553,7 @@ describe('a ready session takes a card of another repo', () => {
     expect(answer.text).not.toContain('The whole card text')
     expect(textOf(answer).body.leftCard).toEqual({ id: OTHER_CARD })
     expect(textOf(answer).body.message).toContain(`where it was moved for ${CARD}`)
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['move_back_owed'])
     takenBack(d)
     await turnEnds($, d)
     expect(app.moves).toEqual([])
@@ -630,7 +634,7 @@ describe('a ready session takes a card of another repo', () => {
     })
     await turnEnds($, d)
     expect(app.moves).toEqual([PLUGINS, APP])
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['clear_failed'])
     expect(d.toasts.some((t: string) => t.includes(CARD) && t.includes('clearing the session afterwards failed'))).toBe(true)
     // only the repo move's own clear had started when its move back was done
     expect(startedByTheMoveBack).toBe(1)
@@ -808,9 +812,9 @@ describe('a ready session takes a card of another repo', () => {
     await d.clock.advance(2000)
     await d.clock.settle()
     expect(d.clearRuns).toEqual([])
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['person_in_conversation'])
     expect(app.moves).toEqual([PLUGINS, APP])
-    expect(d.toasts.some((t: string) => t.includes(PERSON_CAME_TEXT) && t.includes(`move back to ${APP}`))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes(PERSON_CAME.text) && t.includes(`move back to ${APP}`))).toBe(true)
   })
 
   test('a turn that begins while the session is being moved is not cleared either', async ($, on) => {
@@ -828,7 +832,7 @@ describe('a ready session takes a card of another repo', () => {
     await d.clock.settle()
     expect(d.clearRuns).toEqual([])
     expect(app.moves).toEqual([PLUGINS, APP])
-    expect(givenBack(d)).toHaveLength(1)
+    expect(reasonsSent(d)).toEqual(['session_became_busy'])
   })
 
   test("what a person said and the repos a move was refused for are kept in the plugin's state, so a reload of the hooks module does not forget them", async ($, on) => {

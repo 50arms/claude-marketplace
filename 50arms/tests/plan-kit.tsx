@@ -941,7 +941,9 @@ export function dashboard(
   // the records after the call's cursor (those at or below it are dropped; an answer itself is never a drain), or an empty list
   // when `timeout_ms` passes on the fake clock; or {stopped}. A test scripts one-off answers (`script`) and feeds events (`push`).
   const server = {
-    calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string }[],
+    calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string; session_root?: string }[],
+    // CP-296: a server from before the release that takes `session_root` (0.1.806 or older) refuses a call that carries it: as a rejection, or as an error result; null is a server that takes it
+    refusesRoot: null as 'rejection' | 'error result' | null,
     buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[] }[],
     plan: undefined as number | undefined,
     script: [] as (() => any)[],
@@ -967,6 +969,10 @@ export function dashboard(
   }
   async function planEventsWaitOnce(args: any) {
     server.calls.push(args)
+    if (server.refusesRoot !== null && args.session_root !== undefined) {
+      const refusal = `MCP error -32602: Input validation error: Invalid arguments for tool plan_events_wait: [ { "code": "unrecognized_keys", "keys": [ "session_root" ], "path": [], "message": "Unrecognized key(s) in object: 'session_root'" } ]`
+      return server.refusesRoot === 'rejection' ? { deny: refusal } : { value: { content: [{ type: 'text', text: refusal }], isError: true } }
+    }
     // DX-4993 / DX-6692: the stream's first frames on a connect are the session's compaction control, then its clear control. Every relay the plugin serves writes the compaction file, and
     // only a current one the clear file, each `control: null` while nothing is asked. Neither is written while the stream is not up (`world.listener`)
     if (world.listener === 'healthy') {
