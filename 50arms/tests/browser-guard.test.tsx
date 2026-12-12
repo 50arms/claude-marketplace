@@ -21,10 +21,8 @@ describe("a sub-agent's call is judged by the tab it names", () => {
     expect(verdict('computer', { action: 'screenshot', tabId: 'tab-1' })).toEqual({ kind: 'run' })
   })
 
-  test("a call that names no tab, another agent's tab or a tab no sub-agent opened is refused with how to open its own", () => {
+  test("a call that names no tab, another agent's tab or a tab no sub-agent opened is refused", () => {
     for (const input of [{}, { tabId: '' }, { tabId: 'tab-2' }, { tabId: 'seed' }, { tabId: 'constructor' }]) expect(verdict('resize_window', { preset: 'mobile', ...input })).toEqual(refused(OWN_TAB_REFUSAL))
-    expect(OWN_TAB_REFUSAL).toContain('`tabs_create`')
-    expect(OWN_TAB_REFUSAL).toContain('`tabId`')
   })
 
   test('a pane tool the guard does not know is held to its own tab too', () => {
@@ -81,6 +79,10 @@ describe('which tabs are a sub-agent\'s', () => {
     for (const text of [created('tab-3', 'gen-a', true), unsaid, NOT_OPEN]) expect(tabsAfter(TABS, create, 'a1', { text }).owners).toEqual(TABS.owners)
   })
 
+  test('a tabs_create that failed or was refused makes none', () => {
+    for (const outcome of [{ isError: true }, { deny: 'no' }]) expect(tabsAfter(TABS, create, 'a1', { text: created('tab-3'), ...outcome }).owners).toEqual(TABS.owners)
+  })
+
   test('a pane opened again numbers its tabs from 1, so an answer naming the new pane, whoever made the call, ends every earlier tab', () => {
     expect(tabsAfter(TABS, { tool: `${PANE}preview_start` }, null, { text: created('seed', 'gen-b') })).toEqual({ generation: 'gen-b', owners: {} })
     expect(tabsAfter(TABS, create, 'a1', { text: created('tab-2', 'gen-b') })).toEqual({ generation: 'gen-b', owners: { 'tab-2': 'a1' } })
@@ -110,7 +112,8 @@ describe('the tool-call hook', () => {
     const d = dashboard(on)
     const reached = pane(on, e => (e.tool.endsWith('tabs_create') ? created('tab-1') : 'ok'))
     await startSession($, d, 'desktop')
-    expect((await call($, 'computer', { action: 'screenshot' }, 'a1')).deny).toContain(OWN_TAB_REFUSAL)
+    const denied = await call($, 'computer', { action: 'screenshot' }, 'a1')
+    for (const named of ['`tabs_create`', '`tabId`']) expect(denied.deny).toContain(named)
     expect(reached).toEqual([])
     await call($, 'tabs_create', {}, 'a1')
     expect((await call($, 'computer', { action: 'screenshot', tabId: 'tab-1' }, 'a1')).deny).toBeUndefined()
@@ -161,7 +164,11 @@ describe('the tool-call hook', () => {
     d.world.browser.open = false
     const reached = pane(on, () => created('seed'))
     await startSession($, d, 'desktop')
-    const answers = await Promise.all(['a1', 'a2'].map(id => call($, 'navigate', { url: 'https://example.com' }, id)))
+    // the first one's look at the pane is still out when the second one calls
+    d.world.browser.delayMs = 1000
+    const calls = ['a1', 'a2'].map(id => call($, 'navigate', { url: 'https://example.com' }, id))
+    await d.clock.advance(1000)
+    const answers = await Promise.all(calls)
     expect(answers.filter((r: any) => r.deny !== undefined)).toHaveLength(1)
     expect(reached).toEqual(['navigate -'])
   })
