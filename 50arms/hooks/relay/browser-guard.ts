@@ -73,7 +73,7 @@ export function paneVerdict(e: Record<string, unknown>, agentId: string, tabs: B
 }
 
 // The record after a look at the pane: a tab recorded before the look began (`before`) that the look did not find is gone. One recorded while the look was out is not judged by it.
-export function tabsSeen(cur: BrowserTabs, before: BrowserTabs, pane: PaneState): BrowserTabs {
+function tabsSeen(cur: BrowserTabs, before: BrowserTabs, pane: PaneState): BrowserTabs {
   if (pane.kind === 'unreadable' || cur.generation !== before.generation) return cur
   const open = pane.kind === 'open' ? pane.tabIds : []
   const owners = Object.entries(cur.owners).filter(([id]) => open.includes(id) || before.owners[id] === undefined)
@@ -101,4 +101,63 @@ export function tabsAfter(cur: BrowserTabs, before: BrowserTabs, e: Record<strin
   }
   const closed = (tool === 'browser_batch' ? (actionsOf(e) ?? []) : [{ tool, input: e }]).filter(call => call.tool === 'tabs_close').map(call => call.input.tabId)
   return closed.length === 0 ? tabs : { ...tabs, owners: Object.fromEntries(Object.entries(tabs.owners).filter(([id]) => !closed.includes(id))) }
+}
+
+// What the guard needs of the session: the record, one step on it, and a look at the pane, which throws when the pane cannot be asked.
+export type PaneGuardEnv = {
+  read: () => Promise<BrowserTabs>
+  update: (step: (cur: BrowserTabs) => BrowserTabs) => Promise<unknown>
+  look: () => Promise<PaneState>
+}
+type Ran = { text?: unknown; isError?: unknown; deny?: unknown; context?: string[] }
+type Run = (e: any) => Promise<any>
+
+// a sub-agent's `navigate` is opening the closed pane: a second one meanwhile would land on the tab the first one's made
+let paneOpening = false
+
+// One call to a pane tool. A sub-agent's (`agentId`) is judged before it runs; the main conversation's and a plugin's own (null) always run, and their answers are
+// read all the same, since they tell which recorded tabs are gone.
+export async function guardPaneCall(env: PaneGuardEnv, e: Record<string, unknown>, agentId: string | null, next: Run): Promise<any> {
+  if (agentId === null) return runPaneCall(env, e, null, next)
+  const verdict = paneVerdict(e, agentId, await env.read())
+  if (verdict.kind === 'refused') return { deny: verdict.why }
+  if (verdict.kind === 'opens-pane') return openClosedPane(env, e, next)
+  if (verdict.kind === 'acts-on-pane') {
+    const now = paneVerdict(e, agentId, (await lookForGuard(env)).tabs)
+    if (now.kind === 'refused') return { deny: now.why }
+  }
+  return runPaneCall(env, e, agentId, next)
+}
+
+async function runPaneCall(env: PaneGuardEnv, e: Record<string, unknown>, agentId: string | null, next: Run): Promise<Ran> {
+  const before = await env.read()
+  const ran: Ran = await next(e)
+  await env.update(cur => tabsAfter(cur, before, e, agentId, ran))
+  return ran
+}
+
+// the pane as it is now, and the record without the tabs it no longer holds; a pane that cannot be read throws, so the call it was asked for is refused
+async function lookForGuard(env: PaneGuardEnv): Promise<{ pane: PaneState; tabs: BrowserTabs }> {
+  const before = await env.read()
+  const pane = await env.look()
+  if (pane.kind === 'unreadable') throw new Error(pane.why)
+  let tabs = before
+  await env.update(cur => {
+    tabs = tabsSeen(cur, before, pane)
+    return tabs
+  })
+  return { pane, tabs }
+}
+
+// a sub-agent's `navigate` with no `tabId` runs only when the pane, asked just before, is closed, and it makes no tab the sub-agent's
+async function openClosedPane(env: PaneGuardEnv, e: Record<string, unknown>, next: Run): Promise<Ran> {
+  if (paneOpening) return { deny: PANE_OPENING_REFUSAL }
+  paneOpening = true
+  try {
+    if ((await lookForGuard(env)).pane.kind === 'open') return { deny: OWN_TAB_REFUSAL }
+    const ran = await runPaneCall(env, e, null, next)
+    return ran.deny !== undefined || ran.isError === true ? ran : { ...ran, context: [...(ran.context ?? []), PANE_OPENED_LINE] }
+  } finally {
+    paneOpening = false
+  }
 }

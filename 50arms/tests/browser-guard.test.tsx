@@ -2,9 +2,10 @@ import "./run-tests-with-npm-test.generated"
 // CP-65: a sub-agent acts only on Browser pane tabs it opened itself. The answers are the desktop app's own, as real transcripts hold them (Claude desktop 19.9903.1).
 import { describe, expect } from 'claude-code/testing'
 
-import { BATCH_CREATE_REFUSAL, FRONT_REFUSAL, NO_BROWSER_TABS, OWN_TAB_REFUSAL, PANE_OPENED_LINE, PANE_OPENING_REFUSAL, paneVerdict, tabsAfter, type BrowserTabs } from '../hooks/relay/browser-guard'
+import { BATCH_CREATE_REFUSAL, FRONT_REFUSAL, NO_BROWSER_TABS, OWN_TAB_REFUSAL, PANE_OPENED_LINE, PANE_OPENING_REFUSAL, guardPaneCall, paneVerdict, tabsAfter, type BrowserTabs } from '../hooks/relay/browser-guard'
+import type { PaneState } from '../hooks/relay/browser'
 import { subagentOf } from '../hooks/relay/refusal'
-import { test, dashboard, startSession } from './plan-kit'
+import { test, dashboard } from './plan-kit'
 
 const PANE = 'mcp__Claude_Browser__'
 const created = (tabId: string, paneGeneration = 'gen-a', reused = false) =>
@@ -119,101 +120,109 @@ describe('a look at the pane', () => {
   })
 })
 
+describe('one pane call', () => {
+  // a session whose pane holds `tabIds` (null: closed), and the calls that reached the pane
+  const session = (tabs: BrowserTabs, tabIds: string[] | null, answer: (e: any) => string = () => 'ok') => {
+    const world = { tabs, tabIds, reached: [] as string[], lookFails: undefined as string | undefined, held: Promise.resolve() }
+    const env = {
+      read: async () => world.tabs,
+      update: async (step: (cur: BrowserTabs) => BrowserTabs) => (world.tabs = step(world.tabs)),
+      look: async (): Promise<PaneState> => {
+        await world.held
+        if (world.lookFails !== undefined) throw new Error(world.lookFails)
+        return world.tabIds === null ? { kind: 'closed' } : { kind: 'open', origins: world.tabIds.map(() => 'https://example.com'), tabIds: world.tabIds }
+      },
+    }
+    const call = (agentId: string | null, tool: string, input: object = {}) =>
+      guardPaneCall(env, { tool: PANE + tool, ...input }, agentId, async e => (world.reached.push(`${e.tool.slice(PANE.length)} ${e.tabId ?? '-'}`), { text: answer(e), isError: false }))
+    return { world, call }
+  }
+  const go = { url: 'https://example.com' }
+
+  test('a sub-agent works in the tab its tabs_create answered, and another sub-agent does not', async () => {
+    const { world, call } = session(NO_BROWSER_TABS, ['seed', 'tab-1'], e => (e.tool.endsWith('tabs_create') ? created('tab-1') : 'ok'))
+    await call('a1', 'tabs_create')
+    await call('a1', 'navigate', { ...go, tabId: 'tab-1' })
+    expect((await call('a2', 'navigate', { ...go, tabId: 'tab-1' })).deny).toBe(OWN_TAB_REFUSAL)
+    expect(world.reached).toEqual(['tabs_create -', 'navigate tab-1'])
+  })
+
+  test("a sub-agent is refused on its tab's id once the person closed the pane, and stays refused when a tab of theirs gets that id", async () => {
+    const { world, call } = session(TABS, null)
+    expect((await call('a1', 'navigate', { ...go, tabId: 'tab-1' })).deny).toBe(OWN_TAB_REFUSAL)
+    world.tabIds = ['seed', 'tab-1']
+    expect((await call('a1', 'navigate', { ...go, tabId: 'tab-1' })).deny).toBe(OWN_TAB_REFUSAL)
+    expect(world.reached).toEqual([])
+  })
+
+  test("the main conversation's calls always run", async () => {
+    const { world, call } = session(TABS, ['seed'])
+    await call(null, 'navigate', go)
+    await call(null, 'tabs_select', { tabId: 'seed' })
+    await call(null, 'preview_start', { name: 'dev' })
+    expect(world.reached).toEqual(['navigate -', 'tabs_select seed', 'preview_start -'])
+  })
+
+  test("a sub-agent's navigate with no tab opens a closed pane and gives it no tab", async () => {
+    const { world, call } = session(NO_BROWSER_TABS, null, () => created('seed'))
+    expect((await call('a1', 'navigate', go)).context).toEqual([PANE_OPENED_LINE])
+    world.tabIds = ['seed']
+    expect((await call('a1', 'find', { query: 'x', tabId: 'seed' })).deny).toBe(OWN_TAB_REFUSAL)
+    expect(world.reached).toEqual(['navigate -'])
+  })
+
+  test("a sub-agent's navigate with no tab is refused while the pane is open", async () => {
+    const { world, call } = session(NO_BROWSER_TABS, ['seed'])
+    expect((await call('a1', 'navigate', go)).deny).toBe(OWN_TAB_REFUSAL)
+    expect(world.reached).toEqual([])
+  })
+
+  test('of two sub-agents that find the pane closed at once, only one opens it', async () => {
+    const { world, call } = session(NO_BROWSER_TABS, null, () => created('seed'))
+    let release = () => {}
+    world.held = new Promise<void>(resolve => (release = resolve))
+    const first = call('a1', 'navigate', go)
+    await Promise.resolve()
+    expect((await call('a2', 'navigate', go)).deny).toBe(PANE_OPENING_REFUSAL)
+    release()
+    expect((await first).deny).toBeUndefined()
+    expect(world.reached).toEqual(['navigate -'])
+  })
+
+  test("a sub-agent's call never runs when the pane cannot be asked", async () => {
+    const { world, call } = session(TABS, ['seed', 'tab-1'])
+    world.lookFails = 'the pane did not answer'
+    await expect(call('a1', 'navigate', { ...go, tabId: 'tab-1' })).rejects.toThrow('the pane did not answer')
+    expect(world.reached).toEqual([])
+  })
+})
+
 describe('the tool-call hook', () => {
-  // the pane beneath the plugin: the calls that reached it, and its answers
-  const pane = (on: any, answer: (e: any) => string = () => 'ok') => {
+  // the calls that reached the pane beneath the plugin
+  const pane = (on: any) => {
     const reached: string[] = []
-    on('tool.call', { tool: /^mcp__Claude_Browser__/ }, (_$: any, e: any) => (reached.push(`${String(e.tool).slice(PANE.length)} ${e.tabId ?? '-'}`), { result: {}, text: answer(e), isError: false }) as any)
+    on('tool.call', { tool: /^mcp__Claude_Browser__/ }, (_$: any, e: any) => (reached.push(String(e.tabId)), { result: {}, text: 'ok', isError: false }) as any)
     return reached
   }
-  const call = ($: any, tool: string, input: object = {}, agentId?: string) => $.tool.call({ tool: PANE + tool, ...input, ...(agentId === undefined ? {} : { agentId }) } as any)
+  const find = ($: any, tabId?: string) => $.tool.call({ tool: `${PANE}find`, query: 'Save', tabId, agentId: 'a1' } as any)
 
-  test("a sub-agent's call with no tab never reaches the pane, and goes through on the tab it then opens; another sub-agent's does not", async ($, on) => {
+  test('refuses a sub-agent with the way to open its own tab, and lets it work in the tab $.state records as its own, which a module reload keeps', async ($, on) => {
     const d = dashboard(on)
     d.world.browser.tabs = ['https://person.example', 'https://example.com']
-    const reached = pane(on, e => (e.tool.endsWith('tabs_create') ? created('tab-1') : 'ok'))
-    await startSession($, d, 'desktop')
-    const denied = await call($, 'computer', { action: 'screenshot' }, 'a1')
-    for (const named of ['`tabs_create`', '`tabId`']) expect(denied.deny).toContain(named)
-    expect(reached).toEqual([])
-    await call($, 'tabs_create', {}, 'a1')
-    expect((await call($, 'computer', { action: 'screenshot', tabId: 'tab-1' }, 'a1')).deny).toBeUndefined()
-    expect((await call($, 'computer', { action: 'screenshot', tabId: 'tab-1' }, 'a2')).deny).toContain(OWN_TAB_REFUSAL)
-    expect(reached).toEqual(['tabs_create -', 'computer tab-1'])
-  })
-
-  test('a sub-agent keeps its tab across a reload of the hook module', async ($, on) => {
-    const d = dashboard(on)
-    d.world.browser.tabs = ['https://person.example', 'https://example.com']
-    const reached = pane(on)
     d.seedState('browserTabs', TABS)
-    await startSession($, d, 'desktop')
-    await call($, 'find', { query: 'Save', tabId: 'tab-1' }, 'a1')
-    expect(reached).toEqual(['find tab-1'])
-  })
-
-  test("a sub-agent is refused on its tab's id once the person closed the pane, and stays refused when a tab of theirs gets that id", async ($, on) => {
-    const d = dashboard(on)
     const reached = pane(on)
-    d.seedState('browserTabs', TABS)
-    await startSession($, d, 'desktop')
-    d.world.browser.open = false
-    expect((await call($, 'navigate', { url: 'https://example.com', tabId: 'tab-1' }, 'a1')).deny).toContain(OWN_TAB_REFUSAL)
-    d.world.browser.open = true
-    d.world.browser.tabs = ['https://person.example', 'https://person.example']
-    expect((await call($, 'navigate', { url: 'https://example.com', tabId: 'tab-1' }, 'a1')).deny).toContain(OWN_TAB_REFUSAL)
-    expect(reached).toEqual([])
+    const denied = (await find($)).deny
+    for (const named of ['`tabs_create`', '`tabId`']) expect(denied).toContain(named)
+    expect((await find($, 'tab-1')).deny).toBeUndefined()
+    expect(reached).toEqual(['tab-1'])
   })
 
-  test("the main conversation's calls always run", async ($, on) => {
-    const d = dashboard(on)
-    const reached = pane(on)
-    await startSession($, d, 'desktop')
-    await call($, 'navigate', { url: 'https://example.com' })
-    await call($, 'tabs_select', { tabId: 'seed' })
-    await call($, 'preview_start', { name: 'dev' })
-    expect(reached).toEqual(['navigate -', 'tabs_select seed', 'preview_start -'])
-  })
-
-  test("a sub-agent's navigate with no tab opens a closed pane and gives it no tab", async ($, on) => {
-    const d = dashboard(on)
-    d.world.browser.open = false
-    const reached = pane(on, () => created('seed'))
-    await startSession($, d, 'desktop')
-    const opened = await call($, 'navigate', { url: 'https://example.com' }, 'a1')
-    expect(opened.context).toContain(PANE_OPENED_LINE)
-    expect((await call($, 'find', { query: 'x', tabId: 'seed' }, 'a1')).deny).toContain(OWN_TAB_REFUSAL)
-    expect(reached).toEqual(['navigate -'])
-  })
-
-  test("a sub-agent's navigate with no tab is refused while the pane is open", async ($, on) => {
-    const d = dashboard(on)
-    const reached = pane(on)
-    await startSession($, d, 'desktop')
-    expect((await call($, 'navigate', { url: 'https://example.com' }, 'a1')).deny).toContain(OWN_TAB_REFUSAL)
-    expect(reached).toEqual([])
-  })
-
-  test('of two sub-agents that find the pane closed at once, only one opens it', async ($, on) => {
-    const d = dashboard(on)
-    d.world.browser.open = false
-    const reached = pane(on, () => created('seed'))
-    await startSession($, d, 'desktop')
-    // the first one's look at the pane is still out when the second one calls
-    d.world.browser.delayMs = 1000
-    const calls = ['a1', 'a2'].map(id => call($, 'navigate', { url: 'https://example.com' }, id))
-    await d.clock.advance(1000)
-    const answers = await Promise.all(calls)
-    expect(answers.map((r: any) => r.deny !== undefined && String(r.deny).includes(PANE_OPENING_REFUSAL))).toEqual([false, true])
-    expect(reached).toEqual(['navigate -'])
-  })
-
-  test("a sub-agent's call whose check fails is refused with the cause, never run unjudged", async ($, on) => {
+  test('refuses a sub-agent whose tab could not be checked, with the cause', async ($, on) => {
     const d = dashboard(on)
     d.world.browser.rejects = 'the pane did not answer'
+    d.seedState('browserTabs', TABS)
     const reached = pane(on)
-    await startSession($, d, 'desktop')
-    expect((await call($, 'navigate', { url: 'https://example.com' }, 'a1')).deny).toContain('the pane did not answer')
+    expect((await find($, 'tab-1')).deny).toContain('the pane did not answer')
     expect(reached).toEqual([])
   })
 })

@@ -97,8 +97,8 @@ import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
 import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
-import { NO_BROWSER_TABS, OWN_TAB_REFUSAL, PANE_OPENED_LINE, PANE_OPENING_REFUSAL, PANE_TOOLS, guardFailedRefusal, paneVerdict, tabsAfter, tabsSeen, type BrowserTabs } from './relay/browser-guard'
-import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool, type PaneState } from './relay/browser'
+import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
+import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
 import { IDLE, deliveryMode, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
@@ -2466,56 +2466,16 @@ async function browserCall($: any, tool: BrowserTool, args: Record<string, unkno
   }
 }
 
-// a sub-agent's `navigate` is opening the closed pane: a second one meanwhile would land on the tab the first one's made
-let paneOpening = false
-
-// Every call to the Browser pane's tools. A sub-agent's is judged before it runs (relay/browser-guard.ts says why and how); the main conversation's and a plugin's own
-// always run, and their answers are read all the same, since they tell which recorded tabs are gone.
-async function onBrowserCall($: any, e: any, next: any) {
-  const agentId = subagentOf(e, next.origin)
-  if (agentId === null) return runPaneCall($, e, next, null)
-  const verdict = paneVerdict(e, agentId, await read($, browserTabs))
-  if (verdict.kind === 'refused') return { deny: verdict.why }
-  if (verdict.kind === 'opens-pane') return openClosedPane($, e, next)
-  if (verdict.kind === 'acts-on-pane') {
-    const now = paneVerdict(e, agentId, (await lookForGuard($)).tabs)
-    if (now.kind === 'refused') return { deny: now.why }
-  }
-  return runPaneCall($, e, next, agentId)
-}
-
-async function runPaneCall($: any, e: any, next: any, agentId: string | null) {
-  const before = await read($, browserTabs)
-  const ran = await next(e)
-  await update($, browserTabs, cur => tabsAfter(cur, before, e, agentId, ran))
-  return ran
-}
-
-// the pane as it is now, and the record without the tabs it no longer holds; a pane that cannot be read throws, so the call it was asked for is refused
-async function lookForGuard($: any): Promise<{ pane: PaneState; tabs: BrowserTabs }> {
-  const before = await read($, browserTabs)
-  const looked = await browserCall($, 'tabs_context', {})
-  if (looked === null) throw new Error('the Browser pane has no server in this session')
-  const pane = paneState(looked)
-  if (pane.kind === 'unreadable') throw new Error(pane.why)
-  let tabs = before
-  await update($, browserTabs, cur => {
-    tabs = tabsSeen(cur, before, pane)
-    return tabs
-  })
-  return { pane, tabs }
-}
-
-// a sub-agent's `navigate` with no `tabId` runs only when the pane, asked just before, is closed, and it makes no tab the sub-agent's
-async function openClosedPane($: any, e: any, next: any) {
-  if (paneOpening) return { deny: PANE_OPENING_REFUSAL }
-  paneOpening = true
-  try {
-    if ((await lookForGuard($)).pane.kind === 'open') return { deny: OWN_TAB_REFUSAL }
-    const ran = await runPaneCall($, e, next, null)
-    return ran.deny !== undefined || ran.isError === true ? ran : { ...ran, context: [...(ran.context ?? []), PANE_OPENED_LINE] }
-  } finally {
-    paneOpening = false
+// the tab guard's reads and writes (relay/browser-guard.ts judges every call to the pane's tools)
+function paneGuardEnv($: any): PaneGuardEnv {
+  return {
+    read: () => read($, browserTabs),
+    update: step => update($, browserTabs, step),
+    look: async () => {
+      const looked = await browserCall($, 'tabs_context', {})
+      if (looked === null) throw new Error('the Browser pane has no server in this session')
+      return paneState(looked)
+    },
   }
 }
 
@@ -7817,7 +7777,7 @@ export const register: Register = (on, options) => {
     return afterCheckFault($, e, next)
   })
   // a check that failed before the call ran refuses a sub-agent's call: an unjudged one could land on the person's tab
-  on('tool.call', { tool: PANE_TOOLS }, onBrowserCall).catch(($, e, next) =>
+  on('tool.call', { tool: PANE_TOOLS }, ($, e, next) => guardPaneCall(paneGuardEnv($), e as any, subagentOf(e as any, next.origin), next)).catch(($, e, next) =>
     next.called || subagentOf(e as any, next.origin) === null ? next(e) : { deny: guardFailedRefusal(String(next.error.message ?? next.error.kind)) },
   )
   on('tool.call', { tool: 'EnterWorktree' }, onOwnMove)
