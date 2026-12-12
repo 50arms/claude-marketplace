@@ -1079,7 +1079,7 @@ async function appSelf($: any): Promise<any> {
   return appSession($, 'self')
 }
 
-// CP-249: the permission mode in the app's record of a session, or null when it names none: the one reader, for the restart and the move
+// the permission mode in the app's record of a session, or null when it names none: the one reader, for the restart and the move
 const permissionModeOf = (record: any): string | null => (typeof record?.permissionMode === 'string' ? record.permissionMode : null)
 
 // The desktop app's record of a session (`get_session`: its `isArchived`, and for a session another started its `parentSessionId` and `detached`), parsed;
@@ -3287,7 +3287,7 @@ async function ensureReadyLoop($: any): Promise<void> {
   await update($, readyLoop, () => joiningLoop())
   startReadyTicker($)
   detach($, 'Ready list', syncReady($))
-  // CP-249 (DEC-5448 v2): a session that joins the ready list writes the machine's list of repos it may move into, so the file the dashboard shows is current before any card of another repo is offered
+  // a session that joins the ready list writes the machine's list of repos it may move into, so the file the dashboard shows is current before any card of another repo is offered
   detach($, 'Listing the repos this session may move into', writeSessionRepos($))
 }
 
@@ -3517,7 +3517,7 @@ async function reportAfter($: any, token: LookToken, releaseId: string, agentNam
 let repoJudgedFor: string | null = null
 
 // A conversation's start. A /clear and a startup open one no person has spoken in; a /resume may open one a person did. The atoms are written after a /clear's carried values are back (restoreCarried).
-// CP-249: a conversation that opens while the session stands in the card folder of a recorded move is that folder's conversation, so the record ends here and is not carried past this start (a person's /clear there included).
+// A conversation that opens while the session stands in the card folder of a recorded move is that folder's conversation, so the record ends here and is not carried past this start (a person's /clear there included).
 async function noteConversationStart($: any, source: unknown): Promise<void> {
   if (source === 'resume') {
     await update($, personSpoke, () => true)
@@ -3529,7 +3529,7 @@ async function noteConversationStart($: any, source: unknown): Promise<void> {
   if (move !== null && sameFolder(String(await $.session.root()), move.folder)) await update($, repoMove, () => null)
 }
 
-// CP-249 (DEC-5448 v2): the repos this machine lets a session move into, built from what is there (ready/session-repos.ts): the folders the Claude config file trusts by their own entry, each one that is the main checkout of a
+// the repos this machine lets a session move into, built from what is there (ready/session-repos.ts): the folders the Claude config file trusts by their own entry, each one that is the main checkout of a
 // GitHub repo. A folder that is gone, or is no checkout, is left out, never a failure; a trust record that cannot be read fails loud. Building writes nothing: the move judgement uses the built list only.
 type SessionReposBuilt = { at: number; repos: SessionRepo[]; trustFile: string }
 async function buildSessionRepos($: any): Promise<SessionReposBuilt> {
@@ -3557,7 +3557,7 @@ async function sessionRepos($: any): Promise<SessionRepo[]> {
   return (await buildSessionRepos($)).repos
 }
 
-// CP-249: the machine's file, for the dashboard to show (nothing here reads it back). A step of its own, run detached at a ready join: a failed write is a toast and never fails a move. The engine's `$.fs` has no rename, so the
+// the machine's file, for the dashboard to show (nothing here reads it back). A step of its own, run detached at a ready join: a failed write is a toast and never fails a move. The engine's `$.fs` has no rename, so the
 // file is written whole in one call, and only when the list differs from the one this process last wrote (or the file is gone), so a session joining again rewrites nothing.
 let sessionReposWritten: string | null = null
 async function writeSessionRepos($: any): Promise<void> {
@@ -3574,7 +3574,7 @@ async function writeSessionRepos($: any): Promise<void> {
 
 // What the move is judged on, and the judgement: the ONE judgement of a queue card, the model's connect (withRepoMove) and the look (moveToCardsRepo) alike. null: a Job card, which is never moved. `holds` is what the session
 // holds as the look reads it, null for the connect's own answer, which has not refreshed the view yet. A read that fails throws: the session then stays where it is, as it always did, and says why.
-// CP-249: the move record (`repoMove`) is read here, so while the session stands in a recorded move's card folder no path works a card there (judgeRepoMove).
+// The move record (`repoMove`) is read here, so while the session stands in a recorded move's card folder no path works a card there (judgeRepoMove).
 async function judgeCardRepo($: any, card: string, holds: readonly string[] | null): Promise<RepoMoveJudgement | null> {
   const repo = await readCardRepo($, card)
   if (repo === null) return null
@@ -3584,7 +3584,7 @@ async function judgeCardRepo($: any, card: string, holds: readonly string[] | nu
   const remote = await readRepoRemote($, repo)
   const notItsRepo = await folderRepoError($, repo, (await sessionStanding($)).top || root, remote)
   const folderIs = notItsRepo === null ? 'same' : notItsRepo.other ? 'other' : 'unknown'
-  // CP-249 (DEC-5448 v2): only a session proven to stand in another repo checks where it may move, and how it is let move
+  // only a session proven to stand in another repo checks where it may move, and how it is let move
   const other = folderIs === 'other'
   return judgeRepoMove({
     card,
@@ -3664,7 +3664,7 @@ async function whyNotCleared($: any, token: LookToken): Promise<string | null> {
   return (await sessionIsIdleForClear($)) ? null : BUSY_TEXT
 }
 
-// What follows a move the session stands in: the new repo has its own worktree for the card, so nothing the old folder decided is kept, and the clear is the compaction clear's. CP-249: it runs wholly under `clearInProgress`, which
+// What follows a move the session stands in: the new repo has its own worktree for the card, so nothing the old folder decided is kept, and the clear is the compaction clear's. It runs wholly under `clearInProgress`, which
 // its caller took and frees in its own finally once this has returned or thrown, so a refused clear's move back and a failed clear's move back run under the same hold as the clear, and no compaction or look starts a clear or a
 // move meanwhile. Nothing here takes or frees the guard. A clear that reported a failure but ran (the session's id changed) is a clear that happened. Any other failure puts the move back like the others.
 async function clearIntoRepo($: any, token: LookToken, move: RepoMove): Promise<void> {
@@ -3713,7 +3713,7 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
 async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<boolean> {
   // the cache stands only while no move is recorded: a recorded move is judged every time (judgeCardRepo); it is read before the guard, so a card of the session's own repo is never delayed by a clear
   if (repoJudgedFor === card && (await read($, repoMove)) === null) return false
-  // CP-249: a clear (or a move under one) is running: the look ends, and the look after it judges the card
+  // a clear (or a move under one) is running: the look ends, and the look after it judges the card
   if (clearInProgress) return true
   let judged: RepoMoveJudgement | null
   try {
@@ -3746,7 +3746,7 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
     return true
   }
   if (clearInProgress) return true
-  // CP-249: the guard's one owner for this move: taken here, freed only by this finally, after the move, the clear and any move back have ended
+  // the guard's one owner for this move: taken here, freed only by this finally, after the move, the clear and any move back have ended
   clearInProgress = true
   try {
     // the folder the conversation began in is kept before the app is asked, so a look after a reload or a late move knows where the session belongs
@@ -3773,7 +3773,7 @@ async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<
 
 // The look's step for a move the plugin asked of the app and has not seen through (`repoMove`, kept in $.state): true when it acted. The app may land a move accepted long ago, at the end of a later turn, and a reload may come between
 // the move and its clear, so where the session stands is compared with the record at every look. A move that landed for the card the queue still holds, with nobody having spoken, is cleared into as it was meant; any other session found
-// in the card's folder is moved back and confirmed, and told plainly when it did not get there (it is asked once). CP-249: a queue card is never worked while the session stands in the card's folder: the one judgement of a card
+// in the card's folder is moved back and confirmed, and told plainly when it did not get there (it is asked once). A queue card is never worked while the session stands in the card's folder: the one judgement of a card
 // (judgeCardRepo, on the look's and the model's connect alike) gives it back with the reason, and the record ends when a conversation starts there (noteConversationStart).
 async function settleRepoMove($: any, token: LookToken, server: ServerLoop | null): Promise<boolean> {
   const move = await read($, repoMove)
@@ -3800,7 +3800,7 @@ async function settleRepoMove($: any, token: LookToken, server: ServerLoop | nul
   }
   if (!(await sessionIsIdleForClear($))) return true
   if (clearInProgress) return true
-  // CP-249: the guard's one owner for this settling: taken here, freed only by this finally, after the clear or the move back has ended
+  // the guard's one owner for this settling: taken here, freed only by this finally, after the clear or the move back has ended
   clearInProgress = true
   try {
     if (verdict === 'clear') {
@@ -6588,7 +6588,7 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     detach($, 'Compaction', $.command.run({ command: 'compact' }))
     return
   }
-  // the guard is taken before the release is spent: the spend awaits, and a ready-loop clear deciding meanwhile must find it held. CP-249: this is its one owner: it is freed here when nothing is spent, else by the clear's
+  // the guard is taken before the release is spent: the spend awaits, and a ready-loop clear deciding meanwhile must find it held. This is its one owner: it is freed here when nothing is spent, else by the clear's
   // own finally below, once the clear and its bookkeeping have ended
   if (clearInProgress) return
   clearInProgress = true
@@ -6693,7 +6693,7 @@ function outcomeFacts(ran: any, outcome: { ok: boolean; status: number }): Recor
 
 const sessionIsIdleForClear = async ($: any): Promise<boolean> => (await readyIsIdle($)) && (await read($, readyShells)).length === 0
 
-// the plugin's own clear for a compaction. CP-249: it runs under `clearInProgress`, which its caller took (startReadyCompaction, clearCommandOnce, a repo move) and frees in the caller's own finally once this has ended and whatever
+// the plugin's own clear for a compaction. It runs under `clearInProgress`, which its caller took (startReadyCompaction, clearCommandOnce, a repo move) and frees in the caller's own finally once this has ended and whatever
 // the caller runs after it under the same hold (a failed repo move's move back) has ended; nothing here takes or frees it. The start of the conversation it opens must resume, so a mark is made first: in $.state
 // (the clear's own start, in this process) and in $.store (a clear that ends the process: the new process's first start takes it, takeCompactionClearMark). A failure is one line to the person (detach), and the
 // dashboard re-asks once the release has expired.

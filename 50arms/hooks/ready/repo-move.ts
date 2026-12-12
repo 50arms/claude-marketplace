@@ -19,7 +19,7 @@ export const MOVE_POLL_MS = 500
 // The move the plugin asked of the app and has not seen through: `origin` is the folder the conversation began in, `folder` the card's repo's. The app may land a move accepted long ago at the end of a later turn, so each look
 // compares where the session stands with the record. `failed`: the plugin gave the move up (the card went back); a session found in `folder` then is moved back, never worked in. `backAsked`: the move back was asked and not
 // shown, and the person was told; no look asks again (each ask is a change of folder the app may put to the person) until the session has stood in `origin` again.
-// CP-249: the record ends in exactly three ways: the plugin's own clear into `folder` (clearIntoRepo), a conversation that starts while the session stands in `folder` (from then on the conversation is that folder's), or `until`
+// The record ends in exactly three ways: the plugin's own clear into `folder` (clearIntoRepo), a conversation that starts while the session stands in `folder` (from then on the conversation is that folder's), or `until`
 // passing while the session stands anywhere else. While the session stands in `folder` it never expires, because its folder and its conversation disagree for as long as it stands there.
 export type RepoMove = { card: string; repo: string; folder: string; origin: string; failed: boolean; backAsked: boolean; until: number }
 export const REPO_MOVE_KEEP_MS = 10 * 60_000
@@ -44,7 +44,7 @@ export type RepoMoveFacts = {
   card: string
   repo: string
   folderIs: 'same' | 'other' | 'unknown'
-  // CP-249 (DEC-5448 v2): the card repo's GitHub `owner/repo`, and the repos this machine's trust record lets a session move into (session-repos.ts), both read only for a session proven to stand in another repo
+  // the card repo's GitHub `owner/repo`, and the repos this machine's trust record lets a session move into (session-repos.ts), both read only for a session proven to stand in another repo
   repoRemote: string | null
   folders: readonly SessionRepo[]
   // the session's permission mode as the desktop app reports it (null when that is not read): only a mode that asks no person lets the plugin's own move go through
@@ -53,7 +53,7 @@ export type RepoMoveFacts = {
   refused: ReadonlyMap<string, string>
   conversation: boolean
   holds: readonly string[] | null
-  // CP-249: the recorded move (`repoMove`) when the session stands in that move's card folder now, else null. Such a session's folder and conversation disagree.
+  // the recorded move (`repoMove`) when the session stands in that move's card folder now, else null. Such a session's folder and conversation disagree.
   standing: RepoMove | null
 }
 
@@ -61,7 +61,7 @@ export type RepoMoveJudgement = { kind: 'stay' } | { kind: 'move'; repo: string;
 
 // THE question: does the session stay where it is, move to the card's repo, or give the card back? A session moves only when it is proven to stand in another repo, nobody is talking with it, it holds nothing but this card, its
 // permission mode asks no person, and the machine has exactly one trusted checkout of the card's repo. Any doubt about where it stands leaves it where it is, as before. Every other no gives the card back with the reason, so the card is never held by a session that cannot work it.
-// CP-249: a session that stands in the card folder of a recorded move is judged by the record first, whatever repo that folder is. The folder is not its conversation's, so it works no card there: the record's own card, while the
+// A session that stands in the card folder of a recorded move is judged by the record first, whatever repo that folder is. The folder is not its conversation's, so it works no card there: the record's own card, while the
 // move is not given up, is the move under way (the look clears into it); every other card goes back with the reason.
 export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
   if (f.standing !== null) {

@@ -467,6 +467,12 @@ declare module 'claude-code' {
       restartRun: RestartRun | null
       // this session, a restart's fork that took over, following its predecessor's detach and archive; null when it follows none. Kept across a module reload, so a reload mid-watch picks it up again.
       forkWatch: ForkWatch | null
+      // a prompt that is not machine-made was sent in this conversation, so the plugin never moves the session to another repo's folder; starts true, since a conversation already in progress may hold a person's words.
+      personSpoke: boolean
+      // the move to a card's repo folder the plugin asked of the app and has not seen through (see RepoMove in hooks/ready/repo-move.ts); null when none is open. Kept across a module reload, so a move that lands late is still settled.
+      repoMove: { card: string; repo: string; folder: string; origin: string; failed: boolean; backAsked: boolean; until: number } | null
+      // the repos a move was refused for, by repo, with the reason: no later card of such a repo is taken by this session.
+      repoMoveRefused: Record<string, string>
     }
   }
 }
