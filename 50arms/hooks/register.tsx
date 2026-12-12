@@ -2858,7 +2858,7 @@ async function submitHeldNudge($: any, nudge: { planId: number | null; text: str
   if (failure === null) return
   await update($, heldNudge, cur => cur ?? nudge)
   // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
-  if (!heldForInput(failure)) $.ui.toast(`Plan event delivery: a nudge was refused and is tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
+  if (!heldForInput(failure)) $.ui.toast(`Nudge not delivered, tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // The retrying state of an outbox failure clears once no put-back event waits. A delivery's call does this too, not only its settle: a re-issued put-back

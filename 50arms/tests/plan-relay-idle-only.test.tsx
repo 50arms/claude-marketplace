@@ -111,10 +111,10 @@ describe('a record meant only for an idle session', () => {
 
   test('a nudge the session refuses is told to the person and tried again', async ($, on) => {
     const d = await started($, on)
-    d.relay.rejectPrompts('busy')
+    d.relay.dropPrompts('busy')
     await push(d, NUDGE)
     await d.clock.advance(LONG_IDLE_MS)
-    expect(d.toasts.some((t: string) => t.includes('a nudge was refused') && t.includes('busy'))).toBe(true)
+    expect(d.toasts).toContain('Nudge not delivered, tried again: the session did not take the event: busy')
     d.relay.acceptPrompts()
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
