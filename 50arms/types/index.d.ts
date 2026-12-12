@@ -173,7 +173,8 @@ export type ReportState = { agents: Record<string, number>; shells: string[]; pl
 // It is listed only while it is NOT delivered: from being taken until `$.prompt.submit` (or the note append) is called for it, and again when the
 // session refused it. `again`: it was delivered once at its call (its cursor is stored, maybe behind later ones), so issuing it again stores no cursor.
 // `acks`: the events the record asks the session to acknowledge (empty for most records); required, so one written by the previous plugin version (which has none) is a fault when it is read back (fromPending).
-export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; acks: AckRef[]; again?: true }
+// `idleOnly`: the record is meant only for an idle session (written only when it is, like `again`).
+export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; again?: true }
 
 // one event the dashboard needs the session to acknowledge; `attempt` is how many times it has been sent (1 = the first send).
 export type AckRef = { eventId: number; attempt: number }
@@ -440,6 +441,8 @@ declare module 'claude-code' {
       turnReportedAt: number | null
       // the relay's undelivered events, in the order the server sent them (see PendingEvent).
       relayOutbox: PendingEvent[]
+      // the newest record meant only for an idle session, taken from the stream and held until the session has stayed idle for a whole wait of the relay (null: none); a newer one replaces it.
+      heldNudge: { planId: number | null; text: string } | null
       // the events issued to the session whose acknowledgement call has not succeeded yet (see AckInFlight): the relay drops a re-send of one the session already holds while its turn runs.
       ackInFlight: AckInFlight
       // the worktree failures of a connected fix job already told to the model, one entry per job and error (the newest few): an identical failure of the same job at its next connect adds no line to its answer.

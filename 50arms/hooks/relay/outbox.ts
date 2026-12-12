@@ -75,7 +75,15 @@ export const isStalled = (now: number, beat: number, since: number, limitMs: num
 
 // The part of the outbox that survives a reload (the delivery promise does not).
 export const toPending = (outbox: readonly Queued[]): PendingEvent[] =>
-  outbox.map(q => ({ planId: q.planId, cursor: q.event.cursor, text: q.event.text, urgent: q.event.urgent, acks: q.event.acks, ...(q.again === true ? { again: true as const } : {}) }))
+  outbox.map(q => ({
+    planId: q.planId,
+    cursor: q.event.cursor,
+    text: q.event.text,
+    urgent: q.event.urgent,
+    ...(q.event.idleOnly ? { idleOnly: true as const } : {}),
+    acks: q.event.acks,
+    ...(q.again === true ? { again: true as const } : {}),
+  }))
 
 // The outbox of a run on `planId`, from what a reload found: nothing is issued yet, and another plan's events are not this run's. The atom is in
 // the outbox's order, so the events get the sequence numbers `firstSeq`, `firstSeq + 1`, ... in that order.
@@ -88,7 +96,7 @@ export const fromPending = (pending: readonly PendingEvent[], planId: number | n
       if (!isAckList(p.acks)) throw new StalePendingError(`a queued event (cursor ${p.cursor}) has no acks list`)
       // an entry an older module saved with an `offer` key is a shape this module no longer reads: it fails loud as a stale entry, never read without it
       if ('offer' in p) throw new StalePendingError(`a queued event (cursor ${p.cursor}) has an offer, which this plugin version no longer reads`)
-      return { planId: p.planId, seq: firstSeq + i, event: { cursor: p.cursor, text: p.text, urgent: p.urgent, acks: p.acks }, held: false, ...(p.again === true ? { again: true as const } : {}) }
+      return { planId: p.planId, seq: firstSeq + i, event: { cursor: p.cursor, text: p.text, urgent: p.urgent, idleOnly: p.idleOnly === true, acks: p.acks }, held: false, ...(p.again === true ? { again: true as const } : {}) }
     })
 
 // the dashboard re-sends an event the session has not acknowledged, `attempt` counting the sends. A session that already holds the
