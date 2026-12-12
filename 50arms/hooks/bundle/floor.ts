@@ -124,9 +124,9 @@ export const WORKFLOW_FLOORS = {
   'turn.stop.held_idle':
     'You hold {{slot:card_count}} card(s) nobody is working: {{slot:card_list}}. Work each now (a sub-agent), or record on the card why it waits and release it with `DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.',
   'turn.stop.ready_cards':
-    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now by adding it to the dispatch queue, or record on the card why it cannot run (dependency, problem, block). A card the queue already carries is never listed here: never open a problem or block a card because it waits in the queue for an agent.',
+    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now by adding it to the dispatch queue, or record on the card why it cannot run (dependency, problem). A card the queue already carries is never listed here: never open a problem or block a card because it waits in the queue for an agent.',
   'turn.stop.review_runnable':
-    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem, block).',
+    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem).',
   'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
   'subagent.refused.pacing_budget': `Usage pacing: no sub-agent slot is free on this account. ${PACING_STOP}`,
   'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
