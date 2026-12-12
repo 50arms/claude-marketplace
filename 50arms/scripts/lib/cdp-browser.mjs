@@ -8,6 +8,8 @@ import path from "node:path";
 
 /** Interval of every wait in this tool: the one `poll` loop. */
 export const POLL_MS = 100;
+/** How long the last probe of a wait, which may start at its deadline, has to answer. */
+const LAST_PROBE_MS = 1000;
 export const PROFILE_PREFIX = "50arms-capture-";
 /** Windows holds a profile's files briefly after the browser exits (Crashpad); rmSync retries EBUSY/EPERM/ENOTEMPTY with this. */
 const RM_RETRY = { maxRetries: 10, retryDelay: 200 };
@@ -20,14 +22,29 @@ const EXIT_SIGTERM = 143;
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** The single wait loop: resolves with the first truthy probe, throws once `timeoutMs` has passed. */
+/**
+ * The single wait loop: resolves with the first truthy probe, throws once `timeoutMs` has passed, also when a probe never
+ * answers (a page or frame whose script never ends). `what` may be a function, asked only for that message.
+ */
 export async function poll(what, timeoutMs, probe) {
   const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const v = await probe();
-    if (v) return v;
-    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs}ms waiting for ${what}`);
-    await sleep(POLL_MS);
+  const timedOut = () => new Error(`timed out after ${timeoutMs}ms waiting for ${typeof what === "function" ? what() : what}`);
+  const answered = async () => {
+    for (;;) {
+      const v = await probe();
+      if (v) return v;
+      if (Date.now() > deadline) throw timedOut();
+      await sleep(POLL_MS);
+    }
+  };
+  let timer;
+  const neverAnswered = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(timedOut()), timeoutMs + LAST_PROBE_MS);
+  });
+  try {
+    return await Promise.race([answered(), neverAnswered]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -88,21 +105,39 @@ class Session {
         if (msg.error) p.reject(new Error(`${p.method}: ${msg.error.message}`));
         else p.resolve(msg.result);
       } else {
+        // A request in flight on a session that ended is never answered.
+        if (msg.method === "Target.detachedFromTarget") this.#rejectPending("the frame went away", (p) => p.sessionId === msg.params.sessionId);
         for (const l of this.#listeners) l(msg.method, msg.params);
       }
     });
-    ws.addEventListener("close", () => {
-      for (const p of this.#pending.values()) p.reject(new Error("the browser closed the connection"));
-      this.#pending.clear();
+    ws.addEventListener("close", () => this.#rejectPending("the browser closed the connection", () => true));
+  }
+
+  #rejectPending(reason, isEnded) {
+    for (const [id, p] of this.#pending) {
+      if (!isEnded(p)) continue;
+      this.#pending.delete(id);
+      p.reject(new Error(reason));
+    }
+  }
+
+  /** `sessionId` names the attached frame the request is for; without one it is for the page. */
+  send(method, params = {}, sessionId = undefined) {
+    const id = this.#next++;
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, { method, sessionId, resolve, reject });
+      this.#ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
 
-  send(method, params = {}) {
-    const id = this.#next++;
-    return new Promise((resolve, reject) => {
-      this.#pending.set(id, { method, resolve, reject });
-      this.#ws.send(JSON.stringify({ id, method, params }));
-    });
+  /** Runs a page program and returns its value (its remote object with `returnByValue: false`). */
+  async evaluate(expression, options = {}, sessionId = undefined) {
+    const params = { expression, returnByValue: true, ...options };
+    const r = await this.send("Runtime.evaluate", params, sessionId);
+    if (r.exceptionDetails) {
+      throw new Error(`page script failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+    }
+    return params.returnByValue ? r.result.value : r.result;
   }
 
   /** Subscribes to protocol events; returns the unsubscribe function. */
@@ -140,10 +175,10 @@ async function stopBrowser(child, exited, exitWaitMs) {
 }
 
 /**
- * Launches a headless browser on a throwaway profile; returns a page session and a close().
+ * Launches a headless browser on a throwaway profile, drawing at `dpr`; returns a page session and a close().
  * Whatever fails, and on SIGINT/SIGTERM, the browser is killed and the profile removed.
  */
-export async function launchPage(executable, timeoutMs) {
+export async function launchPage(executable, timeoutMs, dpr) {
   let profile = null;
   let child = null;
   let session = null;
@@ -178,7 +213,11 @@ export async function launchPage(executable, timeoutMs) {
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-gpu",
+        // Edge on Windows otherwise starts itself again and exits at once, leaving a browser nothing here can stop; Chrome ignores it.
+        "--edge-skip-compat-layer-relaunch",
         "--hide-scrollbars",
+        // The page's own scale can be set later, but a frame in a process of its own refuses that and takes the browser's.
+        `--force-device-scale-factor=${dpr}`,
         "about:blank",
       ],
       { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },

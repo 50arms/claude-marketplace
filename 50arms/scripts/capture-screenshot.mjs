@@ -13,14 +13,18 @@ import { BUSY_SELECTOR, CAPTURE_DEFAULTS, SIGN_IN_FORM_SELECTOR, parseCaptureArg
 import { WAIT_FOR_NOTICE, attachStep, failureStep } from "./lib/capture-notices.mjs";
 import { runLoginCmd } from "./lib/login-cmd.mjs";
 import { PageErrors, redactUrls } from "./lib/page-errors.mjs";
-import { PAGE_RENDERS_CONTENT } from "./lib/page-programs.mjs";
+import { PageFrames } from "./lib/page-frames.mjs";
+import { NOTHING_BUSY, PAGE_RENDERS_CONTENT } from "./lib/page-programs.mjs";
 import { findBrowser, launchPage, poll, requireNode } from "./lib/cdp-browser.mjs";
+
+/** Bound on asking the frames of a page that did not finish loading whether one of them holds it. */
+const HELD_BY_FRAME_MS = 1000;
 
 /**
  * Navigates and resolves once the main frame's load event fired. `what` names the visit in every error:
  * a sign-in URL carries a secret, so no URL is ever put in a message for it.
  */
-async function visit(session, mainFrameId, url, what, timeoutMs) {
+async function visit({ session, mainFrameId, frames }, url, what, timeoutMs) {
   let status = null;
   let loaded = false;
   const stop = session.on((method, p) => {
@@ -34,21 +38,17 @@ async function visit(session, mainFrameId, url, what, timeoutMs) {
   try {
     const nav = await session.send("Page.navigate", { url });
     if (nav.errorText) throw new Error(`${what} failed: ${nav.errorText}`);
-    await poll(`${what} to finish loading`, timeoutMs, () => loaded);
+    await poll(`${what} to finish loading`, timeoutMs, () => loaded).catch(async (e) => {
+      // A page does not finish loading while a frame in it is still waited for: name that frame.
+      const frame = await frames.waitForPaint(HELD_BY_FRAME_MS).then(() => "", (unpainted) => `; ${unpainted.message}`);
+      throw new Error(e.message + frame);
+    });
   } finally {
     stop();
   }
   if (status === null || status < 200 || status >= 300) {
     throw new Error(`${what} answered ${status ?? "no response"}`);
   }
-}
-
-async function evaluate(session, expression) {
-  const r = await session.send("Runtime.evaluate", { expression, returnByValue: true });
-  if (r.exceptionDetails) {
-    throw new Error(`page script failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
-  }
-  return r.result.value;
 }
 
 const present = (selector) => `!!document.querySelector(${JSON.stringify(selector)})`;
@@ -59,7 +59,7 @@ async function main() {
   // --login-cmd runs before the browser starts, so a failing command costs no browser.
   const args = parsed.loginCmd ? { ...parsed, login: runLoginCmd(parsed.loginCmd) } : parsed;
   const loadTimeout = CAPTURE_DEFAULTS.loadTimeoutMs;
-  const { session, close } = await launchPage(findBrowser(), loadTimeout);
+  const { session, close } = await launchPage(findBrowser(), loadTimeout, args.dpr);
   // uncaught page errors, kept to name the cause when the page never renders or never becomes ready.
   const pageErrors = new PageErrors();
   let stage = "setup";
@@ -72,6 +72,8 @@ async function main() {
     await session.send("Runtime.enable");
     const { frameTree } = await session.send("Page.getFrameTree");
     const mainFrameId = frameTree.frame.id;
+    const frames = new PageFrames(session, mainFrameId);
+    const page = { session, mainFrameId, frames };
     await session.send("Emulation.setDeviceMetricsOverride", {
       width: args.width,
       height: args.height,
@@ -80,11 +82,11 @@ async function main() {
     });
     // The single-use sign-in URL signs this throwaway profile in before the real page loads.
     stage = "login";
-    if (args.login) await visit(session, mainFrameId, args.login, "the --login visit", loadTimeout);
+    if (args.login) await visit(page, args.login, "the --login visit", loadTimeout);
     stage = "page";
-    await visit(session, mainFrameId, args.url, `GET ${args.url}`, loadTimeout);
+    await visit(page, args.url, `GET ${args.url}`, loadTimeout);
     // A spent --login ticket leaves the sign-in form up: say so now, before the readiness wait times out.
-    if (args.login && (await evaluate(session, present(SIGN_IN_FORM_SELECTOR)))) {
+    if (args.login && (await session.evaluate(present(SIGN_IN_FORM_SELECTOR)))) {
       stage = "sign-in-form";
       throw new Error("the page shows the sign-in form: the sign-in ticket did not sign this capture in");
     }
@@ -92,11 +94,14 @@ async function main() {
     // The app's own selector first, then nothing on screen may still be loading.
     stage = "ready";
     const ready = args.readyTimeoutMs;
-    if (args.waitFor) await poll(`${args.waitFor} to appear`, ready, () => evaluate(session, present(args.waitFor)));
-    await poll(`no ${BUSY_SELECTOR} element`, ready, () => evaluate(session, `!${present(BUSY_SELECTOR)}`));
+    if (args.waitFor) await poll(`${args.waitFor} to appear`, ready, () => session.evaluate(present(args.waitFor)));
+    await poll(`no ${BUSY_SELECTOR} element`, ready, () => session.evaluate(NOTHING_BUSY));
     // Without --wait-for (the escape hatch for unusual pages): an app that threw while loading never mounts and
     // shows no busy element, so a blank page must not count as ready.
-    if (!args.waitFor) await poll("the page to render visible content", ready, () => evaluate(session, PAGE_RENDERS_CONTENT));
+    if (!args.waitFor) await poll("the page to render visible content", ready, () => session.evaluate(PAGE_RENDERS_CONTENT));
+    // The page cannot say whether a frame in it has painted, --wait-for or not: each one in view is asked itself.
+    stage = "frames";
+    await frames.waitForPaint(ready);
     stage = "capture";
     const shot = await session.send("Page.captureScreenshot", { format: "png" });
     writeFileSync(args.out, Buffer.from(shot.data, "base64"));
@@ -107,8 +112,8 @@ async function main() {
     if (pageErrors.size > 0) console.warn(`warning: uncaught page error(s) during load:
 ${pageErrors.format()}`);
   } catch (e) {
-    if (pageErrors.size === 0) throw e;
-    throw new Error(`${e.message}\nuncaught page error(s) during load:\n${pageErrors.format()}`);
+    const causes = pageErrors.size === 0 ? "" : `\nuncaught page error(s) during load:\n${pageErrors.format()}`;
+    throw new Error(`${e.message}${causes}\n${failureStep(stage, { hasLogin: Boolean(args.login), waitFor: args.waitFor })}`);
   } finally {
     await close();
   }
