@@ -50,5 +50,9 @@ export const NO_ACKS_FIX = NO_URGENT_FIX
 export const STALE_PENDING_DETAIL = 'events queued by an older version of this plugin are still waiting and carry no acks list, so they cannot be delivered'
 export const STALE_PENDING_FIX = 'restart the session so the plugin starts with an empty queue; the server then resumes from the stored cursor, so every event past it is sent again'
 
+// the same older-release case for `idleOnly`, which stops nothing: every record is still delivered, only the check of a nudge is off. Told to the person once.
+export const RELAY_NO_IDLE_ONLY_NOTICE =
+  'The 50 Arms dashboard MCP server of this session is older than the 50 Arms plugin, so a nudge to continue held work may arrive while a sub-agent or background command still runs. Reconnect the 50 Arms dashboard MCP server (/mcp) or start a new session to fix it.'
+
 // The relay's own loop hit an error nothing above anticipated: it stops for that plan until something asks for it again.
 export const RELAY_ERROR_FIX = 'call session_connect to start the relay again'
