@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // unknown argument, which would fail every call of a session that still runs one.
 import { describe, expect } from 'claude-code/testing'
 
-import { CONVERSATION_MCP_FLOOR, callConversation, conversationOf, reportAgentId, runningMcpVersionOf, takesConversation, withConversation } from '../hooks/context/conversation'
+import { callConversation, conversationOf, reportAgentId, runningMcpVersionOf, takesConversation, withConversation } from '../hooks/context/conversation'
 import { dueRequests, enqueueDelivery, EMPTY_QUEUE } from '../hooks/bundle/reports'
 import { toolName } from '../hooks/plan/config'
 import { SUB_BRIEFING, bundleEvent, dashboard, deliveredReports, forceRefresh, startSession, test } from './plan-kit'
@@ -13,7 +13,6 @@ const rowNaming = (version: string | null) => ({ outdated: false, mcp: { version
 
 describe('the conversation a call names (pure)', () => {
   test('the floor release and every later one take the argument; an older one, an unknown one and one that is no strict version do not', () => {
-    expect(CONVERSATION_MCP_FLOOR).toBe('0.1.809')
     for (const v of ['0.1.809', '0.1.810', '0.1.1000', '0.2.0', '1.0.0']) expect(takesConversation(v)).toBe(true)
     for (const v of [null, '0.1.808', '0.1.81', '0.0.999', '0.1.809-canary.1', 'v0.1.809', '']) expect(takesConversation(v)).toBe(false)
   })
