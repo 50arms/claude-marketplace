@@ -424,6 +424,8 @@ for (const surface of SURFACES) {
       d.stored.set('relayCursor:not-ours', { planId: 1, cursor: 'c', at: 1 })
       d.world.files[CONTROL_FILE] = READY('ready-1')
       await $.turn.complete(TURN)
+      // CP-297: the clean-up runs beside the turn's end, never in its way
+      await d.clock.settle()
       const kept = [...d.stored.keys()].filter(k => k.startsWith(USED_RELEASE_PREFIX))
       expect(kept).toHaveLength(USED_RELEASE_KEEP)
       expect(kept).toContain(usedReleaseKey(null, 'ready-1'))
