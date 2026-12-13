@@ -665,7 +665,8 @@ export function dashboard(
     requestedEndpoints: null as unknown,
     // CP-171: what the open-refs read answers as its `computed` (null: none), each read's query and whether it asked for a file, and a whole-answer override
     openRefs: null as unknown,
-    openRefReads: [] as { plugin_version?: string; agent_id?: string; reply_to_file?: boolean }[],
+    // CP-298: `conversation`, the conversation the read named, recorded only when it named one
+    openRefReads: [] as { plugin_version?: string; agent_id?: string; reply_to_file?: boolean; conversation?: string }[],
     openRefsOverride: undefined as undefined | { status: number; body?: unknown },
     requestedEndpointReads: [] as { plugin_version?: string; reply_to_file?: boolean }[],
     requestedEndpointsOverride: undefined as undefined | { status: number; body?: unknown },
@@ -1183,7 +1184,7 @@ export function dashboard(
   const isOpenRefsRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/open-refs'
   function openRefsAnswer(a: any) {
     const query = a.query ?? {}
-    world.openRefReads.push({ plugin_version: query.plugin_version, ...(query.agent_id === undefined ? {} : { agent_id: query.agent_id }), reply_to_file: a.reply_to_file })
+    world.openRefReads.push({ plugin_version: query.plugin_version, ...(query.agent_id === undefined ? {} : { agent_id: query.agent_id }), reply_to_file: a.reply_to_file, ...(a.conversation === undefined ? {} : { conversation: a.conversation }) })
     if (world.openRefsOverride !== undefined) return reply(world.openRefsOverride.body ?? { error: 'open refs boom' }, world.openRefsOverride.status)
     return reply({ computed: world.openRefs })
   }
