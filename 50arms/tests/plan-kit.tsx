@@ -109,7 +109,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
   event,
   matchers: ['tool_name', 'tool_command', 'tool_path'],
   hook_slots: extra.hookSlots ?? [],
-  mechanisms: [{ mechanism: extra.mechanism ?? 'plugin.context', cap: extra.cap ?? null, over_cap_pointer: extra.cap === undefined ? null : extra.pointer ?? 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }],
+  mechanisms: [{ mechanism: extra.mechanism ?? 'plugin.context', cap: extra.cap ?? null, over_cap_pointer: extra.cap === undefined ? null : extra.pointer ?? 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', sub_agent: null }],
   attachments: texts.map((text, i) => ({
     attachment_id: (extra.id ?? 1000) + i,
     mechanism: extra.mechanism ?? 'plugin.context',
@@ -128,7 +128,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
 export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
   const sections: Record<string, unknown> = {}
   const ids = new Map<string, string>()
-  const mechanisms: { mechanism: string; cap: number | null; over_cap_pointer: string | null }[] = []
+  const mechanisms: { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent: null }[] = []
   const wire = events.map(event => {
     // a mechanism has one cap in a bundle: the event a test gives a cap wins over the kit's uncapped default
     for (const m of event.mechanisms) {
@@ -136,7 +136,7 @@ export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
       if (listed === -1) mechanisms.push(m)
       else if (m.cap !== null) mechanisms[listed] = m
     }
-    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null })
+    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null, sub_agent: null })
     return {
       event: event.event,
       matchers: event.matchers,
@@ -396,8 +396,6 @@ export function dashboard(
     attached?: boolean
     // ... or the raw `sessionListenerAttached` value as sent, whatever its shape (overrides the two above)
     rawListener?: unknown
-    // CP-43: the session's MCP relay is older than the clear handshake from its start (world.olderRelay)
-    olderRelay?: boolean
     // the connected plan's status counts: the default, an override, or none at all
     breakdown?: Record<string, unknown>
     noBreakdown?: boolean
@@ -441,9 +439,7 @@ export function dashboard(
     entrypoint?: string
     // Further process environment variables the session starts with (the Windows or WSL markers the disk notice reads)
     env?: Record<string, string>
-    // DX-5217: CLAUDE_CODE_AUTO_COMPACT_WINDOW as the session's process starts with it (an older plugin version set it to the floor)
-    autoCompactWindow?: string
-    // DX-5231: a CLAUDE_AUTOCOMPACT_PCT_OVERRIDE an older plugin version left in the process
+    // DX-5231: a CLAUDE_AUTOCOMPACT_PCT_OVERRIDE the session's process starts with (a person's own)
     autocompactPct?: string
     // DX-5365: what `$.session.version()` answers: the engine's `base` release (default 2.1.298, one under the floor that runs `session.compact` per agent), no `base` at all, or a call that throws
     engineVersion?: { base: string | undefined } | 'throws'
@@ -567,7 +563,6 @@ export function dashboard(
     // the reply file is gone before the plugin reads it (a cleaned temp folder, say)
     replyFileLost: false,
     // the session's MCP relay is older than the clear handshake (0.1.426 or older): it writes no clear file. A current one writes it at every stream connect, nothing released included
-    olderRelay: options.olderRelay === true,
     // every file path the plugin read, in order
     fsReads: [] as string[],
     // every file path the plugin checked for existence, in order
@@ -977,13 +972,13 @@ export function dashboard(
       const refusal = `MCP error -32602: Input validation error: Invalid arguments for tool plan_events_wait: ${JSON.stringify([{ code: 'unrecognized_keys', keys: ['session_root'], path: [], message: "Unrecognized key(s) in object: 'session_root'" }], null, 2)}`
       return server.refusesRoot === 'rejection' ? { deny: refusal } : { value: { content: [{ type: 'text', text: refusal }], isError: true } }
     }
-    // DX-4993 / DX-6692: the stream's first frames on a connect are the session's compaction control, then its clear control. Every relay the plugin serves writes the compaction file, and
-    // only a current one the clear file, each `control: null` while nothing is asked. Neither is written while the stream is not up (`world.listener`)
+    // DX-4993 / DX-6692: the stream's first frames on a connect are the session's compaction control, then its clear control. The relay writes the compaction file, then
+    // the clear file, each `control: null` while nothing is asked. Neither is written while the stream is not up (`world.listener`)
     if (world.listener === 'healthy') {
       const compactionFile = `${HOME_DIR}/.config/danxbot/compaction/${SESSION_ID}.json`
       if (!(compactionFile in world.files)) world.files[compactionFile] = JSON.stringify({ v: 1, sessionId: SESSION_ID, control: null, askedAt: null })
       const clearFile = `${HOME_DIR}/.config/danxbot/clear/${SESSION_ID}.json`
-      if (!world.olderRelay && !(clearFile in world.files)) world.files[clearFile] = JSON.stringify({ v: 1, sessionId: SESSION_ID, control: null, askedAt: null })
+      if (!(clearFile in world.files)) world.files[clearFile] = JSON.stringify({ v: 1, sessionId: SESSION_ID, control: null, askedAt: null })
     }
     const scripted = server.script.shift()
     if (scripted) return scripted()
@@ -1847,7 +1842,7 @@ export function dashboard(
   // the tools the session lists: the plugin's when its server is connected
   // DX-4234: how many times the session's tool list was read (a poll for the plugin's server that outlives its deadline keeps counting)
   const toolLists = { n: 0 }
-  // DX-4233: which of the plugin server's tools the session lists: all of them (default), the ones an old pinned server has (no plan_events_wait),
+  // DX-4233: which of the plugin server's tools the session lists: all of them (default), a list without plan_events_wait (`old`),
   // or none (the server is not connected)
   const toolListAnswer = () => {
     const tool = (server: string, name: string) => ({ name: serverToolName(server, name), description: '', mcp: true })
@@ -1909,15 +1904,11 @@ export function dashboard(
     ...(options.env ?? {}),
     ...(options.entrypoint === undefined ? {} : { CLAUDE_CODE_ENTRYPOINT: options.entrypoint }),
     ...(options.accountUuid === undefined ? {} : { CLAUDE_CODE_ACCOUNT_UUID: options.accountUuid }),
-    ...(options.autoCompactWindow === undefined ? {} : { CLAUDE_CODE_AUTO_COMPACT_WINDOW: options.autoCompactWindow }),
     ...(options.autocompactPct === undefined ? {} : { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: options.autocompactPct }),
   }
   const envSets: { name: string; value: string | undefined }[] = []
-  // DX-5222: whether the plugin had already written `leftoverArmingCleared` true when each set in `envSets` happened (the arming order)
-  const envClearedAtSet: boolean[] = []
   on('env.set', (_$: any, e: any) => {
     envSets.push({ name: e.name, value: e.value })
-    envClearedAtSet.push(stateWrites.some(w => w.key === 'leftoverArmingCleared' && w.value === true))
     if (e.value === undefined) delete liveEnv[e.name]
     else liveEnv[e.name] = e.value
     return { value: undefined } as any
@@ -2096,7 +2087,7 @@ export function dashboard(
       deliveryFlags.submitRejects = undefined
     },
   }
-  return { clearRuns, envSets, envClearedAtSet, sends, failSendsTo: (id: string) => void sendFails.add(id), setSendMode: (mode: 'delivered' | 'refused' | 'throws') => void (sendMode.current = mode), holdSends: () => {
+  return { clearRuns, envSets, sends, failSendsTo: (id: string) => void sendFails.add(id), setSendMode: (mode: 'delivered' | 'refused' | 'throws') => void (sendMode.current = mode), holdSends: () => {
       let release!: () => void
       let entered!: () => void
       sendHold.gate = new Promise<void>(r => (release = r))

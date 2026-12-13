@@ -6,8 +6,7 @@
 //   - THE START: when the agent's ready is accepted, the control file carries a release (`releaseId`, `releaseUntilMs`). At the next main-loop turn end the
 //     plugin runs Claude Code's own /compact (`$.command.run({ command: 'compact' })`, verified live on 2.1.299); `readyRelease` says
 //     whether one is waiting. The compaction reaches PreCompact and `session.compact` as trigger `manual`. The plugin sets NO early-proposal variable for the
-//     main agent, so the main loop proposes only at Claude Code's own threshold. It still unsets a CLAUDE_CODE_AUTO_COMPACT_WINDOW an older plugin left (that variable
-//     also becomes the window the context meter measures against, so a 1M session showed 400k as its maximum).
+//     main agent, so the main loop proposes only at Claude Code's own threshold.
 //   - THE GATE: a `classic.PreCompact` hook refuses an automatic proposal while the session is under the handshake. A person's own /compact (trigger `manual`,
 //     which the plugin's own start also is) always passes, and so does a proposal at the size where refusing would end the session (the SAFETY VALVE,
 //     `passAtTokens`): a refused proposal there ends the turn with "Context limit reached" until a manual /compact (verified live, Haiku 4.5).
@@ -47,12 +46,8 @@ export type GateControl = {
   releaseUntilMs: number | null
   releaseId: string | null
   // what the plugin does once the agent says ready: `compact` runs Claude Code's /compact, `clear` clears the conversation when nothing runs in the session (the main agent's own choice, `clear: true` on its ready, which the dashboard sends and the relay writes).
-  // A file with no `mode` is a relay older than the choice: it never cleared, so it reads as `compact`.
   mode: CompactionMode
-  // null when the relay that wrote the file is older than this plugin and wrote no `agents` or no `valves` (relay 0.1.311 wrote neither, 0.1.315-0.1.317 only `agents`): the
-  // MAIN agent's handshake above is complete without them, and every sub-agent feature (arming, asks, the per-agent gate) is off. Claude Code hot-loads a new plugin version into a
-  // live session but the session's MCP relay keeps its version until the server restarts, so a plugin must work beside an older relay.
-  subagents: SubagentControl | null
+  subagents: SubagentControl
 }
 
 export type CompactionMode = 'compact' | 'clear'
@@ -63,10 +58,6 @@ export type SubagentControl = {
   // the safety-valve size of each active model version, keyed by exact model id: the valve of a sub-agent that has no `agents` entry
   valves: ModelValves
 }
-
-// the notice for a control whose relay is older than the plugin (`subagents: null`); register.tsx shows it once per session, and again if it changes.
-export const RELAY_OLDER_NOTICE =
-  'The 50 Arms dashboard MCP relay of this session is older than the 50 Arms plugin, so sub-agent compaction is off (the main agent still compacts when it says ready). Reconnect the 50 Arms dashboard MCP server (/mcp) or start a new session to fix it.'
 
 // the notice for an engine release the plugin could not read; register.tsx shows it once per process, when the handshake would arm the sub-agents.
 export const ENGINE_VERSION_NOTICE =
@@ -133,7 +124,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 
 // The file's text (`null`: no file) as a control, for session `sessionId`. Anything the relay would not have written is `bad` with the reason, and so is a file
-// written for another session (the relay names the session in the file: a leftover must not hold a different one).
+// written for another session (the relay names the session in the file: a leftover must not hold a different one). A control that lacks a field this plugin requires
+// was written by a platform MCP server older than this plugin: `bad`, naming the update step, never read with a default.
 export function parseControlFile(text: string | null, sessionId: string): ControlFile {
   if (text === null) return { kind: 'absent' }
   let parsed: unknown
@@ -151,12 +143,12 @@ export function parseControlFile(text: string | null, sessionId: string): Contro
   if (c.windowTokens <= c.passAtTokens) return { kind: 'bad', reason: 'windowTokens must be above passAtTokens' }
   const release = releaseProblem(c)
   if (release !== null) return { kind: 'bad', reason: release }
-  // an absent mode is a relay older than the setting; one that is present but neither value is real corruption and stays `bad`
-  if (c.mode !== undefined && c.mode !== 'compact' && c.mode !== 'clear') return { kind: 'bad', reason: 'mode must be "compact" or "clear"' }
-  // a field that is absent means a relay older than this plugin (the main handshake stays whole); one that is present but malformed is real corruption and stays `bad`
-  const agents = c.agents === undefined ? null : parseAgents(c.agents)
+  const missing = (['mode', 'agents', 'valves'] as const).filter(field => c[field] === undefined)
+  if (missing.length > 0) return { kind: 'bad', reason: `${missing.join(', ')} missing: this session's platform MCP server is older than this plugin; restart the session to load the current platform MCP` }
+  if (c.mode !== 'compact' && c.mode !== 'clear') return { kind: 'bad', reason: 'mode must be "compact" or "clear"' }
+  const agents = parseAgents(c.agents)
   if (typeof agents === 'string') return { kind: 'bad', reason: agents }
-  const valves = c.valves === undefined ? null : parseValves(c.valves)
+  const valves = parseValves(c.valves)
   if (typeof valves === 'string') return { kind: 'bad', reason: valves }
   return {
     kind: 'control',
@@ -166,8 +158,8 @@ export function parseControlFile(text: string | null, sessionId: string): Contro
       windowTokens: c.windowTokens,
       releaseUntilMs: c.releaseUntilMs as number | null,
       releaseId: c.releaseId as string | null,
-      mode: c.mode === 'clear' ? 'clear' : 'compact',
-      subagents: agents === null || valves === null ? null : { agents, valves },
+      mode: c.mode as CompactionMode,
+      subagents: { agents, valves },
     },
   }
 }
@@ -271,8 +263,7 @@ export function runsSessionCompact(base: string | undefined): boolean {
 }
 
 // The percent the plugin arms the sub-agents with, null when the session is not under the handshake (nothing is armed, and an armed value is taken back).
-// also null while sub-agent control is unavailable (an older relay): nothing the plugin arms could be gated.
-export const armedPercentOf = (file: ControlFile): number | null => (file.kind === 'control' && file.control !== null && file.control.subagents !== null ? floorPercent(file.control.floorTokens, file.control.windowTokens) : null)
+export const armedPercentOf = (file: ControlFile): number | null => (file.kind === 'control' && file.control !== null ? floorPercent(file.control.floorTokens, file.control.windowTokens) : null)
 
 // A sub-agent's context as its last model response reported it: the whole prompt it was answered over (uncached, cache-read and cache-written input) and the model that answered.
 export type AgentSize = { tokens: number; model: string }
@@ -299,11 +290,10 @@ export type AgentGateInput = {
 }
 
 // `told: true` is a refusal the person should hear once (the gate cannot establish something it needs), unlike the ordinary hold.
-export type AgentVerdict = { pass: true; why: 'no-control' | 'unreadable' | 'valve' | 'subagents-off' } | { pass: false; reason: string; told: boolean }
+export type AgentVerdict = { pass: true; why: 'no-control' | 'unreadable' | 'valve' } | { pass: false; reason: string; told: boolean }
 
 // The decision for one AUTOMATIC proposal of the sub-agent `agentId` (a person's own /compact is the main agent's and never reaches this), in order:
 //   a file with no control holds nothing, and neither does one the gate cannot read (fail open, above): there is no handshake to wait for, or none that can be kept;
-//   a control with no sub-agent control (a relay older than the plugin) holds nothing either;
 //   a context size the plugin never saw is refused and told: a size it cannot read is never guessed;
 //   a sub-agent with an entry passes at ITS valve (`passAtTokens`) and is otherwise held: a sub-agent is never compacted in place, only at its valve or by a person's /compact;
 //   a sub-agent with no entry (not placed yet, or one the dashboard cannot place) passes at the valve of ITS exact model id, read from its own responses; a model
@@ -313,10 +303,7 @@ export function agentVerdict(input: AgentGateInput): AgentVerdict {
   if (file.kind === 'bad') return { pass: true, why: 'unreadable' }
   if (file.kind === 'absent' || file.control === null) return { pass: true, why: 'no-control' }
   const refuse = (why: string): AgentVerdict => ({ pass: false, reason: `${AGENT_HELD_REASON} (sub-agent ${agentId}: ${why})`, told: true })
-  // a relay older than the plugin gives no sub-agent control. Fail open: the plugin arms nothing then, so the proposal only comes at Claude Code's own threshold
-  // (the behaviour before the handshake), and refusing it would strand the sub-agent at its window. The person was told by RELAY_OLDER_NOTICE.
   const subagents = file.control.subagents
-  if (subagents === null) return { pass: true, why: 'subagents-off' }
   if (size === null) return refuse('its context size is not known')
   const entry = subagents.agents[agentId]
   if (entry !== undefined) {

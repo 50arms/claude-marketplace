@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // session's own row read, once per release by the floors the session must reach; a refusal only asks for that read), only on a desktop session in auto or
 // bypass permissions mode; the quiet-point gate and its deadline; the step order; the progress reports, the predecessor's and the fork's; the sign-in hold;
 // the two judgements of the hand-off: the predecessor's of the fork's report (which is the take-over itself), and the fork's own of its row; and what one
-// of the session's own dashboard answers proves about its key (keyEndedOf), from the answers each platform MCP version really gives (DEC-5066).
+// of the session's own dashboard answers proves about its key (takeOverOf), from the answers the platform MCP really gives (DEC-5066).
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
@@ -50,7 +50,7 @@ import {
 } from '../hooks/restart/handshake'
 import type { ForkReport, OutdatedRelease, RestartRecord, RestartRun } from '../hooks/restart/handshake'
 import { isOwnServerCall } from '../hooks/relay/refusal'
-import { keyEndedOf, textOutcome } from '../hooks/plan/mcp'
+import { takeOverOf, textOutcome } from '../hooks/plan/mcp'
 import { KEY_LAPSED_HALT, KEY_REVOKED_HALT, KEY_SUPERSEDED_HALT, SIGN_IN_HALT } from './plan-kit'
 
 const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
@@ -329,24 +329,25 @@ describe("what the session's own dashboard answer proves about its key", () => {
   // the 503 the platform MCP answers once a read retried out (danxbot packages/danx-dashboard-mcp/src/dashboard-errors.ts failureAnswer)
   const UNREACHABLE = { error: 'dashboard_unreachable', message: 'GET did not get an answer from 50 Arms after retrying for 30 s (HTTP 503). Never carry on as if this call had worked.', unreachable_since: '2026-10-03T08:04:00.000Z', detail: 'HTTP 503' }
 
-  test("ended: an older platform MCP's signed-out halts, a newer one's superseded halt, and the dashboard's own 401 key_superseded", () => {
-    expect(keyEndedOf(halt(KEY_LAPSED_HALT))).toBe('ended')
-    expect(keyEndedOf(halt(SIGN_IN_HALT))).toBe('ended')
-    expect(keyEndedOf(halt(KEY_SUPERSEDED_HALT))).toBe('ended')
-    expect(keyEndedOf(envelope(401, { error: 'key_superseded', supersededBy: 'local_fork-1', supersededAt: '2026-10-03T08:05:00.000Z', message: 'superseded' }))).toBe('ended')
+  test("taken-over: the platform MCP's superseded halt and the dashboard's own 401 key_superseded", () => {
+    expect(takeOverOf(halt(KEY_SUPERSEDED_HALT))).toBe('taken-over')
+    expect(takeOverOf(envelope(401, { error: 'key_superseded', supersededBy: 'local_fork-1', supersededAt: '2026-10-03T08:05:00.000Z', message: 'superseded' }))).toBe('taken-over')
   })
 
   test('live: the dashboard answered 2xx', () => {
-    expect(keyEndedOf(envelope(200, { session: null }))).toBe('live')
+    expect(takeOverOf(envelope(200, { session: null }))).toBe('live')
   })
 
-  test("unknown: an unreachable dashboard, a server error, a thrown call, the MCP's outdated error, a person's revoke, another refusal", () => {
-    expect(keyEndedOf(envelope(503, UNREACHABLE))).toBe('unknown')
-    expect(keyEndedOf(envelope(500, { error: 'server_error', message: '50 Arms answered 500: it is running but failed this request.', status: 500, detail: 'boom' }))).toBe('unknown')
-    expect(keyEndedOf(halt('request timed out after 60000ms'))).toBe('unknown')
-    expect(keyEndedOf(halt("[platform-mcp] mcp_outdated: this MCP is running @50arms/platform-mcp@0.1.646, but the dashboard's endpoint requires >= 0.1.648. Restart your Claude Code session to pick up the published update."))).toBe('unknown')
-    expect(keyEndedOf(halt(KEY_REVOKED_HALT))).toBe('unknown')
-    expect(keyEndedOf(envelope(401, { error: 'unauthorized' }))).toBe('unknown')
+  test("unknown: an unreachable dashboard, a server error, a thrown call, the MCP's outdated error, a person's revoke, a signed-out halt, another refusal", () => {
+    expect(takeOverOf(envelope(503, UNREACHABLE))).toBe('unknown')
+    expect(takeOverOf(envelope(500, { error: 'server_error', message: '50 Arms answered 500: it is running but failed this request.', status: 500, detail: 'boom' }))).toBe('unknown')
+    expect(takeOverOf(halt('request timed out after 60000ms'))).toBe('unknown')
+    expect(takeOverOf(halt("[platform-mcp] mcp_outdated: this MCP is running @50arms/platform-mcp@0.1.646, but the dashboard's endpoint requires >= 0.1.648. Restart your Claude Code session to pick up the published update."))).toBe('unknown')
+    expect(takeOverOf(halt(KEY_REVOKED_HALT))).toBe('unknown')
+    // CP-301: a signed-out halt is a key that lapsed or was never granted, no take-over
+    expect(takeOverOf(halt(KEY_LAPSED_HALT))).toBe('unknown')
+    expect(takeOverOf(halt(SIGN_IN_HALT))).toBe('unknown')
+    expect(takeOverOf(envelope(401, { error: 'unauthorized' }))).toBe('unknown')
   })
 
   test('nothing proven: the person is told both sessions are kept and to close the one that does not hold the agent', () => {

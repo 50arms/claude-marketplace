@@ -87,15 +87,22 @@ export const toPending = (outbox: readonly Queued[]): PendingEvent[] =>
 
 // The outbox of a run on `planId`, from what a reload found: nothing is issued yet, and another plan's events are not this run's. The atom is in
 // the outbox's order, so the events get the sequence numbers `firstSeq`, `firstSeq + 1`, ... in that order.
-// an entry without `acks` was written by the previous plugin version: it throws StalePendingError, never a default (the caller stops the relay with a remedy).
+// an entry that is not in the shape `toPending` writes throws StalePendingError, never a default (the caller stops the relay with a remedy).
 export class StalePendingError extends Error {}
+const PENDING_KEYS: readonly string[] = ['planId', 'cursor', 'text', 'urgent', 'idleOnly', 'acks', 'again']
+const isPendingShape = (p: PendingEvent): boolean =>
+  Object.keys(p).every(k => PENDING_KEYS.includes(k)) &&
+  typeof p.cursor === 'string' &&
+  typeof p.text === 'string' &&
+  typeof p.urgent === 'boolean' &&
+  (p.idleOnly === undefined || p.idleOnly === true) &&
+  (p.again === undefined || p.again === true) &&
+  isAckList(p.acks)
 export const fromPending = (pending: readonly PendingEvent[], planId: number | null, firstSeq: number): Queued[] =>
   pending
     .filter(p => p.planId === planId)
     .map((p, i) => {
-      if (!isAckList(p.acks)) throw new StalePendingError(`a queued event (cursor ${p.cursor}) has no acks list`)
-      // an entry an older module saved with an `offer` key is a shape this module no longer reads: it fails loud as a stale entry, never read without it
-      if ('offer' in p) throw new StalePendingError(`a queued event (cursor ${p.cursor}) has an offer, which this plugin version no longer reads`)
+      if (!isPendingShape(p)) throw new StalePendingError(`a queued event (cursor ${String(p.cursor)}) is not in the shape this plugin stores`)
       return { planId: p.planId, seq: firstSeq + i, event: { cursor: p.cursor, text: p.text, urgent: p.urgent, idleOnly: p.idleOnly === true, acks: p.acks }, held: false, ...(p.again === true ? { again: true as const } : {}) }
     })
 

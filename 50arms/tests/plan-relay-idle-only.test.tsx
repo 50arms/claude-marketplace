@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { readWaitAnswer } from '../hooks/relay/answer'
 import { WAIT_MS } from '../hooks/relay/config'
-import { RELAY_NO_IDLE_ONLY_NOTICE } from '../hooks/relay/text'
+import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
 import { test, dashboard, startSession } from './plan-kit'
 
 const KEY = 'relayCursor:sess-own'
@@ -120,12 +120,13 @@ describe('a record meant only for an idle session', () => {
     expect(texts(d)).toEqual([NUDGED])
   })
 
-  test('a server too old to mark the records keeps every one delivered at once, and the person is told once', async ($, on) => {
+  // CP-301: a server too old to mark the records is refused loudly, never served on a degraded path that delivers unmarked nudges
+  test('a server too old to mark the records stops the relay with the restart to load the current platform MCP, and delivers none of them', async ($, on) => {
     const d = await started($, on)
     await push(d, { cursor: 'c1', text: 'one', idleOnly: undefined })
-    await push(d, { cursor: 'c2', text: 'two', idleOnly: undefined })
-    expect(texts(d)).toEqual(['[50 Arms plan event] one', '[50 Arms plan event] two'])
-    expect(d.toasts.filter((t: string) => t === RELAY_NO_IDLE_ONLY_NOTICE)).toHaveLength(1)
+    expect(texts(d)).toEqual([])
+    expect(d.relay.told).toEqual([`[50 Arms plan event] events stopped: events are NOT reaching this session: ${outdatedServerDetail('its events carry no idleOnly')}. Fix: ${OUTDATED_SERVER_FIX}.`])
+    expect(d.relay.told[0]).toContain('restart the session to load the current platform MCP')
   })
 
   test('a mark that is no boolean is a malformed answer', () => {

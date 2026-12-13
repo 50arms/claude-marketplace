@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // permissions mode only: the update step runs, the model is asked once to wrap up, and at the quiet point (a turn ended since the ask, no sub-agent, no
 // background command; failed past the stop deadline) the plugin writes the succession grant and starts the fork itself (EV-699). A report from the fork
 // showing the grant's agent and target is the take-over: this session detaches the fork and archives itself at once. Any other report, or none by the
-// deadline, is decided by this session's own row read before anything is archived (DEC-5066): its key ended (each platform MCP version's own halt text) is
+// deadline, is decided by this session's own row read before anything is archived (DEC-5066): its key ended (the platform MCP's superseded halt) is
 // the take-over and the fork is kept; a read that answers means none, so the fork is archived and this session keeps running; a read that proves nothing
 // (the MCP's 503 dashboard_unreachable, a thrown call) is read again for a bounded wait, then neither is archived and the person is told which to close.
 // Each step is reported to the restart progress route: this session reports update through fork, the fork reports handover (judged from its own row, read
@@ -177,8 +177,8 @@ describe('the restart onto a new version', () => {
   test("the fork's report showing the grant's agent and plan is the take-over: the fork is detached and this session archives itself at once, reporting nothing more", async ($, on) => {
     const d = await forked($, on)
     d.world.files[REPORT] = forkReport()
-    // the take-over ended this session's key: its platform MCP now answers every call with its signed-out halt
-    d.world.signedOut = 'lapsed'
+    // the take-over ended this session's key: its platform MCP now answers every call with its superseded halt
+    d.world.signedOut = 'superseded'
     await d.clock.advance(REPORT_POLL_MS)
     expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
     expect(progress(d)).toHaveLength(4)
@@ -220,14 +220,12 @@ describe('the restart onto a new version', () => {
     expect(progress(d).at(-1)).toEqual({ step: 'handover', failed: `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s` })
   })
 
-  for (const [mcp, halt] of [['an older platform MCP (its signed-out halt)', 'lapsed'], ['a newer platform MCP (its superseded halt)', 'superseded']] as const) {
-    test(`at the deadline with no report, this session's own row read no longer answering is the take-over, under ${mcp}: the fork is kept`, async ($, on) => {
-      const d = await forked($, on)
-      d.world.signedOut = halt
-      await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
-      expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
-    })
-  }
+  test(`at the deadline with no report, this session's own row read no longer answering is the take-over, under the platform MCP's superseded halt: the fork is kept`, async ($, on) => {
+    const d = await forked($, on)
+    d.world.signedOut = 'superseded'
+    await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
+    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
+  })
 
   for (const [what, set] of [
     ["the platform MCP's 503 dashboard_unreachable", (d: any) => void (d.world.routeAnswers[ROW] = UNREACHABLE)],
@@ -262,7 +260,7 @@ describe('the restart onto a new version', () => {
     // the own row read throws through the wait while the key ends during it (the fork may hold the work), so nothing is proven either way
     d.world.routeThrows[ROW] = 'request timed out after 60000ms'
     await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
-    d.world.signedOut = 'lapsed'
+    d.world.signedOut = 'superseded'
     const before = connects()
     await d.clock.advance(UNDECIDED_WAIT_MS + REPORT_POLL_MS)
     delete d.world.routeThrows[ROW]
@@ -273,15 +271,13 @@ describe('the restart onto a new version', () => {
     expect(d.world.appRecord.moves).toEqual([])
   })
 
-  for (const [mcp, halt] of [['an older platform MCP (its signed-out halt)', 'lapsed'], ['a newer platform MCP (its superseded halt)', 'superseded']] as const) {
-    test(`a fork that took over but could not read its own row is kept, under ${mcp}: this session's key has ended, so it hands off`, async ($, on) => {
-      const d = await forked($, on)
-      d.world.files[REPORT] = forkReport(UNREAD_REPORT)
-      d.world.signedOut = halt
-      await d.clock.advance(REPORT_POLL_MS)
-      expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
-    })
-  }
+  test(`a fork that took over but could not read its own row is kept, under the platform MCP's superseded halt: this session's key has ended, so it hands off`, async ($, on) => {
+    const d = await forked($, on)
+    d.world.files[REPORT] = forkReport(UNREAD_REPORT)
+    d.world.signedOut = 'superseded'
+    await d.clock.advance(REPORT_POLL_MS)
+    expect(d.world.appRecord.moves).toEqual(['detach_session local_fork-1', 'archive_session self'])
+  })
 
   test("a report that does not show the take-over is decided by this session's own key before anything is archived: nothing while the read proves nothing, the fork archived once it answers", async ($, on) => {
     const d = await forked($, on)
@@ -295,23 +291,21 @@ describe('the restart onto a new version', () => {
     expect(progress(d).at(-1).failed).toContain('not Wren (7)')
   })
 
-  for (const [mcp, halt] of [['an older platform MCP (its signed-out halt)', 'lapsed'], ['a newer platform MCP (its superseded halt)', 'superseded']] as const) {
-    test(`a fork that takes over just as it is archived is told as it is, under ${mcp}: the archived fork holds the work, this session asks for no access and never says it keeps running`, async ($, on) => {
-      const d = await forked($, on)
-      const connects = () => d.calls.filter((c: any) => c.tool === 'session_connect').length
-      const before = connects()
-      d.world.appRecord.afterMove = move => {
-        if (move === 'archive_session local_fork-1') d.world.signedOut = halt
-      }
-      await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
-      expect(d.world.appRecord.moves).toEqual(['archive_session local_fork-1'])
-      expect(d.toasts.some((t: string) => t.includes('just as it was archived'))).toBe(true)
-      expect(d.toasts.some((t: string) => t.includes('This session keeps running'))).toBe(false)
-      await endTurn($, d)
-      await d.clock.advance(REPORT_POLL_MS * 3)
-      expect(connects()).toBe(before)
-    })
-  }
+  test(`a fork that takes over just as it is archived is told as it is, under the platform MCP's superseded halt: the archived fork holds the work, this session asks for no access and never says it keeps running`, async ($, on) => {
+    const d = await forked($, on)
+    const connects = () => d.calls.filter((c: any) => c.tool === 'session_connect').length
+    const before = connects()
+    d.world.appRecord.afterMove = move => {
+      if (move === 'archive_session local_fork-1') d.world.signedOut = 'superseded'
+    }
+    await d.clock.advance(REPORT_DEADLINE_MS + REPORT_POLL_MS)
+    expect(d.world.appRecord.moves).toEqual(['archive_session local_fork-1'])
+    expect(d.toasts.some((t: string) => t.includes('just as it was archived'))).toBe(true)
+    expect(d.toasts.some((t: string) => t.includes('This session keeps running'))).toBe(false)
+    await endTurn($, d)
+    await d.clock.advance(REPORT_POLL_MS * 3)
+    expect(connects()).toBe(before)
+  })
 
   test('a report left by an earlier fork is no report', async ($, on) => {
     const d = await forked($, on)
