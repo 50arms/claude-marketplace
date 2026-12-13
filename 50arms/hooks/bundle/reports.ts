@@ -7,6 +7,7 @@
 // `report_failed` goes to 50 Arms in a request of its own. A hold or `report_failed` report that fails loudly reports nothing further.
 
 import type { Delivery } from './bundle'
+import { reportAgentId } from '../context/conversation'
 import type { Entry, Item, Queue, ReportWhat } from '../../types'
 
 export type { Entry, Item, Queue, ReportWhat }
@@ -50,13 +51,19 @@ export const hasFloorPending = (q: Queue): boolean => q.entries.some(e => e.rout
 // One request to send: deliveries are batched; a hold, a `report_failed` and a floor send each go in a request of their own, so one refusal never takes another with it.
 export type Request = { route: Entry['route']; path: 'reports' | 'floor'; ids: number[]; body: Record<string, unknown> }
 
-export function dueRequests(q: Queue, now: number): Request[] {
+// `namesConversation`: the calls name their conversation (hooks/context/conversation.ts), so each delivery names the one it was told to as its `agent_id` (null: the main conversation); otherwise a delivery
+// goes out as it was queued.
+export function dueRequests(q: Queue, now: number, namesConversation = false): Request[] {
   const due = q.entries.filter(e => e.nextAt <= now)
   const requests: Request[] = []
   const deliveries = due.filter(e => e.what === 'delivery report')
+  const itemOf = (e: Entry): Item => {
+    const agentId = reportAgentId(namesConversation, e.context)
+    return agentId === undefined ? e.item : { ...e.item, agent_id: agentId }
+  }
   for (let i = 0; i < deliveries.length; i += MAX_PER_REQUEST) {
     const batch = deliveries.slice(i, i + MAX_PER_REQUEST)
-    requests.push({ route: 'reports', path: 'reports', ids: batch.map(e => e.id), body: { reports: batch.map(e => e.item) } })
+    requests.push({ route: 'reports', path: 'reports', ids: batch.map(e => e.id), body: { reports: batch.map(itemOf) } })
   }
   for (const e of due.filter(e => e.what === 'hold report' || e.what === 'report_failed report')) requests.push({ route: 'reports', path: 'reports', ids: [e.id], body: { reports: [e.item] } })
   for (const e of due.filter(e => e.route === 'floor')) requests.push({ route: 'floor', path: 'floor', ids: [e.id], body: e.item })
