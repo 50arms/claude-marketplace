@@ -634,7 +634,7 @@ function failedCall(err: any): Api {
 
 const DASHBOARD_ORIGIN_KEY = 'dashboardOrigin'
 
-// the one door to $.store (hooks/store/recover.ts holds the recovery of a zeroed store file; this is its only wiring to the engine's `$`). Every `$.store`
+// the one door to $.store (hooks/store/recover.ts holds the wait for another session's lock on the store file and the recovery of a zeroed one; this is its only wiring to the engine's `$`). Every `$.store`
 // call of the plugin is made here, in `storeIo`, and reached through `storeOp`.
 function storeIo($: any): StoreIo {
   return {
@@ -648,6 +648,7 @@ function storeIo($: any): StoreIo {
     readBase64: async path => ((await $.fs.read(path, { as: 'bytes' })) as { base64: string }).base64,
     write: (path, text) => $.fs.write(path, text),
     now: async () => $.clock.now(),
+    sleep: ms => $.clock.sleep(ms),
     toast: text => void $.ui.toast(text),
   }
 }
@@ -661,11 +662,12 @@ async function loadView($: any) {
   const loaded = await loadPlan((method, path, extra) => api($, method, path, extra), refreshedAt)
   // the band's links need the dashboard origin even when this load could not read it (signed out, a failed call, a
   // session just started): the last origin a plan list answered is kept in $.store (across sessions) and stands in for it.
+  const seen = await storeOp($, { op: 'get', key: DASHBOARD_ORIGIN_KEY })
   if (loaded.dashboardUrl !== null) {
-    await storeOp($, { op: 'set', key: DASHBOARD_ORIGIN_KEY, value: loaded.dashboardUrl })
+    // written on a change only: a write rewrites the whole file every session shares, under its lock, and every refresh of every session comes here
+    if (seen !== loaded.dashboardUrl) await storeOp($, { op: 'set', key: DASHBOARD_ORIGIN_KEY, value: loaded.dashboardUrl })
     return loaded
   }
-  const seen = await storeOp($, { op: 'get', key: DASHBOARD_ORIGIN_KEY })
   return typeof seen === 'string' ? { ...loaded, dashboardUrl: seen } : loaded
 }
 
@@ -3155,7 +3157,8 @@ async function relayLoop($: any, run: RelayRun): Promise<void> {
   try {
     // the run's first word comes before any await of its own: until then the band would still show the state the last run of this plan left
     await setRelay($, run, 'streaming', null)
-    await pruneCursors($)
+    // housekeeping events do not depend on: never awaited, and a failure of it is a toast
+    detach($, "Cleaning up old sessions' event cursors", pruneCursors($))
     try {
       await restoreOutbox($, run)
     } catch (err: any) {
@@ -4098,7 +4101,7 @@ async function resetCleared($: any, sessionId: string, releaseId: string): Promi
   // spent once the /clear has run: the release is acted on once, by this process or the next
   const now = await $.clock.now()
   await storeOp($, { op: 'set', key: clearSpentKey(sessionId), value: { releaseId, at: now } })
-  await pruneSessionRecords($, CLEAR_SPENT_PREFIX)
+  detach($, 'Cleaning up old spent clears', pruneSessionRecords($, CLEAR_SPENT_PREFIX))
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, phase: 'joining', told: null }))
   return true
 }
@@ -6703,7 +6706,7 @@ async function spendReadyRelease($: any, file: ControlFile): Promise<string | nu
   })
   if (!won) return null
   await storeOp($, { op: 'set', key, value: { releaseId, at: now } })
-  await pruneReleaseRecords($)
+  detach($, 'Cleaning up old spent compaction releases', pruneReleaseRecords($))
   return releaseId
 }
 
@@ -7178,11 +7181,8 @@ async function runFetch($: any): Promise<FetchOutcome> {
   // an answer ends every hold of the session, in the same write that holds the bundle
   await releaseHolds($, null, now, version, cur => ({ ...cur, held: { bundle, confirmedAt: now } }))
   if (answer.kind === 'bundle') {
-    try {
-      await cacheBundle($, bundle)
-    } catch (err: any) {
-      cacheFault($, 'The policy bundle could not be saved', err)
-    }
+    // never awaited: the fetch has its answer, and the copy may wait for another session's lock on the store file
+    detach($, 'Saving the policy bundle', cacheBundle($, bundle))
   }
   await queueFloorIfStale($, bundle, version)
   keepPolling($)

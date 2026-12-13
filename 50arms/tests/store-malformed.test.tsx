@@ -57,6 +57,7 @@ function fakeHost(initial: string | null, hooks: { failFirstRun?: boolean; rewri
     },
     write: async (path, text) => void (writes.push(path), files.set(path, text)),
     now: async () => NOW,
+    sleep: async () => {},
     toast: text => void toasts.push(text),
   }
   const backups = () => [...files.keys()].filter(f => f.startsWith(`${STORE}.malformed-`))

@@ -1822,21 +1822,26 @@ export function dashboard(
   // DX-5577: a broken store: every store call is refused with this reason. The runner hands the plugin a fake's refusal as `<plugin>: $.store.<op>: <reason>`, never the bare
   // message the real program throws, so this kit can only stand in for store errors the plugin must NOT recover; the recovery itself is tested through hooks/store/recover.ts
   let storeBroken: string | undefined
+  // CP-297: another session holds the store file's lock: every write is refused in the host's words (a read takes no lock); and a delete refused for a cause of its own
+  let storeLocked = false
+  let storeDeleteFails: string | undefined
+  const lockRefusal = (op: 'set' | 'delete') => (storeLocked ? ({ deny: `50arms@50arms: $.store.${op} failed: Lock file is already being held` } as any) : undefined)
   const storeRefusal = () => (storeBroken === undefined ? undefined : ({ deny: storeBroken } as any))
   on('store.get', (_$: any, e: any) => storeRefusal() ?? ({ value: stored.get(e.key) }) as any)
   on('store.set', (_$: any, e: any) => {
-    if (storeBroken !== undefined) return storeRefusal()
+    const refused = storeRefusal() ?? lockRefusal('set')
+    if (refused !== undefined) return refused
     if (storeSetFails !== undefined && String(e.key).startsWith(RELAY_CURSOR_PREFIX)) return { deny: storeSetFails } as any
     storeSets.push(String(e.key))
     return (stored.set(e.key, e.value), { value: undefined }) as any
   })
-  // DX-4233: a test can hold `store.keys` (the relay's first await after its first word) until it releases it
+  // DX-4233: a test can hold `store.keys` (the clean-up at a relay run's start) until it releases it
   let storeKeysHold: Promise<void> | undefined
   on('store.keys', async () => {
     await storeKeysHold
     return storeRefusal() ?? ({ value: [...stored.keys()] }) as any
   })
-  on('store.delete', (_$: any, e: any) => storeRefusal() ?? (stored.delete(e.key), { value: undefined }) as any)
+  on('store.delete', (_$: any, e: any) => storeRefusal() ?? lockRefusal('delete') ?? (storeDeleteFails === undefined ? undefined : ({ deny: storeDeleteFails } as any)) ?? (stored.delete(e.key), { value: undefined }) as any)
   on('session.start', (_$: any, e: any) => ({ cwd: e.cwd }))
   // the tools the session lists: the plugin's when its server is connected
   // DX-4234: how many times the session's tool list was read (a poll for the plugin's server that outlives its deadline keeps counting)
@@ -2057,6 +2062,13 @@ export function dashboard(
     failCursorWrites: (reason: string) => void (storeSetFails = reason),
     // DX-5577: every store call is refused with `reason` (see storeBroken)
     breakStore: (reason: string) => void (storeBroken = reason),
+    // CP-297: another session holds the store file's lock until the returned function is called
+    lockStore: () => {
+      storeLocked = true
+      return () => void (storeLocked = false)
+    },
+    // CP-297: every store delete is refused with `reason` (a clean-up that fails, with every other store call sound)
+    failStoreDeletes: (reason: string) => void (storeDeleteFails = reason),
     // runs inside the next prompt submit, before it answers: a plan move at the very moment an event is delivered
     duringPrompt: (fn: () => Promise<void>) => void (deliveryFlags.duringPrompt = fn),
     dropPrompts: (reason: string) => void (deliveryFlags.submitDrops = reason),
