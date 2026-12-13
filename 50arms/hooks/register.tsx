@@ -16,7 +16,7 @@ import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { NO_BEHAVIOR, heldNow, hookTold, isHeard, keepItems, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
+import { NO_BEHAVIOR, UNREADABLE_START, heldAsUnreadable, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
 import { CONVERSATION_ARG, callConversation, runningMcpVersionOf, takesConversation, withConversation } from './context/conversation'
@@ -4548,7 +4548,9 @@ const hookEnded = (t: MomentTry): boolean => running.get(t.id)?.isStopped() !== 
 // The first step of everything that meets the moments' state (a hook that tells something, by its `hookBudget`; a start arriving or made; the plugin's own resume prompt): what a hook that is gone was telling is back where it took it.
 // `conversation` is the one that stood as the hook began, whatever arrived since: it is the one the hook tells.
 async function settleMoments($: any): Promise<Behavior> {
-  const cur: Behavior = await read($, behavior)
+  let cur: Behavior = await read($, behavior)
+  // CP-237: a value a release below 0.20.0 wrote is held as unreadable, never read as this release's (state.ts `heldAsUnreadable`)
+  if (lacksMoments(cur)) cur = await update($, behavior, now => (lacksMoments(now) ? heldAsUnreadable(now) : now))
   if (!cur.telling.some(hookEnded)) return cur
   const settled: Behavior = await update($, behavior, now => triesPutBack(now, hookEnded))
   return { ...settled, conversation: cur.conversation }
@@ -7544,7 +7546,9 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     for (const m of roleLost ? events.filter(e => e.event !== event) : events) {
       // CP-237: the main conversation owes no event of its own since 0.20.0 (its starts are moments), so one it owes that the bundle does not list is state a release below that left (a start, resume, compaction or clear event): it is never
       // converted (PLAN-151 comment 31877) and never dropped, it holds the context with the reason, and stays owed
-      if (key === mainContext && owed.includes(m.event) && !bundle.events.some(e => e.event === m.event)) throw new BundleShapeError(`the main conversation owes "${m.event}", an event the bundle does not list (state a 50arms release below 0.20.0 left): start a new session`)
+      if (key === mainContext && owed.includes(m.event) && !bundle.events.some(e => e.event === m.event)) {
+        throw new BundleShapeError(m.event === UNREADABLE_START ? "this session's state was written by a 50arms release below 0.20.0 and cannot be read: start a new session" : `the main conversation owes "${m.event}", an event the bundle does not list (state a 50arms release below 0.20.0 left): start a new session`)
+      }
       const slots = await slotsOf($, namedSlots(bundle, m.event), m.event === event ? moment.extra ?? {} : {}, budget.deadlineAt)
       // the reads the bundle names for this event, which only 50 Arms can build at this moment
       const fetched = await callTimeReads($, budget, bundle.events.find(e => e.event === m.event)?.reads ?? [], key === MAIN_KEY ? null : key)

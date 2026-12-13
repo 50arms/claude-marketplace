@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
-import { NO_BEHAVIOR } from '../hooks/bundle/state'
+import { NO_BEHAVIOR, UNREADABLE_START } from '../hooks/bundle/state'
 import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, momentText, roleEntry, startSession, said } from './plan-kit'
 
 const ROLE_TEXT = 'Your role: work the plan.'
@@ -15,7 +15,8 @@ const lastBehavior = (d: any): any => d.stateWrites.filter((w: any) => w.key ===
 
 for (const surface of SURFACES) {
   describe(`start state a release below 0.20.0 left, met on ${surface}`, () => {
-    async function loaded($: any, on: any, seeded: Record<string, unknown>) {
+    // `stored`: the whole behavior value the module finds, in place of this release's empty one with `seeded` over it
+    async function loaded($: any, on: any, seeded: Record<string, unknown>, stored?: Record<string, unknown>) {
       on('classic.SessionStart', () => ({}) as any)
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       const d = dashboard(on, { stateSteps: true })
@@ -24,7 +25,7 @@ for (const surface of SURFACES) {
       // the bundle as 50 Arms serves it since DX-9951: its catalog no longer holds the four session events
       d.world.bundle.omitted = [...LEFT_EVENTS]
       for (const moment of ['start', 'resume', 'compaction', 'clear']) d.world.momentTexts[moment] = [momentText(`${moment} moment text`)]
-      d.seedState('behavior', { ...NO_BEHAVIOR, ...seeded })
+      d.seedState('behavior', stored ?? { ...NO_BEHAVIOR, ...seeded })
       await startSession($, d, surface)
       return d
     }
@@ -65,6 +66,30 @@ for (const surface of SURFACES) {
       expect(left.pendingStart).toBeNull()
       expect(left.owedMoments).toEqual([{ moment: 'compaction' }])
       expect(left.holds.main).toMatchObject({ reason: 'fetch_failed', undelivered: true })
+    })
+
+    // the value as that release wrote it: none of this release's moment fields (it kept the start to be told in a key of its own)
+    const { held, told, holds, owed, queue, floorLoud, roleTold, partsTold } = NO_BEHAVIOR
+    const BELOW_MOMENTS = { held, told, holds, owed, queue, floorLoud, roleTold, partsTold }
+
+    test('a value with none of the moment fields is never read as this one: a prompt runs, and the next tool call holds the main conversation with the reason, then the hold line, for good', async ($, on) => {
+      const d = await loaded($, on, {}, BELOW_MOMENTS)
+      const prompted = await $.prompt.submit({ text: 'hello' })
+      expect(prompted.deny).toBeUndefined()
+      const first = await tool($)
+      expect(first.deny).toBeUndefined()
+      expect(said(first)).toMatch(/are loading/)
+      expect(said(first)).toContain('written by a 50arms release below 0.20.0 and cannot be read')
+      await d.clock.advance(RETRY_WINDOW_MS + 1_000)
+      const heldCall = await tool($)
+      expect(heldCall.deny).toBeUndefined()
+      expect(said(heldCall)).toMatch(/CRITICAL/)
+      expect(said(heldCall)).toContain('cannot be read')
+      expect(d.world.momentReads).toEqual([])
+      const left = lastBehavior(d)
+      expect(left).toMatchObject({ telling: [], owedMoments: [], pendingStart: null, owed: { main: [UNREADABLE_START] } })
+      expect(left.holds.main).toMatchObject({ reason: 'fetch_failed', undelivered: true })
+      expect(said(await tool($))).not.toContain('moment text')
     })
   })
 }
