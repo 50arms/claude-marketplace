@@ -25,8 +25,9 @@ describe('the control file carries the compaction mode (pure)', () => {
     expect(parse(fileText(control({ mode: 'compact' })))).toMatchObject({ kind: 'control', control: { mode: 'compact' } })
   })
 
-  test('a file with no mode is a relay older than the choice: it compacts, as it always did', () => {
-    expect(parse(fileText(control({ mode: undefined })))).toMatchObject({ kind: 'control', control: { mode: 'compact' } })
+  // CP-301: a file with no mode comes from a platform MCP server older than the plugin: unreadable, naming the restart, never read as `compact`
+  test('a file with no mode is bad, naming the restart to load the current platform MCP', () => {
+    expect(parse(fileText(control({ mode: undefined })))).toEqual({ kind: 'bad', reason: "mode missing: this session's platform MCP server is older than this plugin; restart the session to load the current platform MCP" })
   })
 
   test('a mode that is neither is a file the relay would not have written', () => {
@@ -75,13 +76,13 @@ for (const surface of SURFACES) {
       expect(compactRuns(d)).toEqual([])
     })
 
-    test('mode compact runs /compact and no /clear; a file with no mode does the same', async ($, on) => {
+    test('mode compact runs /compact and no /clear; a file with no mode runs neither', async ($, on) => {
       const d = await started($, on)
       d.world.files[CONTROL_FILE] = READY('compact', 'r1')
       await $.turn.complete(TURN)
       d.world.files[CONTROL_FILE] = READY(undefined, 'r2')
       await $.turn.complete(TURN)
-      expect(compactRuns(d)).toHaveLength(2)
+      expect(compactRuns(d)).toHaveLength(1)
       expect(d.clearRuns).toHaveLength(0)
     })
 

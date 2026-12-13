@@ -7,7 +7,6 @@ import { describe, expect } from 'claude-code/testing'
 
 import { connectedPlanOf, textOutcome } from '../hooks/plan/mcp'
 import { BACKOFF_MS } from '../hooks/relay/config'
-import { OLD_SERVER_FIX } from '../hooks/relay/text'
 import { test, SESSION_ROOT, bandSilent, relayPhase, eventsWarned, SURFACES, SIGN_IN_HALT, answerPlanConnect, dashboard, forceRefresh, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -207,31 +206,24 @@ for (const surface of SURFACES) {
       for (let i = 0; i < n; i++) d.relay.server.script.push(() => ({ deny: NOT_CONNECTED }) as any)
     }
 
-    test('a not-connected answer from a server that lists its tools without plan_events_wait stays a retry for 8 s, then is an old server: its fix', async ($, on) => {
+    // CP-301: no wait is read as an older server: while the dashboard says the session is signed in on the run's plan, the loop keeps retrying
+    test('a not-connected answer from a server that lists its tools without plan_events_wait, the session still signed in on its plan, is retried, never a stop', async ($, on) => {
       const d = dashboard(on)
       d.world.tools = 'old'
-      notConnected(d, 10)
+      notConnected(d, 40)
       await startSession($, d, surface)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
-      // the third failure (at 3 s) is not yet the evidence: the tool list is dynamic, a refetch after sign-in or a grant takes a while
-      await d.clock.advance(BACKOFF_MS[0] + BACKOFF_MS[1])
-      expect(d.relay.calls).toHaveLength(3)
-      expect(relayPhase(d)).toBe('retrying')
-      await bandSilent(band)
-      expect(d.relay.told.join(' ')).not.toContain(OLD_SERVER_FIX)
-      await d.clock.advance(BACKOFF_MS[2] - 1)
-      expect(relayPhase(d)).toBe('retrying')
-      await bandSilent(band)
-      await d.clock.advance(1)
-      expect(relayPhase(d)).toBe('stopped')
-      await bandSilent(band)
-      expect(d.relay.told.join(' ')).toContain(`Fix: ${OLD_SERVER_FIX}`)
-      expect(d.relay.calls).toHaveLength(4)
+      await d.clock.advance(20_000)
+      const calls = d.relay.calls.length
+      expect(calls).toBeGreaterThanOrEqual(5)
       await d.clock.advance(60_000)
-      expect(d.relay.calls).toHaveLength(4)
+      expect(d.relay.calls.length).toBeGreaterThan(calls)
+      expect(relayPhase(d)).toBe('retrying')
+      await bandSilent(band)
+      expect(d.relay.told.join(' ')).not.toContain('events stopped')
     })
 
-    test('the list gaining plan_events_wait while the waits fail (after a sign-in and connect) streams: no halt, no old-server line', async ($, on) => {
+    test('the list gaining plan_events_wait while the waits fail (after a sign-in and connect) streams: no halt, no stop line', async ($, on) => {
       const d = dashboard(on, { connected: false })
       answerPlanConnect(on, d)
       d.world.tools = 'old'
@@ -245,7 +237,7 @@ for (const surface of SURFACES) {
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(relayPhase(d)).not.toBe('stopped')
       await bandSilent(band)
-      expect(d.relay.told.join(' ')).not.toContain(OLD_SERVER_FIX)
+      expect(d.relay.told.join(' ')).not.toContain('events stopped')
       d.relay.push({ cursor: 'c1', text: 'streams' })
       await d.clock.settle()
       expect(d.relay.delivered.map(x => x.text)).toEqual(['[50 Arms plan event] streams'])
@@ -263,7 +255,7 @@ for (const surface of SURFACES) {
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(relayPhase(d)).toBe('retrying')
       await bandSilent(band)
-      expect(d.relay.told.join(' ')).not.toContain(OLD_SERVER_FIX)
+      expect(d.relay.told.join(' ')).not.toContain('events stopped')
     })
 
     test('the evidence is counted in a row: a list that catches up between failures starts the count again', async ($, on) => {
@@ -279,7 +271,7 @@ for (const surface of SURFACES) {
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       expect(relayPhase(d)).toBe('retrying')
       await bandSilent(band)
-      expect(d.relay.told.join(' ')).not.toContain(OLD_SERVER_FIX)
+      expect(d.relay.told.join(' ')).not.toContain('events stopped')
     })
 
     for (const [name, change] of [
@@ -287,7 +279,7 @@ for (const surface of SURFACES) {
       ['a session moved to another plan', (d: any) => void (d.world.planId = 24)],
       ['a session left its plan', (d: any) => void (d.world.planId = null)],
     ] as const) {
-      test(`${name} is never read as an old server: the run ends quietly, with no endless retry`, async ($, on) => {
+      test(`${name} ends the run quietly, with no endless retry`, async ($, on) => {
         const d = dashboard(on)
         d.world.tools = 'old'
         notConnected(d, 40)
@@ -301,11 +293,11 @@ for (const surface of SURFACES) {
         const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
         expect(relayPhase(d)).not.toBe('stopped')
         await bandSilent(band)
-        expect(d.relay.told.join(' ')).not.toContain(OLD_SERVER_FIX)
+        expect(d.relay.told.join(' ')).not.toContain('events stopped')
       })
     }
 
-    test('the proof needs the dashboard to answer: with the evidence in and the plan read failing, the loop keeps calling and tells no old-server line', async ($, on) => {
+    test('the proof needs the dashboard to answer: with the evidence in and the plan read failing, the loop keeps calling and tells no stop line', async ($, on) => {
       const d = dashboard(on)
       d.world.tools = 'old'
       notConnected(d, 40)
@@ -322,7 +314,7 @@ for (const surface of SURFACES) {
       await bandSilent(band)
       expect(relayPhase(d)).not.toBe('stopped')
       await bandSilent(band)
-      expect(d.relay.told.join(' ')).not.toContain(OLD_SERVER_FIX)
+      expect(d.relay.told.join(' ')).not.toContain('events stopped')
     })
 
     test('a not-connected answer when the tool list cannot be read (unbound) is retried', async ($, on) => {
@@ -352,13 +344,15 @@ for (const surface of SURFACES) {
       expect(d.relay.told).toHaveLength(1)
     })
 
-    test('only an answer that names the tool as unknown ends the loop as an old server', async ($, on) => {
+    test('an answer that names the tool as unknown is a failure retried with the backoff, never read as an older server', async ($, on) => {
       const d = dashboard(on)
       d.relay.server.script.push(() => raw('Unknown tool: plan_events_wait', true))
       await startSession($, d, surface)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
-      expect(relayPhase(d)).toBe('stopped')
+      expect(relayPhase(d)).toBe('retrying')
       await bandSilent(band)
+      await d.clock.advance(BACKOFF_MS[0])
+      expect(d.relay.calls).toHaveLength(2)
     })
   })
 

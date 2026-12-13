@@ -1112,14 +1112,12 @@ describe('what register wires', () => {
     // CP-93: the desktop's `set_session_title` is the third: onModelSetTitle holds the title lock around the model's rename, a tool that writes no commit, push or card
     // `EnterWorktree` and `ExitWorktree` are the fourth: onOwnMove is a pass-through that reads the app's answer
     // CP-200: `Agent` is the fifth: the hook registers a structured brief's start's own agent type and offers it until that call's spawn has started; it acts on no other call and an Agent call writes no commit, push or card
-    for (const w of matched.filter(w => !/__(50arms_api|danxbot_api)$/.test(toolOf(w)) && !['Write', 'Skill', 'EnterWorktree', 'ExitWorktree', 'Agent'].includes(toolOf(w)) && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
+    for (const w of matched.filter(w => !/__50arms_api$/.test(toolOf(w)) && !['Write', 'Skill', 'EnterWorktree', 'ExitWorktree', 'Agent'].includes(toolOf(w)) && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
     expect(matched.filter(w => toolOf(w) === 'Agent')).toHaveLength(1)
     expect(wired.filter(w => w.event === 'agent.offer')).toHaveLength(1)
     // DX-5846: 50arms_api carries every card write, so exactly ONE handler may sit on it: onApiCall (CP-217: onAckCall behind a refusal), a pass-through that acts only on the acknowledgement route and otherwise only refuses a sub-agent's move of the session
     // (POST /api/plan-sessions/me/events/<N>/ack); a second one would reach every card write, push and commit the guard must stay off
     expect(matched.filter(w => /__50arms_api$/.test(toolOf(w)))).toHaveLength(1)
-    // CP-217: its old name `danxbot_api` (removed with the alias, DX-6864) carries one pass-through that only refuses a sub-agent's move of the session
-    expect(matched.filter(w => /__danxbot_api$/.test(toolOf(w)))).toHaveLength(1)
   })
 })
 

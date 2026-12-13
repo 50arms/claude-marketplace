@@ -116,7 +116,7 @@ export type RelayState = { phase: 'off' | 'streaming' | 'retrying' | 'held' | 's
 // on the list; `waiting`: on the list; `working`: on a job, or waiting for 50 Arms to ask for and release the clear after it; `resetting`: clearing. `rejoining`: the report that the clear ran is owed. `told`: the last
 // failure shown, so a failure that repeats every minute is shown once. `agentName`: the agent the row last showed, to tell a model on work when a claim hands another. `agentBlockTold`: the agent refusal state (`agent_needed`, `agent_limit_reached`) whose instruction the model was last told, so a retry meeting the same refusal tells nothing. `tasksHoldTold`: the release whose clear background tasks held when the model was told so, so it is told once per release. When a job has ended is the dashboard's to say (its `ready_loop`), never the plugin's.
 // a job of the loop as the dashboard names it (`ready_loop.job`)
-export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_merge' | 'docs_land'; accept_id: number }
+export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_merge'; accept_id: number }
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null }
 
 // what a background task's start leaves for the line that names it while it holds the ready loop's clear: its call's redacted description (null: it gave none) and when it started (epoch ms)
@@ -175,7 +175,7 @@ export type ReportState = { agents: Record<string, number>; shells: string[]; pl
 // empties the module's own outbox) finds it again. The server drops every event at or below the cursor a poll presents, so this copy is the only one.
 // It is listed only while it is NOT delivered: from being taken until `$.prompt.submit` (or the note append) is called for it, and again when the
 // session refused it. `again`: it was delivered once at its call (its cursor is stored, maybe behind later ones), so issuing it again stores no cursor.
-// `acks`: the events the record asks the session to acknowledge (empty for most records); required, so one written by the previous plugin version (which has none) is a fault when it is read back (fromPending).
+// `acks`: the events the record asks the session to acknowledge (empty for most records); required, so an entry without it is not in the stored shape and is a fault when it is read back (fromPending).
 // `idleOnly`: the record is meant only for an idle session (written only when it is, like `again`).
 export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; again?: true }
 
@@ -195,8 +195,8 @@ export type BundleSection = { label: string; kind: string; text: string; chars: 
 
 export type BundleAttachment = { attachment_id: number; mechanism: string; frequency: Frequency; matcher: Record<string, string> | null; section_ids: string[] }
 
-// `sub_agent`: the cap and pointer of the mechanism's delivery into a sub-agent's first context (its SubagentStart hook) where they differ from the rest; null where they do not, and absent from a bundle served by an older server
-export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent?: { cap: number; over_cap_pointer: string | null } | null }
+// `sub_agent`: the cap and pointer of the mechanism's delivery into a sub-agent's first context (its SubagentStart hook) where they differ from the rest; null where they do not
+export type BundleMechanism = { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent: { cap: number; over_cap_pointer: string | null } | null }
 
 export type BundleComputed = { key: string; mechanism: string; frequency: Frequency; text: string; chars: number; rules: BundleRule[] }
 
@@ -418,14 +418,10 @@ declare module 'claude-code' {
       desktopHosted: boolean
       // when the keepalive's current idle period began (epoch ms); null while no plan is followed. A reload of the hooks module resumes from it.
       idleSince: number | null
-      // the person was told, once, that this dashboard has no agent-pause route (a plugin newer than the dashboard).
-      olderDashboardTold: boolean
       // the person was told, once, that the desktop's Browser pane is not reachable from the plugin (the plan tab is not kept open).
       browserMissingTold: boolean
       // the session start-up record (hooks/plan/startup.ts `StartupState`): when it began, the steps waited on, the ones down at their deadline, and whether every step has been up once.
       startup: { startedAt: number | null; waiting: Array<"mcp" | "session" | "dashboard" | "sign-in">; failed: Array<"mcp" | "session" | "dashboard">; over: boolean }
-      // the leftover compaction-trigger variables of an older plugin version were cleared in this process (once; a later writer's value is never touched).
-      leftoverArmingCleared: boolean
       // the percent CLAUDE_AUTOCOMPACT_PCT_OVERRIDE holds because the plugin armed it for the sub-agents (null: it armed none); the variable lives in the process, so a reload keeps both.
       armedPercent: number | null
       // this host runs `session.compact` (raised by its first event). One of two inputs to `hostRunsSessionCompact` (the other: the engine release, `engineCompact`): when it holds, the classic PreCompact gate leaves automatic proposals to `session.compact`, and the sub-agents' percent is armed.

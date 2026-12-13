@@ -9,7 +9,6 @@ import { test, dashboard, startSession } from './plan-kit'
 
 const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
 const API = 'mcp__plugin_50arms_platform__50arms_api'
-const OLD_API = 'mcp__plugin_50arms_platform__danxbot_api'
 const ENGINE = { origin: { plugin: 'engine' } }
 const OWN = { origin: { plugin: '50arms' } }
 const connectCalls = (d: any) => d.calls.filter((c: any) => c.tool === 'session_connect')
@@ -93,11 +92,10 @@ describe('the tool-call hook', () => {
     expect(reached).toHaveLength(1)
   })
 
-  test("a sub-agent's old-named danxbot_api connect and plan hold are denied; its read is not", async ($, on) => {
+  test("a sub-agent's connect and plan hold through 50arms_api are denied, and so is a session_connect naming an assignment", async ($, on) => {
     const d = dashboard(on)
     await startSession($, d, 'desktop')
     for (const path of ['/api/plan-sessions/me/connect', '/api/plan-sessions/me/plan']) {
-      expect((await $.tool.call({ tool: OLD_API, method: 'POST', path, agentId: 'a1' } as any)).deny).toBe(SUBAGENT_CONNECT_REFUSAL)
       expect((await $.tool.call({ tool: API, method: 'POST', path, agentId: 'a1' } as any)).deny).toBe(SUBAGENT_CONNECT_REFUSAL)
     }
     expect((await $.tool.call({ tool: CONNECT, assignment_id: 42, agentId: 'a1' } as any)).deny).toBe(SUBAGENT_CONNECT_REFUSAL)
