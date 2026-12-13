@@ -171,9 +171,9 @@ export const settleOwed = (owed: Record<string, string[]>, key: string, event: s
   return { events, owed: left.length === 0 ? rest : { ...rest, [key]: left } }
 }
 
-// CP-237: a value written by a release below 0.20.0 has none of the main conversation's moment fields, and kept the start to be told in a key this release does not read, so whether a start was still owed cannot be known (PLAN-151 comment 31877):
-// the main conversation owes UNREADABLE_START, an event no bundle lists, so its next tool call holds it with the reason (register.tsx `tellEvent`) and it stays held until a new session.
+// CP-237: a value that lacks any of the main conversation's moment fields was not written by this release (a release below 0.20.0 wrote such values), so none of it is read (PLAN-151 comment 31877). It is replaced by this release's empty value, in
+// which the main conversation owes UNREADABLE_START, an event no bundle lists: its next tool call holds it with the reason (register.tsx `tellEvent`) and it stays held until a new session.
 export const UNREADABLE_START = 'state.below_0_20_0'
 const MOMENT_FIELDS = ['pendingStart', 'owedMoments', 'telling', 'kept', 'conversation', 'emptied'] as const
 export const lacksMoments = (v: Behavior): boolean => MOMENT_FIELDS.some(f => (v as Partial<Behavior>)[f] === undefined)
-export const heldAsUnreadable = (v: Behavior): Behavior => ({ ...NO_BEHAVIOR, ...v, owed: owe(v.owed, mainContext, UNREADABLE_START) })
+export const HELD_AS_UNREADABLE: Behavior = { ...NO_BEHAVIOR, owed: { [mainContext]: [UNREADABLE_START] } }

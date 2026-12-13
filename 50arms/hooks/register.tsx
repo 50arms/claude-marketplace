@@ -16,7 +16,7 @@ import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { NO_BEHAVIOR, UNREADABLE_START, heldAsUnreadable, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
+import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
 import { CONVERSATION_ARG, callConversation, runningMcpVersionOf, takesConversation, withConversation } from './context/conversation'
@@ -4549,8 +4549,8 @@ const hookEnded = (t: MomentTry): boolean => running.get(t.id)?.isStopped() !== 
 // `conversation` is the one that stood as the hook began, whatever arrived since: it is the one the hook tells.
 async function settleMoments($: any): Promise<Behavior> {
   let cur: Behavior = await read($, behavior)
-  // CP-237: a value a release below 0.20.0 wrote holds the main conversation as unreadable (state.ts `heldAsUnreadable`)
-  if (lacksMoments(cur)) cur = await update($, behavior, now => (lacksMoments(now) ? heldAsUnreadable(now) : now))
+  // CP-237: a value this release did not write is replaced, unread, by one that holds the main conversation (state.ts `HELD_AS_UNREADABLE`)
+  if (lacksMoments(cur)) cur = await update($, behavior, now => (lacksMoments(now) ? HELD_AS_UNREADABLE : now))
   if (!cur.telling.some(hookEnded)) return cur
   const settled: Behavior = await update($, behavior, now => triesPutBack(now, hookEnded))
   return { ...settled, conversation: cur.conversation }
