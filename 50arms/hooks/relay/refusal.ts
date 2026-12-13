@@ -52,8 +52,9 @@ export function classifierRefusal(message: string): Refusal | null {
 }
 
 // What `api()` (register.tsx) puts in a 50arms_api call beyond the method, the path and `background`: the one list of them, so a key added to it is a key the stale-MCP check knows.
-export type ApiExtra = { query?: object; body?: object; board?: number; reply_to_file?: boolean }
-const API_EXTRA_KEYS: Record<keyof ApiExtra, true> = { query: true, body: true, board: true, reply_to_file: true }
+// `conversation`: the conversation the call is made for, when not the main one (api() sends it only where the running server takes it)
+export type ApiExtra = { query?: object; body?: object; board?: number; reply_to_file?: boolean; conversation?: string }
+const API_EXTRA_KEYS: Record<keyof ApiExtra, true> = { query: true, body: true, board: true, reply_to_file: true, conversation: true }
 const API_CALL_KEYS: readonly string[] = ['method', 'path', 'background', ...Object.keys(API_EXTRA_KEYS)]
 
 // A 50 Arms MCP from before a release that added a key the hooks send with a 50arms_api call (`background`, `reply_to_file`, ...) refuses that key (a strict schema:
