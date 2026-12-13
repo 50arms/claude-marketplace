@@ -1,5 +1,5 @@
 import "./run-tests-with-npm-test.generated"
-// CP-237 (AC 100535): the start state a release below 0.20.0 left in `$.state` is never converted at load (PLAN-151 comment 31877) and never dropped: a start the main conversation owes by an event the bundle does not list, and a pending start
+// CP-237 (AC 100535): the start state a release below 0.20.0 left in `$.state` holds the main conversation (PLAN-151 comment 31877): a start the main conversation owes by an event the bundle does not list, and a pending start
 // with no moment id, each hold the main conversation with the reason (the loading line, then the hold line, every call running) and stay owed, so a session that slept through the release is told why and never goes on without its texts.
 import { describe, expect } from 'claude-code/testing'
 
@@ -42,7 +42,7 @@ for (const surface of SURFACES) {
         expect(held.deny).toBeUndefined()
         expect(said(held)).toMatch(/CRITICAL/)
         expect(said(held)).toContain(`owes "${event}"`)
-        // never read as a moment, never told from the bundle, never dropped
+        // the reason is told, and the start stays owed
         expect(d.world.momentReads).toEqual([])
         expect(said(held)).not.toContain('moment text')
         expect(lastBehavior(d).owed).toEqual({ main: [event] })
@@ -72,7 +72,7 @@ for (const surface of SURFACES) {
     const { held, told, holds, owed, queue, floorLoud, roleTold, partsTold } = NO_BEHAVIOR
     const BELOW_MOMENTS = { held, told, holds, owed, queue, floorLoud, roleTold, partsTold }
 
-    test('a value with none of the moment fields is never read as this one: a prompt runs, and the next tool call holds the main conversation with the reason, then the hold line, for good', async ($, on) => {
+    test('a value with none of the moment fields holds the main conversation: a prompt runs, and the next tool call holds the main conversation with the reason, then the hold line, for good', async ($, on) => {
       const d = await loaded($, on, {}, BELOW_MOMENTS)
       const prompted = await $.prompt.submit({ text: 'hello' })
       expect(prompted.deny).toBeUndefined()
