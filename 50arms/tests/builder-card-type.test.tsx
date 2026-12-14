@@ -618,7 +618,7 @@ describe('a start with an ordinary brief', () => {
   })
 
   test('goes on untouched and reads nothing: plain text, a card id that is not on a retired first line, JSON with no profile', async () => {
-    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'Review CP-200 and report.\nwork CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: undefined, effort: undefined })]
+    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'Review CP-200 and report.\nwork CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: 'haiku', effort: 'low' })]
     for (const e of cases) {
       const types = fresh()
       const { env, w } = worldOf(types)
