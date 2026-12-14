@@ -72,7 +72,7 @@ for (const surface of SURFACES) {
       const own = (await k.toolResult('a1')).join('\n')
       expect(own).toContain(SUB_BRIEFING('a1', NAME))
       expect(own).toContain('DX-9 In flight card (In Progress)')
-      expect(k.d.world.openRefReads.slice(before)).toEqual([{ plugin_version: expect.any(String), agent_id: 'a1', reply_to_file: true }])
+      expect(k.d.world.openRefReads.slice(before)).toEqual([{ plugin_version: expect.any(String), agent_id: 'a1', reply_to_file: true, conversation: 'a1' }])
     })
 
     test("the main agent's own automatic compaction still briefs the main agent once, and no sub-agent", async ($, on) => {

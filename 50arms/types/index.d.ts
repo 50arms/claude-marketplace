@@ -411,8 +411,6 @@ declare module 'claude-code' {
       bootEngineId: string | null
       // the MCP server's own session id by the engine's id, once the dashboard's row named it, or when and why asking failed (retried after a wait).
       mcpIds: Record<string, { id: string } | { failedAt: number; fault: string | null }>
-      // the platform server version the session's own row last named (`clientVersions.mcp.version`), null until a row read names one: whether the session's calls may name their conversation (hooks/context/conversation.ts)
-      mcpVersion: string | null
       // the desktop app hosts this session (the keepalive's gate): raised at a session start that lists the desktop or whose CLAUDE_CODE_ENTRYPOINT is claude-desktop, and at any desktop
       // attach, never cleared, and kept by a reload of the hooks module, whose own variables start over.
       desktopHosted: boolean
