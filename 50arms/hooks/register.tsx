@@ -1096,7 +1096,9 @@ async function underNoHandshake($: any): Promise<boolean> {
 }
 
 // Once the relay stopped for an outdated server and the update is installed and waiting, the agent is told, with the bundle's own text of the event, that the update is ready and the compaction
-// for it is mandatory (UPDATE_READY_EVENT). Once per stop: the claim is one compare-and-set. A text the bundle could not be read for is not told (a toast says so), and the claim is given back.
+// for it is mandatory (UPDATE_READY_EVENT). Once per stop: the claim is one compare-and-set. A text the bundle could not be read for is not told and the claim is given back, so the next
+// compaction sync (every turn end and idle check) tells it once the bundle is current again. No toast: the held context's own hold line already tells the agent, and the idle check runs
+// every few seconds, so a toast per failed try would repeat for as long as the bundle is held.
 async function noteUpdateReady($: any): Promise<void> {
   if (!updateWaits(await read($, sessionUpdate)) || (await underNoHandshake($))) return
   let claimed = false
@@ -1105,7 +1107,11 @@ async function noteUpdateReady($: any): Promise<void> {
     return claimed ? { ...cur!, told: true } : cur
   })
   if (!claimed) return
-  if (await tellEventToModel($, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, 'plugin.prompt')) return
+  const outcome = await tellEvent($, UPDATE_READY_EVENT, null, await hookBudget($, null), { extra: UPDATE_READY_SLOTS, mechanisms: ['plugin.prompt'] })
+  if (outcome.kind === 'texts' && outcome.entries.length > 0) {
+    for (const text of outcome.entries) tellModelAwake(text)
+    return
+  }
   await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
 }
 

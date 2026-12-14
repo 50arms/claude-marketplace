@@ -758,12 +758,11 @@ for (const surface of SURFACES) {
 
 describe('the release carried by the answer to the ready call (pure)', () => {
   const PATH = '/api/plan-sessions/me/compaction-ready'
-  const answer = { release_id: 'rel-9', release_mode: 'clear', release_expires_at: NOW + 60_000 }
+  const answer = { release_id: 'rel-9', release_mode: 'clear', release_expires_at: new Date(NOW + 60_000).toISOString() }
   const held = { releaseId: 'rel-9', untilMs: NOW + 60_000, mode: 'clear' as const }
 
   test('an accepted ready answer with a release is that release; a sub-agent\'s ready, another route and a refusal carry none', () => {
     expect(releaseOfReadyAnswer('POST', PATH, true, answer)).toEqual({ kind: 'release', release: held })
-    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: new Date(NOW + 60_000).toISOString() })).toEqual({ kind: 'release', release: held })
     expect(releaseOfReadyAnswer('POST', PATH, true, { release_id: null, release_mode: null, release_expires_at: null })).toEqual({ kind: 'none' })
     expect(releaseOfReadyAnswer('GET', PATH, true, answer)).toEqual({ kind: 'none' })
     expect(releaseOfReadyAnswer('POST', '/api/plan-sessions/me/clear-ready', true, answer)).toEqual({ kind: 'none' })
@@ -773,6 +772,7 @@ describe('the release carried by the answer to the ready call (pure)', () => {
   test('a release whose mode or expiry cannot be read is told as unreadable, never guessed', () => {
     expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_mode: 'x' }).kind).toBe('bad')
     expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: 'soon' }).kind).toBe('bad')
+    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: NOW + 60_000 }).kind).toBe('bad')
   })
 
   test('the held release waits unless it expired or was spent, and the control file\'s own release comes first', () => {

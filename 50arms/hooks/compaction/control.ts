@@ -240,7 +240,8 @@ export function releaseOfReadyAnswer(method: string, path: string, ok: boolean, 
   if (!ok || method.toUpperCase() !== 'POST' || path !== COMPACTION_READY_PATH) return { kind: 'none' }
   const b = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : null
   if (b === null || b.release_id === null || b.release_id === undefined) return { kind: 'none' }
-  const until = typeof b.release_expires_at === 'number' ? b.release_expires_at : typeof b.release_expires_at === 'string' ? Date.parse(b.release_expires_at) : NaN
+  // the route answers an ISO time
+  const until = typeof b.release_expires_at === 'string' ? Date.parse(b.release_expires_at) : NaN
   if (typeof b.release_id !== 'string' || b.release_id === '') return { kind: 'bad', why: `release_id is ${JSON.stringify(b.release_id)}` }
   if (b.release_mode !== 'compact' && b.release_mode !== 'clear') return { kind: 'bad', why: `release_mode is ${JSON.stringify(b.release_mode)}` }
   if (!Number.isFinite(until)) return { kind: 'bad', why: `release_expires_at is ${JSON.stringify(b.release_expires_at)}` }

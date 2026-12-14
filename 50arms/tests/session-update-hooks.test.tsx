@@ -470,7 +470,7 @@ describe('a session whose server the event stream refused', () => {
   const READY_TEXT = `Your update is ready.${UPDATE_READY_SLOTS.notice_label} say ready on ${UPDATE_READY_SLOTS.ready_path} and compact now.`
   // the old server's own stop words, as it passes them on
   const OLD_SERVER_STOP = { reason: 'mcp_outdated', detail: "the dashboard's event stream needs 0.1.812 or newer", fix: 'restart this Claude Code session, or reconnect its platform server in /mcp, to install the current version' }
-  const READY_RELEASE = (releaseId: string, mode = 'compact') => ({ release_id: releaseId, release_mode: mode, release_expires_at: CLOCK_START + 60_000 })
+  const READY_RELEASE = (releaseId: string, mode = 'compact') => ({ release_id: releaseId, release_mode: mode, release_expires_at: new Date(CLOCK_START + 60_000).toISOString() })
   const readyAnswer = (body: Record<string, unknown>) => JSON.stringify({ ok: true, status: 200, body })
 
   // `install` gates the install's answer: a promise the test settles when the install may finish
