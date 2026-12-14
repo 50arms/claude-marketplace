@@ -38,6 +38,10 @@ export const updateWaits = (run: UpdateRun | null): boolean => run !== null && r
 // Whether the install is still on its way (running, not failed): an event stream stop met now holds its restart advice back, since the install ends in `waiting`.
 export const updateInstalling = (run: UpdateRun | null): boolean => run !== null && run.step === 'update' && run.failed === null
 
+// Whether the session's server is being replaced, or its replacement failed and the next ready tries it again: the relay runs again as soon as the old server has ended, so an event
+// stream stop met now is the replacement's, and its restart advice is held back too.
+export const updateReplacing = (run: UpdateRun | null): boolean => run !== null && run.step === 'server'
+
 export const PROGRESS_PATH = '/api/session-restart-progress'
 export const SESSION_SELF_PATH = '/api/plan-sessions/me'
 // the longest reason the progress route takes
@@ -179,30 +183,31 @@ export function holdOf(body: unknown): UpdateHold | null {
 
 export const sameHold = (a: UpdateHold, b: UpdateHold): boolean => a.agentId === b.agentId && a.planId === b.planId && a.cardId === b.cardId
 
-// The first check after the end (item 101831): the new server answered the plugin's own call, and the row names the same agent and hold. That it is no longer outdated is
-// read too, but never counts as proof the server switched (the check server's own boot reads can satisfy it): only the tool list's version marker does (toolListCheck).
-export function rowCheck(before: UpdateHold | null, body: unknown): { ok: true; version: string | null } | { ok: false; reason: string } {
+// The first check after the end (item 101831): the new server answered the plugin's own call, and the row names the same agent and hold. The row's versions are not read: the
+// dashboard records a server's versions only once its event stream connects, so the row lags the new server, and the check server's own boot reads could satisfy it anyway. What
+// proves the switch is what the new server itself answers: its tool list's version marker (toolListCheck).
+export function rowCheck(before: UpdateHold | null, body: unknown): { ok: true } | { ok: false; reason: string } {
   const now = holdOf(body)
   if (now === null) return { ok: false, reason: 'the session row has no session' }
   if (before !== null && !sameHold(before, now)) return { ok: false, reason: `the session's hold changed: it held ${describeHold(before)}, now ${describeHold(now)}` }
   if (now.agentId === null) return { ok: false, reason: 'the session row names no team agent' }
-  const cv = isObject(body) ? body.clientVersions : undefined
-  if (isObject(cv) && cv.outdated === true) return { ok: false, reason: 'the dashboard still lists the session as behind' }
-  const version = isObject(cv) && isObject(cv.mcp) && typeof cv.mcp.version === 'string' && STRICT_VERSION.test(cv.mcp.version) ? cv.mcp.version : null
-  return { ok: true, version }
+  return { ok: true }
 }
 
 const describeHold = (h: UpdateHold): string => `agent ${h.agentId ?? 'none'}, ${h.planId !== null ? `plan ${h.planId}` : h.cardId !== null ? `card ${h.cardId}` : 'nothing'}`
 
-// The tool list's marker (item 101831): the description of `restart_notice` starts with exactly `@50arms/platform-mcp <version>. ` and names `version` (the one of the row),
-// so the announcement of the new server was taken. The plugin sees only the first 300 characters of a description.
+// The tool list's marker (item 101831), the new server's own answer: the description of `restart_notice` starts with exactly `@50arms/platform-mcp <version>. `, and that version
+// reaches `minimum`, the platform MCP version the new server must run (the one the start check was given), so the announcement of the new server was taken. The plugin sees only
+// the first 300 characters of a description.
 export const NOTICE_TOOL = 'restart_notice'
-export function toolListCheck(tools: unknown, version: string): { ok: true } | { ok: false; reason: string } {
+const NOTICE_MARKER = /^@50arms\/platform-mcp (\d+\.\d+\.\d+)\. /
+export function toolListCheck(tools: unknown, minimum: string): { ok: true } | { ok: false; reason: string } {
   const tool = Array.isArray(tools) ? tools.find(t => isObject(t) && typeof t.name === 'string' && (t.name === NOTICE_TOOL || t.name.endsWith(`__${NOTICE_TOOL}`))) : undefined
   if (tool === undefined) return { ok: false, reason: `the session's tool list has no ${NOTICE_TOOL}` }
   const description = typeof tool.description === 'string' ? tool.description : ''
-  const prefix = `@50arms/platform-mcp ${version}. `
-  return description.startsWith(prefix) ? { ok: true } : { ok: false, reason: `the description of ${NOTICE_TOOL} starts ${JSON.stringify(description.slice(0, 40))}, not ${JSON.stringify(prefix)}: the session's tool list is still the old server's` }
+  const version = NOTICE_MARKER.exec(description)?.[1]
+  if (version === undefined) return { ok: false, reason: `the description of ${NOTICE_TOOL} starts ${JSON.stringify(description.slice(0, 40))}, with no \`@50arms/platform-mcp <version>. \` marker` }
+  return compareVersions(version, minimum) >= 0 ? { ok: true } : { ok: false, reason: `the session's tool list names platform MCP ${version}, below ${minimum}: it is still the old server's` }
 }
 
 // A script's outcome, from its exit code and the one JSON line it prints last (`{ok: true, ...}` or `{ok: false, reason}`).

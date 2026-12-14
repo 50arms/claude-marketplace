@@ -112,26 +112,27 @@ describe('the checks after the end', () => {
   const row = (session: unknown, clientVersions: unknown = CURRENT) => ({ session, clientVersions })
   const held = { session_id: 's', plan_id: 23, card_id: null, agent: { id: 7 } }
 
-  test('the same agent and hold, no longer behind, with the version the row names', () => {
+  test('the same agent and hold passes, whatever versions the row still names (it lags the new server)', () => {
     const before = holdOf(row(held))!
     expect(before).toEqual({ agentId: 7, planId: 23, cardId: null })
-    expect(rowCheck(before, row(held))).toEqual({ ok: true, version: '0.1.648' })
+    expect(rowCheck(before, row(held))).toEqual({ ok: true })
+    expect(rowCheck(before, row(held, BEHIND))).toEqual({ ok: true })
   })
 
-  test('a different agent or hold, a row still behind, or no agent, fails with what was found', () => {
+  test('a different agent or hold, or no agent, fails with what was found', () => {
     const before = holdOf(row(held))!
     expect(rowCheck(before, row({ ...held, agent: { id: 8 } }))).toMatchObject({ ok: false, reason: expect.stringContaining('hold changed') })
     expect(rowCheck(before, row({ ...held, plan_id: null, card_id: 'DX-1' }))).toMatchObject({ ok: false })
-    expect(rowCheck(before, row(held, BEHIND))).toMatchObject({ ok: false, reason: expect.stringContaining('still lists the session as behind') })
     expect(rowCheck(null, row({ ...held, agent: null }))).toMatchObject({ ok: false })
     expect(rowCheck(null, {})).toMatchObject({ ok: false })
   })
 
-  test('only the tool list\'s marker proves the new server: restart_notice starts with exactly `@50arms/platform-mcp <version>. ` of the row\'s version', () => {
+  test('only the tool list\'s marker proves the new server: restart_notice starts with `@50arms/platform-mcp <version>. ` at the version the new server must reach or newer', () => {
     const tools = (description: string) => [{ name: 'mcp__plugin_50arms_platform__restart_notice', description }]
     expect(toolListCheck(tools('@50arms/platform-mcp 0.1.648. Tells the agent'), '0.1.648')).toEqual({ ok: true })
+    expect(toolListCheck(tools('@50arms/platform-mcp 0.1.650. Tells the agent'), '0.1.648')).toEqual({ ok: true })
     expect(toolListCheck(tools('@50arms/platform-mcp 0.1.646. Tells the agent'), '0.1.648')).toMatchObject({ ok: false, reason: expect.stringContaining('still the old server') })
-    expect(toolListCheck(tools('Tells the agent'), '0.1.648').ok).toBe(false)
+    expect(toolListCheck(tools('Tells the agent'), '0.1.648')).toMatchObject({ ok: false, reason: expect.stringContaining('no `@50arms/platform-mcp <version>. ` marker') })
     expect(toolListCheck([], '0.1.648')).toMatchObject({ ok: false, reason: expect.stringContaining('no restart_notice') })
   })
 })

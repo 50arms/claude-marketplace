@@ -127,6 +127,13 @@ describe('the update of a session in place', () => {
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
   })
 
+  test('a row that still names the old versions after the end (it lags the new server) holds nothing: the new server\'s own tool list proves the switch, and the update reports `done`', async ($, on) => {
+    const d = await started($, on)
+    Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
+    await ready($, d)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
+  })
+
   test('a compaction that was skipped is a failed `compact` step, never a done one', async ($, on) => {
     const d = await started($, on, 'desktop', {}, () => {}, SKIPPED)
     await ready($, d)
@@ -238,13 +245,14 @@ describe('one owner per step (a higher floor read while a step works)', () => {
     raise()
     await readRow($, d)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
+    // the tool list stays the old server's, so the checks after the end are tried for their whole time and the step fails
+    d.world.noticeDescription = '@50arms/platform-mcp 0.1.646. Tells the agent about an update.'
     release()
-    // the checks after the end are tried for their whole time, the row still listing the higher floor
     await d.clock.advance(AFTER_END_WAIT_MS + 5000)
     await d.clock.settle()
-    // the row still lists the higher floor after the end, so the step fails: reported as step `server` of the run it belongs to, and the compaction ran
+    // the failure is reported as step `server` of the run it belongs to, and the compaction ran
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'server'])
-    expect(progress(d).at(-1)).toMatchObject({ failed: expect.stringContaining('still lists the session as behind') })
+    expect(progress(d).at(-1)).toMatchObject({ failed: expect.stringContaining('still the old server') })
     expect(d.compactRuns).toHaveLength(1)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
     // the step has ended: the next row read starts the higher floor's own run, which nothing of the old one touched
@@ -555,6 +563,29 @@ describe('a session whose server the event stream refused', () => {
     await $.turn.complete(TURN)
     await d.clock.advance(10_000)
     expect(d.compactRuns).toHaveLength(1)
+  })
+
+  test('the relay waits on the new server as soon as the old one has ended, before the checks after the end pass, so the new server keeps the session alive while they run', async ($, on) => {
+    const d = await refusedSession($, on, { stopped: true, readyBody: READY_RELEASE('rel-9') })
+    let waitsAtEnd = -1
+    d.world.processes['node end-own-server.mjs'] = async () => {
+      // the new server serves the event stream; its tool list is not announced yet, so the checks after the end do not pass
+      d.relay.server.stopped = null
+      d.world.noticeDescription = '@50arms/platform-mcp 0.1.646. Tells the agent about an update.'
+      waitsAtEnd = d.relay.server.calls.length
+      return line({ ok: true, pid: 321 })
+    }
+    await $.turn.start(START)
+    await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    await $.turn.complete(TURN)
+    await d.clock.advance(10_000)
+    expect(progress(d).at(-1)).toEqual({ step: 'server' })
+    expect(waitsAtEnd).toBeGreaterThanOrEqual(0)
+    expect(d.relay.server.calls.length).toBeGreaterThan(waitsAtEnd)
+    // the new server's tool list is announced: the checks pass and the update goes on to the end
+    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    await compactionComes($, d)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
   })
 
   test('a ready answer with a release while the stream runs is left to the control file', async ($, on) => {

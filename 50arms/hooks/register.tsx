@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, enginePidOf, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateReplacing, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, enginePidOf, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1082,7 +1082,7 @@ async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fi
   if (await underNoHandshake($)) return false
   await update($, outdatedStop, () => ({ detail: got.detail, fix: got.fix, told: false }))
   const upd = await read($, sessionUpdate)
-  if (!updateInstalling(upd) && !updateWaits(upd)) return false
+  if (!updateInstalling(upd) && !updateWaits(upd) && !updateReplacing(upd)) return false
   if (!(await setRelay($, run, 'stopped', got.fix))) return true
   relayHalted = { planId: run.planId }
   await noteUpdateReady($)
@@ -1156,14 +1156,11 @@ async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'
     await retryInstall($)
     return false
   }
-  if (action === 'server') {
-    if (!(await replaceServer($, release, row.body, how))) return false
-    await resumeRelayAfterReplace($)
-  }
+  if (action === 'server' && !(await replaceServer($, release, row.body, how))) return false
   return takeCompactStep($, release, how)
 }
 
-// The new server is the one that serves the event stream: a relay that stopped for the old one (its stop is no longer true) starts again.
+// The new server is the one that serves the event stream: a relay that stopped for the old one starts again as soon as the old one has ended (its stop is no longer true).
 async function resumeRelayAfterReplace($: any): Promise<void> {
   await update($, outdatedStop, () => null)
   relayHalted = null
@@ -1205,7 +1202,10 @@ async function replaceServer($: any, release: string, rowBody: any, how: 'compac
     if (pointer === null || engine === null) return await serverFailed($, release, 'the session has no desktop session id, home folder or engine pid to name its own server by')
     const ended = await runUpdateScript($, [`${root}/scripts/end-own-server.mjs`, pointer, String(engine)], env, END_TIMEOUT_MS, 'the end of the server')
     if (!ended.ok) return await serverFailed($, release, ended.reason)
-    const found = await checkNewServer($, (await read($, sessionUpdate))?.before ?? null)
+    // at once, before the checks: a new platform MCP server sends no heartbeat and opens no event stream until the relay's first wait, and the dashboard keeps the session's
+    // team agent only while one of them (or the agent's own call) stamps it alive within a minute, so a relay started only after the checks lost the agent while they ran
+    await resumeRelayAfterReplace($)
+    const found = await checkNewServer($, (await read($, sessionUpdate))?.before ?? null, minimum)
     if (found !== null) return await serverFailed($, release, found)
     return true
   } catch (err) {
@@ -1219,9 +1219,9 @@ async function serverFailed($: any, release: string, reason: string): Promise<fa
 }
 
 // The checks after the end (item 101831), each tried until AFTER_END_WAIT_MS has passed: one own call gets an answer from the new server (Claude Code starts it by itself for the
-// call), the session's row names the same agent and hold, and its tool list is the new server's (the version marker in `restart_notice`, which is the only proof that counts that the
-// server switched). Null when they pass, else what was found last.
-async function checkNewServer($: any, before: UpdateHold | null): Promise<string | null> {
+// call), the session's row names the same agent and hold, and its tool list is the new server's, at `minimum` or newer (the version marker in `restart_notice`, the new server's own
+// answer and the only proof that counts that the server switched; the row's versions lag it). Null when they pass, else what was found last.
+async function checkNewServer($: any, before: UpdateHold | null, minimum: string): Promise<string | null> {
   const until = (await $.clock.now()) + AFTER_END_WAIT_MS
   let found = 'the new server answered nothing'
   for (;;) {
@@ -1230,14 +1230,17 @@ async function checkNewServer($: any, before: UpdateHold | null): Promise<string
     else {
       const checked = rowCheck(before, row.body)
       if (!checked.ok) found = checked.reason
-      else if (checked.version === null) found = 'the session row names no platform MCP version'
       else {
+        let tools: unknown = null
         try {
-          const listed = toolListCheck(await $.tool.list(), checked.version)
-          if (listed.ok) return null
-          found = listed.reason
+          tools = await $.tool.list()
         } catch (err) {
           found = `the session's tool list could not be read: ${errMessage(err)}`
+        }
+        if (tools !== null) {
+          const listed = toolListCheck(tools, minimum)
+          if (listed.ok) return null
+          found = listed.reason
         }
       }
     }
