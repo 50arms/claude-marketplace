@@ -2,11 +2,11 @@
 // context's next hook, and the report queue. Its type, its empty value and the rules of what waits, what is being told, what is owed and what is kept; the other rules that change it are in bundle.ts, hold.ts and reports.ts.
 
 import { replacesConversation, startMoment } from '../context/events'
-import { MOMENT_EVENTS, mainContext, rewindTold } from './bundle'
+import { mainContext, rewindTold } from './bundle'
 import { fitDelivery, type Item } from './fit'
 import { NO_HOLDS } from './hold'
 import { EMPTY_QUEUE, enqueueDelivery, type Item as Report } from './reports'
-import type { Behavior, MomentAt, MomentTry, PendingStart, RoleClaim, SessionMoment, Told } from '../../types'
+import type { Behavior, MomentAt, MomentTry, PendingStart, RoleClaim, Told } from '../../types'
 
 export type { Behavior, MomentTry, RoleClaim }
 
@@ -171,33 +171,9 @@ export const settleOwed = (owed: Record<string, string[]>, key: string, event: s
   return { events, owed: left.length === 0 ? rest : { ...rest, [key]: left } }
 }
 
-// The start state an earlier release left in `$.state`: it owed the main conversation's start by the session event it was told as, knew no owed moments, and kept the start to be told (`pendingStart`, with no occurrence id) and the entries kept for a next
-// hook (`overflow`) in values of their own.
-type MomentState = 'pendingStart' | 'owedMoments' | 'telling' | 'kept' | 'conversation' | 'emptied'
-export type EarlierBehavior = Omit<Behavior, MomentState> & Partial<Pick<Behavior, MomentState>>
-export type EarlierPendingStart = Omit<NonNullable<PendingStart>, 'momentId'> | null
-
-const momentOfEvent = (event: string): SessionMoment | null => (Object.keys(MOMENT_EVENTS) as SessionMoment[]).find(m => MOMENT_EVENTS[m] === event) ?? null
-
-// That state in this release's shape. Each start the main conversation owes by one of the four session events becomes the owed moment it stands for, and the start to be told and the kept entries move in here, each start with an id of its own (`mint`), so every
-// read of it names its occurrence. The earlier release forgot what a compaction or a clear emptied as it told it, so for one still untold it is forgotten here. An owed event of any other kind is kept, and a value with nothing of the earlier release in it comes
-// back as given. After a revert to that release and a release that follows it, the earlier forms stand beside this release's fields, which that release kept as it found them: they are converted all the same, and the start it recorded is the newer one.
-export function startStateOfEarlierRelease(behavior: EarlierBehavior, pending: EarlierPendingStart, overflow: Behavior['kept'], mint: () => string): Behavior {
-  const main = behavior.owed[mainContext] ?? []
-  const moments = main.map(momentOfEvent).filter((m): m is SessionMoment => m !== null)
-  if (behavior.telling !== undefined && moments.length === 0 && pending === null && Object.keys(overflow).length === 0) return behavior as Behavior
-  const left = main.filter(e => momentOfEvent(e) === null)
-  const { [mainContext]: _was, ...rest } = behavior.owed
-  const shaped: Behavior = {
-    ...behavior,
-    owed: left.length === 0 ? rest : { ...rest, [mainContext]: left },
-    pendingStart: behavior.pendingStart ?? null,
-    owedMoments: moments.reduce((acc, moment) => oweMoment(acc, { moment, momentId: mint() }), behavior.owedMoments ?? []),
-    telling: behavior.telling ?? [],
-    kept: { ...behavior.kept, ...overflow },
-    conversation: behavior.conversation ?? 0,
-    emptied: behavior.emptied ?? false,
-  }
-  const told = moments.some(m => m === 'compaction' || m === 'clear') ? nothingTold(shaped) : shaped
-  return pending === null ? told : startArrived(told, { ...pending, momentId: mint() })
-}
+// CP-237: a value that lacks any of the main conversation's moment fields was not written by this release (a release below 0.20.0 wrote such values), so none of it is read (PLAN-151 comment 31877). It is replaced by this release's empty value, in
+// which the main conversation owes UNREADABLE_START, an event no bundle lists: its next tool call holds it with the reason (register.tsx `tellEvent`) and it stays held until a new session.
+export const UNREADABLE_START = 'state.below_0_20_0'
+const MOMENT_FIELDS = ['pendingStart', 'owedMoments', 'telling', 'kept', 'conversation', 'emptied'] as const
+export const lacksMoments = (v: Behavior): boolean => MOMENT_FIELDS.some(f => (v as Partial<Behavior>)[f] === undefined)
+export const HELD_AS_UNREADABLE: Behavior = { ...NO_BEHAVIOR, owed: { [mainContext]: [UNREADABLE_START] } }

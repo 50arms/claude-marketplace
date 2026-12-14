@@ -16,8 +16,8 @@ import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { NO_BEHAVIOR, heldNow, hookTold, isHeard, keepItems, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startStateOfEarlierRelease, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
-import type { Behavior, Delivered, EarlierBehavior, EarlierPendingStart, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
+import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
+import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
 import { CONVERSATION_ARG, callConversation, runningMcpVersionOf, takesConversation, withConversation } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter, type SpawnedAgent } from './context/record'
@@ -197,8 +197,6 @@ const finishedAgents = atom({ plugin: '50arms', key: 'finishedAgentRecords' } as
 const ownStartReports = atom({ plugin: '50arms', key: 'ownStartReports' } as const, {} as OwnStartReports)
 // the last time stamp handed to the model (a prompt's), which the next one counts its +delta and its date from.
 const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as StampState)
-// where an earlier release kept the start to be told; moved into `behavior.pendingStart` as this module loads (settleMoments), and null from then on. It goes with that conversion, once no session can hold the earlier form
-const earlierPendingStart = atom({ plugin: '50arms', key: 'pendingStart' } as const, null as EarlierPendingStart)
 // the start texts this conversation is still owed: a start that found the session without a usable key (signed out, or its key revoked) could not ask 50 Arms for them. The first load that finds the
 // session signed in turns this into a pending start (`source: 'sign-in'`), so the start texts reach the model on its next prompt or tool result, from the moment it signs in. A later start of the session takes its place (onClassicSessionStart).
 const mantraOwed = atom({ plugin: '50arms', key: 'mantraOwed' } as const, false)
@@ -271,8 +269,6 @@ const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, 
 // The start to be told (`pendingStart`): on a desktop or headless startup, resume and fork the engine has not bound the session when SessionStart runs, so `$.mcp.call` and `$.tool.list` throw there. SessionStart only records
 // the start, and the next prompt.submit or tool result (bound) takes it and tells the model what the start has to say.
 const behavior = atom({ plugin: '50arms', key: 'behavior' } as const, NO_BEHAVIOR as Behavior)
-// where an earlier release kept the entries for a context's next hook; moved into `behavior.kept` as this module loads (settleMoments), and empty from then on. It goes with that conversion too
-const earlierOverflow = atom({ plugin: '50arms', key: 'overflow' } as const, {} as Behavior['kept'])
 // what the session holds, for the role (`plan:<id>`, `card:<ref>`, `none` after a leave), as the last accepted connect that changed it named it (the model's or the plugin's own: `noteHeld`), or the dashboard's session row a start was
 // told on when the stored view said otherwise (it has not loaded yet, or is older: `sessionContext`), until the first `ready` load that began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
 const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
@@ -376,8 +372,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     restartRun: read($, restartRun),
     forkWatch: read($, forkWatch),
     behavior: read($, behavior),
-    earlierPendingStart: read($, earlierPendingStart),
-    earlierOverflow: read($, earlierOverflow),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
 }
@@ -455,8 +449,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, restartRun, () => carried.restartRun),
     update($, forkWatch, () => carried.forkWatch),
     update($, behavior, () => carried.behavior),
-    update($, earlierPendingStart, () => carried.earlierPendingStart),
-    update($, earlierOverflow, () => carried.earlierOverflow),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
@@ -4553,21 +4545,15 @@ const mintMomentId = (): string => `${Math.random().toString(36).slice(2)}${Math
 const running = new Map<string, Teller>()
 const hookEnded = (t: MomentTry): boolean => running.get(t.id)?.isStopped() !== false
 
-// The first step of everything that meets the moments' state (a hook that tells something, by its `hookBudget`; a start arriving or made; the plugin's own resume prompt): the state an earlier release left is in this release's shape, and what a hook that
-// is gone was telling is back where it took it. Nothing behind it reads another shape: a hook that began before the rewrite still reads the earlier one, so it takes its value from the write. The rewrite is made once per module instance, and again by the
-// next hook when it failed. `conversation` is the one that stood as the hook began, whatever arrived since: it is the one the hook tells.
-let startStateRewritten: Promise<void> | null = null
+// The first step of everything that meets the moments' state (a hook that tells something, by its `hookBudget`; a start arriving or made; the plugin's own resume prompt): what a hook that is gone was telling is back where it took it.
+// `conversation` is the one that stood as the hook began, whatever arrived since: it is the one the hook tells.
 async function settleMoments($: any): Promise<Behavior> {
-  try {
-    await (startStateRewritten ??= rewriteEarlierStartState($))
-  } catch (err: any) {
-    startStateRewritten = null
-    throw err
-  }
-  const cur: EarlierBehavior = await read($, behavior)
-  if (cur.telling?.some(hookEnded) === false) return cur as Behavior
+  let cur: Behavior = await read($, behavior)
+  // CP-237: a value this release did not write is replaced, unread, by one that holds the main conversation (state.ts `HELD_AS_UNREADABLE`)
+  if (lacksMoments(cur)) cur = await update($, behavior, now => (lacksMoments(now) ? HELD_AS_UNREADABLE : now))
+  if (!cur.telling.some(hookEnded)) return cur
   const settled: Behavior = await update($, behavior, now => triesPutBack(now, hookEnded))
-  return { ...settled, conversation: cur.conversation ?? settled.conversation }
+  return { ...settled, conversation: cur.conversation }
 }
 
 // The try as it stands now, or null when it is over or nobody hears its hook. A hook's `read` answers every time what stood as the hook began (and its own writes), whatever another hook wrote since; `update` writes on the newest value, or again when it missed
@@ -4575,17 +4561,6 @@ async function settleMoments($: any): Promise<Behavior> {
 async function tryNow($: any, budget: Budget, { id }: MomentTry): Promise<MomentTry | null> {
   const cur: Behavior = await update($, behavior, now => now)
   return isHeard(cur, budget) ? (cur.telling.find(t => t.id === id) ?? null) : null
-}
-
-async function rewriteEarlierStartState($: any): Promise<void> {
-  const pending = await read($, earlierPendingStart)
-  const overflow = await read($, earlierOverflow)
-  const stored = (await read($, behavior)) as EarlierBehavior
-  if (startStateOfEarlierRelease(stored, pending, overflow, mintMomentId) === stored) return
-  // from what is stored at the write, so a write another hook made meanwhile is kept
-  await update($, behavior, cur => startStateOfEarlierRelease(cur as EarlierBehavior, pending, overflow, mintMomentId))
-  if (pending !== null) await update($, earlierPendingStart, () => null)
-  if (Object.keys(overflow).length > 0) await update($, earlierOverflow, () => ({}))
 }
 
 // The whole of a hook that tells the context `key` something. `build` takes the tries (`takeTry`, into the hook's `budget`) and builds what the hook will say; one last write (state.ts `hookTold`) then decides what of it the answer carries, and makes those tries
@@ -7569,6 +7544,11 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   let rendered: { entries: string[]; groups: number[] }
   try {
     for (const m of roleLost ? events.filter(e => e.event !== event) : events) {
+      // CP-237: the main conversation owes no event of its own since 0.20.0 (its starts are moments), so one it owes that the bundle does not list is state a release below that left (a start, resume, compaction or clear event, or
+      // UNREADABLE_START): it holds the context with the reason, and stays owed (PLAN-151 comment 31877)
+      if (key === mainContext && owed.includes(m.event) && !bundle.events.some(e => e.event === m.event)) {
+        throw new BundleShapeError(m.event === UNREADABLE_START ? "this session's state was written by a 50arms release below 0.20.0 and cannot be read: start a new session" : `the main conversation owes "${m.event}", an event the bundle does not list (state a 50arms release below 0.20.0 left): start a new session`)
+      }
       const slots = await slotsOf($, namedSlots(bundle, m.event), m.event === event ? moment.extra ?? {} : {}, budget.deadlineAt)
       // the reads the bundle names for this event, which only 50 Arms can build at this moment
       const fetched = await callTimeReads($, budget, bundle.events.find(e => e.event === m.event)?.reads ?? [], key === MAIN_KEY ? null : key)
@@ -7642,6 +7622,8 @@ type MomentOutcome = { kind: 'texts'; entries: string[]; groups: number[]; role:
 // the host refused too, owes the occurrence and holds the context until it is told.
 async function tellMoment($: any, taken: MomentTry, at: MomentAt, budget: Budget, waitMs = BUNDLE_WAIT_MS): Promise<MomentOutcome> {
   try {
+    // CP-237: an occurrence with no id is a pending start a release below 0.20.0 left (PLAN-151 comment 31877): it holds the context with the reason, and stays owed
+    if (typeof at.momentId !== 'string' || at.momentId === '') throw new BundleShapeError(`the ${at.moment} start this session holds has no moment id (state a 50arms release below 0.20.0 left): start a new session`)
     const ensured = await ensureBundle($, MAIN_KEY, waitMs, budget)
     if (ensured.kind !== 'ready') {
       if (!(await oweTry($, budget, taken))) return { kind: 'gone' }
