@@ -101,7 +101,7 @@ import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTE
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
@@ -2696,8 +2696,8 @@ async function issueEvent($: any, text: string, urgent: boolean): Promise<{ done
   return { done: appendTrackedNote($, text) }
 }
 
-// A note into the running turn, and the turn atom told of it (noteAppended): a turn that ends with no tool result after the note tells it once as a prompt
-// (promptNotes), so no note is stranded. The one place a note is appended for an event (issueEvent, and the resume briefing of a turn that began during its reads).
+// A note into the running turn, and the turn atom told of it (noteAppended): a turn that ends with no tool result after the note sends one prompt that
+// points at it (pointAtNotes), so no note is stranded. The one place a note is appended for an event (issueEvent, and the resume briefing of a turn that began during its reads).
 async function appendTrackedNote($: any, text: string): Promise<string | null> {
   const failure = await appendNote($, relayLine(text))
   if (failure !== null) return failure
@@ -2710,21 +2710,19 @@ async function appendTrackedNote($: any, text: string): Promise<string | null> {
       prompt = appended.prompt
       return appended.turn
     })
-    if (prompt !== null) detach($, 'Telling the session', promptNotes($, [prompt]))
+    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
   } catch (err: any) {
     $.ui.toast(`Plan event delivered, but the turn's record failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
   }
   return null
 }
 
-// notes nothing will read (the turn ended after them, with no tool result between), each told once more as a prompt that says it is a
-// repeat, in order; every note is tried even when an earlier one was refused. Detached from the hook or delivery that found them: a prompt
-// the session did not take is a toast.
-async function promptNotes($: any, texts: string[]): Promise<void> {
-  for (const text of texts) {
-    const failure = await submitEvent($, repeatLine(text))
-    if (failure !== null) $.ui.toast(`Plan events not told to the session: ${failure}`.slice(0, TOAST_ERROR_MAX))
-  }
+// notes nothing read (the turn ended after them, with no tool result between): Claude Code keeps them and adds them beside the next prompt, so
+// one prompt (`line`, unreadNotesLine) wakes the session and points at them, never repeating their text. Detached from the hook or delivery that
+// found them: a prompt the session did not take is a toast (the notes are still in the conversation, read with the next prompt).
+async function pointAtNotes($: any, line: string): Promise<void> {
+  const failure = await submitEvent($, line)
+  if (failure !== null) $.ui.toast(`Unread plan events: the session was not woken to read them: ${failure}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // the outbox (relay/outbox.ts says why the poll loop does not deliver). The records of one answer are queued in the order the server sent them
@@ -5582,7 +5580,7 @@ async function resumeAfterCompaction($: any): Promise<void> {
   }
   // asked of the newest value: the person may have started a turn while this read
   if ((await update($, turn, cur => cur)).isRunning) {
-    // by the relay's one note path, so a turn that ends with no tool result after it still tells the briefing as a prompt
+    // by the relay's one note path, so a turn that ends with no tool result after it still wakes the session to read the briefing
     if ((await appendTrackedNote($, resume.text)) !== null) await refused()
     return
   }
@@ -5816,15 +5814,15 @@ async function onTurnComplete($: any, e: any, next: any) {
   if (e.agentId === undefined) {
     // a break is waiting for this turn end: the record shows the host raised the event (a missing turn-complete after a flag-set means it did not, or a step below threw before the decision)
     if (clearAtBreak) await noteBreak($, 'turn-complete', { isAborted: e.isAborted === true, reason: e.reason })
-    // `prompts` is set inside the updater, which sees the turn as it is when the write happens
-    let prompts = [] as string[]
+    // `prompt` is set inside the updater, which sees the turn as it is when the write happens
+    let prompt = null as string | null
     await update($, turn, cur => {
       const ended = turnEnded(cur, e.isAborted === true)
-      prompts = ended.prompts
+      prompt = ended.prompt
       return ended.turn
     })
     // detached: the turn.complete hook does not wait on the session taking a prompt
-    if (prompts.length > 0) detach($, 'Telling the session', promptNotes($, prompts))
+    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
     await reportTurnActivity($, 'idle')
     // a sub-agent's end is not the session going idle
     await armKeepalive($, false)
