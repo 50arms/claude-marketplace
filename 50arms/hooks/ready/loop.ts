@@ -1,4 +1,4 @@
-import type { ReadyJob, ReadyLoop } from '../../types'
+import type { ReadyJob, ReadyLoop, ShellStart } from '../../types'
 import { heldForInput } from '../relay/text'
 
 // A session connected to 50 Arms waits in its team's list of ready agents for its folder's repo unless it holds a card or a plan (DEC-4888: one mode, no ready word). Its sign-in puts it on the list; it is handed work, and after
@@ -13,7 +13,14 @@ export const CLEARED_PATH = '/api/plan-sessions/me/cleared'
 export const READY_TICK_MS = 60_000
 
 export const READY_STOPPED = 'You stopped this session, so it left the ready list. It rejoins when you send it a message.'
-export const READY_SHELL_HOLDS_RESET = 'Ready list: the job is over, and this session clears and rejoins when its background task has ended.'
+// What the model is told once when background tasks hold the clear it agreed to: it is the one that knows whether a task still matters and can stop it. The plugin's own words, since the hold is the plugin's: no event of the bundle is for it.
+export const readyTasksHoldClear = (tasks: string): string =>
+  `Ready list: your job is over and you agreed to the clear, but this session cannot clear and go back on the ready list while a background task started in it still runs. Still running: ${tasks}. Stop each one you no longer need now, with TaskStop and its id. Leave alone one you still need: nothing but you or its own end stops it. Once the last one has ended, this session clears and goes back on the ready list by itself, and you agree to nothing again.`
+// One running background task as that text names it. `start` is undefined for a task whose start was not recorded (it began under a plugin version that kept none).
+export const runningTask = (id: string, start: ShellStart | undefined): string => {
+  if (start === undefined) return `${id} (start time not recorded)`
+  return `${id} (${start.label === null ? '' : `"${start.label}", `}running since ${new Date(start.startedAt).toISOString()})`
+}
 // what the model is told when the sign-in is refused for want of a team agent: the server's own instruction, and the cap that stops it when the refusal names one
 export const readyAgentRefusalNote = (refusal: { instruction: string; cap?: unknown; limit?: unknown; held?: unknown; raised_by?: unknown }): string => {
   const cap = typeof refusal.cap === 'string' ? ` The cap is the ${refusal.cap} cap: ${String(refusal.held)} of ${String(refusal.limit)} agent sessions are in use${typeof refusal.raised_by === 'string' ? `, and ${refusal.raised_by} can raise it` : ''}.` : ''
@@ -32,7 +39,7 @@ export const readyFailed = (what: string, why: string) => `Ready list: ${what} f
 export const READY_TITLE_ICON = '✅'
 export const readyTitle = (agentName: string): string => `${READY_TITLE_ICON} ${agentName}: Waiting for job...`
 
-export const joiningLoop = (): ReadyLoop => ({ phase: 'joining', rejoining: false, told: null, agentName: null, agentBlockTold: null })
+export const joiningLoop = (): ReadyLoop => ({ phase: 'joining', rejoining: false, told: null, agentName: null, agentBlockTold: null, tasksHoldTold: null })
 
 // The words a refused command carries when a person's Stop refused it: `remote-cancel` for a command the Stop interrupted, and Claude Code's hold for one issued after it.
 export const stoppedByPerson = (failure: string): boolean => /remote-cancel/i.test(failure) || heldForInput(failure)

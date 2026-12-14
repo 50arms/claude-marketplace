@@ -1,4 +1,4 @@
-import { raisedByPlugin } from '../relay/refusal'
+import { subagentOf } from '../relay/refusal'
 
 // A session holds one plan or card, and a sub-agent's dashboard calls carry the session's own id and key, so a sub-agent's connect would move the
 // session it works for off what it holds (a sub-agent never holds a card or plan of its own: it works for the session that started it). The caller is read only from what the `tool.call` event is
@@ -15,7 +15,7 @@ type Origin = { origin: { plugin: string } }
 
 const named = (v: unknown): boolean => typeof v === 'string' && v !== ''
 
-const fromSubagent = (e: { agentId?: unknown }, next: Origin): boolean => named(e.agentId) && !raisedByPlugin(next.origin)
+const fromSubagent = (e: { agentId?: unknown }, next: Origin): boolean => subagentOf(e, next.origin) !== null
 
 // the refusal for a sub-agent's `session_connect` that names a target or an assignment (`assignment_id` is a positive integer in the tool's schema: any value given names one);
 // null when the call goes through (a main thread's, the plugin's own, a sub-agent's sign-in with no target)

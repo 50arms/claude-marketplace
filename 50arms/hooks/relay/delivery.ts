@@ -12,6 +12,19 @@ export type DeliveryMode = 'note' | 'prompt'
 
 export const deliveryMode = (urgent: boolean, isTurnRunning: boolean): DeliveryMode => (urgent && isTurnRunning ? 'note' : 'prompt')
 
+// What becomes of the held idle-only record (a nudge that says nothing of the session is running) when the relay looks at it, after a wait that brought no event. Claude Code queues a submitted
+// prompt behind a running turn, and neither can the plugin look at it again there nor does its own prompt hook hear it, so the record is judged before it is submitted.
+//   wait    -> a turn runs, or no whole wait has passed yet in which the session stayed idle: a prompt already queued enters only as a wait of the relay ends (measured: up to
+//              one wait after the turn's end, one prompt per wait) and would start a turn ahead of the record
+//   drop    -> the session is idle and a sub-agent or a background command of it runs: the record is untrue; the dashboard decides a new one after the session's next call
+//   deliver -> the session is idle and nothing of it runs
+export type IdleOnlyStep = 'wait' | 'drop' | 'deliver'
+
+export const idleOnlyStep = (s: { isTurnRunning: boolean; wasIdleForAWait: boolean; isWorkRunning: boolean }): IdleOnlyStep => {
+  if (s.isTurnRunning || !s.wasIdleForAWait) return 'wait'
+  return s.isWorkRunning ? 'drop' : 'deliver'
+}
+
 // the text of an event, as a note or as a prompt
 export const relayLine = (text: string) => `${RELAY_MARKER} ${text}`
 

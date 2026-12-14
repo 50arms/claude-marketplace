@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CP-193: the test check of the landing runner's batch (.danxbot/config/landing.json, marked as running tests). It selects the tests the batch
+// CP-193: the test check of the landing runner's batch (`make tests`, the tests step of the board's landing profile). It selects the tests the batch
 // affects from its base and head (DANX_BATTERY_BASE..DANX_BATTERY_HEAD) with the repo's own scope tool (lib/publish-scope.mjs: the same rules a
 // publish uses), never the whole suite by default, and runs them through `npm test`, the repo's one test command, which asks the machine's test
 // box for the run (CP-192, DX-8553). Nothing here starts a test any other way: not on the host, not in a second container.

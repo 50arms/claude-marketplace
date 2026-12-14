@@ -43,7 +43,7 @@ for (const surface of SURFACES) {
       const d = await started($, on, { stateSteps: true })
       expect((await firstPrompt($, 'startup')).context).toContain(ROLE_TEXT)
       // the ready loop's own /clear: the loop is resetting when the cleared conversation starts
-      d.seedState('readyLoop', { phase: 'resetting', rejoining: false, told: null, agentName: null, agentBlockTold: null })
+      d.seedState('readyLoop', { phase: 'resetting', rejoining: false, told: null, agentName: null, agentBlockTold: null, tasksHoldTold: null })
       await $.classic.SessionStart({ source: 'clear', cwd: '/work', session_id: `${OWN_SESSION.session_id}-loop`, transcript_path: '/work/loop.jsonl' })
       const again = ((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]
       await d.clock.settle()

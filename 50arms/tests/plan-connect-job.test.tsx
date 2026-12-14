@@ -90,6 +90,67 @@ for (const surface of SURFACES) {
       expect(queueCalls(d)).toEqual([])
     })
 
+    describe('the repo command runs under the right bash with the session environment', () => {
+      const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
+      const bashJob = (d: any) => {
+        d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, worktree_command: ['bash', 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH={branch}'] } }
+        d.world.processes[GIT_BASH] = { stdout: `${WORKTREE_PATH}\n` }
+        d.world.processes['bash'] = { stdout: `${WORKTREE_PATH}\n` }
+      }
+      const onWindows = (d: any) => {
+        d.setEnv('SystemDrive', 'C:')
+        d.setEnv('ProgramFiles', 'C:\\Program Files')
+      }
+
+      test('Windows with a Git bash: it runs by its path, with the session variables', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        onWindows(d)
+        d.world.files['/Program Files/Git/bin/bash.exe'] = 'x'
+        await startSession($, d, surface)
+        const r = await connect($, d)
+        const at = d.runCalls.findIndex((argv: string[]) => argv[0] === GIT_BASH)
+        expect(d.runCalls[at]).toEqual([GIT_BASH, 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH=landing-fix'])
+        expect(d.runEnvs[at].CLAUDE_CODE_SESSION_ID).toBe(d.world.sessionId)
+        expect(said(r)).toContain(WORKTREE_PATH)
+      })
+
+      test('Windows with no Git bash: nothing runs and the failure names where it looked', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        onWindows(d)
+        await startSession($, d, surface)
+        const r = await connect($, d)
+        expect(d.runCalls.filter((argv: string[]) => argv[0] === 'bash' || argv[0] === GIT_BASH)).toEqual([])
+        expect(said(r)).toContain("Git for Windows' bash")
+        expect(said(r)).toContain('C:\\Program Files\\Git\\bin\\bash.exe')
+      })
+
+      test('a host that is not Windows runs bash as given, still with the session variables', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        await startSession($, d, surface)
+        await connect($, d)
+        const at = d.runCalls.findIndex((argv: string[]) => argv[0] === 'bash')
+        expect(at).toBeGreaterThan(-1)
+        expect(d.runEnvs[at].CLAUDE_CODE_SESSION_ID).toBe(d.world.sessionId)
+      })
+
+      test('a hookEnv that rejects is a named failure and no run', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        d.hookEnvFails()
+        await startSession($, d, surface)
+        const r = await connect($, d)
+        expect(d.runCalls.filter((argv: string[]) => argv[0] === 'bash')).toEqual([])
+        expect(said(r)).toContain('plugin data folder')
+      })
+    })
+
     test('a connect answer with no fix job runs no command and adds nothing', async ($, on) => {
       const d = dashboard(on)
       answersConnects(on, d)

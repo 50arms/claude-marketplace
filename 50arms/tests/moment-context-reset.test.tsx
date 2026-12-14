@@ -7,7 +7,7 @@ import { test, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, startS
 
 const MIN = 60_000
 const ROLE_TEXT = 'Your role: work the plan.'
-const SUB = { agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' }
+const SUB = { agent_id: 'a1', agent_type: 'general-purpose' }
 const bash = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []) as string[]
 const read = async ($: any): Promise<string[]> => (((await $.tool.call({ tool: 'Read', path: '/work/a.ts' } as any)) as any).context ?? []) as string[]
 const count = (lines: string[], text: string) => lines.filter(l => l.includes(text)).length
@@ -38,7 +38,7 @@ for (const surface of SURFACES) {
     // the engine's own start of the conversation the moment is made for, with what the plugin noted before it ran the /clear itself. A turn runs, so the next prompt carries the start (an idle session is sent a resume prompt)
     async function begin($: any, d: any, start: { source: string; ranBy?: 'compaction' | 'ready loop' }) {
       if (start.ranBy === 'compaction') d.seedState('compactionClear', ['PLAN-23'])
-      if (start.ranBy === 'ready loop') d.seedState('readyLoop', { phase: 'resetting', rejoining: false, told: null, agentName: null, agentBlockTold: null })
+      if (start.ranBy === 'ready loop') d.seedState('readyLoop', { phase: 'resetting', rejoining: false, told: null, agentName: null, agentBlockTold: null, tasksHoldTold: null })
       await $.turn.start({ prompt: 'go', turnId: 't1' } as any)
       return firstPrompt($, start.source)
     }

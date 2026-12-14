@@ -8,7 +8,7 @@
     {
       "name": "50arms",
       "source": "./50arms",
-      "description": "50 Arms' way of working: worker tiers, the ready-all skill and plan event hooks."
+      "description": "50 Arms' way of working: the ready-all skill and plan event hooks."
     },
     {
       "name": "50arms-theme",

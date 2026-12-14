@@ -4,7 +4,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { SERVER, toolName } from '../hooks/plan/config'
 import { WAIT_MS } from '../hooks/relay/config'
-import { test, SURFACES, answerPlanConnect, dashboard, startSession } from './plan-kit'
+import { test, SESSION_ROOT, SURFACES, answerPlanConnect, dashboard, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
 const URL_A = 'https://50arms.example/connect/aaaa'
@@ -16,7 +16,7 @@ for (const surface of SURFACES) {
     test('on session.start of a connected session: one wait, no cursor, no transcript path before one is known', async ($, on) => {
       const d = dashboard(on)
       await startSession($, d, surface)
-      expect(d.relay.calls).toEqual([{ plan_id: 23, cursor: null, timeout_ms: WAIT_MS }])
+      expect(d.relay.calls).toEqual([{ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT }])
       // the wait is held by the server: no second call while nothing happens
       await d.clock.advance(60_000)
       expect(d.relay.calls).toHaveLength(1)
@@ -29,7 +29,7 @@ for (const surface of SURFACES) {
       expect(d.relay.calls.map(c => c.plan_id)).toEqual([null])
       await $.tool.call({ tool: toolName('session_connect'), target: 'PLAN-23' } as any)
       await d.clock.settle()
-      expect(d.relay.calls).toEqual([{ plan_id: null, cursor: null, timeout_ms: WAIT_MS }, { plan_id: 23, cursor: null, timeout_ms: WAIT_MS }])
+      expect(d.relay.calls).toEqual([{ plan_id: null, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT }, { plan_id: 23, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT }])
       // the calls (the no-plan one, then the plan's) reached the plugin's own server
       expect(d.calls.filter(c => c.tool === 'plan_events_wait' && c.server === SERVER)).toHaveLength(2)
     })
@@ -39,7 +39,7 @@ for (const surface of SURFACES) {
       const d = dashboard(on, { connected: false })
       await startSession($, d, surface)
       await d.clock.settle()
-      expect(d.relay.calls).toEqual([{ plan_id: null, cursor: null, timeout_ms: WAIT_MS }])
+      expect(d.relay.calls).toEqual([{ plan_id: null, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT }])
       d.relay.push({ cursor: 'p1', text: 'critical pacing stop', urgent: true })
       await d.clock.settle()
       expect(d.relay.delivered).toHaveLength(1)

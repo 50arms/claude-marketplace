@@ -36,6 +36,7 @@
 
 import fs from "fs";
 import path from "path";
+import { compareVersions } from "./lib/marketplace.mjs";
 
 const RED = "\x1b[0;31m";
 const GREEN = "\x1b[0;32m";
@@ -105,12 +106,7 @@ function main() {
     const dirs = fs
       .readdirSync(pluginCachePath)
       .filter((d) => /^\d+\.\d+\.\d+$/.test(d));
-    dirs.sort((a, b) => {
-      const pa = a.split(".").map(Number);
-      const pb = b.split(".").map(Number);
-      for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
-      return 0;
-    });
+    dirs.sort(compareVersions);
     newestCache = dirs.length ? dirs[dirs.length - 1] : null;
   } catch (e) {
     err(`  ${plugin}: ERROR reading cache at ${pluginCachePath}: ${e.message}`);

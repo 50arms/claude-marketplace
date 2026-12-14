@@ -10,6 +10,9 @@ export const ENGINE_ORIGIN = 'engine'
 // a call a plugin raised itself (`$.mcp.call`, `$.tool.call`), any plugin's, not the model's. Its result goes to the plugin, never the model.
 export const raisedByPlugin = (origin: { plugin: string }): boolean => origin.plugin !== ENGINE_ORIGIN
 
+// the sub-agent whose own call this is, null for the main conversation's and for a call a plugin raised (from a hook running in a sub-agent's loop it carries an `agentId` too).
+export const subagentOf = (e: { agentId?: unknown }, origin: { plugin: string }): string | null => (typeof e.agentId === 'string' && e.agentId !== '' && !raisedByPlugin(origin) ? e.agentId : null)
+
 // Whose title a model's `set_session_title` call writes: a call the plugin raised itself (`plugin`, which already holds the title lock), a rename of this session
 // (`own`: the id `self`, or this session's own desktop id, `ownIds`) or of another session (`other`, no concern of this session's title). Only `own` takes the lock.
 export type RenameScope = 'plugin' | 'own' | 'other'
@@ -61,10 +64,13 @@ export const STALE_MCP_LINE = `50 Arms' MCP is older than the plugin: revert the
 const KEYS_LIST = /"keys":\s*\[([^\]]*)\]/
 const KEYS_SENTENCE = /Unrecognized keys?(?:\(s\))? in object:\s*((?:'[^']*'(?:,\s*)?)+)/i
 
-export function isStaleMcpRefusal(message: string): boolean {
-  if (!/unrecognized[_ ]keys?/i.test(message)) return false
+export const isStaleMcpRefusal = (message: string): boolean => refusedKeys(message).some(key => API_CALL_KEYS.includes(key))
+
+// the keys a strict tool refused as ones it does not know; none when the message is no such refusal
+export function refusedKeys(message: string): string[] {
+  if (!/unrecognized[_ ]keys?/i.test(message)) return []
   const named = message.match(KEYS_LIST)?.[1] ?? message.match(KEYS_SENTENCE)?.[1] ?? ''
-  return [...named.matchAll(/["']([^"']+)["']/g)].some(m => API_CALL_KEYS.includes(m[1] as string))
+  return [...named.matchAll(/["']([^"']+)["']/g)].map(m => m[1] as string)
 }
 
 // the plugin ships the permission its own hooks need. Auto permission mode puts a hook-initiated `$.mcp.call` to its classifier like any

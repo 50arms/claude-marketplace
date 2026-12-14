@@ -25,6 +25,12 @@ export function versionOf(manifestText, where) {
   return version;
 }
 
+/** Compares two `x.y.z` versions part by part as numbers, for a sort with the lowest first. */
+export function compareVersions(a, b) {
+  const [left, right] = [a, b].map((v) => v.split(".").map(Number));
+  return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
+}
+
 /** `version` raised by one release size. */
 export function raise(version, size) {
   if (!RELEASE_SIZES.includes(size)) throw new Error(`the release size must be one of ${RELEASE_SIZES.join(", ")} (got ${JSON.stringify(size)})`);

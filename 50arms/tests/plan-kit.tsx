@@ -280,6 +280,8 @@ export const NO_DASHBOARD_URL = Symbol('no dashboard_url')
 // what the first call after a lapsed key's 401 answers (it ends in the sign-in sentence), and KEY_REVOKED_HALT the one stop halt
 // for a key a PERSON revoked, which EVERY tool answers, session_connect included, with no access request. These are the server's
 // words, for the agent: the plugin must never show them to the person.
+// the folder the session stands in until a test moves it
+export const SESSION_ROOT = '/work/repo'
 // DX-4805: what the engine says when auto mode's classifier gave no verdict on a hook-initiated `$.mcp.call` (the incident's text)
 export const CLASSIFIER_REFUSAL = 'The server-side auto mode classifier gave no verdict for mcp__plugin_50arms_platform__plan_events_wait'
 export const SIGN_IN_HALT = "Not signed in to the 50 Arms dashboard. Call `session_connect` (with `title`: your session's own title) to request access; the user approves it in their browser, then this tool works."
@@ -456,8 +458,6 @@ export function dashboard(
     pacingLine?: { body: unknown } | { status: number }
     // the board's plan-design review grade the gate instruction route answers (model and effort; opus at high by default), or an error status
     designerGrade?: { model: unknown; effort: unknown } | { status: number }
-    // the plugin's agent folder cannot be listed
-    agentListFails?: boolean
     // DX-4631: each pacing line read answers only after this long on the harness clock (a slow or hung dashboard); the read is counted when it starts
     pacingHoldMs?: number
     // DX-5593 (C1): what DELETE /api/pacing/agents/claim (the claim given back) answers instead of the real release: an error status, or any body (a 200)
@@ -698,6 +698,8 @@ export function dashboard(
     carrierWriteFails: false,
     // only the carrier files whose path holds this text (an event's name) cannot be written
     carrierWriteFailsFor: null as string | null,
+    // CP-249: a path part whose write the machine refuses (any file)
+    fsWriteDeniedFor: null as string | null,
     replySha256: undefined as string | undefined,
     floorSends: [] as { body: any }[],
     // DX-4234: what the server's `restart_notice` tool answers (DX-4632): `{notice: null}` unless a test sets a JSON answer (`json`), a raw
@@ -733,8 +735,8 @@ export function dashboard(
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv and the folder it runs in, for a program a test answers per command.
     processes: {} as Record<string, ProcessAnswer | ((argv: string[], cwd: string | undefined) =>ProcessAnswer | Promise<ProcessAnswer>)>,
     // the folder the session's shell is in, and the session's project root
-    cwd: '/work/repo',
-    root: '/work/repo',
+    cwd: SESSION_ROOT,
+    root: SESSION_ROOT,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     // DX-4423: null while the session holds a key
@@ -943,8 +945,10 @@ export function dashboard(
   // the records after the call's cursor (those at or below it are dropped; an answer itself is never a drain), or an empty list
   // when `timeout_ms` passes on the fake clock; or {stopped}. A test scripts one-off answers (`script`) and feeds events (`push`).
   const server = {
-    calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string }[],
-    buffer: [] as { cursor: string; text: string; urgent: boolean; acks: { eventId: number; attempt: number }[] }[],
+    calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string; session_root?: string }[],
+    // CP-296: a server from before the release that takes `session_root` (0.1.806 or older) refuses a call that carries it: as a rejection, or as an error result; null is a server that takes it
+    refusesRoot: null as 'rejection' | 'error result' | null,
+    buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[] }[],
     plan: undefined as number | undefined,
     script: [] as (() => any)[],
     stopped: undefined as { reason: string; detail: string; fix: string } | undefined,
@@ -969,6 +973,11 @@ export function dashboard(
   }
   async function planEventsWaitOnce(args: any) {
     server.calls.push(args)
+    if (server.refusesRoot !== null && args.session_root !== undefined) {
+      // the words of the real server (0.1.805), its list printed over several lines
+      const refusal = `MCP error -32602: Input validation error: Invalid arguments for tool plan_events_wait: ${JSON.stringify([{ code: 'unrecognized_keys', keys: ['session_root'], path: [], message: "Unrecognized key(s) in object: 'session_root'" }], null, 2)}`
+      return server.refusesRoot === 'rejection' ? { deny: refusal } : { value: { content: [{ type: 'text', text: refusal }], isError: true } }
+    }
     // DX-4993 / DX-6692: the stream's first frames on a connect are the session's compaction control, then its clear control. Every relay the plugin serves writes the compaction file, and
     // only a current one the clear file, each `control: null` while nothing is asked. Neither is written while the stream is not up (`world.listener`)
     if (world.listener === 'healthy') {
@@ -1815,22 +1824,27 @@ export function dashboard(
   // DX-5577: a broken store: every store call is refused with this reason. The runner hands the plugin a fake's refusal as `<plugin>: $.store.<op>: <reason>`, never the bare
   // message the real program throws, so this kit can only stand in for store errors the plugin must NOT recover; the recovery itself is tested through hooks/store/recover.ts
   let storeBroken: string | undefined
+  // CP-297: another session holds the store file's lock: every write is refused in the host's words (a read takes no lock); and a delete refused for a cause of its own
+  let storeLocked = false
+  let storeDeleteFails: string | undefined
+  const lockRefusal = (op: 'set' | 'delete') => (storeLocked ? ({ deny: `50arms@50arms: $.store.${op} failed: Lock file is already being held` } as any) : undefined)
   const storeRefusal = () => (storeBroken === undefined ? undefined : ({ deny: storeBroken } as any))
   on('store.get', (_$: any, e: any) => storeRefusal() ?? ({ value: stored.get(e.key) }) as any)
   on('store.set', (_$: any, e: any) => {
-    if (storeBroken !== undefined) return storeRefusal()
+    const refused = storeRefusal() ?? lockRefusal('set')
+    if (refused !== undefined) return refused
     if (storeSetFails !== undefined && String(e.key).startsWith(RELAY_CURSOR_PREFIX)) return { deny: storeSetFails } as any
     storeSets.push(String(e.key))
     return (stored.set(e.key, e.value), { value: undefined }) as any
   })
-  // DX-4233: a test can hold `store.keys` (the relay's first await after its first word) until it releases it
+  // DX-4233: a test can hold `store.keys` (the clean-up at a relay run's start) until it releases it
   let storeKeysHold: Promise<void> | undefined
   on('store.keys', async () => {
     await storeKeysHold
     return storeRefusal() ?? ({ value: [...stored.keys()] }) as any
   })
-  // CP-241: a test makes every store delete refuse with this reason (a fault inside the update's last step)
-  on('store.delete', (_$: any, e: any) => (world.storeDeleteFails !== undefined ? ({ deny: world.storeDeleteFails } as any) : (storeRefusal() ?? (stored.delete(e.key), { value: undefined }) as any)))
+  // CP-241: a test makes every store delete refuse with this reason (a fault inside the update's last step); otherwise main's refusals (failStoreDeletes, a held lock)
+  on('store.delete', (_$: any, e: any) => (world.storeDeleteFails !== undefined ? ({ deny: world.storeDeleteFails } as any) : storeRefusal() ?? lockRefusal('delete') ?? (storeDeleteFails === undefined ? undefined : ({ deny: storeDeleteFails } as any)) ?? (stored.delete(e.key), { value: undefined }) as any))
   on('session.start', (_$: any, e: any) => ({ cwd: e.cwd }))
   // the tools the session lists: the plugin's when its server is connected
   // DX-4234: how many times the session's tool list was read (a poll for the plugin's server that outlives its deadline keeps counting)
@@ -1875,7 +1889,6 @@ export function dashboard(
   })
   // a directory listing from the fixture's disk: the first path segment under it of every file held there. An entry is a dir when something lies deeper or its text is empty
   on('fs.list', (_$: any, e: any) => {
-    if (options.agentListFails && fsKey(e.path).endsWith('/agents')) return { deny: 'EIO: the agent folder cannot be listed' } as any
     const dir = fsKey(e.path).replace(/\/$/, '')
     const kinds = new Map<string, 'file' | 'dir'>()
     for (const [path, text] of Object.entries(world.files)) {
@@ -1889,6 +1902,7 @@ export function dashboard(
   })
   // a file the plugin writes lands in `world.files`
   on('fs.write', (_$: any, e: any) => {
+    if (world.fsWriteDeniedFor !== null && fsKey(e.path).includes(world.fsWriteDeniedFor)) return { deny: 'EACCES: permission denied' } as any
     if ((world.carrierWriteFails || (world.carrierWriteFailsFor !== null && fsKey(e.path).includes(world.carrierWriteFailsFor))) && fsKey(e.path).includes('/behavior-text/')) return { deny: 'EACCES: permission denied' } as any
     world.files[fsKey(e.path)] = e.text
     return { value: undefined } as any
@@ -1918,11 +1932,15 @@ export function dashboard(
   // Every `$.process.run` the plugin makes, as its argv, and the folder each ran in
   const runCalls: string[][] = []
   const runFolders: { argv: string[]; cwd: string | undefined }[] = []
+  // the `env` each `$.process.run` was given, in the order of runCalls (undefined: none given)
+  const runEnvs: (Record<string, string> | undefined)[] = []
   // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
   // no implementation of its own)
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
+  const hookEnvFails = { on: false }
+  on('process.hookEnv', () => hookEnvFails.on ? ({ deny: 'the plugin data folder cannot be made' }) as any : ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin', CLAUDE_PLUGIN_DATA: '/plugin-data', CLAUDE_CODE_SESSION_ID: world.sessionId, CLAUDE_PID: '4242' } }) as any)
   on('process.run', async (_$: any, e: any) => {
     runCalls.push([...e.argv])
+    runEnvs.push(e.init?.env)
     runFolders.push({ argv: [...e.argv], cwd: e.init?.cwd })
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))
     if (processHold !== -1) await world.processHolds.splice(processHold, 1)[0].hold
@@ -2042,8 +2060,9 @@ export function dashboard(
     // events appear on the dashboard: a held wait answers at once
     // (DX-4721: every record the server answers carries a boolean `urgent`; a test that does not say is a not-urgent record)
     // (DX-5846: so does `acks`, the events the record asks the session to acknowledge; a test that does not say asks for none)
-    push: (...events: { cursor: string; text: string; urgent?: boolean; acks?: { eventId: number; attempt: number }[] }[]) => {
-      server.buffer.push(...events.map(e => ({ urgent: false, acks: [], ...e })))
+    // (CP-284: so does `idleOnly`, whether the record is meant only for an idle session; a test that says `idleOnly: undefined` is a server too old to send it)
+    push: (...events: { cursor: string; text: string; urgent?: boolean; idleOnly?: boolean; acks?: { eventId: number; attempt: number }[] }[]) => {
+      server.buffer.push(...events.map(e => ({ urgent: false, idleOnly: false, acks: [], ...e })))
       server.wake?.()
     },
     // every key the plugin wrote to $.store, in order
@@ -2058,6 +2077,13 @@ export function dashboard(
     failCursorWrites: (reason: string) => void (storeSetFails = reason),
     // DX-5577: every store call is refused with `reason` (see storeBroken)
     breakStore: (reason: string) => void (storeBroken = reason),
+    // CP-297: another session holds the store file's lock until the returned function is called
+    lockStore: () => {
+      storeLocked = true
+      return () => void (storeLocked = false)
+    },
+    // CP-297: every store delete is refused with `reason` (a clean-up that fails, with every other store call sound)
+    failStoreDeletes: (reason: string) => void (storeDeleteFails = reason),
     // runs inside the next prompt submit, before it answers: a plan move at the very moment an event is delivered
     duringPrompt: (fn: () => Promise<void>) => void (deliveryFlags.duringPrompt = fn),
     dropPrompts: (reason: string) => void (deliveryFlags.submitDrops = reason),
@@ -2094,7 +2120,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, runFolders, toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, runFolders, runEnvs, hookEnvFails: (on = true) => void (hookEnvFails.on = on), toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.

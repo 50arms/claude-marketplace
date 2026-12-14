@@ -35,6 +35,24 @@ export function cardFormOf(repo: string, row: unknown): CardForm {
   return { kind: 'declared', repo, template: declared, remote: isText(remote?.owner) && isText(remote?.repo) ? `${remote.owner}/${remote.repo}` : null }
 }
 
+// On a Windows host a bare `bash` on the PATH can be WSL's (System32\\bash.exe), which has another home folder and none of the machine's records, so the repo's command runs under Git for Windows' own bash, named by
+// path. The folders are the ones the environment names (never a user's own path): the Program Files folders, then a per-user install under the local app data folder.
+export type WindowsEnv = { ProgramFiles?: string; programFilesX86?: string; LOCALAPPDATA?: string }
+export function gitBashCandidates(env: WindowsEnv): string[] {
+  const under = (root: string | undefined, ...rest: string[]) => (isText(root) ? [[root.replace(/[\\/]+$/, ''), ...rest].join('\\')] : [])
+  return [...under(env.ProgramFiles, 'Git', 'bin', 'bash.exe'), ...under(env.programFilesX86, 'Git', 'bin', 'bash.exe'), ...under(env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe')]
+}
+
+// The argument list to run: a first word of exactly `bash` on a Windows host (`windows`) becomes Git for Windows' bash (`found`, the first candidate that exists, null for none); every other list, and every other host, runs as given.
+// None found is the failure, never the bare `bash`.
+export function worktreeProgram(argv: readonly string[], windows: boolean, candidates: readonly string[], found: string | null): { argv: string[] } | { error: string } {
+  if (!windows || argv[0] !== 'bash') return { argv: [...argv] }
+  if (found === null) {
+    return { error: `the repo's worktree command starts with bash, which needs Git for Windows' bash on this machine, and none was found (looked in ${candidates.length === 0 ? 'no folder: ProgramFiles, ProgramFiles(x86) and LOCALAPPDATA are not set' : candidates.join(', ')})` }
+  }
+  return { argv: [found, ...argv.slice(1)] }
+}
+
 export const cardArgv = (template: readonly string[], card: string): string[] => template.map(arg => arg.replaceAll('{card}', card))
 
 // What the session holds and where it works on it, in `$.state` so a module reload keeps it. `card`: the card 50 Arms last answered the session holds, so a load that could not read it changes nothing (no record: it

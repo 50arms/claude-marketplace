@@ -8,7 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { carriedVersions, deliver, DeliveryFailure, gitBash, installedPlugins, mainWorktreeOf } from "../deliver.mjs";
+import { carriedVersions, deliver, DeliveryFailure, gitBash, installedPlugins } from "../deliver.mjs";
+import { liveCheckLock, mainWorktreeOf } from "../lib/worktrees.mjs";
 
 function git(dir, ...args) {
   const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
@@ -169,6 +170,13 @@ test("step 5 fails loudly when no worktree has main checked out", async () => {
   const w = world({ delivered: true });
   git(w.preview, "checkout", "-q", "--detach");
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: no worktree .* has main checked out/);
+});
+
+test("step 5 names the live check that has the folder and how it ends", async () => {
+  const w = world({ delivered: true });
+  git(w.work, "worktree", "lock", "--reason", liveCheckLock("CP-7"), w.preview);
+  git(w.preview, "checkout", "-q", "--detach");
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: a live check of CP-7 has .*make live-check-end/);
 });
 
 test("gitBash: Git for Windows' bash by path on Windows, failing loudly naming where it looked; bash elsewhere", () => {

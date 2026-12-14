@@ -12,7 +12,7 @@ import { test, SURFACES, answerReportEvents, activityRows, dashboard, firstPromp
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
 const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 
-const START = { agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' }
+const START = { agent_id: 'a1b2c3', agent_type: 'general-purpose' }
 
 for (const surface of SURFACES) {
   describe(`hook reports carry the background key, on ${surface}`, () => {

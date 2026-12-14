@@ -124,9 +124,9 @@ export const WORKFLOW_FLOORS = {
   'turn.stop.held_idle':
     'You hold {{slot:card_count}} card(s) nobody is working: {{slot:card_list}}. Work each now (a sub-agent), or record on the card why it waits and release it with `DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.',
   'turn.stop.ready_cards':
-    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now, or record on the card why it cannot run (dependency, problem, block).',
+    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now by adding it to the dispatch queue, or record on the card why it cannot run (dependency, problem). A card the queue already carries is never listed here: never open a problem or block a card because it waits in the queue for an agent.',
   'turn.stop.review_runnable':
-    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem, block).',
+    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem).',
   'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
   'subagent.refused.pacing_budget': `Usage pacing: no sub-agent slot is free on this account. ${PACING_STOP}`,
   'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
@@ -135,11 +135,10 @@ export const WORKFLOW_FLOORS = {
     'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
   'subagent.refused.pacing_ticket_ready':
     'Your place in the queue is ready, but its hold cannot be used now: 50 Arms returns it to the queue and messages this session when it is ready again.',
-  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and the plugin cannot tell which effort the agent type {{slot:agent_type}} runs on.`,
+  'subagent.refused.designer_effort_unknown': `${DESIGNER_HEAD}, and this designer start's Agent call ({{slot:agent_type}}) names no effort.`,
   'subagent.refused.designer_below_floor': `${DESIGNER_HEAD}, and this designer start runs on {{slot:requested_model}} at {{slot:requested_effort}} effort.`,
-  'subagent.refused.designer_fix_agent_type':
-    "Start the designer again on {{slot:cheapest_agent_type}} (the cheapest of the plugin's agent types that meets it), and drop or change any model parameter so it is not below {{slot:design_floor_model}}.",
-  'subagent.refused.designer_fix_none': "None of the plugin's agent types runs at that floor, so no designer can start on this board until one does.",
+  'subagent.refused.designer_fix_call':
+    'Start the designer again with the Agent call naming a model of {{slot:design_floor_model}} or better and an effort of {{slot:design_floor_effort}} or higher.',
 } as const
 
 // One workflow event the plugin fires, with the slots it fills. A refusal or a Stop block is one or more of them, told in order.

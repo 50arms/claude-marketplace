@@ -37,8 +37,8 @@ describe('the Browser pane answers, as the module reads them', () => {
 
   test('tabs_context: closed, open with the origins of its tabs, or unreadable', () => {
     expect(paneState(answer({ browserOpen: false, tabs: [] }))).toEqual({ kind: 'closed' })
-    expect(paneState(answer({ browserOpen: true, tabs: [{ tabId: 'seed', origin: 'https://50arms.sageus.ai', isActive: true }] }))).toEqual({ kind: 'open', origins: ['https://50arms.sageus.ai'] })
-    expect(paneState({ content: [{ type: 'text', text: '{"browserOpen":true,"tabs":[]}' }, { type: 'text', text: 'The Browser pane is currently hidden.' }], isError: false })).toEqual({ kind: 'open', origins: [] })
+    expect(paneState(answer({ browserOpen: true, tabs: [{ tabId: 'seed', origin: 'https://50arms.sageus.ai', isActive: true }] }))).toEqual({ kind: 'open', origins: ['https://50arms.sageus.ai'], tabIds: ['seed'] })
+    expect(paneState({ content: [{ type: 'text', text: '{"browserOpen":true,"tabs":[]}' }, { type: 'text', text: 'The Browser pane is currently hidden.' }], isError: false })).toEqual({ kind: 'open', origins: [], tabIds: [] })
     expect(paneState(answer({ tabs: [] })).kind).toBe('unreadable')
     expect(paneState(answer({ browserOpen: true })).kind).toBe('unreadable')
     expect(paneState({ content: [{ type: 'text', text: 'not json' }], isError: false }).kind).toBe('unreadable')
@@ -51,16 +51,16 @@ describe('the Browser pane answers, as the module reads them', () => {
 
   test('tabs_context as the live pane answers it: the object, then a sentence in the same block', () => {
     expect(paneState({ content: [{ type: 'text', text: CLOSED_VERBATIM }], isError: false })).toEqual({ kind: 'closed' })
-    expect(paneState({ content: [{ type: 'text', text: HIDDEN_VERBATIM }], isError: false })).toEqual({ kind: 'open', origins: ['https://50arms.sageus.ai'] })
+    expect(paneState({ content: [{ type: 'text', text: HIDDEN_VERBATIM }], isError: false })).toEqual({ kind: 'open', origins: ['https://50arms.sageus.ai'], tabIds: ['seed'] })
     // braces inside a string or in the sentence do not end or extend the object
-    expect(paneState({ content: [{ type: 'text', text: '{"browserOpen":true,"tabs":[{"tabId":"a}","origin":"https://x.test","isActive":true}]}\nUse {"url": 1}' }], isError: false })).toEqual({ kind: 'open', origins: ['https://x.test'] })
+    expect(paneState({ content: [{ type: 'text', text: '{"browserOpen":true,"tabs":[{"tabId":"a}","origin":"https://x.test","isActive":true}]}\nUse {"url": 1}' }], isError: false })).toEqual({ kind: 'open', origins: ['https://x.test'], tabIds: ['a}'] })
     expect(paneState({ content: [{ type: 'text', text: '{"browserOpen":true,"tabs":[' }], isError: false }).kind).toBe('unreadable')
   })
 
   test('the plan page is held by a tab on its site', () => {
-    expect(holdsPlanTab({ kind: 'open', origins: ['http://localhost:5555'] }, 'http://localhost:5555/plans/23')).toBe(true)
-    expect(holdsPlanTab({ kind: 'open', origins: ['https://example.com'] }, 'http://localhost:5555/plans/23')).toBe(false)
-    expect(holdsPlanTab({ kind: 'open', origins: [] }, 'http://localhost:5555/plans/23')).toBe(false)
+    expect(holdsPlanTab({ origins: ['http://localhost:5555'] }, 'http://localhost:5555/plans/23')).toBe(true)
+    expect(holdsPlanTab({ origins: ['https://example.com'] }, 'http://localhost:5555/plans/23')).toBe(false)
+    expect(holdsPlanTab({ origins: [] }, 'http://localhost:5555/plans/23')).toBe(false)
   })
 
   test('tabs_create names the new tab; an answer without one names none', () => {

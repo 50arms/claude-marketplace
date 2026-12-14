@@ -9,7 +9,7 @@ import { CLEARED_SESSION_ID, COMPACTED_MARK, EVENT_TEXT, SESSION_ID, SURFACES, b
 
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
-const AGENT = { id: 'a1', type: '50arms:worker-sonnet-high', description: 'build the thing', status: 'running' }
+const AGENT = { id: 'a1', type: 'general-purpose', description: 'build the thing', status: 'running' }
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
 const START = { prompt: 'go', turnId: 't1' } as any
 const COMPACT = { source: 'compact', cwd: '/work', session_id: 'sess-own', transcript_path: '/work/main.jsonl' }
@@ -45,7 +45,7 @@ for (const surface of SURFACES) {
       // the values the plugin filled into the bundle's slots
       expect(prompt).toContain('Your plan is PLAN-23 50 Arms plugin.')
       expect(prompt).toContain('Open cards on your plan: 1 open: DX-9')
-      expect(prompt).toContain('a1 (50arms:worker-sonnet-high) build the thing')
+      expect(prompt).toContain('a1 (general-purpose) build the thing')
       expect(prompt).toContain('(branch main)')
       expect((await $.prompt.submit({ text: 'next' })).context).toHaveLength(1)
       expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)

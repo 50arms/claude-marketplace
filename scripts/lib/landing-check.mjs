@@ -1,7 +1,7 @@
-// CP-193: what every declared landing check shares (.danxbot/config/landing.json, run by the landing runner in its clean worktree at the batch's head).
-// The runner reads a check's exit code: 0 passed, any other code failed, and FAULT_EXIT (79, the runner's own `BATTERY_FAULT_EXIT`) means the
-// check could not run, so it judged nothing: the runner judges it again and the batch stays checking. A check that cannot run therefore never
-// exits 1, and a check that ran and found a fault never exits 79.
+// CP-193: what the landing checks share (each a Makefile target that a step of the board's landing profile names, run by the landing runner in its clean worktree at the batch's head).
+// Exit 0 passed and any other code failed, unless the check printed the no-verdict lines (below): it then could not run, so it judged nothing, and the runner
+// judges it again while the batch stays checking. A check that cannot run also exits FAULT_EXIT (79), never 1, and a check that ran and found a fault never
+// exits 79 and never prints those lines.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,7 +20,7 @@ export function noVerdictLines(reason) {
   return `${NO_VERDICT_LINE}\nLANDING_CHECK_REASON=${String(reason).replace(/\s+/g, " ").trim()}\n`;
 }
 
-/** The commits the runner sets in every declared check's environment: the batch's base and head. */
+/** The commits the runner sets in every check's environment: the batch's base and head. */
 export const BASE_ENV = "DANX_BATTERY_BASE";
 export const HEAD_ENV = "DANX_BATTERY_HEAD";
 
