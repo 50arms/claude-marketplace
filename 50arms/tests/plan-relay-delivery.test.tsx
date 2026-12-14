@@ -7,7 +7,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { NOTE_MARKER } from '../hooks/plan/config'
-import { IDLE, deliveryMode, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from '../hooks/relay/delivery'
+import { IDLE, deliveryMode, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted, unreadNotesLine } from '../hooks/relay/delivery'
 import { test, SURFACES, dashboard, startSession } from './plan-kit'
 
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -27,7 +27,13 @@ describe('the delivery decision', () => {
 
   test('the event text is the marker, a space and the text, unchanged', () => {
     expect(relayLine('operator commented on problem 3')).toBe('[50 Arms plan event] operator commented on problem 3')
-    expect(repeatLine('key revoked')).toBe('[50 Arms plan event] (repeat of an urgent note already added to this conversation: you have already seen it, so act on it once, never twice) key revoked')
+  })
+
+  // DX-7976: Claude Code keeps a note the turn did not read and adds it beside the next prompt (a live transcript showed the note and a prompt
+  // repeating its text reach the model in one message), so the prompt that wakes the session points at the notes and carries none of their text
+  test('the prompt for unread notes points at them by count, with the marker, and repeats no note text', () => {
+    expect(unreadNotesLine(1)).toBe('[50 Arms plan event] The last turn ended before it read the urgent note added above in this conversation: read it now and act on it.')
+    expect(unreadNotesLine(2)).toBe('[50 Arms plan event] The last turn ended before it read the 2 urgent notes added above in this conversation: read them now and act on them.')
   })
 })
 
@@ -36,8 +42,8 @@ describe('the notes a turn did not read', () => {
     expect(noteAppended(turnStarted(), 'a')).toEqual({ turn: { isRunning: true, pending: ['a'] }, prompt: null })
   })
 
-  test('a note appended after the turn ended (turn.complete landed between the decision and the append) is a prompt at once, not pending', () => {
-    expect(noteAppended(IDLE, 'raced')).toEqual({ turn: IDLE, prompt: 'raced' })
+  test('a note appended after the turn ended (turn.complete landed between the decision and the append) is pointed at by a prompt at once, not pending', () => {
+    expect(noteAppended(IDLE, 'raced')).toEqual({ turn: IDLE, prompt: unreadNotesLine(1) })
   })
 
   test('a main-loop tool result reads every pending note; with none pending it hands back the very same state', () => {
@@ -46,12 +52,13 @@ describe('the notes a turn did not read', () => {
     expect(toolResultSent(t)).toBe(t)
   })
 
-  test('the turn ends: pending notes are prompts, in order, once; none after a tool result; none after an abort', () => {
-    let t = noteAppended(turnStarted(), 'one').turn
-    t = noteAppended(t, 'two').turn
-    expect(turnEnded(t, false)).toEqual({ turn: IDLE, prompts: ['one', 'two'] })
-    expect(turnEnded(toolResultSent(t), false)).toEqual({ turn: IDLE, prompts: [] })
-    expect(turnEnded(t, true)).toEqual({ turn: IDLE, prompts: [] })
+  test('the turn ends: one prompt points at the pending notes; none after a tool result; none after an abort', () => {
+    const one = noteAppended(turnStarted(), 'one').turn
+    expect(turnEnded(one, false)).toEqual({ turn: IDLE, prompt: unreadNotesLine(1) })
+    const t = noteAppended(one, 'two').turn
+    expect(turnEnded(t, false)).toEqual({ turn: IDLE, prompt: unreadNotesLine(2) })
+    expect(turnEnded(toolResultSent(t), false)).toEqual({ turn: IDLE, prompt: null })
+    expect(turnEnded(t, true)).toEqual({ turn: IDLE, prompt: null })
   })
 
   test('the transitions never change what they are given', () => {
@@ -136,7 +143,7 @@ for (const surface of SURFACES) {
       expect(d.relay.delivered.map(x => x.text)).toEqual(['[50 Arms plan event] after the turn'])
     })
 
-    test('an urgent note appended after the last tool result is told once as a prompt when the turn ends', async ($, on) => {
+    test('an urgent note appended after the last tool result is pointed at by one prompt when the turn ends, never told twice', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
       await startSession($, d, surface)
@@ -146,7 +153,10 @@ for (const surface of SURFACES) {
       expect(turnOf(d)).toEqual({ isRunning: true, pending: ['critical pacing stop'] })
       await $.turn.complete(TURN)
       await d.clock.settle()
-      expect(d.relay.delivered).toEqual([{ text: repeatLine('critical pacing stop') }])
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(1) }])
+      // the note's text reached the conversation once: as the note, never again in the prompt
+      expect(d.relay.told).toEqual([relayLine('critical pacing stop')])
+      expect(d.relay.delivered.some(x => x.text.includes('critical pacing stop'))).toBe(false)
       expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
       // not told again by the next turn's end
       await $.turn.start(START)
@@ -179,7 +189,7 @@ for (const surface of SURFACES) {
       expect(turnOf(d)).toEqual({ isRunning: true, pending: ['critical pacing stop'] })
     })
 
-    test('two pending notes are each told once, in order', async ($, on) => {
+    test('two pending notes are pointed at by one prompt that names their count and repeats neither', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
       d.seedPending(['first stop', 'second stop'])
@@ -187,11 +197,11 @@ for (const surface of SURFACES) {
       await $.turn.start(START)
       await $.turn.complete(TURN)
       await d.clock.settle()
-      expect(d.relay.delivered).toEqual([{ text: repeatLine('first stop') }, { text: repeatLine('second stop') }])
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(2) }])
       expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
     })
 
-    test('a note the session refuses is a toast, and the next note is still tried', async ($, on) => {
+    test('a pointing prompt the session refuses is a toast, tried once', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
       d.seedPending(['first stop', 'second stop'])
@@ -202,12 +212,12 @@ for (const surface of SURFACES) {
       d.relay.dropPrompts('busy')
       await $.turn.complete(TURN)
       await d.clock.settle()
-      expect(attempts).toBe(2)
-      expect(d.toasts.filter(t => t.startsWith('Plan events not told to the session: the session did not take the event: busy'))).toHaveLength(2)
+      expect(attempts).toBe(1)
+      expect(d.toasts.filter(t => t.startsWith('Unread plan events: the session was not woken to read them: the session did not take the event: busy'))).toHaveLength(1)
       expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
     })
 
-    test('an aborted turn tells no pending note as a prompt', async ($, on) => {
+    test('an aborted turn sends no prompt for its pending notes', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
       d.seedPending(['critical pacing stop'])
