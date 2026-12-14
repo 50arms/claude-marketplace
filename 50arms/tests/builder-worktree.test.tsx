@@ -100,6 +100,9 @@ describe('the decision table', () => {
       remember: async (card, change) => void (seen.record = seen.record?.card === card ? { ...seen.record, ...change } : seen.record),
       standing: async () => seen.standing,
       worktree: async () => (seen.commands++, { path: WORKTREE }),
+      // the shell stands in the session's own folder
+      folders: async () => ({ shell: MAIN.top, root: MAIN.top }),
+      cd: async () => null,
       enter: async path => {
         seen.entered.push(path)
         seen.standing = { kind: 'linked', branch: 'wt', top: path }

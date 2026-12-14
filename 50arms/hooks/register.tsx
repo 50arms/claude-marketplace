@@ -5900,8 +5900,8 @@ async function sessionStanding($: any, at?: string): Promise<Standing> {
   }
 }
 
-// The engine's own EnterWorktree or ExitWorktree, through the plugin's tool call: null when the session was moved, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
-async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' } | { tool: typeof CHANGE_DIRECTORY_TOOL; path: string }): Promise<{ error: string } | null> {
+// The engine's own EnterWorktree or ExitWorktree, or the shell's own `cd` (Bash), through the plugin's tool call: null when the session or its shell was moved, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
+async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' } | { tool: typeof CHANGE_DIRECTORY_TOOL; path: string } | { tool: 'Bash'; command: string }): Promise<{ error: string } | null> {
   try {
     const out = await $.tool.call(call)
     return out.deny !== undefined || out.isError === true ? { error: String(out.deny ?? out.text ?? 'the engine refused') } : null
@@ -5936,6 +5936,9 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
       const made = await runWorktreeCommand($, cardArgv(form.template, card), top)
       return 'error' in made ? { ...made, isOtherRepo: false } : made
     },
+    // the shell's folder as the hook began: the plugin's own `cd` does not change what this reads within the hook (EV-1375)
+    folders: async () => ({ shell: String(await $.session.cwd()), root: String(await $.session.root()) }),
+    cd: folder => moveSession($, { tool: 'Bash', command: `cd "${folder}"` }),
     enter: path => moveSession($, { tool: 'EnterWorktree', path }),
     tell: text => tellModel($, text),
     now: () => $.clock.now(),
