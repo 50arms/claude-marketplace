@@ -112,7 +112,7 @@ import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
-import { CardTypes, HANDBACK_TOOL, endedCallerNotice, handbackDelivered, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
+import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -7867,20 +7867,21 @@ export const register: Register = (on, options) => {
     }
     return next(e)
   })
-  // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for
-  // the call's answer: delivered, the plugin tells it nowhere again; not delivered (or the call failed), it is the plugin's to tell as before. The report's finish is recorded at its `agent.report` either way.
+  // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for the call: once it
+  // answers, the report is the engine's (delivered, or withheld by its review, which the plugin never tells around), so the plugin tells it nowhere; a call that fails delivered nothing, and the plugin tells the report as
+  // before. The report's finish is recorded at its `agent.report` either way.
   on('tool.call', { tool: HANDBACK_TOOL }, async ($, e, next) => {
     const agentId = (e as { agentId?: unknown }).agentId
     if (typeof agentId !== 'string' || agentId === '') return next(e)
     await update($, ownStartReports, cur => ownHandbackStarted(cur, agentId))
-    let delivered = false
+    let answered = false
     try {
       const answer = await next(e)
-      delivered = handbackDelivered(answer)
+      answered = true
       return answer
     } finally {
-      await update($, ownStartReports, cur => ownHandbackEnded(cur, agentId, delivered))
-      if (!delivered) detach($, 'Telling a sub-agent report', deliverOwnReports($))
+      await update($, ownStartReports, cur => ownHandbackEnded(cur, agentId, answered))
+      if (!answered) detach($, 'Telling a sub-agent report', deliverOwnReports($))
     }
   })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.

@@ -253,7 +253,7 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
 // What the plugin owes the loop that made a start of its own, kept in `$.state` (`ownStartReports`) so a reload of the plugin loses none of it: written when the engine starts the sub-agent, given its notice
 // when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
 // `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
-// `handback`: the sub-agent's hand-back call runs now, so the engine is delivering its report itself and the plugin tells nothing until that call answers whether it did.
+// `handback`: the sub-agent's hand-back call runs now, so the engine is delivering its report itself and the plugin tells nothing unless that call fails.
 export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true }
 export type OwnStartReports = Record<string, OwnStartReport>
 
@@ -283,14 +283,8 @@ export function ownReportReceived(cur: OwnStartReports, r: Report): { next: OwnS
 }
 
 // The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to the loop that made the call, and raises the report's `agent.report` inside the call, before
-// the call answers whether it delivered it.
+// the call answers.
 export const HANDBACK_TOOL = /^SubagentHandback$/
-
-// whether a hand-back call's answer says the engine delivered the report: only `success: true` does, so a report the engine withheld, or a call that answered anything else, stays the plugin's to tell
-export function handbackDelivered(answer: unknown): boolean {
-  const result = typeof answer === 'object' && answer !== null ? (answer as { result?: unknown }).result : undefined
-  return typeof result === 'object' && result !== null && (result as { success?: unknown }).success === true
-}
 
 // the record as a start's sub-agent begins to hand its report back: its notice waits for the call's answer. A start the plugin did not make, or whose report has already arrived outside a hand-back, is left as it is.
 export function ownHandbackStarted(cur: OwnStartReports, agentId: string): OwnStartReports {
@@ -298,12 +292,13 @@ export function ownHandbackStarted(cur: OwnStartReports, agentId: string): OwnSt
   return entry === undefined || entry.notice !== null || entry.handback === true ? cur : { ...cur, [agentId]: { ...entry, handback: true } }
 }
 
-// the record once the hand-back call answered: a report the engine delivered owes nothing more (a report still to come owes only its finish, as a foreground start's does); one it did not deliver is owed to the plugin's telling.
-export function ownHandbackEnded(cur: OwnStartReports, agentId: string, delivered: boolean): OwnStartReports {
+// the record once the hand-back call ended. A call that answered leaves the report to the engine, whatever it answered: a report its review withheld is never told around that verdict, so it owes nothing more (a report
+// still to come owes only its finish, as a foreground start's does). A call that failed delivered nothing, so its report is owed to the plugin's telling.
+export function ownHandbackEnded(cur: OwnStartReports, agentId: string, answered: boolean): OwnStartReports {
   const entry = cur[agentId]
   if (entry === undefined || entry.handback !== true) return cur
   const { handback: _ended, ...rest } = entry
-  if (!delivered) return { ...cur, [agentId]: rest }
+  if (!answered) return { ...cur, [agentId]: rest }
   return entry.notice !== null ? ownReportSettled(cur, agentId) : { ...cur, [agentId]: { ...rest, deliver: false } }
 }
 

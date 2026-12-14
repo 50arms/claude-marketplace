@@ -8,7 +8,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, handbackDelivered, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
+import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
 import { test, SURFACES, dashboard, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
@@ -606,7 +606,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
   })
 
   // CP-309 (EV-1311): on an engine that gives the sub-agent a SubagentHandback tool, the engine delivers its report and raises agent.report inside that call, before it answers
-  test('a report that arrives while its sub-agent hands it back through the engine waits for the hand-back: delivered, it is settled; not delivered, it is owed', () => {
+  test('a report that arrives while its sub-agent hands it back through the engine waits for the hand-back: answered, it is settled; failed, it is owed', () => {
     const notice = reportNotice('build', 'a1', 'completed', 'All done.')
     const handing = ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1')
     const received = ownReportReceived(handing, report())
@@ -616,7 +616,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
   })
 
-  test('a hand-back the engine delivered before the report arrived leaves that report owing nothing but its finish', () => {
+  test('a hand-back the engine answered before the report arrived leaves that report owing nothing but its finish', () => {
     const delivered = ownHandbackEnded(ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1'), 'a1', true)
     expect(ownReportReceived(delivered, report())).toEqual({ next: {}, first: true })
   })
@@ -626,13 +626,6 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(ownHandbackStarted(owedAlready, 'a1')).toBe(owedAlready)
     expect(ownHandbackStarted(owedAlready, 'a9')).toBe(owedAlready)
     expect(ownHandbackEnded(owedAlready, 'a9', true)).toBe(owedAlready)
-  })
-
-  test("only a hand-back call that answered success delivered its report", () => {
-    expect(handbackDelivered({ result: { success: true, message: 'Report delivered to your caller.' } })).toBe(true)
-    expect(handbackDelivered({ result: { success: false, message: 'withheld' } })).toBe(false)
-    expect(handbackDelivered({})).toBe(false)
-    expect(handbackDelivered(undefined)).toBe(false)
   })
 
   test("the first report of a start the plugin made returns its record once, for a report that comes before the owed record is written; the report of an agent that is not the start's returns none", async () => {
@@ -982,10 +975,22 @@ for (const surface of SURFACES) {
       expect(owed(d)).toEqual({})
     })
 
-    test('a hand-back the engine did not deliver leaves the report to the plugin, which tells it once', async ($, on) => {
-      handsBack(on, $, { result: { success: false, message: 'not delivered' }, text: '{"success":false}' })
+    test("a hand-back the engine answered without delivering it (its review withheld the report) is the engine's verdict: the plugin does not tell the report around it", async ($, on) => {
+      handsBack(on, $, { result: { success: false, message: 'The report was withheld.' }, text: '{"success":false}' })
       const d = await started($, on)
       await handBack($)
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([])
+      expect(owed(d)).toEqual({})
+    })
+
+    test('a hand-back call that fails delivered nothing: the plugin tells the report once', async ($, on) => {
+      on('tool.call', { tool: /^SubagentHandback$/ }, async () => {
+        await reportOf($)
+        throw new Error('the hand-back could not be delivered')
+      })
+      const d = await started($, on)
+      await handBack($).catch(() => undefined)
       await d.clock.settle()
       expect(toldReports(d)).toEqual([NOTICE])
       expect(owed(d)).toEqual({})
