@@ -20,6 +20,8 @@ const BRIEF: Brief = { profile: 'work', target: { kind: 'card', id: 'CP-200' } }
 const TOOLS_ANSWER = { builtin: ['Bash', 'Read', 'Edit', 'Task'], platform: ['50arms_api', 'docs_read'] }
 const TOOLS = ['Bash', 'PowerShell', 'Read', 'Edit', 'Agent', 'mcp__plugin_50arms_platform__50arms_api', 'mcp__plugin_50arms_platform__docs_read', 'mcp__Claude_Browser__*']
 const fresh = () => new CardTypes('l')
+// CP-315: the engine's answer to `$.agent.register` as measured on claude 2.1.345 (EV-1340): `agent` is its one own enumerable key, and `dispose` is a function it carries that a copy of its keys loses
+const engineHandle = (agent: string, dispose: () => Promise<void>) => Object.defineProperty({ agent }, 'dispose', { value: dispose, enumerable: false }) as { agent: string; dispose: () => Promise<void> }
 const brief = (over: Record<string, unknown> = {}) => JSON.stringify({ profile: 'work', card: 'CP-200', message: 'Build acceptance item 95937.', ...over })
 const call = (over: Record<string, unknown> = {}) => ({ tool_use_id: 'toolu_1', subagent_type: 'general-purpose', prompt: brief(), description: 'build', model: 'sonnet', effort: 'medium', ...over })
 const ORDINARY = ['general-purpose', 'Explore']
@@ -49,7 +51,7 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
       w.registered.push(spec)
       const agent = `50arms:${spec.name}`
       w.known.add(agent)
-      return { agent, dispose: async () => void w.disposed.push(agent) }
+      return engineHandle(agent, async () => void w.disposed.push(agent))
     },
     statusOf: async card => {
       w.statusReads.push(card)
@@ -698,7 +700,7 @@ describe('the types a session holds', () => {
       register: async spec => {
         const agent = `50arms:${spec.name}`
         w.known.add(agent)
-        return { agent, dispose: async () => (failing && agent === nth(1, 'work-cp-1') ? Promise.reject(new Error('engine busy')) : void w.disposed.push(agent)) }
+        return engineHandle(agent, async () => (failing && agent === nth(1, 'work-cp-1') ? Promise.reject(new Error('engine busy')) : void w.disposed.push(agent)))
       },
     }
     await build(types, failDrop, w, 'CP-1')
