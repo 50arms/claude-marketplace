@@ -18,7 +18,7 @@ type CallLoop = { agentId?: unknown }
 const inSubagentLoop = (e: CallLoop): boolean => typeof e.agentId === 'string' && e.agentId !== ''
 
 // a call a plugin raised itself (`$.mcp.call`, `$.tool.call`), any plugin's, not the model's. Its result goes to the plugin, never the model. The host also names a
-// plugin on every call made in the loop of a sub-agent that plugin started (`$.agent.spawn`: a card brief's builder or gate reviewer), yet that is the sub-agent's
+// plugin on every call made in the loop of a sub-agent that plugin started (through the host's agent start: a card brief's builder or gate reviewer), yet that is the sub-agent's
 // model's own call, and the host leaves the load id off it; a plugin's own `$` call carries the load id. A call with a plugin's name and no load id outside any
 // sub-agent's loop is still that plugin's own: the host also leaves the id off a call made after its load was replaced (a reload).
 export const raisedByPlugin = (origin: CallOrigin, e: CallLoop): boolean => origin.plugin !== ENGINE_ORIGIN && (origin.pluginId !== undefined || !inSubagentLoop(e))
