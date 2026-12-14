@@ -4,6 +4,8 @@
 // platform server too old to take the argument refuses it as an unknown key: that refusal is the plugin's "older than the plugin" failure, which tells the
 // person to restart the session onto the current platform server. Pure: register.tsx stamps the calls.
 
+import { raisedByPlugin, type CallOrigin } from '../relay/refusal'
+
 export const CONVERSATION_ARG = 'conversation'
 
 // the main conversation's name, as the server reads it
@@ -30,6 +32,12 @@ export function withConversation<T extends Record<string, unknown>>(input: T, na
     return rest as T
   }
   return input[CONVERSATION_ARG] === name ? input : { ...input, [CONVERSATION_ARG]: name }
+}
+
+// A call to the platform server as it is sent: its `conversation` set by who made it (`origin`, as the host stamps it) and the loop it runs in. A sub-agent the plugin
+// started carries the plugin's name as its origin, yet its calls are its model's own (`raisedByPlugin`), so they name that sub-agent like any other's.
+export function stampedCall<T extends Record<string, unknown>>(e: T, origin: CallOrigin): T {
+  return withConversation(e, callConversation(raisedByPlugin(origin, e), e.agentId, e[CONVERSATION_ARG]))
 }
 
 // the `agent_id` a delivery report names for the context it was told to (null: the main conversation), or undefined when the report has no context or one the

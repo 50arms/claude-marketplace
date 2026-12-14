@@ -4,7 +4,8 @@ import { subagentOf } from '../relay/refusal'
 // session it works for off what it holds (a sub-agent never holds a card or plan of its own: it works for the session that started it). The caller is read only from what the `tool.call` event is
 // given: `e.agentId` names the loop a call runs in, WHOEVER raised it (a call the plugin raises from a hook running in a sub-agent's loop carries one too), and
 // `next.origin` says who raised it (`engine` for the model's call, the plugin's name for one the plugin raised: its title re-connect, the band's Disconnect, the
-// reconnect after a compaction by clear). Both are needed: without the origin check the plugin's own connects would be refused whenever they run in a sub-agent's loop.
+// reconnect after a compaction by clear; a sub-agent the plugin started carries the plugin's name too, but no load id, and is a sub-agent like any other: `raisedByPlugin`). Both are
+// needed: without the origin check the plugin's own connects would be refused whenever they run in a sub-agent's loop.
 export const SUBAGENT_CONNECT_REFUSAL =
   "A sub-agent connects no session: the session you work for already holds the card, and a connect from here would move it off what it holds. Do the card's work without connecting, and report back to the session that started you."
 
