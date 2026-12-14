@@ -6000,15 +6000,17 @@ const CARD_TYPE_FAULT = 'A 50 Arms card agent type'
 
 function cardTypeEnv($: any): CardTypeEnv {
   return {
-    // one text for every caller: the profile's instruction for the card (and a gate reviewer's gate), read whole from its reply file; a profile, card or gate the dashboard does not
-    // know answers its refusal
-    instruction: async (profile: string, card: string, gate: string | undefined) => {
-      const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query: { card, ...(gate === undefined ? {} : { gate }) }, reply_to_file: true })
+    // one text for every caller: the profile's instruction for the target (and a gate reviewer's gate), read whole from its reply file, with the role's tools as answered (card-type.ts
+    // `toolsOf` reads them); a profile, target or gate the dashboard does not know answers its refusal
+    instruction: async (profile: string, query: Record<string, string>) => {
+      const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query, reply_to_file: true })
       if (!r.ok) throw new Error(errText(r))
       const text = r.body?.instruction
       if (typeof text !== 'string' || text === '') throw new Error('bad_response: the answer carried no instruction')
-      return text
+      return { instruction: text, tools: r.body?.tools }
     },
+    // the role's platform tools are named for the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
+    server: () => liveServer($),
     baseText: () => CARD_TYPE_BASE,
     register: (spec) => $.agent.register(spec),
     statusOf: async (card: string) => {
@@ -7847,7 +7849,7 @@ export const register: Register = (on, options) => {
     // the plugin's own start of a structured brief's type is refused, never started on the brief as its first message; any other start goes on
     return cardTypes.onSpawnFailed(e, next)
   })
-  // the Agent call of a start whose brief names an agent profile and a card: the hook registers the start's own type, starts the sub-agent itself and answers the call (the engine fixes the types a call may
+  // the Agent call of a start whose brief names an agent profile and a target: the hook registers the start's own type, starts the sub-agent itself and answers the call (the engine fixes the types a call may
   // start before its hook runs, so a type made here cannot be started by the call). The hook has a `.catch`: a throw or an overrun refuses such a start with its cause, and any other call goes on
   on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next)).catch(($, e, next) =>
     next.called ? next(e) : cardTypes.onAgentCallFailed(e as any, next.error, next),

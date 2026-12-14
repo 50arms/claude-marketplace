@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // `agent.spawn` only: no tool call is ever held, so an agent can still commit, push and write its card.
 import { describe, expect } from 'claude-code/testing'
 
-import { REFUSAL_PREFIX, designerFloor, decideSpawn, designerCallCheck, designerCardOf, designerFix, designerShortfall, designerStartOf, isAgentTool, pacingRefusal, isDesignerBrief, isTight, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
+import { REFUSAL_PREFIX, designerFloor, decideSpawn, designerCallCheck, designerFix, designerShortfall, designerStartOf, isAgentTool, pacingRefusal, isTight, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
 // boards' plan-design review grades the designer floor follows
 const SONNET_MEDIUM = { model: 'sonnet', effort: 'medium' } as const
 const OPUS_HIGH = { model: 'opus', effort: 'high' } as const
@@ -124,23 +124,19 @@ describe('decideSpawn (the decision table)', () => {
     expect(decideSpawn(v({ budget: 1, subAgents: 1, reservedAgents: 0 }), 'opus', true)).toEqual({ kind: 'allow' })
   })
 
-  test('a designer start is told by the first non-empty line of its brief naming the designer profile', () => {
-    expect(isDesignerBrief('gate-designer CP-1\n\nDraw the screen.')).toBe(true)
-    expect(isDesignerBrief('gate-designer CP-1')).toBe(true)
-    // leading blank lines (and blank lines of spaces) are skipped, and CRLF line endings are read the same
-    expect(isDesignerBrief('\n\n  \ngate-designer CP-1\r\nDraw.')).toBe(true)
-    expect(isDesignerBrief('gate-designer\tCP-1')).toBe(false)
-    expect(isDesignerBrief('Draw the screen with a gate-designer CP-1 brief.\ngate-designer CP-1')).toBe(false)
-    expect(isDesignerBrief('work CP-1\ngate-designer CP-1')).toBe(false)
-    expect(isDesignerBrief('gate-designerX CP-1')).toBe(false)
-    expect(isDesignerBrief('gate-reviewer CP-1')).toBe(false)
-    expect(isDesignerBrief('')).toBe(false)
-    expect(isDesignerBrief('\n \n')).toBe(false)
+  test("a designer start is a structured brief whose profile is the designer's, naming its card; a target that is no card names none", () => {
+    expect(designerStartOf(JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw the screen.' }))).toEqual({ card: 'CP-1' })
+    expect(designerStartOf(JSON.stringify({ profile: 'gate-designer', plan: 'PLAN-4' }))).toEqual({ card: null })
+    expect(designerStartOf(JSON.stringify({ profile: 'gate-reviewer', card: 'CP-1', gate: 'code-quality' }))).toBeNull()
+    // the retired plain-text brief is refused by the Agent call's own hook, and is no designer here
+    for (const prompt of ['gate-designer CP-1\n\nDraw the screen.', 'gate-designer CP-1', 'Draw the screen with a gate-designer CP-1 brief.', JSON.stringify({ profile: 'gate-designer', card: 'nope' }), '']) {
+      expect(designerStartOf(prompt)).toBeNull()
+    }
   })
 
   test('a brief that is not a string is never a designer start', () => {
     for (const prompt of [undefined, null, 42, ['gate-designer CP-1'], { prompt: 'gate-designer CP-1' }]) {
-      expect(isDesignerBrief(prompt)).toBe(false)
+      expect(designerStartOf(prompt)).toBeNull()
     }
   })
 
@@ -193,13 +189,6 @@ describe('decideSpawn (the decision table)', () => {
     expect(isAgentTool('mcp__x__Agent')).toBe(false)
   })
 
-  test('the card a designer brief names is the word after the profile on its first line', () => {
-    expect(designerCardOf('gate-designer ABC-12\n\nDraw.')).toBe('ABC-12')
-    expect(designerCardOf('\n gate-designer  CP-1 extra')).toBe('CP-1')
-    expect(designerCardOf('gate-designer ')).toBeNull()
-    expect(designerCardOf('work CP-1')).toBeNull()
-  })
-
   // the board's grade (Opus at high), the words of the floor lines and no claim: the tool check makes none
   const checkEnv = (grade: unknown = OPUS_HIGH, asked: [string[], string | undefined][] = []): PacingEnv => ({
     now: () => Promise.resolve(0), within: (_ms, work) => work, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true),
@@ -208,7 +197,7 @@ describe('decideSpawn (the decision table)', () => {
     sleep: () => Promise.resolve(), toast: () => {},
     refusalWords: async (parts, agentId) => { asked.push([parts.map(p => p.event), agentId]); return parts.map(p => workflowText(p, null)).join('\n\n') },
   })
-  const DRAW = 'gate-designer CP-1\n\nDraw.'
+  const DRAW = JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' })
 
   test('a designer call at or above the board grade passes the check', async () => {
     const env = checkEnv()
@@ -241,6 +230,12 @@ describe('decideSpawn (the decision table)', () => {
     const env = checkEnv(SONNET_MEDIUM)
     expect((await designerCallCheck(env, { prompt: DRAW, model: 'sonnet', effort: 'high' }))?.decision).toBe('deny')
     expect(await designerCallCheck(env, { prompt: DRAW, model: 'opus', effort: 'medium' })).toBeNull()
+  })
+
+  test('a designer call whose target is no card is refused: no board grade can be read for it', async () => {
+    const r = await designerCallCheck(checkEnv(), { prompt: JSON.stringify({ profile: 'gate-designer', plan: 'PLAN-4' }), model: 'opus', effort: 'high' })
+    expect(r?.decision).toBe('deny')
+    expect(r?.reason).toContain('A designer brief names its card ("card": "<card id>")')
   })
 
   test('a grade the plugin cannot read refuses the designer call: no default floor stands in', async () => {
@@ -385,7 +380,7 @@ describe('the agent.spawn hook', () => {
     expect((await spawn($, { model: 'opus' })).model).toBe('haiku')
   })
 
-  const DESIGN = { prompt: 'gate-designer CP-1\n\nDraw the screen.' }
+  const DESIGN = { prompt: JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw the screen.' }) }
 
   // the designer floor is the Agent tool's tool check (`designerCallCheck`): the start hook reads no grade and no agent file, and only claims the slot
   test('a designer start claims its slot and reads no board grade: the floor was judged on the call before the start', async ($, on) => {
