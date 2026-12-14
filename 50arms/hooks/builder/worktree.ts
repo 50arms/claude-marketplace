@@ -80,9 +80,6 @@ export function standingOf(run: { exitCode: number; stdout: string; stderr: stri
 const plain = (path: string) => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
 export const sameFolder = (a: string, b: string): boolean => plain(a) === plain(b)
 
-// `path` is the folder `folder` or lies beneath it
-export const isWithin = (path: string, folder: string): boolean => sameFolder(path, folder) || plain(path).startsWith(`${plain(folder)}/`)
-
 const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
 
 // the card whose branch the session stands on, when it is another card's
