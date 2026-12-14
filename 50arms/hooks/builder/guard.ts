@@ -67,7 +67,7 @@ async function decide(env: CheckEnv, record: CardWorktree): Promise<Verdict> {
   if ('error' in made) return failed(env, record, standing, made.error, made.isOtherRepo)
   // known before the move is tried, so that the app's refusal of this very path counts whatever the repo calls its worktrees
   await env.remember(card, { tree: made.path })
-  // CP-323: the app judges EnterWorktree from the shell's folder and never enters the one the shell is in, so the move is asked from the session's own folder
+  // the app judges EnterWorktree from the shell's folder and never enters the one the shell is in, so the move is asked from the session's own folder
   const { shell, root } = await env.folders()
   if (!sameFolder(shell, root)) {
     const back = await env.cd(root)
