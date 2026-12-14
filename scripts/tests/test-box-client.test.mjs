@@ -104,11 +104,11 @@ test("a box that ends its answer before it grants rejects, saying no container w
   await assert.rejects(granted, (error) => error instanceof BoxError && /before it granted/.test(error.message) && /no container was started/.test(error.message));
 });
 
-test("a box from before the entry (404) rejects naming 404 and that its code has no entry", async (t) => {
-  const box = await withBox(t, { behavior: "old" });
+test("a box that answers 404 rejects naming the status and what it said, like any other refusal", async (t) => {
+  const box = await withBox(t, { behavior: "not-found" });
   await assert.rejects(
     openRun({ host: "127.0.0.1", port: box.port, runId: randomUUID(), first: firstLineOf(SUBJECT) }),
-    (error) => error instanceof BoxError && error.message.includes("404") && error.message.includes("no entry for other repos"),
+    (error) => error instanceof BoxError && error.message === "the test box answered 404: no such route",
   );
 });
 

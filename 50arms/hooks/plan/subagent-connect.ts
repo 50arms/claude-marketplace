@@ -23,7 +23,7 @@ export function subagentSessionConnectRefusal(e: { agentId?: unknown; target?: u
   return fromSubagent(e, next) && (named(e.target) || (e.assignment_id !== undefined && e.assignment_id !== null)) ? SUBAGENT_CONNECT_REFUSAL : null
 }
 
-// the refusal for a sub-agent's `50arms_api` (or its old name `danxbot_api`) POST or DELETE to a route that moves the session, the same move by another door
+// the refusal for a sub-agent's `50arms_api` POST or DELETE to a route that moves the session, the same move by another door
 export function subagentApiConnectRefusal(e: { agentId?: unknown; method?: unknown; path?: unknown }, next: Origin): string | null {
   const method = typeof e.method === 'string' ? e.method.toUpperCase() : ''
   const moves = (method === 'POST' || method === 'DELETE') && typeof e.path === 'string' && MOVE_PATH.test(e.path)

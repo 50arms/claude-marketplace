@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { BACKOFF_MS } from '../hooks/relay/config'
-import { NO_URGENT_DETAIL, NO_URGENT_FIX, OLD_SERVER_FIX } from '../hooks/relay/text'
+import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
 import { test, bandSilent, eventsWarned, relayPhase, SURFACES, SIGN_IN_HALT, answerPlanConnect, forceRefresh, dashboard, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -80,23 +80,28 @@ for (const surface of SURFACES) {
       expect(d.relay.calls).toHaveLength(1)
     })
 
-    // DX-4721: records with NO urgent flag come from an MCP server older than the release that adds it: nothing will change by retrying, so the
-    // relay stops with the remedy (restart the session). A flag that is there and not a boolean is a malformed answer, retried (the loop above).
-    test('a record with no urgent flag stops the relay with the restart remedy, told once, never retried', async ($, on) => {
-      const d = dashboard(on)
-      d.relay.server.script.push(() => answer({ events: [{ cursor: 'c3', text: 'x', urgent: false, acks: [] }, { cursor: 'c4', text: 'y' }] }))
-      await startSession($, d, surface)
-      const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
-      expect(relayPhase(d)).toBe('stopped')
-      await bandSilent(band)
-      expect(d.relay.told).toEqual([
-        `[50 Arms plan event] events stopped: events are NOT reaching this session: ${NO_URGENT_DETAIL}. Fix: ${NO_URGENT_FIX}.`,
-      ])
-      expect(d.relay.delivered).toEqual([])
-      await d.clock.advance(120_000)
-      await forceRefresh($, d)
-      expect(d.relay.calls).toHaveLength(1)
-    })
+    // CP-301: a record that lacks a field the plugin requires (`urgent`, `idleOnly`, `acks`) comes from a platform MCP server older than the plugin: nothing changes by
+    // retrying and nothing is delivered on a degraded path, so the relay stops with the update step. A field that is there and of the wrong type is a malformed answer, retried (the loop above).
+    for (const field of ['urgent', 'idleOnly', 'acks'] as const) {
+      test(`a record with no ${field} stops the relay with the restart to load the current platform MCP, told once, never retried, nothing delivered`, async ($, on) => {
+        const d = dashboard(on)
+        const full: Record<string, unknown> = { cursor: 'c4', text: 'y', urgent: false, idleOnly: false, acks: [] }
+        delete full[field]
+        d.relay.server.script.push(() => answer({ events: [{ cursor: 'c3', text: 'x', urgent: false, idleOnly: false, acks: [] }, full] }))
+        await startSession($, d, surface)
+        const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
+        expect(relayPhase(d)).toBe('stopped')
+        await bandSilent(band)
+        expect(d.relay.told).toEqual([
+          `[50 Arms plan event] events stopped: events are NOT reaching this session: ${outdatedServerDetail(`its events carry no ${field}`)}. Fix: ${OUTDATED_SERVER_FIX}.`,
+        ])
+        expect(d.relay.told[0]).toContain('restart the session to load the current platform MCP')
+        expect(d.relay.delivered).toEqual([])
+        await d.clock.advance(120_000)
+        await forceRefresh($, d)
+        expect(d.relay.calls).toHaveLength(1)
+      })
+    }
 
     // The stored events warning reads the relay's state as the last run on ANY plan left it: after a move the new run's first write comes after
     // async work, so it must not name a state that belongs to another plan.
@@ -198,17 +203,6 @@ for (const surface of SURFACES) {
       expect(d.relay.calls).toHaveLength(2)
     })
 
-    test('a server without the tool names its own fix and stops', async ($, on) => {
-      const d = dashboard(on)
-      d.relay.server.script.push(() => raw('Unknown tool: plan_events_wait', true))
-      await startSession($, d, surface)
-      expect(d.relay.told).toHaveLength(1)
-      expect(d.relay.told[0]).toContain(`Fix: ${OLD_SERVER_FIX}`)
-      await d.clock.advance(60_000)
-      await forceRefresh($, d)
-      expect(d.relay.calls).toHaveLength(1)
-    })
-
     for (const [name, body] of [
       ['not JSON', 'the dashboard answered html'],
       ['neither events nor stopped', JSON.stringify({ ok: true })],
@@ -219,10 +213,10 @@ for (const surface of SURFACES) {
       ['an event with a null cursor', JSON.stringify({ events: [{ cursor: null, text: 'x' }] })],
       ['an event with no text', JSON.stringify({ events: [{ cursor: 'c3', urgent: false }] })],
       ['an event with an empty text', JSON.stringify({ events: [{ cursor: 'c3', text: '', urgent: false }] })],
-      ['an event whose urgent is a string', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: 'true', acks: [] }] })],
-      ['an event whose urgent is a number', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: 1, acks: [] }] })],
-      ['an event whose urgent is null', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: null, acks: [] }] })],
-      ['a good event followed by one whose urgent is a string', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: false, acks: [] }, { cursor: 'c4', text: 'y', urgent: 'no', acks: [] }] })],
+      ['an event whose urgent is a string', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: 'true', idleOnly: false, acks: [] }] })],
+      ['an event whose urgent is a number', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: 1, idleOnly: false, acks: [] }] })],
+      ['an event whose urgent is null', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: null, idleOnly: false, acks: [] }] })],
+      ['a good event followed by one whose urgent is a string', JSON.stringify({ events: [{ cursor: 'c3', text: 'x', urgent: false, idleOnly: false, acks: [] }, { cursor: 'c4', text: 'y', urgent: 'no', idleOnly: false, acks: [] }] })],
       ['a stopped record without a fix', JSON.stringify({ stopped: { reason: 'r', detail: 'd' } })],
     ] as const) {
       test(`a malformed answer (${name}) is a loud failure, never an empty list`, async ($, on) => {

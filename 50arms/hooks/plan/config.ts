@@ -170,9 +170,8 @@ export const NO_EVENT_STATUS = 'the dashboard sent no event status for this sess
 // ends with it): the dashboard's answer when the session has no usable key. A key a PERSON revoked is not this: it is the stop halt below.
 // The text is for the agent: the person only ever reads the words below.
 export const SIGNED_OUT_MARK = 'Not signed in to the 50 Arms dashboard'
-// What detection matches: the MCP package's wording names the product ("danxbot dashboard" in older releases, "50 Arms dashboard" in newer
-// ones), so the match is independent of the name and no release order can break sign-in detection.
-export const SIGNED_OUT_PATTERN = /Not signed in to the .+ dashboard/
+// What detection matches: the platform MCP's own wording.
+export const SIGNED_OUT_PATTERN = /Not signed in to the 50 Arms dashboard/
 export const SIGNED_OUT_LABEL = `${BRAND}: signed out`
 export const SIGN_IN_LABEL = 'Sign in'
 export const SIGNING_IN_LABEL = 'Signing in…'
@@ -193,10 +192,9 @@ export const BLOCKED_LINE = `Auto mode blocks 50 Arms. Have Claude add ${toolNam
 // `STOP ALL WORK NOW. <revokedBy> revoked your access to the 50 Arms dashboard at <revokedAt>.` followed by a blank line. The
 // text is for the agent (it tells it to commit and stop); the person reads the words below, and Sign in stays beside them: its press
 // is the one call that asks for a new approval (`person_sign_in`), which a person must give.
-export const KEY_REVOKED_HALT = /^STOP ALL WORK NOW\. (.+) revoked your access to the .+ dashboard at \S+\.\n/
-// a newer platform MCP's halt once the session's own restart fork took over its team agent (the dashboard's 401 key_superseded), which it answers
-// every tool with: `This session was superseded at <supersededAt> by its fork, session <supersededBy>, which now holds ...`. Anchored at the start, and
-// independent of the product name, like SIGNED_OUT_PATTERN.
+export const KEY_REVOKED_HALT = /^STOP ALL WORK NOW\. (.+) revoked your access to the 50 Arms dashboard at \S+\.\n/
+// the platform MCP's halt once the session's own restart fork took over its team agent (the dashboard's 401 key_superseded), which it answers
+// every tool with: `This session was superseded at <supersededAt> by its fork, session <supersededBy>, which now holds ...`. Anchored at the start.
 export const KEY_SUPERSEDED_HALT = /^This session was superseded at \S+ by its fork, session \S+, /
 export const keyRevokedLabel = (by: string) => `${BRAND}: access revoked by ${by}`
 export const KEY_REVOKED_FOOTER = `${BRAND}: access revoked`

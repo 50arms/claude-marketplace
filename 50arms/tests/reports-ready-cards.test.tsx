@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // definition of "ready" (ported from the dashboard repo's packages/platform-mcp ready-cards tests).
 import { describe, expect } from 'claude-code/testing'
 
-import { OLDER_DASHBOARD_LINE, PAUSE_PATH, pauseOf } from '../hooks/reports/pause'
+import { PAUSE_PATH, pauseOf } from '../hooks/reports/pause'
 import { READY_CARDS_DEADLINE_MS, isReadyCard, isReviewableCard, parseCardRow, planOf, cardListSlots, readyCardsOf, reviewCardSlots } from '../hooks/reports/ready-cards'
 import { workflowText } from '../hooks/bundle/floor'
 import type { CardRow } from '../hooks/reports/ready-cards'
@@ -335,23 +335,24 @@ ${reviewReason([{ id: 'DX-2', title: 'A card', gate: 'plan-dependency' }])}`)
       expect(d.toasts.filter(t => t.startsWith('50 Arms ready-cards'))).toEqual(['50 Arms ready-cards check skipped (the stop is allowed): 500: pause boom'])
     })
 
-    test('a dashboard without the pause route behaves as not paused and says so once', async ($, on) => {
+    // CP-301: a 404 that is not the never-registered one is a failed read like any other, never read as a dashboard older than the plugin
+    test('a pause read answered 404 is a failure: the check is skipped and says so, the stop is allowed', async ($, on) => {
       const d = await started($, on)
       d.world.readyRows[BOARD] = [card()]
       d.world.reportReplies[`GET ${PAUSE_PATH}`] = { status: 404, body: { error: 'Not found' } }
-      expect((await $.classic.Stop(STOP)).block).toBe(CARD_BLOCK)
-      expect((await $.classic.Stop(STOP)).block).toBe(CARD_BLOCK)
+      expect((await $.classic.Stop(STOP)).block).toBeUndefined()
       await d.clock.settle()
-      expect(d.toasts.filter(t => t === OLDER_DASHBOARD_LINE)).toHaveLength(1)
+      expect(reads(d)).toEqual([])
+      expect(d.toasts.filter(t => t.startsWith('50 Arms ready-cards'))).toEqual(['50 Arms ready-cards check skipped (the stop is allowed): 404: Not found'])
     })
 
-    test('a session the dashboard has never seen (404 has never registered) is not paused and is not told it has an older dashboard', async ($, on) => {
+    test('a session the dashboard has never seen (404 has never registered) is not paused', async ($, on) => {
       const d = await started($, on)
       d.world.readyRows[BOARD] = [card()]
       d.world.reportReplies[`GET ${PAUSE_PATH}`] = { status: 404, body: { error: 'Session s1 has never registered', message_id: 'issuesDb.sessionNeverRegistered' } }
       expect((await $.classic.Stop(STOP)).block).toBe(CARD_BLOCK)
       await d.clock.settle()
-      expect(d.toasts.filter(t => t === OLDER_DASHBOARD_LINE)).toEqual([])
+      expect(d.toasts.filter(t => t.startsWith('50 Arms ready-cards'))).toEqual([])
     })
 
     test('a session not on a plan finds no plan to read cards of, and its stop is never blocked', async ($, on) => {
