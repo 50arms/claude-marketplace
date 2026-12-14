@@ -301,7 +301,7 @@ describe('a ready session takes a card of another repo', () => {
     expect(app.moves).toEqual([PLUGINS])
     expect(d.clearRuns).toHaveLength(1)
     // the cleared conversation: what the plugin started it with, and its next prompt and tool call
-    const after = [...d.submitted, ...((await $.prompt.submit({ text: 'next' })).context ?? []), ...(await bash($))]
+    const after = [...d.relay.submitted, ...((await $.prompt.submit({ text: 'next' })).context ?? []), ...(await bash($))]
     expect(count(after, CARD_ROLE)).toBe(1)
     expect(count(after, CARD_PART)).toBe(1)
     expect(count([...before, ...after], 'Carried by the reply')).toBe(0)
