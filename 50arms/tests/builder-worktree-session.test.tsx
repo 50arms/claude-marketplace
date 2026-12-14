@@ -40,6 +40,7 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
     // the app's refusal of an EnterWorktree or an ExitWorktree, and whether an accepted move shows in the session's folder
     refusesEnter: null as string | null,
     refusesExit: null as string | null,
+    refusesCd: null as string | null,
     moveShows: true,
     origin: 'git@github.com:Acme/App.git',
     branches: { [WORKTREE]: 'card/AB-7', [JOB_WORKTREE]: 'landing-fix', [OTHER_WORKTREE]: 'card/XY-9' } as Record<string, string>,
@@ -78,7 +79,14 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
     standsIn(REPO)
     return { result: {}, text: 'Exited worktree' } as any
   })
-  on('tool.call', { tool: /^(Edit|Write|NotebookEdit|Bash)$/ }, () => ({ result: {}, text: 'done' }) as any)
+  // a `cd` moves the shell, as the app's Bash does; the project root stays
+  on('tool.call', { tool: 'Bash' }, (_$: any, e: any) => {
+    const to = /^cd "([^"]+)"$/.exec(String(e.command))
+    if (to !== null && app.refusesCd !== null) return { result: undefined, text: app.refusesCd, isError: true } as any
+    if (to !== null) d.world.cwd = to[1]
+    return { result: {}, text: 'done' } as any
+  })
+  on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, () => ({ result: {}, text: 'done' }) as any)
   on('tool.call', { tool: CONNECT }, (_$: any, e: any) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: CARD }, ...(d.world.cardConnect[CARD] ?? {}) } }) }) as any)
   return { d, app, standsIn }
 }
@@ -151,19 +159,34 @@ describe('a card session in its repo\'s main checkout', () => {
     expect(makeRuns(d)).toEqual([])
   })
 
-  test("a shell that went into the card's worktree with cd: the app refuses the plugin's move and the session's own, which proves nothing, so the step stays refused until the session went back and entered", async ($, on) => {
+  // CP-323: the app refuses to enter the folder the shell is in, so the check's move is asked from the session's own folder
+  test("a shell that went into the card's worktree with cd: the sub-agent start goes through, and the session is moved in", async ($, on) => {
     const { d, app } = build(on)
     d.world.cwd = WORKTREE
     await startSession($, d, 'desktop')
-    expect((await edit($)).deny).toContain('is the current working directory')
-    expect((await enter($)).isError).toBe(true)
-    await nextMessage(d)
-    expect((await edit($)).deny).toContain(`cd "${REPO}"`)
-    d.world.cwd = REPO
-    await enter($)
-    expect((await edit($)).deny).toBeUndefined()
+    expect((await spawn($)).deny).toBeUndefined()
     expect(app.entered).toEqual([WORKTREE])
     expect(toldOf(d)).toEqual([])
+  })
+
+  test("a shell that went into the card's worktree with cd: a write of a file in that worktree goes through at once", async ($, on) => {
+    const { d, app } = build(on)
+    d.world.cwd = WORKTREE
+    await startSession($, d, 'desktop')
+    expect((await $.tool.call({ tool: 'Write', file_path: `${WORKTREE}/a.ts`, content: 'x' } as any)).deny).toBeUndefined()
+    expect(app.entered).toEqual([WORKTREE])
+    expect(toldOf(d)).toEqual([])
+  })
+
+  test("a shell that went into the card's worktree with cd and cannot be sent back: the step is refused with the cause and the way out, and no move is tried", async ($, on) => {
+    const { d, app } = build(on)
+    app.refusesCd = 'the shell is busy'
+    d.world.cwd = WORKTREE
+    await startSession($, d, 'desktop')
+    const refused = (await spawn($)).deny
+    expect(refused).toContain('the shell is busy')
+    expect(refused).toContain(`cd "${REPO}"`)
+    expect(app.entered).toEqual([])
   })
 
   test("a session that left the worktree itself, or entered another card's, is moved back at its next sub-agent start", async ($, on) => {

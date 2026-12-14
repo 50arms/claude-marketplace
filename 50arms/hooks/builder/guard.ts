@@ -1,4 +1,4 @@
-import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
+import { isCardsWorktree, isRefusable, isRightPlace, isWithin, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
 
 // The worktree check of a card session. It decides for the main conversation of a session that holds a card, just before it starts a sub-agent and just before it edits a file (Edit, Write, NotebookEdit). It reads
 // the card the session holds, never one named in a brief, and never a path a call names or a Bash command.
@@ -11,7 +11,8 @@ import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, ref
 //  3. git cannot say where the session is: goes on, told, settled;
 //  4. the app accepted the plugin's move at the last decision, the session has not moved itself since (`noteOwnMove`) and git does not show it there: goes on, told, settled;
 //  5. a Job card with no worktree, or a repo that declares no command: goes on, untouched;
-//  6. the worktree is made and the app accepts the move: a start goes on, so the sub-agent begins there; an edit is refused once, to be repeated there;
+//  6. the worktree is made and the app accepts the move, asked from the session's own folder (a shell elsewhere is sent back there first): a start goes on, so the sub-agent begins there; an edit is refused once, to be
+//     repeated there, unless the shell already stood in the worktree;
 //  7. the move failed in a worktree that is not on another card's branch: goes on, told, settled;
 //  8. the move failed because the folder is proven to be another repo's, and the app refuses a worktree of another repo: goes on, told, settled;
 //  9. the move failed in a main checkout or on another card's branch, and since the refusal the app has refused the session's OWN EnterWorktree into the card's worktree, asked from the session's own folder
@@ -28,6 +29,10 @@ export type CheckEnv = {
   standing: () => Promise<Standing>
   // the card's worktree, made from the checkout `top` by the command its repo declares; null: none is wanted (row 5). Throws when 50 Arms cannot be read
   worktree: (card: string, top: string) => Promise<{ path: string } | { error: string; isOtherRepo: boolean } | null>
+  // where the shell stood when this step began, and the session's own folder (its project root, which a shell's `cd` does not move)
+  folders: () => Promise<{ shell: string; root: string }>
+  // the shell's own `cd` into `folder`, through the engine's Bash: null when it ran, else why not
+  cd: (folder: string) => Promise<{ error: string } | null>
   // the engine's own EnterWorktree: null when the session is in, else why not
   enter: (path: string) => Promise<{ error: string } | null>
   tell: (text: string) => Promise<void>
@@ -62,10 +67,17 @@ async function decide(env: CheckEnv, record: CardWorktree): Promise<Verdict> {
   if ('error' in made) return failed(env, record, standing, made.error, made.isOtherRepo)
   // known before the move is tried, so that the app's refusal of this very path counts whatever the repo calls its worktrees
   await env.remember(card, { tree: made.path })
+  // CP-323: the app judges EnterWorktree from the shell's folder and never enters the one the shell is in, so the move is asked from the session's own folder
+  const { shell, root } = await env.folders()
+  if (!sameFolder(shell, root)) {
+    const back = await env.cd(root)
+    if (back !== null) return failed(env, record, standing, `the shell could not go back to ${root} before the move into ${made.path}: ${back.error}`)
+  }
   const refused = await env.enter(made.path)
   if (refused !== null) return failed(env, record, standing, `the move into ${made.path} failed: ${refused.error}`)
   await env.remember(card, { stays: null, last: 'moved' })
-  return { go: true, moved: made.path }
+  // a shell that already stood in the worktree chose this message's paths there, so its edit need not be repeated
+  return isWithin(shell, made.path) ? { go: true } : { go: true, moved: made.path }
 }
 
 // Rows 7 to 10. The refusal is written down before it is given: row 9 is found by that mark, so one that could not be written would have no end.
