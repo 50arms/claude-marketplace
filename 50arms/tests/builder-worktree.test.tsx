@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // the registrations, the app's moves and the leave, is builder-worktree-session.test.tsx.
 import { describe, expect } from 'claude-code/testing'
 
-import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from '../hooks/builder/guard'
+import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv, type Step } from '../hooks/builder/guard'
 import { gitBashCandidates, worktreeProgram, cardArgv, cardFormOf, cardRowOf, heldCard, isCardsWorktree, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
 import { test } from './plan-kit'
 
@@ -19,6 +19,9 @@ const DECLARED = { kind: 'declared' as const, repo: 'app', template: COMMAND, re
 const MAIN: Standing = { kind: 'main', top: '/work/repo' }
 const linked = (branch: string | null, folder: string): Standing => ({ kind: 'linked', branch, top: `/work/repo/.claude/worktrees/${folder}` })
 const HELD: CardWorktree = heldCard(CARD)
+// an edit of a file in the shared checkout, and one of the same file in the card's worktree
+const EDIT: Step = { edit: `${MAIN.top}/a.ts` }
+const EDIT_IN_WORKTREE: Step = { edit: `${WORKTREE}/a.ts` }
 
 describe('where git says the session stands', () => {
   const git = (gitDir: string, common: string, top: string, head: string) => standingOf({ exitCode: 0, stdout: [gitDir, common, top, head].join('\n') + '\n', stderr: '' })
@@ -117,7 +120,7 @@ describe('the decision table', () => {
     return { env, seen }
   }
   // a step of the model's next message: whether it went on
-  const goes = async (env: CheckEnv, step: 'edit' | 'start' = 'edit') => {
+  const goes = async (env: CheckEnv, step: Step = EDIT) => {
     nextMessage()
     return (await worktreeCheck(env, step)).go
   }
@@ -129,7 +132,7 @@ describe('the decision table', () => {
 
   test('no card held: the step goes on, and git is not even asked', async () => {
     const { env } = world({ standing: async () => { throw new Error('asked') } }, MAIN, null)
-    expect(await worktreeCheck(env, 'edit')).toEqual({ go: true })
+    expect(await worktreeCheck(env, EDIT)).toEqual({ go: true })
   })
 
   test("the right place: the step goes on and nothing of 50 Arms is read", async () => {
@@ -164,7 +167,7 @@ describe('the decision table', () => {
         const { env, seen } = world(failure, standing)
         // before any refusal, the app's answer to the session says nothing about the way out
         await appRefuses(env, linked('card/AB-7', 'AB-7'))
-        for (const step of ['edit', 'start', 'edit'] as const) expect(await goes(env, step)).toBe(false)
+        for (const step of [EDIT, 'start', EDIT] as const) expect(await goes(env, step)).toBe(false)
         for (const noProof of [unknownStanding('no such folder'), linked('card/XY-9', 'XY-9'), MAIN]) await appRefuses(env, noProof)
         expect(await goes(env)).toBe(false)
         expect(seen.told).toEqual([])
@@ -225,7 +228,7 @@ describe('the decision table', () => {
     ]
     for (const [over, standing] of places) {
       const { env, seen } = world(over, standing)
-      for (const step of ['edit', 'start', 'edit'] as const) expect(await goes(env, step)).toBe(true)
+      for (const step of [EDIT, 'start', EDIT] as const) expect(await goes(env, step)).toBe(true)
       expect(seen.told).toHaveLength(1)
       expect(seen.entered).toEqual([])
     }
@@ -240,13 +243,23 @@ describe('the decision table', () => {
     expect(seen.commands).toBe(1)
   })
 
-  test('the calls of one message share ONE decision, together or one after the other: one command, one move, and every edit among them refused, since its path was chosen before the move', async () => {
+  test('the calls of one message share ONE decision, together or one after the other: one command, one move; an edit among them whose path may name the shared copy is refused, one inside the worktree is made', async () => {
     const moved = world()
-    const out = await Promise.all((['start', 'edit', 'start', 'edit'] as const).map(step => worktreeCheck(moved.env, step)))
-    expect(out.map(v => v.go)).toEqual([true, false, true, false])
-    expect((await worktreeCheck(moved.env, 'edit')).go).toBe(false)
+    const out = await Promise.all((['start', EDIT, EDIT_IN_WORKTREE, 'start', EDIT] as const).map(step => worktreeCheck(moved.env, step)))
+    expect(out.map(v => v.go)).toEqual([true, false, true, true, false])
+    expect((await worktreeCheck(moved.env, EDIT)).go).toBe(false)
+    expect((await worktreeCheck(moved.env, EDIT_IN_WORKTREE)).go).toBe(true)
     expect([moved.seen.commands, moved.seen.entered.length]).toEqual([1, 1])
     expect(await goes(moved.env)).toBe(true)
+  })
+
+  test("on the step of a move only a path below the worktree's own folder counts as inside it: a sibling folder sharing its name, a path that climbs out with .., and an edit naming no path are refused; slashes and case do not matter", async () => {
+    const refused: Step[] = [{ edit: `${WORKTREE}-old/a.ts` }, { edit: `${WORKTREE}/../../a.ts` }, { edit: null }]
+    const verdicts = []
+    for (const step of refused) verdicts.push((await worktreeCheck(world().env, step)).go)
+    expect(verdicts).toEqual([false, false, false])
+    const windows = world({ worktree: async () => ({ path: 'C:\\work\\repo\\.claude\\worktrees\\AB-7' }) })
+    expect((await worktreeCheck(windows.env, { edit: 'c:/Work/Repo/.claude/worktrees/ab-7/src/a.ts' })).go).toBe(true)
   })
 
   test("the session's own move ends what the decision before it found, the one a message's calls share and a settled folder included: the next step is judged afresh", async () => {
@@ -269,7 +282,7 @@ describe('the decision table', () => {
       const begun = new Promise<void>(begin => {
         env.worktree = () => (begin(), new Promise(resolve => void (finish = () => resolve(late))))
       })
-      const stopped = worktreeCheck(env, 'edit')
+      const stopped = worktreeCheck(env, EDIT)
       await begun
       const waiting = worktreeCheck({ ...env, signal: new AbortController().signal, worktree: async () => ({ path: JOB_WORKTREE }) }, 'start')
       seen.stop.abort()
