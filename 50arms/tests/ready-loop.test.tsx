@@ -445,7 +445,7 @@ describe('the ready-agent loop', () => {
 
     // CP-315 (EV-1340): a conversation that ends holding a registered sub-agent type must still carry the plugin's state across a /clear. The test engine's handle is plain data with no drop, so dropping the type fails here,
     // as it did in the real engine when the plugin kept a copy of the handle without its drop: the failed drop threw out of the session end before the carry ran, and the released /clear's report was never sent
-    testWithHeldEngine("a released /clear that ends a conversation holding a registered sub-agent type whose drop fails still carries the ready loop and sends the clear report", async ($, on) => {
+    testWithHeldEngine("a released /clear that ends a conversation holding a registered sub-agent type whose drop is missing or throws still carries the ready loop and sends the clear report", async ($, on) => {
       answerEngineClear(on)
       on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
       on('agent.register', (_$: any, e: any) => ({ value: { agent: `50arms:${e.name}` } }) as any)
