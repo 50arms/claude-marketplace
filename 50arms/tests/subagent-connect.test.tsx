@@ -10,7 +10,9 @@ import { test, dashboard, startSession } from './plan-kit'
 const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 const ENGINE = { origin: { plugin: 'engine' } }
-const OWN = { origin: { plugin: '50arms' } }
+// the plugin's own call carries its load's id; a call in the loop of a sub-agent the plugin started carries the plugin's name and no load id (CP-330, EV-1448)
+const OWN = { origin: { plugin: '50arms', pluginId: '50arms@inline' } }
+const STARTED_SUB_AGENT = { origin: { plugin: '50arms' } }
 const connectCalls = (d: any) => d.calls.filter((c: any) => c.tool === 'session_connect')
 const apiConnects = (d: any) => d.calls.filter((c: any) => c.tool === '50arms_api' && /me\/connect/.test(String(c.args.path)))
 
@@ -26,6 +28,11 @@ describe('the refusal (pure)', () => {
   test("a sub-agent's connect that names neither goes through (it only signs in)", () => {
     expect(subagentSessionConnectRefusal({ agentId: 'a1' }, ENGINE)).toBeNull()
     expect(subagentSessionConnectRefusal({ agentId: 'a1', target: '' }, ENGINE)).toBeNull()
+  })
+
+  test("a sub-agent the plugin started is refused as any sub-agent is", () => {
+    expect(subagentSessionConnectRefusal({ agentId: 'a1', target: 'CP-206' }, STARTED_SUB_AGENT)).toBe(SUBAGENT_CONNECT_REFUSAL)
+    expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/me/connect' }, STARTED_SUB_AGENT)).toBe(SUBAGENT_CONNECT_REFUSAL)
   })
 
   test("the main thread's connect (no agentId) goes through", () => {

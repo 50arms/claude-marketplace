@@ -97,8 +97,9 @@ describe('which tabs are a sub-agent\'s', () => {
   })
 })
 
-test("a call a plugin raised is no sub-agent's, though a hook in a sub-agent's loop raised it", () => {
-  expect(subagentOf({ agentId: 'a1' }, { plugin: '50arms' })).toBeNull()
+test("a call a plugin raised is no sub-agent's, though a hook in a sub-agent's loop raised it; a sub-agent the plugin started is a sub-agent (CP-330)", () => {
+  expect(subagentOf({ agentId: 'a1' }, { plugin: '50arms', pluginId: '50arms@inline' })).toBeNull()
+  expect(subagentOf({ agentId: 'a1' }, { plugin: '50arms' })).toBe('a1')
   expect(subagentOf({ agentId: 'a1' }, { plugin: 'engine' })).toBe('a1')
 })
 
