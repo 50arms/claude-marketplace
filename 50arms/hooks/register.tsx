@@ -6013,6 +6013,10 @@ function cardTypeEnv($: any): CardTypeEnv {
       return status
     },
     warn: (text: string) => void $.ui.toast(`${CARD_TYPE_FAULT}: ${text}`),
+    designerCheck: async call => {
+      const refused = await designerCallCheck(pacingEnv($, null), call, typeof call.agentId === 'string' ? call.agentId : undefined)
+      return refused === null ? null : { deny: refused.reason }
+    },
     // the plugin's own start: it passes the `agent.spawn` hooks (the worktree check, the pacing claim, the spawn records) like the model's own start, and is checked against no list of types
     start: input => $.agent.spawn(input),
     isBackground: async () => (await $.agent.limits()).isBackgroundEnabled === true,
@@ -7750,8 +7754,9 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, onCommand)
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
   on('tool.check', async ($, e, next) => {
-    // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort)
-    if (isAgentTool(String(e.tool))) {
+    // CP-312: the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort). A structured brief's call is judged
+    // in its own `tool.call` hook (`CardTypes.onAgentCall`) before its type is registered; the engine's check of the plugin's own start that follows carries no effort, so it is not judged again here
+    if (isAgentTool(String(e.tool)) && !cardTypes.isOwnStart((e as any).input?.subagent_type)) {
       const refused = await designerCallCheck(pacingEnv($, null), (e as any).input, (e as any).agentId)
       if (refused !== null) return refused
     }
