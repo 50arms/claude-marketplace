@@ -297,8 +297,18 @@ describe('a ready session takes a card of another repo', () => {
     expect(read.reached).toBe(false)
     expect(d.world.roleReads).toEqual([])
     read.release()
+    let release = () => {}
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
     await turnEnds($, d)
     expect(app.moves).toEqual([PLUGINS])
+    // the engine's /clear around the plugin's command: the conversation ends, $.state is emptied, the new conversation starts in the card's folder
+    const cleared = `${OWN_SESSION.session_id}-cleared-1`
+    await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+    d.wipeState()
+    d.world.sessionId = cleared
+    await $.classic.SessionStart({ source: 'clear', cwd: PLUGINS, session_id: cleared, transcript_path: '/work/cleared.jsonl' } as any)
+    release()
+    await d.clock.settle()
     expect(d.clearRuns).toHaveLength(1)
     // the cleared conversation: what the plugin started it with, and its next prompt and tool call
     const after = [...d.relay.submitted, ...((await $.prompt.submit({ text: 'next' })).context ?? []), ...(await bash($))]
