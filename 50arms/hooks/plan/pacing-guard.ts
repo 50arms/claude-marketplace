@@ -13,8 +13,8 @@ import type { PacingEnv } from './pacing-line'
 // answer. `pacing-line.ts` makes the claim (one deadline-bound call); this module decides which events word a refusal and fills their slots, picks the haiku downgrade for a claimed spawn
 // (`decideSpawn`, pure) and wires the handler (`spawnGuard`); register.tsx only wires the handler in with its dashboard call.
 //
-// A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`designerStartOf`): a structured brief whose `profile` is it (`briefOf`, the one reader of that brief), or a
-// brief whose first line does (`isDesignerBrief`). A design is always drawn by Opus or a better model, whatever the
+// A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`designerStartOf`): a structured brief whose `profile` is it (`briefOf`, the one reader of that brief;
+// the retired plain-text brief is refused by the Agent call's own hook, and is no designer here). A design is always drawn by Opus or a better model, whatever the
 // board says, so its floor is the higher of Opus and the model of the board's plan-design review grade, at that grade's effort: the model and effort that
 // `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. The floor is judged on the Agent tool's own call, in the `tool.check` hook (`designerCallCheck`),
 // because the start hook is never given the call's `effort` but the tool check sees the whole call: its `model`, its `effort` and its brief. A designer call below the floor
@@ -100,24 +100,16 @@ export function decideSpawn(verdict: PacingVerdict | null, requested: string | u
   return { kind: 'allow' }
 }
 
-// The designer profile's name: a spawn whose brief's first non-empty line starts with it followed by a space (`gate-designer <card id>`).
+// The designer profile's name: a start whose structured brief's `profile` is it.
 const DESIGNER_PROFILE = 'gate-designer'
-// The brief's first non-empty line, or null for a brief that is not a string or has none.
-export function firstLine(prompt: unknown): string | null {
-  if (typeof prompt !== 'string') return null
-  return prompt.split(/\r?\n/).map(line => line.trim()).find(line => line !== '') ?? null
-}
-export function isDesignerBrief(prompt: unknown): boolean {
-  return firstLine(prompt)?.startsWith(`${DESIGNER_PROFILE} `) ?? false
-}
 
-// A designer start: the card it names (null when it names none). Null for any other start: a
-// structured brief of another profile, or one that cannot be read (its own Agent call hook has refused it), is no designer whatever its first line says.
+// A designer start: the card it names (null when its target is no card). Null for any other start: a structured brief of another profile, one that cannot be read or a
+// brief that is not structured (its own Agent call hook refuses or passes it) is no designer whatever it says.
 export type DesignerStart = { card: string | null }
 export function designerStartOf(prompt: unknown): DesignerStart | null {
   const read = briefOf(prompt)
-  if (read !== null) return 'brief' in read && read.brief.profile === DESIGNER_PROFILE ? { card: read.brief.card } : null
-  return isDesignerBrief(prompt) ? { card: designerCardOf(prompt) } : null
+  if (read === null || !('brief' in read) || read.brief.profile !== DESIGNER_PROFILE) return null
+  return { card: read.brief.target.kind === 'card' ? read.brief.target.id : null }
 }
 
 // Effort levels, lowest first.
@@ -131,13 +123,6 @@ export type DesignerGrade = { model: Tier; effort: Effort }
 // The designer's floor: the higher of Opus and the grade's model, at the grade's effort.
 export function designerFloor(grade: DesignerGrade): DesignerGrade {
   return { model: TIERS.indexOf(grade.model) < TIERS.indexOf('opus') ? 'opus' : grade.model, effort: grade.effort }
-}
-
-// The card a designer brief names: the word after the profile on its first line (`gate-designer ABC-12`), or null when there is none.
-export function designerCardOf(prompt: unknown): string | null {
-  const first = firstLine(prompt)
-  if (first === null || !first.startsWith(`${DESIGNER_PROFILE} `)) return null
-  return first.slice(DESIGNER_PROFILE.length).trim().split(/\s+/)[0] || null
 }
 
 // Why a designer start is refused when the board's grade cannot be read (fail closed: no default floor stands in for it).
@@ -204,7 +189,7 @@ export async function designerCallCheck(env: PacingEnv, input: unknown, agentId?
   const designer = designerStartOf(call.prompt)
   if (designer === null) return null
   const card = designer.card
-  if (card === null) return { decision: 'deny', reason: "A designer brief names its card on its first line (gate-designer <card id>); this one names none, so its board's grade cannot be read and the start is refused." }
+  if (card === null) return { decision: 'deny', reason: 'A designer brief names its card ("card": "<card id>"); this one names none, so its board\'s grade cannot be read and the start is refused.' }
   const graded = await readDesignerGrade(env, card)
   if ('deny' in graded) return { decision: 'deny', reason: graded.deny }
   const shortfall = designerShortfall(graded.grade, typeof call.model === 'string' ? call.model : undefined, typeof call.effort === 'string' ? call.effort : null, typeof call.subagent_type === 'string' ? call.subagent_type : 'the built-in agent')
