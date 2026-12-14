@@ -8,7 +8,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
+import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
 import { test, SURFACES, dashboard, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
@@ -605,6 +605,29 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(Object.keys(cur)[0]).toBe('a0')
   })
 
+  // CP-309 (EV-1311): on an engine that gives the sub-agent a SubagentHandback tool, the engine delivers its report and raises agent.report inside that call, before it answers
+  test('a report that arrives while its sub-agent hands it back through the engine waits for the hand-back: answered, it is settled; failed, it is owed', () => {
+    const notice = reportNotice('build', 'a1', 'completed', 'All done.')
+    const handing = ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1')
+    const received = ownReportReceived(handing, report())
+    expect(received.first).toBe(true)
+    expect(ownReportsOwed(received.next)).toEqual([])
+    expect(ownHandbackEnded(received.next, 'a1', true)).toEqual({})
+    expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
+  })
+
+  test('a hand-back the engine answered before the report arrived leaves that report owing nothing but its finish', () => {
+    const delivered = ownHandbackEnded(ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1'), 'a1', true)
+    expect(ownReportReceived(delivered, report())).toEqual({ next: {}, first: true })
+  })
+
+  test('a hand-back of an agent the plugin did not start, or of a start whose report is already owed, changes nothing', () => {
+    const owedAlready = ownReportReceived(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), report()).next
+    expect(ownHandbackStarted(owedAlready, 'a1')).toBe(owedAlready)
+    expect(ownHandbackStarted(owedAlready, 'a9')).toBe(owedAlready)
+    expect(ownHandbackEnded(owedAlready, 'a9', true)).toBe(owedAlready)
+  })
+
   test("the first report of a start the plugin made returns its record once, for a report that comes before the owed record is written; the report of an agent that is not the start's returns none", async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
@@ -923,6 +946,53 @@ for (const surface of SURFACES) {
       const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } } })
       await d.clock.settle()
       expect(toldReports(d)).toEqual([REPORT, reportNotice('second', 'a2', 'completed', 'Second.')])
+      expect(owed(d)).toEqual({})
+    })
+
+    // CP-309 (EV-1311): the engine of the sub-agent's SubagentHandback call raises the start's report inside it and answers whether it delivered it
+    const handsBack = (on: any, $: any, result: unknown) => on('tool.call', { tool: /^SubagentHandback$/ }, async () => (await reportOf($), result) as any)
+    const handBack = ($: any) => $.tool.call({ tool: 'SubagentHandback', tool_use_id: 'toolu_hb', message: 'All done.', agentId: 'a1' } as any)
+    const DELIVERED = { result: { success: true, message: 'Report delivered to your caller.' }, text: '{"success":true,"message":"Report delivered to your caller."}' }
+
+    test("a report the engine hands back to the orchestrator is not told again, and the start ends as every start's does", async ($, on) => {
+      handsBack(on, $, DELIVERED)
+      const d = await started($, on)
+      await handBack($)
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([])
+      expect(owed(d)).toEqual({})
+      expect(finishRecords(d)).toContainEqual({ id: 'a1', label: '"build" (a1) (its brief named CP-200)' })
+      expect(briefsOf(d)['a1']).toBeUndefined()
+    })
+
+    test('a report the engine hands back to the sub-agent that made the call is not sent to it again', async ($, on) => {
+      handsBack(on, $, DELIVERED)
+      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: spawned({ direct: false, parent: 'a77' }) })
+      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
+      await handBack($)
+      await d.clock.settle()
+      expect(d.sends).toEqual([])
+      expect(owed(d)).toEqual({})
+    })
+
+    test("a hand-back the engine answered without delivering it (its review withheld the report) is the engine's verdict: the plugin does not tell the report around it", async ($, on) => {
+      handsBack(on, $, { result: { success: false, message: 'The report was withheld.' }, text: '{"success":false}' })
+      const d = await started($, on)
+      await handBack($)
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([])
+      expect(owed(d)).toEqual({})
+    })
+
+    test('a hand-back call that fails delivered nothing: the plugin tells the report once', async ($, on) => {
+      on('tool.call', { tool: /^SubagentHandback$/ }, async () => {
+        await reportOf($)
+        throw new Error('the hand-back could not be delivered')
+      })
+      const d = await started($, on)
+      await handBack($).catch(() => undefined)
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([NOTICE])
       expect(owed(d)).toEqual({})
     })
 
