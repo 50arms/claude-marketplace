@@ -1,11 +1,16 @@
 import type { AgentSpawnInput, AgentSpawnResult, BuiltinToolResults } from 'claude-code'
 
-// A sub-agent holds its agent role and its card's behavior policies in its system prompt, where its own compaction cannot remove them and nothing has to fetch them.
-// The orchestrator states what it wants in the Agent call's brief, a JSON object: `{"profile": "<agent profile>", "card": "<card id>", "gate": "...", "system_message": "...",
-// "message": "..."}`, the last three optional (`gate` names the quality gate of a gate reviewer's start, which the profile's instruction route needs). The plugin reads the profile's
-// instruction for the card (and gate) from the dashboard, as the dashboard answers it to the orchestrator's own key (one text for every caller: the plugin only places it), registers
-// one agent type for that start in the engine's memory (no file on disk) whose system prompt is the plugin's base text, that instruction and `system_message`, and whose effort is the
-// call's, and starts the sub-agent as that type with `message` as its first message. A brief that is no such object starts an ordinary sub-agent, untouched.
+import { serverToolName } from '../plan/config'
+import { BROWSER_SERVER } from '../relay/browser'
+
+// A sub-agent holds its agent role and its job's behavior policies in its system prompt, where its own compaction cannot remove them and nothing has to fetch them.
+// The orchestrator states what it wants in the Agent call's brief, a JSON object: `{"profile": "<agent profile>", <one target>, "gate": "...", "system_message": "...", "message": "..."}`,
+// the last three optional. The target is exactly one of `"card": "<card id>"`, `"plan": "PLAN-<n>"`, `"behavior_policy": "BP-<n>" | "BPC-<n>"`, `"behavior_group": "BPG-<n>" | "BPGC-<n>"`
+// and `"behavior_library": true`; `gate` names the quality gate of a gate reviewer's start, which the profile's instruction route needs, and is given only with a card. The plugin reads the
+// profile's instruction for the target (and gate) from the dashboard, as the dashboard answers it to the orchestrator's own key (one text for every caller: the plugin only places it), with
+// the tools the role may use, registers one agent type for that start in the engine's memory (no file on disk) whose system prompt is the plugin's base text, that instruction and
+// `system_message`, whose tools are the role's and whose effort is the call's, and starts the sub-agent as that type with `message` as its first message. A brief that is no such object
+// starts an ordinary sub-agent, untouched, but for the retired plain-text brief (`<profile> <target> [<gate>]` on its first line), which is refused with the JSON form to write.
 //
 // The Agent call's own hook starts the sub-agent itself. The engine fixes the list of types an Agent call may start before that call's hook runs, and a type registered inside the hook is
 // never in it, so a start left to the engine is denied as naming no agent it can dispatch (a type registered in an earlier turn is in the list). The plugin's own start of a type is checked against
@@ -18,16 +23,18 @@ import type { AgentSpawnInput, AgentSpawnResult, BuiltinToolResults } from 'clau
 // which the engine does give a task of its own.
 //
 // A type is one start's own (its prompt carries that start's `system_message`, and the engine resumes a finished sub-agent under its type): each start reads the instruction again and
-// registers a type of its own, so each sub-agent is given the card's policies as they are at its start, and a later start of the same profile and card never changes the system prompt
-// an earlier sub-agent runs, or is resumed, under. Each registration also removes the types of Done or Cancelled cards; every type ends with the session. The pure part is here; every
-// `$` call is in the hooks module, which hands each call of this one its calls (`CardTypeEnv`).
+// registers a type of its own, so each sub-agent is given the policies as they are at its start, and a later start of the same profile and target never changes the system prompt
+// an earlier sub-agent runs, or is resumed, under. Each registration also removes the types of Done or Cancelled cards (a type of any other target stays); every type ends with the
+// session. The pure part is here; every `$` call is in the hooks module, which hands each call of this one its calls (`CardTypeEnv`).
 
 export type Registered = { agent: string; dispose: () => Promise<void> }
 
 export type CardTypeEnv = {
-  // the agent profile instruction of the profile for the card (and the gate a gate reviewer's names), whole; throws with the reason when it cannot be read (an unknown profile, card or
-  // gate is one)
-  instruction: (profile: string, card: string, gate: string | undefined) => Promise<string>
+  // the agent profile instruction of the profile for the instruction query (`instructionQuery`: the target, and the gate a gate reviewer's names), whole, and the answer's `tools` as it
+  // came (`toolsOf` reads it); throws with the reason when it cannot be read (an unknown profile, target or gate is one)
+  instruction: (profile: string, query: Record<string, string>) => Promise<{ instruction: string; tools: unknown }>
+  // the session's own dashboard MCP server, whose names the role's platform tools take (an operator session's is the plugin's, a dispatched agent's `platform`)
+  server: () => Promise<string>
   // the plugin's base text that opens the type's system prompt
   baseText: () => string
   // registers the agent type; throws with the engine's reason
@@ -52,22 +59,49 @@ export type Started = { deny?: string }
 // what a sub-agent's report is: how its run ended and its final text
 export type Report = { agentId: string; subagentType: string; status: 'completed' | 'failed' | 'stopped'; text: string }
 
-export type CardTypeSpec = { name: string; description: string; prompt: string; effort: string }
+export type CardTypeSpec = { name: string; description: string; prompt: string; tools: string[]; effort: string }
 
-export type Brief = { profile: string; card: string; gate?: string; systemMessage?: string; message?: string }
+// What one start works on: exactly one card, plan, behavior policy, behavior group or the behavior library. `id` is the ref as the brief wrote it (a plan's `PLAN-<n>`, a policy's `BP-<n>`).
+export type Target =
+  | { kind: 'card'; id: string }
+  | { kind: 'plan'; id: string }
+  | { kind: 'behavior_policy'; id: string }
+  | { kind: 'behavior_group'; id: string }
+  | { kind: 'behavior_library' }
+
+export type Brief = { profile: string; target: Target; gate?: string; systemMessage?: string; message?: string }
 
 // a profile's or a gate's name
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const CARD = /^[A-Z][A-Z0-9]*-[0-9]+$/
-const BRIEF_KEYS = ['profile', 'card', 'gate', 'system_message', 'message']
+const TARGET_KEYS = ['card', 'plan', 'behavior_policy', 'behavior_group', 'behavior_library'] as const
+type TargetKey = (typeof TARGET_KEYS)[number]
+const BRIEF_KEYS = ['profile', ...TARGET_KEYS, 'gate', 'system_message', 'message']
+
+// each target field's value: the ref it must be, and what the refusal of another value says
+const TARGET_REFS: Record<Exclude<TargetKey, 'behavior_library'>, { ref: RegExp; refused: string }> = {
+  card: { ref: CARD, refused: '"card" is not a card id (for example ABC-12)' },
+  plan: { ref: /^PLAN-[0-9]+$/, refused: '"plan" is not a plan ref (PLAN-<n>)' },
+  behavior_policy: { ref: /^BPC?-[0-9]+$/, refused: '"behavior_policy" is not a behavior policy ref (BP-12 or BPC-12)' },
+  behavior_group: { ref: /^BPGC?-[0-9]+$/, refused: '"behavior_group" is not a behavior group ref (BPG-12 or BPGC-12)' },
+}
+
+function targetOf(key: TargetKey, value: unknown): { target: Target } | { refuse: string } {
+  if (key === 'behavior_library') return value === true ? { target: { kind: 'behavior_library' } } : { refuse: '"behavior_library" is not true' }
+  return typeof value === 'string' && TARGET_REFS[key].ref.test(value) ? { target: { kind: key, id: value } } : { refuse: TARGET_REFS[key].refused }
+}
 
 // What a brief is: a JSON object holding a `profile` key is a structured brief and is read whole or refused with its reason; text that is no such object (plain words, JSON with no
 // `profile`) is an ordinary brief, null. A brief that is written as YAML cannot be told from plain words by what it says, so a `profile:` first line is refused, never started bare.
-export function briefOf(prompt: unknown): { brief: Brief } | { refuse: string } | null {
+// The retired brief, plain text whose first line is `<profile> <target> [<gate>]`, asked the sub-agent to fetch its own instruction: it is `retired`, with the JSON form to write.
+export function briefOf(prompt: unknown): { brief: Brief } | { refuse: string } | { retired: { line: string; form: string } } | null {
   if (typeof prompt !== 'string') return null
   const text = prompt.trim()
   if (/^profile\s*:/.test(text)) return { refuse: 'the brief is written as YAML, and the plugin reads a JSON object' }
-  if (!text.startsWith('{')) return null
+  if (!text.startsWith('{')) {
+    const retired = retiredBriefOf(text)
+    return retired === null ? null : { retired }
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -79,40 +113,99 @@ export function briefOf(prompt: unknown): { brief: Brief } | { refuse: string } 
   const unknown = Object.keys(o).filter(k => !BRIEF_KEYS.includes(k))
   if (unknown.length > 0) return { refuse: `the brief has no field ${unknown.map(k => `"${k}"`).join(', ')}: its fields are ${BRIEF_KEYS.join(', ')}` }
   if (typeof o.profile !== 'string' || !NAME.test(o.profile)) return { refuse: '"profile" is not the name of an agent profile' }
-  if (typeof o.card !== 'string' || !CARD.test(o.card)) return { refuse: '"card" is not a card id (for example ABC-12)' }
+  const named = TARGET_KEYS.filter(k => o[k] !== undefined)
+  if (named.length !== 1) return { refuse: named.length === 0 ? `the brief names no target: it names exactly one of ${TARGET_KEYS.join(', ')}` : `the brief names ${named.join(' and ')}: it names exactly one target` }
+  const read = targetOf(named[0], o[named[0]])
+  if ('refuse' in read) return read
   if (o.gate !== undefined && (typeof o.gate !== 'string' || !NAME.test(o.gate))) return { refuse: '"gate" is not the name of a quality gate (for example code-architecture)' }
+  if (o.gate !== undefined && read.target.kind !== 'card') return { refuse: '"gate" is given only with "card" (a gate reviewer\'s start)' }
   for (const key of ['system_message', 'message']) if (o[key] !== undefined && typeof o[key] !== 'string') return { refuse: `"${key}" is not text` }
-  return { brief: { profile: o.profile, card: o.card, gate: o.gate as string | undefined, systemMessage: o.system_message as string | undefined, message: o.message as string | undefined } }
+  return { brief: { profile: o.profile, target: read.target, gate: o.gate as string | undefined, systemMessage: o.system_message as string | undefined, message: o.message as string | undefined } }
 }
 
-// The short name of a start's type: the plugin names it `<plugin>:<profile>-<card id>[-<gate>]-<start>`, `start` the start's own mark (`<load>-<n>`: the tag of this load of the plugin
-// and the start's number in it), so no two starts share one, across a reload too. Lowercase, so it holds only the letters, digits and `-` a type name takes.
-export const cardTypeName = (brief: Brief, start: string): string => [brief.profile, brief.card.toLowerCase(), ...(brief.gate === undefined ? [] : [brief.gate]), start].join('-')
+// The retired brief's first line, exactly `<profile> <card id> [<gate>]`, `<profile> PLAN-<n>` (or a BP, BPC, BPG or BPGC ref: each is written as a card id is) or `<profile> library`,
+// and the JSON form that says the same; null for any other text, which is an ordinary brief.
+function retiredBriefOf(text: string): { line: string; form: string } | null {
+  const line = text.split(/\r?\n/)[0].trim()
+  const words = line.split(/[ \t]+/)
+  const [profile, ref, gate] = words
+  if (words.length < 2 || words.length > 3 || !NAME.test(profile)) return null
+  if (ref === 'library' ? gate !== undefined : !CARD.test(ref) || (gate !== undefined && !NAME.test(gate))) return null
+  const key: TargetKey = ref === 'library' ? 'behavior_library' : /^PLAN-[0-9]+$/.test(ref) ? 'plan' : /^BPGC?-[0-9]+$/.test(ref) ? 'behavior_group' : /^BPC?-[0-9]+$/.test(ref) ? 'behavior_policy' : 'card'
+  const fields = [`"profile": "${profile}"`, key === 'behavior_library' ? '"behavior_library": true' : `"${key}": "${ref}"`, ...(gate !== undefined && key === 'card' ? [`"gate": "${gate}"`] : []), '"message": "<the rest of the brief>"']
+  return { line, form: `{${fields.join(', ')}}` }
+}
 
-export function cardTypeSpec(brief: Brief, start: string, base: string, instruction: string, effort: string): CardTypeSpec {
+// The instruction route's query for a brief: its target (a plan by its number alone) and a gate reviewer's gate.
+export function instructionQuery(brief: Brief): Record<string, string> {
+  const t = brief.target
+  const target: Record<string, string> = t.kind === 'behavior_library' ? { behavior_library: 'true' } : t.kind === 'plan' ? { plan: t.id.slice('PLAN-'.length) } : { [t.kind]: t.id }
+  return brief.gate === undefined ? target : { ...target, gate: brief.gate }
+}
+
+// A target as the type's name, its description and a refusal write it
+const targetRef = (t: Target): string => (t.kind === 'behavior_library' ? 'the behavior library' : t.id)
+const targetWords = (t: Target): string => (t.kind === 'behavior_library' ? 'the behavior library' : `${t.kind.replace('_', ' ')} ${t.id}`)
+const cardOf = (t: Target): string | null => (t.kind === 'card' ? t.id : null)
+
+// The short name of a start's type: the plugin names it `<plugin>:<profile>-<target>[-<gate>]-<start>`, the target its ref (`library` for the behavior library), `start` the start's own
+// mark (`<load>-<n>`: the tag of this load of the plugin and the start's number in it), so no two starts share one, across a reload too. Lowercase, so it holds only the letters, digits
+// and `-` a type name takes.
+export const cardTypeName = (brief: Brief, start: string): string =>
+  [brief.profile, brief.target.kind === 'behavior_library' ? 'library' : brief.target.id.toLowerCase(), ...(brief.gate === undefined ? [] : [brief.gate]), start].join('-')
+
+// The tools a role may use, as the instruction route answers them: `builtin`, built-in tool names as Claude Code's tool universe names them, and `platform`, tools of the 50 Arms
+// platform MCP server by their bare names. A type takes them by this session's names: `Task` is the Agent tool, `Bash` brings `PowerShell` (a Windows build's shell tool, absent
+// elsewhere), and a platform tool is named for the session's own server. Every role may use the session's browser pane (`mcp__Claude_Browser__*`). An answer with no list, or one
+// that is malformed, is refused: a role never runs with every tool in its place (a dashboard older than this plugin answers none).
+const BUILTIN_TOOL = /^[A-Z][A-Za-z0-9]*$/
+// a bare name: one that already names a server (`mcp__...`) is no platform tool's
+const PLATFORM_TOOL = /^(?!mcp__)[a-z0-9][a-z0-9_]*$/
+export function toolsOf(raw: unknown, server: string): { tools: string[] } | { refuse: string } {
+  if (raw === undefined || raw === null) return { refuse: 'the answer carried no "tools": the 50 Arms dashboard is older than this plugin' }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { refuse: 'the answer\'s "tools" is not an object of "builtin" and "platform" tool names' }
+  const o = raw as Record<string, unknown>
+  for (const [key, pattern] of [['builtin', BUILTIN_TOOL], ['platform', PLATFORM_TOOL]] as const) {
+    const list = o[key]
+    if (!Array.isArray(list)) return { refuse: `the answer's "tools" has no "${key}" list` }
+    const bad = list.find(n => typeof n !== 'string' || !pattern.test(n))
+    if (bad !== undefined) return { refuse: `the answer's "tools.${key}" holds ${JSON.stringify(bad)}, which is no tool name` }
+  }
+  const builtin = (o.builtin as string[]).flatMap(n => (n === 'Task' ? ['Agent'] : n === 'Bash' ? ['Bash', 'PowerShell'] : [n]))
+  const platform = (o.platform as string[]).map(n => serverToolName(server, n))
+  return { tools: [...new Set([...builtin, ...platform, serverToolName(BROWSER_SERVER, '*')])] }
+}
+
+export function cardTypeSpec(brief: Brief, start: string, base: string, instruction: string, tools: string[], effort: string): CardTypeSpec {
   const parts = [base, instruction, ...(brief.systemMessage === undefined || brief.systemMessage.trim() === '' ? [] : [brief.systemMessage])]
   const gate = brief.gate === undefined ? '' : ` for its ${brief.gate} gate`
-  return { name: cardTypeName(brief, start), description: `A ${brief.profile} sub-agent of card ${brief.card}${gate}, started by the plugin for its orchestrator.`, prompt: parts.join('\n\n'), effort }
+  return { name: cardTypeName(brief, start), description: `A ${brief.profile} sub-agent of ${targetWords(brief.target)}${gate}, started by the plugin for its orchestrator.`, prompt: parts.join('\n\n'), tools, effort }
 }
 
 // The first message of a sub-agent whose brief carries no `message`: the Agent call needs one, and everything the sub-agent has to do is in its system prompt.
-export const START_MESSAGE = 'Your role, your card and your task are in your system prompt. Begin.'
+export const START_MESSAGE = 'Your role, your card or job and your task are in your system prompt. Begin.'
 
 const FINISHED = ['Done', 'Cancelled']
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
 
-const what = (b: Brief) => `${b.profile} start of ${b.card}${b.gate === undefined ? '' : ` (${b.gate})`}`
+const what = (b: Brief) => `${b.profile} start of ${targetRef(b.target)}${b.gate === undefined ? '' : ` (${b.gate})`}`
 
 // Refusal (section 565 "Refusals" of the event-system plan): a structured brief that cannot be read, so the sub-agent is never started on a guess; stays code.
 export const briefRefusedReason = (why: string) =>
-  `This sub-agent start is refused: ${why}. Write the brief as one JSON object, {"profile": "<agent profile>", "card": "<card id>", "gate": "<a gate reviewer's quality gate, optional>", "system_message": "<kept in its system prompt, optional>", "message": "<its first message, optional>"}, or as plain text for an ordinary sub-agent, and start it again.`
+  `This sub-agent start is refused: ${why}. Write the brief as one JSON object naming its profile and exactly one target, {"profile": "<agent profile>", "card": "<card id>" or "plan": "PLAN-<n>" or "behavior_policy": "BP-<n> or BPC-<n>" or "behavior_group": "BPG-<n> or BPGC-<n>" or "behavior_library": true, "gate": "<a gate reviewer's quality gate, with a card only, optional>", "system_message": "<kept in its system prompt, optional>", "message": "<its first message, optional>"}, or as plain text for an ordinary sub-agent, and start it again.`
+// Refusal (section 565 "Refusals" of the event-system plan): the retired plain-text brief, whose sub-agent fetched its own instruction; the JSON form that says the same is given; stays code.
+export const retiredBriefReason = (line: string, form: string) =>
+  `This sub-agent start is refused: its brief opens with "${line}", the retired form whose sub-agent fetched its own instruction. A sub-agent never fetches its instruction any more: the plugin reads it into the sub-agent's system prompt. Write the brief as one JSON object, ${form} ("system_message" optional), and start it again; for an ordinary sub-agent, write plain text that does not open with a profile and a target.`
 // Refusal (section 565 "Refusals" of the event-system plan): a start names its model and its effort in its own call, since its own agent type takes them from the call; stays code.
 export const modelAndEffortReason = (brief: Brief, missing: string[]) =>
   `This ${what(brief)} is refused: it names no ${missing.join(' and no ')} in its own call. A sub-agent of a brief's profile runs as its start's own agent type, which takes its model and effort from the call, so pass both in the Agent call and start it again.`
-// Refusal (section 565 "Refusals" of the event-system plan): the role and policies could not be read (an unknown profile or card among the causes), so the sub-agent would start without them; stays code.
+// Refusal (section 565 "Refusals" of the event-system plan): the role and policies could not be read (an unknown profile, target or gate among the causes), so the sub-agent would start without them; stays code.
 export const instructionFailedReason = (brief: Brief, failure: string) =>
-  `This ${what(brief)} is refused: its agent role and behavior policies could not be read (${failure}), and a sub-agent never starts without them or with them left for it to fetch. Fix the profile, the card or the gate in the brief, or the cause named, and start it again.`
+  `This ${what(brief)} is refused: its agent role and behavior policies could not be read (${failure}), and a sub-agent never starts without them or with them left for it to fetch. Fix the profile, the target or the gate in the brief, or the cause named, and start it again.`
+// Refusal (section 565 "Refusals" of the event-system plan): the tools the role may use could not be read, and a role never runs with every tool in their place; stays code.
+export const toolsFailedReason = (brief: Brief, failure: string) =>
+  `This ${what(brief)} is refused: the tools its role may use could not be read (${failure}), and a sub-agent never starts with every tool in their place. Tell the person: 50 Arms must answer the role's tools.`
 // Refusal (section 565 "Refusals" of the event-system plan): the engine refused the type; stays code.
 export const registerFailedReason = (brief: Brief, failure: string) =>
   `This ${what(brief)} is refused: its agent type could not be registered (${failure}), and a sub-agent never starts without it. Start it again; if it keeps failing, tell the person.`
@@ -201,8 +294,8 @@ export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] => Object.ent
 type Start = { brief: Brief; message: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
 
 export class CardTypes {
-  // the type registered for each start, by its short name
-  private readonly types = new Map<string, Registered & { card: string }>()
+  // the type registered for each start, by its short name, with the card it works on (null: a start of another target)
+  private readonly types = new Map<string, Registered & { card: string | null }>()
   // the starts the plugin made itself, by the type's full name (one start's own type)
   private readonly starts = new Map<string, Start>()
   // the number of this load's last start, which names its type with the load's tag
@@ -221,7 +314,7 @@ export class CardTypes {
   async onAgentCall(env: CardTypeEnv, e: Record<string, unknown>, next: (e: any) => Promise<any>): Promise<any> {
     const read = e.subagent_type === 'fork' ? null : briefOf(e.prompt)
     if (read === null) return next(e)
-    if ('refuse' in read) return { deny: briefRefusedReason(read.refuse) }
+    if (!('brief' in read)) return { deny: refusalOf(read) }
     const { brief } = read
     const missing = [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
@@ -263,7 +356,7 @@ export class CardTypes {
   onAgentCallFailed(e: Record<string, unknown>, failure: HookFailure, next: (e: any) => Promise<any>): Promise<any> | any {
     const read = e.subagent_type === 'fork' ? null : briefOf(e.prompt)
     if (read === null) return next(e)
-    return { deny: 'refuse' in read ? briefRefusedReason(read.refuse) : typeCallFailedReason(read.brief, failureText(failure)) }
+    return { deny: 'brief' in read ? typeCallFailedReason(read.brief, failureText(failure)) : refusalOf(read) }
   }
 
   // `agent.spawn`: the plugin's own start of a type runs with its brief's message as its first message (its spawn carries the brief itself, which the usage-pacing guard and the brief records
@@ -307,28 +400,34 @@ export class CardTypes {
     await Promise.allSettled(all.map(t => t.dispose()))
   }
 
-  // reads the instruction, removes the types of finished cards and registers the start's own type
+  // reads the instruction and the role's tools, removes the types of finished cards and registers the start's own type
   private async prepare(env: CardTypeEnv, brief: Brief, effort: string): Promise<Registered | { deny: string }> {
-    let instruction: string
+    let read: { instruction: string; tools: unknown }
+    let server: string
     try {
-      instruction = await env.instruction(brief.profile, brief.card, brief.gate)
+      read = await env.instruction(brief.profile, instructionQuery(brief))
+      server = await env.server()
     } catch (err) {
       return { deny: instructionFailedReason(brief, messageOf(err)) }
     }
-    await this.removeFinished(env, brief.card)
+    const tools = toolsOf(read.tools, server)
+    if ('refuse' in tools) return { deny: toolsFailedReason(brief, tools.refuse) }
+    const card = cardOf(brief.target)
+    await this.removeFinished(env, card)
     try {
       this.startCount += 1
-      const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), instruction, effort)
+      const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), read.instruction, tools.tools, effort)
       const registered = await env.register(spec)
-      this.types.set(spec.name, { ...registered, card: brief.card })
+      this.types.set(spec.name, { ...registered, card })
       return registered
     } catch (err) {
       return { deny: registerFailedReason(brief, messageOf(err)) }
     }
   }
 
-  private async removeFinished(env: CardTypeEnv, except: string): Promise<void> {
-    const cards = [...new Set([...this.types.values()].map(t => t.card))].filter(c => c !== except)
+  // only a card's types end with it: a type of another target stays until the session ends
+  private async removeFinished(env: CardTypeEnv, except: string | null): Promise<void> {
+    const cards = [...new Set([...this.types.values()].map(t => t.card))].filter((c): c is string => c !== null && c !== except)
     const finished = new Set<string>()
     await Promise.all(cards.map(async card => {
       try {
@@ -338,7 +437,7 @@ export class CardTypes {
       }
     }))
     for (const [name, type] of [...this.types.entries()]) {
-      if (!finished.has(type.card)) continue
+      if (type.card === null || !finished.has(type.card)) continue
       // a type the engine fails to drop stays registered and hidden, and is dropped again by the next registration: its failure is never this start's
       try {
         await type.dispose()
@@ -351,6 +450,9 @@ export class CardTypes {
     }
   }
 }
+
+// the refusal of a brief that is not read: one that cannot be, or the retired plain-text one
+const refusalOf = (read: { refuse: string } | { retired: { line: string; form: string } }): string => ('refuse' in read ? briefRefusedReason(read.refuse) : retiredBriefReason(read.retired.line, read.retired.form))
 
 // why a hook failed, as its `.catch` handler reads it on `next.error`
 export type HookFailure = { readonly kind: 'throw' | 'timeout'; readonly message?: string }

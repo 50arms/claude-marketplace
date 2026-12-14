@@ -39,9 +39,10 @@ export const HOLD_LINES: Record<HoldReason, string> = {
 }
 
 // What opens the system prompt of a sub-agent's own agent type, made for its start from a structured brief (hooks/builder/card-type.ts), before the agent profile instruction the plugin places after it: the sub-agent
-// starts with its role and its card's behavior policies already in hand, so it is told not to fetch them and not to hold the card. No bundle event reaches a system prompt.
+// starts with its role and the behavior policies of its card or job (a plan, a behavior policy or group, the behavior library) already in hand, so it is told not to fetch them and not to hold the card or plan.
+// No bundle event reaches a system prompt.
 export const CARD_TYPE_BASE =
-  "[50 ARMS] You are a sub-agent started by the agent that holds this card, for part of its work. Your agent role and the card's behavior policies follow, below this line, as the agent profile instruction gives them for the card: they are already yours, so never fetch that instruction, and never connect to, pick up or hold the card. Your task is the brief you are given."
+  "[50 ARMS] You are a sub-agent started by another agent for part of its work on a card or job. Your agent role and its behavior policies follow, below this line, as the agent profile instruction gives them: they are already yours, so never fetch that instruction, and never connect to, pick up or hold the card or plan. Your task is the brief you are given."
 
 // The plugin events a loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
 // other event never passes a hold line through (`textsOf`), except the reason of a refused sub-agent start, which is itself the result of a tool call (`refusalWords`).

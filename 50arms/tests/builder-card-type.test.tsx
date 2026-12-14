@@ -1,20 +1,24 @@
 import "./run-tests-with-npm-test.generated"
-// a sub-agent whose brief is a JSON object naming an agent profile and a card (and a gate reviewer's gate) starts as its start's own agent type, registered in the engine's memory, whose system
-// prompt is the plugin's base text, the profile's instruction for the card and the brief's system message, and whose effort is the call's. The engine fixes the list of types an Agent call
+// a sub-agent whose brief is a JSON object naming an agent profile and one target (a card and a gate reviewer's gate, a plan, a behavior policy or group, the behavior library) starts as its start's
+// own agent type, registered in the engine's memory, whose system prompt is the plugin's base text, the profile's instruction for the target and the brief's system message, whose tools are the
+// role's as the instruction answers them, and whose effort is the call's. The engine fixes the list of types an Agent call
 // may start before the call's hook runs, so a type made in the hook is never in it: the hook starts the sub-agent itself and answers the call. The fake engine below holds that rule and nothing
 // else: its list of startable types is built when the Agent call begins, from its ordinary types and the registered types still offered; a start the engine runs for a call is denied for a type
 // outside it; the plugin's own start is checked against no list. The tests read outcomes (what started, with what system prompt and first message, what the call answered, what the orchestrator was told).
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, startFailedReason, subAgentFailedReason, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
+import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
 import { test, SURFACES, dashboard, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
 const TYPE = '50arms:work-cp-200-l-1'
 const nth = (n: number, name = 'work-cp-200') => `50arms:${name}-l-${n}`
 const INSTRUCTION = '# The mantra\n\nThe role and the card behavior policies at pin number 1.'
-const BRIEF: Brief = { profile: 'work', card: 'CP-200' }
+const BRIEF: Brief = { profile: 'work', target: { kind: 'card', id: 'CP-200' } }
+// the role's tools as the instruction route answers them, and as the type takes them in an operator session (the plugin's own platform server)
+const TOOLS_ANSWER = { builtin: ['Bash', 'Read', 'Edit', 'Task'], platform: ['50arms_api', 'docs_read'] }
+const TOOLS = ['Bash', 'PowerShell', 'Read', 'Edit', 'Agent', 'mcp__plugin_50arms_platform__50arms_api', 'mcp__plugin_50arms_platform__docs_read', 'mcp__Claude_Browser__*']
 const fresh = () => new CardTypes('l')
 const brief = (over: Record<string, unknown> = {}) => JSON.stringify({ profile: 'work', card: 'CP-200', message: 'Build acceptance item 95937.', ...over })
 const call = (over: Record<string, unknown> = {}) => ({ tool_use_id: 'toolu_1', subagent_type: 'general-purpose', prompt: brief(), description: 'build', model: 'sonnet', effort: 'medium', ...over })
@@ -38,7 +42,8 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
   const w: World = { registered: [], disposed: [], reads: [], statusReads: [], warned: [], started: [], seenPrompts: [], known: new Set() }
   let n = 0
   const env: CardTypeEnv = {
-    instruction: async (profile, card, gate) => (w.reads.push([profile, card, ...(gate === undefined ? [] : [gate])].join(' ')), INSTRUCTION),
+    instruction: async (profile, query) => (w.reads.push([profile, ...Object.entries(query).map(([k, v]) => `${k}=${v}`)].join(' ')), { instruction: INSTRUCTION, tools: TOOLS_ANSWER }),
+    server: async () => 'plugin:50arms:platform',
     baseText: () => CARD_TYPE_BASE,
     register: async spec => {
       w.registered.push(spec)
@@ -102,37 +107,108 @@ const settle = () => new Promise(r => setTimeout(r, 0))
 describe("a sub-agent's type", () => {
   test("is named for its profile, card, gate and start and holds the base text, the instruction, then the brief system message, as its whole system prompt, at the call's effort", () => {
     expect(cardTypeName(BRIEF, 'l-1')).toBe('work-cp-200-l-1')
-    expect(cardTypeName({ profile: 'gate-reviewer', card: 'CP-200', gate: 'code-architecture' }, 'l-7')).toBe('gate-reviewer-cp-200-code-architecture-l-7')
-    const spec = cardTypeSpec({ ...BRIEF, systemMessage: 'Keep to the card.' }, 'l-1', CARD_TYPE_BASE, INSTRUCTION, 'high')
+    expect(cardTypeName({ ...BRIEF, profile: 'gate-reviewer', gate: 'code-architecture' }, 'l-7')).toBe('gate-reviewer-cp-200-code-architecture-l-7')
+    const spec = cardTypeSpec({ ...BRIEF, systemMessage: 'Keep to the card.' }, 'l-1', CARD_TYPE_BASE, INSTRUCTION, TOOLS, 'high')
     expect(spec.name).toBe('work-cp-200-l-1')
     expect(spec.prompt).toBe(`${CARD_TYPE_BASE}\n\n${INSTRUCTION}\n\nKeep to the card.`)
-    expect(cardTypeSpec({ ...BRIEF, systemMessage: '  ' }, 'l-1', CARD_TYPE_BASE, INSTRUCTION, 'high').prompt).toBe(`${CARD_TYPE_BASE}\n\n${INSTRUCTION}`)
+    expect(cardTypeSpec({ ...BRIEF, systemMessage: '  ' }, 'l-1', CARD_TYPE_BASE, INSTRUCTION, TOOLS, 'high').prompt).toBe(`${CARD_TYPE_BASE}\n\n${INSTRUCTION}`)
     expect(spec.effort).toBe('high')
+    expect(spec.tools).toEqual(TOOLS)
+    expect(spec.description).toBe('A work sub-agent of card CP-200, started by the plugin for its orchestrator.')
     // the model is the start's own, never the type's: a downgrade of a start's model by the usage guard stands
     expect(spec).not.toHaveProperty('model')
   })
 
-  test('the base text tells the sub-agent its role and policies are already in hand: it fetches nothing and never holds the card', () => {
-    expect(CARD_TYPE_BASE).toContain('never fetch that instruction')
-    expect(CARD_TYPE_BASE).toContain('never connect to, pick up or hold the card')
+  test('of a target that is no card is named for its ref (the behavior library as library) and describes it', () => {
+    const of = (target: Brief['target']): Brief => ({ profile: 'policy-writer', target })
+    expect(cardTypeName(of({ kind: 'plan', id: 'PLAN-12' }), 'l-1')).toBe('policy-writer-plan-12-l-1')
+    expect(cardTypeName(of({ kind: 'behavior_policy', id: 'BPC-3' }), 'l-2')).toBe('policy-writer-bpc-3-l-2')
+    expect(cardTypeName(of({ kind: 'behavior_group', id: 'BPG-4' }), 'l-3')).toBe('policy-writer-bpg-4-l-3')
+    expect(cardTypeName(of({ kind: 'behavior_library' }), 'l-4')).toBe('policy-writer-library-l-4')
+    expect(cardTypeSpec(of({ kind: 'behavior_group', id: 'BPG-4' }), 'l-3', CARD_TYPE_BASE, INSTRUCTION, TOOLS, 'high').description).toBe('A policy-writer sub-agent of behavior group BPG-4, started by the plugin for its orchestrator.')
+    expect(cardTypeSpec(of({ kind: 'behavior_library' }), 'l-4', CARD_TYPE_BASE, INSTRUCTION, TOOLS, 'high').description).toBe('A policy-writer sub-agent of the behavior library, started by the plugin for its orchestrator.')
+  })
+})
+
+describe("a role's tools", () => {
+  test("are its built-in tools by this session's names (Task is Agent, Bash brings PowerShell), its platform tools named for the session's own server, and the browser pane", () => {
+    expect(toolsOf(TOOLS_ANSWER, 'plugin:50arms:platform')).toEqual({ tools: TOOLS })
+    // a dispatched agent's dashboard server is `platform`
+    expect(toolsOf(TOOLS_ANSWER, 'platform')).toEqual({ tools: ['Bash', 'PowerShell', 'Read', 'Edit', 'Agent', 'mcp__platform__50arms_api', 'mcp__platform__docs_read', 'mcp__Claude_Browser__*'] })
+    // no Bash, no PowerShell; a name given twice is held once; a role with no tools of its own still has the browser pane
+    expect(toolsOf({ builtin: ['Read', 'Agent', 'Task', 'Read'], platform: [] }, 'platform')).toEqual({ tools: ['Read', 'Agent', 'mcp__Claude_Browser__*'] })
+    expect(toolsOf({ builtin: [], platform: [] }, 'platform')).toEqual({ tools: ['mcp__Claude_Browser__*'] })
+  })
+
+  test('that are not answered, or answered malformed, are refused with the cause: never every tool in their place', () => {
+    const why = (raw: unknown) => (toolsOf(raw, 'platform') as { refuse: string }).refuse
+    expect(why(undefined)).toBe('the answer carried no "tools": the 50 Arms dashboard is older than this plugin')
+    expect(why(null)).toContain('older than this plugin')
+    expect(why(['Bash'])).toBe('the answer\'s "tools" is not an object of "builtin" and "platform" tool names')
+    expect(why('Bash')).toContain('is not an object')
+    expect(why({ builtin: ['Bash'] })).toBe('the answer\'s "tools" has no "platform" list')
+    expect(why({ platform: [] })).toBe('the answer\'s "tools" has no "builtin" list')
+    expect(why({ builtin: ['Bash', 7], platform: [] })).toBe('the answer\'s "tools.builtin" holds 7, which is no tool name')
+    expect(why({ builtin: ['mcp__x__y'], platform: [] })).toContain('"tools.builtin" holds "mcp__x__y"')
+    expect(why({ builtin: [], platform: ['mcp__platform__docs_read'] })).toContain('"tools.platform" holds "mcp__platform__docs_read"')
   })
 })
 
 describe('a brief', () => {
   test('is a JSON object holding a profile and a card, with a gate, a system message and a message that may be left out', () => {
-    expect(briefOf(brief())).toEqual({ brief: { profile: 'work', card: 'CP-200', gate: undefined, systemMessage: undefined, message: 'Build acceptance item 95937.' } })
-    expect(briefOf(`  ${brief({ profile: 'gate-reviewer', card: 'DX-8888', gate: 'code-quality', system_message: 'Kept.', message: undefined })}\n`)).toEqual({ brief: { profile: 'gate-reviewer', card: 'DX-8888', gate: 'code-quality', systemMessage: 'Kept.', message: undefined } })
+    expect(briefOf(brief())).toEqual({ brief: { profile: 'work', target: { kind: 'card', id: 'CP-200' }, gate: undefined, systemMessage: undefined, message: 'Build acceptance item 95937.' } })
+    expect(briefOf(`  ${brief({ profile: 'gate-reviewer', card: 'DX-8888', gate: 'code-quality', system_message: 'Kept.', message: undefined })}\n`)).toEqual({ brief: { profile: 'gate-reviewer', target: { kind: 'card', id: 'DX-8888' }, gate: 'code-quality', systemMessage: 'Kept.', message: undefined } })
+  })
+
+  test('names exactly one target: a card, a plan, a behavior policy, a behavior group or the behavior library', () => {
+    const target = (over: Record<string, unknown>) => (briefOf(JSON.stringify({ profile: 'policy-writer', ...over })) as { brief: Brief }).brief.target
+    expect(target({ plan: 'PLAN-12' })).toEqual({ kind: 'plan', id: 'PLAN-12' })
+    expect(target({ behavior_policy: 'BP-3' })).toEqual({ kind: 'behavior_policy', id: 'BP-3' })
+    expect(target({ behavior_policy: 'BPC-3' })).toEqual({ kind: 'behavior_policy', id: 'BPC-3' })
+    expect(target({ behavior_group: 'BPG-4' })).toEqual({ kind: 'behavior_group', id: 'BPG-4' })
+    expect(target({ behavior_group: 'BPGC-4' })).toEqual({ kind: 'behavior_group', id: 'BPGC-4' })
+    expect(target({ behavior_library: true })).toEqual({ kind: 'behavior_library' })
+  })
+
+  test('asks the instruction route for its target (a plan by its number alone) and a gate reviewer for its gate', () => {
+    const query = (over: Record<string, unknown>) => instructionQuery((briefOf(JSON.stringify({ profile: 'work', ...over })) as { brief: Brief }).brief)
+    expect(query({ card: 'CP-200' })).toEqual({ card: 'CP-200' })
+    expect(query({ card: 'CP-200', gate: 'code-quality' })).toEqual({ card: 'CP-200', gate: 'code-quality' })
+    expect(query({ plan: 'PLAN-12' })).toEqual({ plan: '12' })
+    expect(query({ behavior_policy: 'BPC-3' })).toEqual({ behavior_policy: 'BPC-3' })
+    expect(query({ behavior_group: 'BPG-4' })).toEqual({ behavior_group: 'BPG-4' })
+    expect(query({ behavior_library: true })).toEqual({ behavior_library: 'true' })
   })
 
   test('that is plain text, or JSON naming no profile, is an ordinary brief', () => {
-    for (const prompt of ['Build acceptance item 95937.', 'work CP-200', 'gate-designer CP-200\nDraw it.', '', '{not json at all', '{"a": 1}', '[1, 2]', '{"card": "CP-1"}', 7, undefined]) expect(briefOf(prompt)).toBeNull()
+    for (const prompt of ['Build acceptance item 95937.', 'Review CP-200', 'work on CP-200 now', 'work CP-200 Code', 'work library code-quality', 'work card CP-200', 'Look around.\nwork CP-200', '', '{not json at all', '{"a": 1}', '[1, 2]', '{"card": "CP-1"}', 7, undefined]) expect(briefOf(prompt)).toBeNull()
+  })
+
+  test('in the retired plain-text form (its first line a profile and a target, a card with its gate) is refused with the JSON form that says the same', () => {
+    const retired = (prompt: string) => (briefOf(prompt) as { retired: { line: string; form: string } }).retired
+    expect(retired('work CP-200')).toEqual({ line: 'work CP-200', form: '{"profile": "work", "card": "CP-200", "message": "<the rest of the brief>"}' })
+    expect(retired('  gate-reviewer DX-8888 code-architecture\r\nReview it.')).toEqual({ line: 'gate-reviewer DX-8888 code-architecture', form: '{"profile": "gate-reviewer", "card": "DX-8888", "gate": "code-architecture", "message": "<the rest of the brief>"}' })
+    expect(retired('gate-designer CP-200\n\nDraw it.').form).toBe('{"profile": "gate-designer", "card": "CP-200", "message": "<the rest of the brief>"}')
+    expect(retired('planner PLAN-12').form).toBe('{"profile": "planner", "plan": "PLAN-12", "message": "<the rest of the brief>"}')
+    expect(retired('policy-writer BP-3').form).toBe('{"profile": "policy-writer", "behavior_policy": "BP-3", "message": "<the rest of the brief>"}')
+    expect(retired('policy-writer BPC-3').form).toBe('{"profile": "policy-writer", "behavior_policy": "BPC-3", "message": "<the rest of the brief>"}')
+    expect(retired('policy-writer BPG-4').form).toBe('{"profile": "policy-writer", "behavior_group": "BPG-4", "message": "<the rest of the brief>"}')
+    expect(retired('policy-writer BPGC-4').form).toBe('{"profile": "policy-writer", "behavior_group": "BPGC-4", "message": "<the rest of the brief>"}')
+    expect(retired('policy-writer library').form).toBe('{"profile": "policy-writer", "behavior_library": true, "message": "<the rest of the brief>"}')
   })
 
   test('that names a profile but cannot be read is refused with its reason', () => {
     const why = (prompt: string) => (briefOf(prompt) as { refuse: string }).refuse
     expect(why('profile: work\ncard: CP-200')).toContain('YAML')
     expect(why('{"profile": "work", "card": ')).toContain('not valid JSON')
-    expect(why(brief({ card: undefined }))).toContain('"card" is not a card id')
+    expect(why(brief({ card: undefined }))).toBe('the brief names no target: it names exactly one of card, plan, behavior_policy, behavior_group, behavior_library')
+    expect(why(brief({ plan: 'PLAN-1' }))).toBe('the brief names card and plan: it names exactly one target')
+    expect(why(brief({ card: undefined, plan: 'PLAN-1', behavior_library: true }))).toBe('the brief names plan and behavior_library: it names exactly one target')
+    expect(why(brief({ card: undefined, plan: '12' }))).toContain('"plan" is not a plan ref')
+    expect(why(brief({ card: undefined, behavior_policy: 'BPG-1' }))).toContain('"behavior_policy" is not a behavior policy ref')
+    expect(why(brief({ card: undefined, behavior_group: 'BP-1' }))).toContain('"behavior_group" is not a behavior group ref')
+    expect(why(brief({ card: undefined, behavior_library: 'yes' }))).toBe('"behavior_library" is not true')
+    expect(why(brief({ card: undefined, plan: 'PLAN-1', gate: 'code-quality' }))).toBe('"gate" is given only with "card" (a gate reviewer\'s start)')
     expect(why(brief({ card: 'cp-200' }))).toContain('"card" is not a card id')
     expect(why(brief({ profile: 'Work' }))).toContain('"profile" is not the name')
     expect(why(brief({ profile: 7 }))).toContain('"profile" is not the name')
@@ -162,8 +238,8 @@ describe('a start with a structured brief', () => {
     const types = fresh()
     const { env, w } = worldOf(types)
     await agentCall(types, env, w, call({ prompt: brief({ system_message: 'Keep to the card.' }), effort: 'xhigh' }))
-    expect(w.reads).toEqual(['work CP-200'])
-    expect(w.registered).toEqual([{ name: 'work-cp-200-l-1', description: expect.any(String), prompt: `${CARD_TYPE_BASE}\n\n${INSTRUCTION}\n\nKeep to the card.`, effort: 'xhigh' }])
+    expect(w.reads).toEqual(['work card=CP-200'])
+    expect(w.registered).toEqual([{ name: 'work-cp-200-l-1', description: expect.any(String), prompt: `${CARD_TYPE_BASE}\n\n${INSTRUCTION}\n\nKeep to the card.`, tools: TOOLS, effort: 'xhigh' }])
     expect(w.started[0].prompt).toBe('Build acceptance item 95937.')
     expect(w.started[0].model).toBe('sonnet')
     // the hooks above the type's own see the brief itself, which the usage guard and the brief records read
@@ -175,7 +251,7 @@ describe('a start with a structured brief', () => {
     const { env, w } = worldOf(types)
     await agentCall(types, env, w, call({ prompt: JSON.stringify({ profile: 'gate-designer', card: 'DX-8888' }) }))
     await agentCall(types, env, w, call({ prompt: JSON.stringify({ profile: 'gate-reviewer', card: 'DX-8888', gate: 'code-architecture' }) }))
-    expect(w.reads).toEqual(['gate-designer DX-8888', 'gate-reviewer DX-8888 code-architecture'])
+    expect(w.reads).toEqual(['gate-designer card=DX-8888', 'gate-reviewer card=DX-8888 gate=code-architecture'])
     expect(w.started.map(x => x.subagentType)).toEqual([nth(1, 'gate-designer-dx-8888'), nth(2, 'gate-reviewer-dx-8888-code-architecture')])
     expect(w.started[0].prompt).toBe(START_MESSAGE)
   })
@@ -256,12 +332,28 @@ describe('a start with a structured brief', () => {
     expect(passed).toEqual([resume])
   })
 
+  // the orchestrator's instructions list the types it is offered: a type registered per start must never join them, or they would grow at every start
+  test("of any target is never offered to the orchestrator, however many starts there are; only a resume of its sub-agent is", async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, {}, { 'CP-1': 'In Progress' })
+    const briefs = [brief(), brief({ card: 'CP-1', profile: 'gate-reviewer', gate: 'code-quality' }), JSON.stringify({ profile: 'planner', plan: 'PLAN-12' }), JSON.stringify({ profile: 'policy-writer', behavior_policy: 'BP-3' }), JSON.stringify({ profile: 'policy-writer', behavior_group: 'BPGC-4' }), JSON.stringify({ profile: 'policy-writer', behavior_library: true })]
+    for (const prompt of briefs) await agentCall(types, env, w, call({ prompt }))
+    expect(w.known.size).toBe(briefs.length)
+    for (const type of w.known) {
+      expect(types.offered(type, false)).toBe(false)
+      expect(types.offered(type, true)).toBe(true)
+    }
+    // what a later call is offered is the ordinary types alone
+    const list = [...ORDINARY, ...[...w.known].filter(t => types.offered(t, false) !== false)]
+    expect(list).toEqual(ORDINARY)
+  })
+
   test("is its own at each start: a later start of the same profile and card gets the instruction as it is then, and leaves the earlier sub-agent's prompt and its resume unchanged", async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
     await agentCall(types, env, w, call({ prompt: brief({ system_message: 'A' }) }))
     await agentCall(types, env, w, call({ prompt: brief({ system_message: 'B' }) }))
-    expect(w.reads).toEqual(['work CP-200', 'work CP-200'])
+    expect(w.reads).toEqual(['work card=CP-200', 'work card=CP-200'])
     expect(w.registered.map(s => [s.name, s.prompt.slice(-1)])).toEqual([['work-cp-200-l-1', 'A'], ['work-cp-200-l-2', 'B']])
     expect(w.started.map(x => x.subagentType)).toEqual([nth(1), nth(2)])
     expect(w.disposed).toEqual([])
@@ -357,6 +449,60 @@ describe('a start with a structured brief', () => {
     expect(passed).toEqual([other])
   })
 
+  test('refuses an answer with no tools list, or a malformed one, with the cause: nothing is registered and nothing starts', async () => {
+    for (const [tools, cause] of [[undefined, 'the answer carried no "tools": the 50 Arms dashboard is older than this plugin'], [{ builtin: ['Bash'] }, 'the answer\'s "tools" has no "platform" list']] as const) {
+      const types = fresh()
+      const { env, w } = worldOf(types, { instruction: async () => ({ instruction: INSTRUCTION, tools }) })
+      const { out } = await agentCall(types, env, w, call())
+      expect(out.deny).toBe(toolsFailedReason(BRIEF, cause))
+      expect(w.registered).toEqual([])
+      expect(w.started).toEqual([])
+    }
+  })
+
+  test("names its platform tools for the server the session runs: a dispatched agent's is platform", async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, { server: async () => 'platform' })
+    await agentCall(types, env, w, call())
+    expect(w.registered[0].tools).toEqual(['Bash', 'PowerShell', 'Read', 'Edit', 'Agent', 'mcp__platform__50arms_api', 'mcp__platform__docs_read', 'mcp__Claude_Browser__*'])
+  })
+
+  test("of a plan, a behavior policy or group or the behavior library reads the instruction for that target and starts as a type of its own, which no card's end removes", async () => {
+    const types = fresh()
+    const status: Record<string, string> = { 'CP-1': 'In Progress' }
+    const { env, w } = worldOf(types, {}, status)
+    const targets = [{ plan: 'PLAN-12' }, { behavior_policy: 'BPC-3' }, { behavior_group: 'BPG-4' }, { behavior_library: true }]
+    for (const target of targets) await agentCall(types, env, w, call({ prompt: JSON.stringify({ profile: 'policy-writer', ...target }) }))
+    expect(w.reads).toEqual(['policy-writer plan=12', 'policy-writer behavior_policy=BPC-3', 'policy-writer behavior_group=BPG-4', 'policy-writer behavior_library=true'])
+    expect(w.started.map(x => [x.subagentType, x.prompt])).toEqual([
+      [nth(1, 'policy-writer-plan-12'), START_MESSAGE],
+      [nth(2, 'policy-writer-bpc-3'), START_MESSAGE],
+      [nth(3, 'policy-writer-bpg-4'), START_MESSAGE],
+      [nth(4, 'policy-writer-library'), START_MESSAGE],
+    ])
+    // only a card's status is read, and only a card's end removes its types
+    await agentCall(types, env, w, call({ prompt: brief({ card: 'CP-1' }) }))
+    status['CP-1'] = 'Done'
+    await agentCall(types, env, w, call())
+    expect(w.statusReads).toEqual(['CP-1'])
+    expect(w.disposed).toEqual([nth(5, 'work-cp-1')])
+    for (const n of [1, 2, 3, 4]) expect(types.offered(w.started[n - 1].subagentType, true)).toBe(true)
+  })
+
+  test('in the retired plain-text form is refused, saying the instruction is never fetched by the sub-agent any more and giving the JSON form; nothing is read and nothing starts', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out, wentOn } = await agentCall(types, env, w, call({ prompt: 'gate-reviewer CP-200 code-architecture\n\nReview the diff.' }))
+    expect(out.deny).toBe(retiredBriefReason('gate-reviewer CP-200 code-architecture', '{"profile": "gate-reviewer", "card": "CP-200", "gate": "code-architecture", "message": "<the rest of the brief>"}'))
+    expect(out.deny).toContain('A sub-agent never fetches its instruction any more')
+    expect((await agentCall(types, env, w, call({ prompt: 'work CP-200' }))).out.deny).toBe(retiredBriefReason('work CP-200', '{"profile": "work", "card": "CP-200", "message": "<the rest of the brief>"}'))
+    // refused the same when the Agent call hook itself failed
+    expect((await types.onAgentCallFailed(call({ prompt: 'policy-writer library' }), { kind: 'throw', message: 'x' }, async () => ({ ok: true }))).deny).toBe(retiredBriefReason('policy-writer library', '{"profile": "policy-writer", "behavior_library": true, "message": "<the rest of the brief>"}'))
+    expect(wentOn).toBe(0)
+    expect(w.reads).toEqual([])
+    expect(w.started).toEqual([])
+  })
+
   test("refuses its own spawn when the spawn hook failed, never starting it on the brief as its first message; any other spawn goes on", async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
@@ -391,8 +537,8 @@ describe('a start with an ordinary brief', () => {
     expect(w.reads).toEqual([])
   })
 
-  test('goes on untouched and reads nothing: plain text, a profile and card first line, JSON with no profile', async () => {
-    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'gate-reviewer CP-200 code-architecture' }), call({ prompt: 'work CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: undefined, effort: undefined })]
+  test('goes on untouched and reads nothing: plain text, a card id that is not on a retired first line, JSON with no profile', async () => {
+    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'Review CP-200 and report.\nwork CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: undefined, effort: undefined })]
     for (const e of cases) {
       const types = fresh()
       const { env, w } = worldOf(types)
@@ -632,7 +778,7 @@ for (const surface of SURFACES) {
       on('agent.register', (_$: any, e: any) => (types.push(`50arms:${e.name}`), { value: { agent: `50arms:${e.name}` } }) as any)
       on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = dashboard(on)
-      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: INSTRUCTION } }
+      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER } }
       await startSession($, d, surface)
       // the Agent call registers its type and waits on the held engine; meanwhile the sub-agent starts
       const running = $.tool.call({ tool: 'Agent', ...call() } as any)
@@ -659,7 +805,7 @@ for (const surface of SURFACES) {
       on('agent.register', (_$: any, e: any) => (types.push(`50arms:${e.name}`), { value: { agent: `50arms:${e.name}` } }) as any)
       on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = dashboard(on)
-      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: INSTRUCTION } }
+      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER } }
       await startSession($, d, surface)
       const running = $.tool.call({ tool: 'Agent', ...call() } as any)
       await d.clock.settle()
