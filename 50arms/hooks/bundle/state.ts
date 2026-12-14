@@ -171,7 +171,7 @@ export const settleOwed = (owed: Record<string, string[]>, key: string, event: s
   return { events, owed: left.length === 0 ? rest : { ...rest, [key]: left } }
 }
 
-// CP-237: a value that lacks any of the main conversation's moment fields was not written by this release (a release below 0.20.0 wrote such values), so none of it is read (PLAN-151 comment 31877). It is replaced by this release's empty value, in
+// a value that lacks any of the main conversation's moment fields was not written by this release (a release below 0.20.0 wrote such values), so none of it is read. It is replaced by this release's empty value, in
 // which the main conversation owes UNREADABLE_START, an event no bundle lists: its next tool call holds it with the reason (register.tsx `tellEvent`) and it stays held until a new session.
 export const UNREADABLE_START = 'state.below_0_20_0'
 const MOMENT_FIELDS = ['pendingStart', 'owedMoments', 'telling', 'kept', 'conversation', 'emptied'] as const

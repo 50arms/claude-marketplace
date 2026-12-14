@@ -4465,7 +4465,7 @@ const hookEnded = (t: MomentTry): boolean => running.get(t.id)?.isStopped() !== 
 // `conversation` is the one that stood as the hook began, whatever arrived since: it is the one the hook tells.
 async function settleMoments($: any): Promise<Behavior> {
   let cur: Behavior = await read($, behavior)
-  // CP-237: a value this release did not write is replaced, unread, by one that holds the main conversation (state.ts `HELD_AS_UNREADABLE`)
+  // a value this release did not write is replaced, unread, by one that holds the main conversation (state.ts `HELD_AS_UNREADABLE`)
   if (lacksMoments(cur)) cur = await update($, behavior, now => (lacksMoments(now) ? HELD_AS_UNREADABLE : now))
   if (!cur.telling.some(hookEnded)) return cur
   const settled: Behavior = await update($, behavior, now => triesPutBack(now, hookEnded))
@@ -7429,8 +7429,8 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
   let rendered: { entries: string[]; groups: number[] }
   try {
     for (const m of roleLost ? events.filter(e => e.event !== event) : events) {
-      // CP-237: the main conversation owes no event of its own since 0.20.0 (its starts are moments), so one it owes that the bundle does not list is state a release below that left (a start, resume, compaction or clear event, or
-      // UNREADABLE_START): it holds the context with the reason, and stays owed (PLAN-151 comment 31877)
+      // the main conversation owes no event of its own since 0.20.0 (its starts are moments), so one it owes that the bundle does not list is state a release below that left (a start, resume, compaction or clear event, or
+      // UNREADABLE_START): it holds the context with the reason, and stays owed
       if (key === mainContext && owed.includes(m.event) && !bundle.events.some(e => e.event === m.event)) {
         throw new BundleShapeError(m.event === UNREADABLE_START ? "this session's state was written by a 50arms release below 0.20.0 and cannot be read: start a new session" : `the main conversation owes "${m.event}", an event the bundle does not list (state a 50arms release below 0.20.0 left): start a new session`)
       }
@@ -7507,7 +7507,7 @@ type MomentOutcome = { kind: 'texts'; entries: string[]; groups: number[]; role:
 // the host refused too, owes the occurrence and holds the context until it is told.
 async function tellMoment($: any, taken: MomentTry, at: MomentAt, budget: Budget, waitMs = BUNDLE_WAIT_MS): Promise<MomentOutcome> {
   try {
-    // CP-237: an occurrence with no id is a pending start a release below 0.20.0 left (PLAN-151 comment 31877): it holds the context with the reason, and stays owed
+    // an occurrence with no id is a pending start a release below 0.20.0 left: it holds the context with the reason, and stays owed
     if (typeof at.momentId !== 'string' || at.momentId === '') throw new BundleShapeError(`the ${at.moment} start this session holds has no moment id (state a 50arms release below 0.20.0 left): start a new session`)
     const ensured = await ensureBundle($, MAIN_KEY, waitMs, budget)
     if (ensured.kind !== 'ready') {
