@@ -403,8 +403,6 @@ declare module 'claude-code' {
       diskHome: DiskHome
       // the dashboard's app version and the last checkout comparison (see AppVersionState).
       appVersion: AppVersionState
-      // where an earlier release kept the start to be told, with no `momentId`: moved into `behavior` as this module loads (startStateOfEarlierRelease), null from then on.
-      pendingStart: Omit<NonNullable<PendingStart>, 'momentId'> | null
       // the mantra this conversation is still owed: its start found the session without a usable key (see giveOwedMantra).
       mantraOwed: boolean
       // the id of the session a /clear just ended (session.end), until the start of the session that replaced it takes it.
@@ -469,8 +467,6 @@ declare module 'claude-code' {
       spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
-      // where an earlier release kept the entries for a context's next hook; moved into `behavior.kept` as the module loads, and empty from then on.
-      overflow: Record<string, ContextItem[]>
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
       connectHeld: { key: string; token: string } | null
       // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.

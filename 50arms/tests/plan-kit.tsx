@@ -656,7 +656,7 @@ export function dashboard(
     eventText: {} as Record<string, string>,
     // CP-146: the policy bundle the stand-in serves: its version, the lowest plugin version it accepts, the version of the floor lines the team holds, the events a test adds or replaces by catalog key,
     // and a whole-answer override (an error status with its body). a bundle has no per-event failure: a failed read is `bundle.override`.
-    bundle: { version: BUNDLE_VERSION, minPlugin: '0.17.0', floorVersion: null as string | null, events: {} as Record<string, ReturnType<typeof bundleEvent>>, override: undefined as undefined | { status: number; body?: unknown } },
+    bundle: { version: BUNDLE_VERSION, minPlugin: '0.17.0', floorVersion: null as string | null, events: {} as Record<string, ReturnType<typeof bundleEvent>>, override: undefined as undefined | { status: number; body?: unknown }, omitted: [] as string[] },
     pluginVersion: PLUGIN_VERSION,
     // CP-146: what the plugin read and sent: each bundle read's query, each POST /api/plan-sessions/me/behavior-events body (`{reports: [...]}`), each PUT /api/plan-sessions/me/plugin-floor body
     bundleReads: [] as { plugin_version?: string; known_version?: string }[],
@@ -1150,7 +1150,8 @@ export function dashboard(
       return bundleEvent(BUNDLE_EVENT_KEY[name], texts, { id })
     })
     if (world.planId !== null) named.push(bundleEvent('subagent.compacted', [SUB_BRIEFING_TEMPLATE], { id: 1100, slots: ['sub_agent_id', 'sub_agent_name'] }))
-    const events = [...[...named, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)]
+    // `omitted`: events the stand-in bundle does not list at all (CP-237: the four session events, as 50 Arms serves the bundle since DX-9951)
+    const events = [...[...named, ...MOMENT_EVENTS].filter(e => !(e.event in world.bundle.events)), ...Object.values(world.bundle.events)].filter(e => !world.bundle.omitted.includes(e.event))
     return reply({ version: world.bundle.version, min_plugin_version: world.bundle.minPlugin, floor_lines_plugin_version: world.bundle.floorVersion, ...assembleBundle(events) })
   }
   const isRoleRead = (a: any) => a.method === 'GET' && a.path === '/api/plan-sessions/me/role'
