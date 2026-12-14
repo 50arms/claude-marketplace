@@ -25,7 +25,7 @@ const attachment = (id: number, text: string, over: Partial<BundleAttachment> = 
   SECTIONS[sectionId] = section(text)
   return { attachment_id: id, mechanism: 'plugin.context', frequency: 'every', matcher: null, section_ids: [sectionId], ...over }
 }
-const MECHANISMS: BundleMechanism[] = [{ mechanism: 'plugin.context', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }, { mechanism: 'plugin.subagent_start', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }, { mechanism: 'plugin.stop_block', cap: null, over_cap_pointer: null }]
+const MECHANISMS: BundleMechanism[] = [{ mechanism: 'plugin.context', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', sub_agent: null }, { mechanism: 'plugin.subagent_start', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', sub_agent: null }, { mechanism: 'plugin.stop_block', cap: null, over_cap_pointer: null, sub_agent: null }]
 const event = (key: string, attachments: BundleAttachment[], over: Partial<BundleEvent> = {}): BundleEvent => ({
   event: key,
   matchers: [],
@@ -40,7 +40,7 @@ const bundle = (events: BundleEvent[], version = V1, mechanisms = MECHANISMS): B
 const moment = (key: string, over = {}) => ({ event: key, matchers: {}, slots: {}, card: null as string | null, mechanisms: null as readonly string[] | null, ...over })
 
 describe('reading a bundle answer', () => {
-  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
+  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p', sub_agent: null }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
 
   test('reads a bundle', () => {
     const r = readBundleBody(body)
@@ -52,16 +52,16 @@ describe('reading a bundle answer', () => {
     }
   })
 
-  // DX-8589: the plugin context's own cap and pointer for a sub-agent's first context; a bundle served before it has none
-  test("reads a mechanism's sub_agent cap and pointer, none when it is absent or null, and refuses one with no count", () => {
+  // DX-8589: the plugin context's own cap and pointer for a sub-agent's first context; CP-301: a mechanism without the key is a shape error, never read as none
+  test("reads a mechanism's sub_agent cap and pointer, none when it is null, and refuses one that is absent or has no count", () => {
     const withSub = (sub: unknown) => ({ ...body, mechanisms: [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, ...(sub === undefined ? {} : { sub_agent: sub }) }] })
     const read = (sub: unknown) => {
       const r = readBundleBody(withSub(sub))
       return r.kind === 'bundle' ? r.bundle.mechanisms[0]?.sub_agent : 'not a bundle'
     }
     expect(read({ cap: 10_000, over_cap_pointer: 'p' })).toEqual({ cap: 10_000, over_cap_pointer: 'p' })
-    expect(read(undefined)).toBeNull()
     expect(read(null)).toBeNull()
+    expect(() => readBundleBody(withSub(undefined))).toThrow(/has no sub_agent/)
     expect(() => readBundleBody(withSub({ over_cap_pointer: 'p' }))).toThrow(/sub_agent.cap is not a count/)
   })
 
@@ -584,14 +584,14 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
 
   test("the per-entry limit is the mechanism's cap, and never above what was measured whole (99,000)", () => {
     const big = 'q'.repeat(120_000)
-    const high = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 500_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const high = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 500_000, over_cap_pointer: null, sub_agent: null }, ...MECHANISMS.slice(1)])
     expect(entriesOf(high, decide(high, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
-    const none = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: null, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const none = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: null, over_cap_pointer: null, sub_agent: null }, ...MECHANISMS.slice(1)])
     expect(entriesOf(none, decide(none, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
   })
 
   // DX-8589: a sub-agent's first context keeps the settings-hook 10,000 with a pointer (`sub_agent`), every other entry of the mechanism is split within its 99,000
-  test("a sub-agent's first context uses the mechanism's sub_agent cap and pointer; every other hook, and a bundle with no sub_agent, splits", () => {
+  test("a sub-agent's first context uses the mechanism's sub_agent cap and pointer; every other hook, and a mechanism whose sub_agent is null, splits", () => {
     const big = 'q'.repeat(30_000)
     const POINTER = 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.'
     const served = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: POINTER } }, ...MECHANISMS.slice(1)])
@@ -602,8 +602,8 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     // a sub_agent with no pointer is split within its own cap
     const split = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: null } }, ...MECHANISMS.slice(1)])
     expect(entriesOf(split, decide(split, moment('subagent.start'), {}).deliveries, true).map(e => [...e.text].length)).toEqual([10_000, 10_000, 10_000])
-    // today's bundle (no sub_agent): a sub-agent's first context is split within the mechanism's cap, as before
-    const today = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 10_000, over_cap_pointer: POINTER }, ...MECHANISMS.slice(1)])
+    // a mechanism whose sub_agent is null: a sub-agent's first context is split within the mechanism's cap
+    const today = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 10_000, over_cap_pointer: POINTER, sub_agent: null }, ...MECHANISMS.slice(1)])
     expect(entriesOf(today, decide(today, moment('subagent.start'), {}).deliveries, true).every(e => e.overCap === null && [...e.text].length <= 10_000)).toBe(true)
   })
 
@@ -682,7 +682,7 @@ describe('the role a connect reply carries (CP-197)', () => {
   })
 
   test('texts of their own group are never joined with another text of their mechanism, so the role and each part are split on their own', () => {
-    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: null }, ...MECHANISMS.slice(1)])
     const own = ['role', 'part1', 'part2'].map((key, place) => ({ computed: { key, mechanism: 'plugin.context', frequency: 'every', text: 'x'.repeat(100_000), chars: 100_000, rules: [] }, place }))
     const entries = entriesOf(b, decide(b, moment('session.bind'), {}, [], own).deliveries)
     expect(entries.map(e => [...e.text].length)).toEqual([99_000, 1_000, 99_000, 1_000, 99_000, 1_000])

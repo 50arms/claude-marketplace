@@ -26,13 +26,8 @@ export function pauseOf(body: unknown, now: number): PauseRead {
   return until > now ? { kind: 'paused', reason: p.reason, until, waitsOn } : { kind: 'free' }
 }
 
-// A dashboard older than this plugin has no pause route (404). The hooks then behave as "not paused", and the person is told once.
-export const OLDER_DASHBOARD_LINE =
-  '50 Arms: this dashboard has no agent-pause route yet (GET /api/plan-sessions/me/pause answered 404), so reminders are not paused for you. ' +
-  'It starts working once the dashboard is updated.'
-
 // The 404 a session the dashboard has never seen answers (it made no dashboard call yet, so it has no pause and nothing is held for it). Matched by the
-// server's stable `message_id` (never its English sentence). Not the older-dashboard 404: that one carries no such id.
+// server's stable `message_id` (never its English sentence).
 export const UNREGISTERED_MESSAGE_ID = 'issuesDb.sessionNeverRegistered'
 export function isUnregisteredSession(body: unknown): boolean {
   return (body as { message_id?: unknown } | null)?.message_id === UNREGISTERED_MESSAGE_ID

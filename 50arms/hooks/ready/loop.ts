@@ -27,9 +27,6 @@ export const readyAgentRefusalNote = (refusal: { instruction: string; cap?: unkn
   return `Ready list: ${refusal.instruction}${cap}`
 }
 export const READY_NO_AGENT_AGAIN = 'No team agent is free for this session, so it is not on the ready list. It joins when one is.'
-// an MCP server older than the plugin never writes the clear file, so 50 Arms' ask to clear never reaches the model and nothing is released: what is off, why, and the fix
-export const READY_RELAY_OLDER =
-  "Ready list: this session's 50 Arms MCP server is older than the plugin, so 50 Arms cannot ask it to clear after a job, and it stays on a finished job instead of rejoining the list. Reconnect the 50 Arms MCP server (/mcp) or start a new session to fix it."
 export const readyRevoked = (by: string) => `This session left the ready list: ${by} revoked its access.`
 export const readyJoined = (repo: string) => `Waiting on the ready list for ${repo}.`
 export const readyRejoined = (repo: string) => `Job finished: this session cleared and is back on the ready list for ${repo}.`
@@ -98,8 +95,7 @@ export function serverLoopOf(body: any, route: string): ServerLoop | null {
   if (job?.kind === 'plan' && typeof job.id === 'number') return { repo: loop.repo, job: { kind: 'plan', id: job.id }, ended: loop.ended, releaseId }
   if (job?.kind === 'job' && typeof job.queue_item_id === 'number') return { repo: loop.repo, job: { kind: 'job', queue_item_id: job.queue_item_id }, ended: loop.ended, releaseId }
   if ((job?.kind === 'behavior_policy' || job?.kind === 'behavior_policy_group') && typeof job.id === 'string' && job.id !== '') return { repo: loop.repo, job: { kind: job.kind, id: job.id }, ended: loop.ended, releaseId }
-  // `docs_merge` is the docs merge job's new name and `docs_land` its old one: a dashboard sends the new name only to a plugin that reads it, so both are read alike while servers send either.
-  if ((job?.kind === 'docs_merge' || job?.kind === 'docs_land') && Number.isInteger(job.accept_id)) return { repo: loop.repo, job: { kind: job.kind, accept_id: job.accept_id }, ended: loop.ended, releaseId }
+  if (job?.kind === 'docs_merge' && Number.isInteger(job.accept_id)) return { repo: loop.repo, job: { kind: 'docs_merge', accept_id: job.accept_id }, ended: loop.ended, releaseId }
   throw bad('whose job is not a card, a plan, a queue job, a docs merge job, a behavior policy or a behavior policy group')
 }
 

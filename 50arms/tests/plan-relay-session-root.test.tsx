@@ -3,7 +3,8 @@ import "./run-tests-with-npm-test.generated"
 // to any of it, so one is tested.
 import { describe, expect } from 'claude-code/testing'
 
-import { RELAY_NO_SESSION_ROOT_NOTICE } from '../hooks/relay/text'
+import { BACKOFF_MS } from '../hooks/relay/config'
+import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
 import { test, dashboard, startSession } from './plan-kit'
 
 const FIRST = '/work/app'
@@ -31,24 +32,15 @@ describe('the folder the session stands in, on every wait of the relay', () => {
     expect(rootsNamed(d)).toEqual([FIRST, SECOND])
   })
 
+  // CP-301: a server that refuses the folder is older than the plugin: the relay stops with the update step, delivers nothing and never waits without the folder
   for (const refusesRoot of ['rejection', 'error result'] as const) {
-    test(`a server too old to take the folder (its refusal a ${refusesRoot}) still brings every event, and the person is told once`, async ($, on) => {
+    test(`a server that refuses the folder (its refusal a ${refusesRoot}) stops the relay with the restart to load the current platform MCP, and never waits without it`, async ($, on) => {
       const d = await started($, on, d => (d.relay.server.refusesRoot = refusesRoot))
-      await push(d, 'c1')
-      await push(d, 'c2')
-      expect(texts(d)).toEqual(['[50 Arms plan event] c1', '[50 Arms plan event] c2'])
-      expect(rootsNamed(d).filter((root: unknown) => root !== undefined)).toEqual([FIRST])
-      expect(d.toasts.filter((t: string) => t === RELAY_NO_SESSION_ROOT_NOTICE)).toHaveLength(1)
+      d.relay.push({ cursor: 'c1', text: 'c1' })
+      await d.clock.advance(BACKOFF_MS[0] + 60_000)
+      expect(texts(d)).toEqual([])
+      expect(rootsNamed(d)).toEqual([FIRST])
+      expect(d.relay.told).toEqual([`[50 Arms plan event] events stopped: events are NOT reaching this session: ${outdatedServerDetail('it refused session_root')}. Fix: ${OUTDATED_SERVER_FIX}.`])
     })
   }
-
-  test('a newer server that replaces the old one mid-session is named the folder again', async ($, on) => {
-    const d = await started($, on, d => (d.relay.server.refusesRoot = 'rejection'))
-    // the old server goes away under the wait, and the new one takes the folder
-    d.relay.server.script.push(() => ({ deny: 'the connection closed' }))
-    await push(d, 'c1')
-    d.relay.server.refusesRoot = null
-    await d.clock.advance(60_000)
-    expect(rootsNamed(d).at(-1)).toBe(FIRST)
-  })
 })

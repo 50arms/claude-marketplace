@@ -32,11 +32,11 @@ export const RELAY_READ_DEADLINE_MS = 8_000
 export const RELAY_START_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000, 60_000, 60_000, 60_000] as const
 
 // the server's tool list is dynamic (it changes at sign-in, at a permission grant and at a key loss, and the engine refetches it a while
-// after), so "the plugin server lists tools, none is plan_events_wait" on ONE failed wait proves nothing. A wait failing so is an old pinned
-// server only once it has failed so this many times in a row, over at least this long (longer than a refetch), with the session still signed in
-// and on its plan.
-export const OLD_SERVER_AFTER_FAILURES = 3
-export const OLD_SERVER_AFTER_MS = 8_000
+// after), so "the plugin server lists tools, none is plan_events_wait" on ONE failed wait proves nothing. A wait failing so is judged (the
+// dashboard is asked whether the session is still signed in and on the run's plan) only once it has failed so this many times in a row, over at
+// least this long (longer than a refetch).
+export const TOOL_GONE_AFTER_FAILURES = 3
+export const TOOL_GONE_AFTER_MS = 8_000
 
 // the stall watch. The loop makes a step at least every WAIT_MS + the longest backoff + the server's turnaround; a run that has made none
 // for RELAY_STALL_MS is stuck on a call that never settles, and is told to the person and the session and started again. Checked every

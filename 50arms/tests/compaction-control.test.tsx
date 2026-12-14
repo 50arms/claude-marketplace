@@ -6,7 +6,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from '../hooks/compaction/briefing'
-import { HELD_REASON, RELAY_OLDER_NOTICE, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, staleReleaseKeys, usedReleaseKey, verdict } from '../hooks/compaction/control'
+import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, staleReleaseKeys, usedReleaseKey, verdict } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import type { AgentControl, ControlFile, GateControl, GateInput, ModelValves } from '../hooks/compaction/control'
 import { BAD_SESSION_ID, BAD_SESSION_ID_PATH, CLOCK_START, COMPACTED_MARK, EVENT_TEXT, CLEARED_SESSION_ID, HOME_DIR, OWN_SESSION, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
@@ -59,32 +59,18 @@ describe('the control file (pure)', () => {
   })
 })
 
-// DX-5314: Claude Code hot-loads a new plugin version into a live session, but the session's MCP relay keeps its version until the server restarts, so the plugin meets files an older
-// relay wrote. These literals are the real shapes: relay 0.1.311 wrote neither `agents` nor `valves`, 0.1.315-0.1.317 only `agents`, 0.1.321 both.
-const RELEASE_MS = 1_800_000_000_000
-const MAIN_0_1_311 = `{"floorTokens":400000,"passAtTokens":907000,"windowTokens":1000000,"releaseUntilMs":RELEASE,"releaseId":"r1"`
-const RELAY_SHAPES = {
-  '0.1.311 (no agents, no valves)': (ms: number) => `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":${MAIN_0_1_311.replace('RELEASE', String(ms))}},"askedAt":"2026-10-17T12:00:00.000Z"}`,
-  '0.1.317 (agents only)': (ms: number) => `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":${MAIN_0_1_311.replace('RELEASE', String(ms))},"agents":{}},"askedAt":"2026-10-17T12:00:00.000Z"}`,
-  '0.1.321 (agents and valves)': (ms: number) =>
-    `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":${MAIN_0_1_311.replace('RELEASE', String(ms))},"agents":{},"valves":{"claude-opus-4-8":907000}},"askedAt":"2026-10-17T12:00:00.000Z"}`,
-}
-describe('a plugin ahead of its relay (pure, DX-5314)', () => {
-  for (const [relay, text] of Object.entries(RELAY_SHAPES)) {
-    const older = !relay.startsWith('0.1.321')
-    test(`the file of relay ${relay} keeps the main handshake${older ? ' and has no sub-agent control' : ''}`, () => {
-      const file = parse(text(RELEASE_MS))
-      expect(file.kind).toBe('control')
-      const control = (file as any).control as GateControl
-      expect(control).toMatchObject({ floorTokens: 400_000, passAtTokens: 907_000, windowTokens: WINDOW, releaseUntilMs: RELEASE_MS, releaseId: 'r1' })
-      expect(control.subagents === null).toBe(older)
-      expect(readyRelease(file, null, RELEASE_MS - 1)).toBe('r1')
-      expect(readyRelease(file, 'r1', RELEASE_MS - 1)).toBeNull()
-      // the main gate is the same under every relay
-      expect(verdict({ trigger: 'auto', window: WINDOW, file, tokens: 906_999 })).toEqual({ pass: false, reason: HELD_REASON })
-      expect(verdict({ trigger: 'auto', window: WINDOW, file, tokens: 907_000 })).toEqual({ pass: true, why: 'valve' })
-    })
-  }
+// CP-301: a file a platform MCP server older than the plugin wrote lacks a field the plugin requires: it is unreadable, naming the update step, and never read on a degraded path.
+// The literal is the real shape relay 0.1.311 wrote (no `mode`, `agents` or `valves`).
+const OLDER_RELAY_FILE = (ms: number) =>
+  `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":{"floorTokens":400000,"passAtTokens":907000,"windowTokens":1000000,"releaseUntilMs":${ms},"releaseId":"r1"},"askedAt":"2026-10-17T12:00:00.000Z"}`
+const OLDER_REASON = (missing: string) => `${missing} missing: this session's platform MCP server is older than this plugin; restart the session to load the current platform MCP`
+describe('a file an older platform MCP server wrote (pure)', () => {
+  test('a control without mode, agents or valves is bad, naming each missing field and the restart', () => {
+    expect(parse(OLDER_RELAY_FILE(1_800_000_000_000))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode, agents, valves') })
+    const { mode: _m, ...noMode } = gateControl()
+    expect(parse(fileText(noMode as any))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode') })
+    expect(parse(fileText({ ...gateControl(), mode: 'other' as any }))).toEqual({ kind: 'bad', reason: 'mode must be "compact" or "clear"' })
+  })
 })
 
 // The wire, relay to plugin: this literal is the file the relay writes for a released operator session (the relay's own test packages/platform-mcp/__tests__/compaction-control.test.ts
@@ -318,56 +304,18 @@ for (const surface of SURFACES) {
       expect(d.envSets).toEqual([{ name: 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', value: '25' }])
     })
 
-    // DX-5314: the plugin is hot-loaded into a live session, its relay is not: a file without `agents` or `valves` keeps the main handshake and names the older relay once
-    for (const [relay, text] of Object.entries(RELAY_SHAPES)) {
-      const older = !relay.startsWith('0.1.321')
-      test(`beside relay ${relay} the ready starts /compact at the turn end${older ? ', nothing is armed, and the person is told once' : ' with no notice'}`, async ($, on) => {
-        const d = await started($, on, { stateSteps: true })
-        d.seedState('sessionCompactSeen', true)
-        d.world.files[CONTROL_FILE] = text(CLOCK_START + 60_000)
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(compactRuns(d)).toHaveLength(1)
-        expect(d.toasts).not.toContain('Compacting now: your agent said it is ready.')
-        expect(d.toasts.filter(t => t === RELAY_OLDER_NOTICE)).toHaveLength(older ? 1 : 0)
-        expect(d.toasts.some(t => t.startsWith('Compaction control unreadable'))).toBe(false)
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(d.toasts.filter(t => t === RELAY_OLDER_NOTICE)).toHaveLength(older ? 1 : 0)
-        // an older relay leaves the sub-agents' percent unarmed
-        expect(d.envSets.some((s: any) => s.name === 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE' && s.value !== undefined)).toBe(!older)
-      })
-    }
-
-    // DX-5314: the notice names an OLDER RELAY, which only a readable control without sub-agent control proves; a damaged file and a session with no control say something else, or nothing
-    for (const [name, text, unreadable] of [
-      ['a damaged file', '{"v":1,"sessionId":"x"', true],
-      ['a file written for another session', JSON.stringify({ v: 1, sessionId: 'someone-else', control: null, askedAt: null }), true],
-      ['a file with control: null (the switch is off)', JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, control: null, askedAt: null }), false],
-    ] as const) {
-      test(`the older-relay notice is not shown for ${name}`, async ($, on) => {
-        const d = await started($, on)
-        d.world.files[CONTROL_FILE] = text
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(d.toasts).not.toContain(RELAY_OLDER_NOTICE)
-        expect(d.toasts.some(t => t.startsWith('Compaction control unreadable'))).toBe(unreadable)
-      })
-    }
-
-    test('the older-relay notice names the fix, and is shown again when the relay changes under the session', async ($, on) => {
-      expect(RELAY_OLDER_NOTICE).toContain('relay')
-      expect(RELAY_OLDER_NOTICE).toContain('/mcp')
-      expect(RELAY_OLDER_NOTICE).toContain('new session')
-      expect(RELAY_OLDER_NOTICE).toContain('sub-agent compaction is off')
-      const d = await started($, on)
-      d.world.files[CONTROL_FILE] = RELAY_SHAPES['0.1.311 (no agents, no valves)'](CLOCK_START + 60_000)
+    // CP-301: a ready beside an older platform MCP server is no /compact on a degraded path: the file is unreadable, the person is told the restart, nothing is armed
+    test('a ready in a file an older platform MCP server wrote runs no /compact and arms nothing, and the person is told the restart once', async ($, on) => {
+      const d = await started($, on, { stateSteps: true })
+      d.seedState('sessionCompactSeen', true)
+      d.world.files[CONTROL_FILE] = OLDER_RELAY_FILE(CLOCK_START + 60_000)
       await $.turn.start(START)
-      d.world.files[CONTROL_FILE] = RELAY_SHAPES['0.1.321 (agents and valves)'](CLOCK_START + 60_000)
+      await $.turn.complete(TURN)
       await $.turn.start(START)
-      d.world.files[CONTROL_FILE] = RELAY_SHAPES['0.1.317 (agents only)'](CLOCK_START + 60_000)
-      await $.turn.start(START)
-      expect(d.toasts.filter(t => t === RELAY_OLDER_NOTICE)).toHaveLength(2)
+      await $.turn.complete(TURN)
+      expect(compactRuns(d)).toHaveLength(0)
+      expect(d.envSets).toEqual([])
+      expect(d.toasts.filter(t => t.startsWith('Compaction control unreadable'))).toEqual([`Compaction control unreadable (${OLDER_REASON('mode, agents, valves')}): Claude Code's own automatic compaction applies until it is fixed.`])
     })
 
     test("the agent's ready starts /compact once, at the main loop's turn end, and not before", async ($, on) => {
@@ -631,38 +579,6 @@ for (const surface of SURFACES) {
       expect((await $.classic.PreCompact(PRE('auto'))).block).toBeUndefined()
     })
 
-    // DX-5217 / DX-5231: a process an older plugin version armed still holds CLAUDE_CODE_AUTO_COMPACT_WINDOW (the shrunken meter) or the percent after a plugin reload
-    test('a window or percent variable left by an older plugin version is cleared while the session is under the handshake', async ($, on) => {
-      const d = await started($, on, { autoCompactWindow: '400000', autocompactPct: '25', stateSteps: true })
-      d.seedState('sessionCompactSeen', true)
-      d.world.files[CONTROL_FILE] = fileText(gateControl())
-      await $.turn.start(START)
-      await $.turn.complete(TURN)
-      // the older plugin's window variable is taken back, and the percent it left is replaced by the one armed for the sub-agents (25 = 250,000 of 1,000,000)
-      expect(d.envSets).toEqual([
-        { name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', value: undefined },
-        { name: 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', value: undefined },
-        { name: 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', value: '25' },
-      ])
-      expect(d.env('CLAUDE_CODE_AUTO_COMPACT_WINDOW')).toBeUndefined()
-    })
-
-    // DX-5231: the clear is once per process: a value set after it (the percent the sub-agents are armed with, or a person's) is never wiped by a later turn
-    test('a leftover variable is cleared once per process: a value set after the first clear is never touched', async ($, on) => {
-      const d = await started($, on, { autoCompactWindow: '400000', autocompactPct: '25', stateSteps: true })
-      d.seedState('sessionCompactSeen', true)
-      d.world.files[CONTROL_FILE] = fileText(gateControl())
-      await $.turn.start(START)
-      await $.turn.complete(TURN)
-      expect(d.envSets).toHaveLength(3)
-      d.setEnv('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', '30')
-      await $.turn.start(START)
-      await $.turn.complete(TURN)
-      await $.turn.start(START)
-      expect(d.envSets).toHaveLength(3)
-      expect(d.env('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')).toBe('30')
-    })
-
     test("a person's own /compact answers a waiting ready: the plugin runs no second one at the turn's end", async ($, on) => {
       const d = await started($, on)
       d.world.files[CONTROL_FILE] = READY('ready-1')
@@ -763,24 +679,8 @@ for (const surface of SURFACES) {
       expect(compactRuns(d)).toHaveLength(2)
     })
 
-    // DX-5314: the incident itself: the agent's ready landed after the turn had ended, beside a relay that sends no sub-agent control (`subagents: null`); only the idle check can start it
-    for (const relay of ['0.1.311 (no agents, no valves)', '0.1.317 (agents only)'] as const) {
-      test(`beside relay ${relay} a ready that lands while no turn is running starts the compaction at the next idle check`, async ($, on) => {
-        const d = await started($, on, { stateSteps: true })
-        d.seedState('sessionCompactSeen', true)
-        d.world.files[CONTROL_FILE] = RELAY_SHAPES[relay](CLOCK_START - 1)
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(compactRuns(d)).toHaveLength(0)
-        d.world.files[CONTROL_FILE] = RELAY_SHAPES[relay](CLOCK_START + 120_000)
-        await d.clock.advance(5_000)
-        expect(compactRuns(d)).toHaveLength(1)
-        expect(d.toasts).not.toContain('Compacting now: your agent said it is ready.')
-      })
-    }
-
     test('a session with no control file keeps a variable it did not set', async ($, on) => {
-      const d = await started($, on, { autoCompactWindow: '400000', autocompactPct: '25' })
+      const d = await started($, on, { autocompactPct: '25' })
       await $.turn.start(START)
       await $.turn.complete(TURN)
       expect(d.envSets).toEqual([])
