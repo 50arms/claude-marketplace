@@ -51,14 +51,13 @@ export const hasFloorPending = (q: Queue): boolean => q.entries.some(e => e.rout
 // One request to send: deliveries are batched; a hold, a `report_failed` and a floor send each go in a request of their own, so one refusal never takes another with it.
 export type Request = { route: Entry['route']; path: 'reports' | 'floor'; ids: number[]; body: Record<string, unknown> }
 
-// `namesConversation`: the calls name their conversation (hooks/context/conversation.ts), so each delivery names the one it was told to as its `agent_id` (null: the main conversation); otherwise a delivery
-// goes out as it was queued.
-export function dueRequests(q: Queue, now: number, namesConversation = false): Request[] {
+// Each delivery names the conversation it was told to as its `agent_id` (null: the main conversation), as every call names its conversation (hooks/context/conversation.ts).
+export function dueRequests(q: Queue, now: number): Request[] {
   const due = q.entries.filter(e => e.nextAt <= now)
   const requests: Request[] = []
   const deliveries = due.filter(e => e.what === 'delivery report')
   const itemOf = (e: Entry): Item => {
-    const agentId = reportAgentId(namesConversation, e.context)
+    const agentId = reportAgentId(e.context)
     return agentId === undefined ? e.item : { ...e.item, agent_id: agentId }
   }
   for (let i = 0; i < deliveries.length; i += MAX_PER_REQUEST) {

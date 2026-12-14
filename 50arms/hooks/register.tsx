@@ -19,7 +19,7 @@ import type { Loud } from './bundle/reports'
 import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
-import { CONVERSATION_ARG, callConversation, runningMcpVersionOf, takesConversation, withConversation } from './context/conversation'
+import { CONVERSATION_ARG, callConversation, withConversation } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
@@ -183,9 +183,6 @@ const mcpIds = atom({ plugin: '50arms', key: 'mcpIds' } as const, {} as McpIds)
 const MCP_ID_RETRY_MS = 30_000
 // every tool of the plugin's own platform server
 const PLATFORM_TOOLS = new RegExp(`^${toolName('')}`)
-// the platform server version the session's own row last named (runningMcpVersionOf), taken from every row read the plugin makes: until one names a version that takes it, no call names its
-// conversation. $.state, so a reload keeps it.
-const mcpVersion = atom({ plugin: '50arms', key: 'mcpVersion' } as const, null as string | null)
 // the id the engine answered at the session's own start (a startup, resume or compaction; a /clear start reports the NEW id, so it is not one): the server booted under it, so it needs no ask
 const bootEngineId = atom({ plugin: '50arms', key: 'bootEngineId' } as const, null as string | null)
 
@@ -325,7 +322,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     eventsWarned: read($, eventsWarned),
     turnReportedAt: read($, turnReportedAt),
     mcpIds: read($, mcpIds),
-    mcpVersion: read($, mcpVersion),
     bootEngineId: read($, bootEngineId),
     turn: read($, turn),
     finishedAgents: read($, finishedAgents),
@@ -401,7 +397,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, eventsWarned, () => carried.eventsWarned),
     update($, turnReportedAt, () => carried.turnReportedAt),
     update($, mcpIds, () => carried.mcpIds),
-    update($, mcpVersion, () => carried.mcpVersion),
     update($, bootEngineId, () => carried.bootEngineId),
     update($, turn, () => carried.turn),
     update($, finishedAgents, () => carried.finishedAgents),
@@ -499,11 +494,11 @@ let eventsToastHeld = false
 // x-danx-session-id header. EVERY call here is the plugin's background work, never the agent's own, so it carries
 // `background: true` (the MCP turns it into a request header): the dashboard keeps the session registered and live for it but does not take it as
 // the agent acting, which would end the agent's pause. The agent's own 50arms_api calls never pass through here. Any rejection (including the engine's "no such server") is an error shown as one.
-// The call names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, else the main conversation) only on the plugin's own server and only while that
-// server takes the argument (hooks/context/conversation.ts): an older one would refuse the call.
+// A call on the plugin's own server names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, else the main conversation; hooks/context/conversation.ts).
+// A platform server too old to take the argument refuses it, and that refusal is the "older than the plugin" failure that tells the person to restart the session.
 async function api($: any, method: string, path: string, extra: ApiExtra = {}, server: string = SERVER): Promise<Api> {
   const { conversation: given, ...rest } = extra
-  const conversation = server === SERVER ? callConversation(takesConversation(await read($, mcpVersion)), true, undefined, given) : null
+  const conversation = server === SERVER ? callConversation(true, undefined, given) : null
   let res
   try {
     res = await $.mcp.call(server, '50arms_api', { method, path, ...rest, background: true, ...(conversation === null ? {} : { conversation }) })
@@ -516,7 +511,6 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   const outcome = await wholeAnswer($, toolOutcome(res), extra.reply_to_file === true)
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
   if (outcome.ok) dashboardAnswered = true
-  if (outcome.ok && server === SERVER && method === 'GET' && path === SESSION_SELF_PATH) await noteMcpVersion($, outcome.body)
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
   await settleUnsettled($, outcome)
   // whichever call hears it first: a key a person revoked, one that lapsed and one the session's fork took over all end the session's hold in 50 Arms
@@ -524,19 +518,12 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   return outcome
 }
 
-// the version the session's own row names for its running platform server, kept for the conversation the calls name; an answer that says nothing of it changes nothing
-async function noteMcpVersion($: any, body: unknown): Promise<void> {
-  const named = runningMcpVersionOf(body)
-  if (named === undefined) return
-  await update($, mcpVersion, cur => (cur === named ? cur : named))
-}
-
 // Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts): the model's call the loop it runs in, replacing whatever the model put in the
-// argument; a call the plugin made the conversation it named, else the main conversation. While the running server does not take the argument, it is taken out of every call. Registered after every
-// other tool.call hook, so it runs innermost and what it sets is what the server receives.
-async function onConversationStamp($: any, e: any, next: any) {
-  const takes = takesConversation(await read($, mcpVersion))
-  return next(withConversation(e, callConversation(takes, raisedByPlugin(next.origin), e.agentId, e[CONVERSATION_ARG])))
+// argument; a call the plugin made the conversation it named, else the main conversation. Registered after every other tool.call hook, so it runs innermost and what it sets is what the server receives.
+const stampConversation = (e: any, next: any) => withConversation(e, callConversation(raisedByPlugin(next.origin), e.agentId, e[CONVERSATION_ARG]))
+
+async function onConversationStamp(_$: any, e: any, next: any) {
+  return next(stampConversation(e, next))
 }
 
 // The names of the server's own tools in the session's tool list; null when the list cannot be read (not bound).
@@ -7152,8 +7139,7 @@ async function runFlush($: any): Promise<void> {
   const version = await pluginVersion($)
   const now = await $.clock.now()
   // each delivery names the conversation it was told to (`agent_id`), as the calls do: one request carries the reports of several conversations
-  const takes = takesConversation(await read($, mcpVersion))
-  for (const request of dueRequests((await read($, behavior)).queue, now, takes)) {
+  for (const request of dueRequests((await read($, behavior)).queue, now)) {
     const floor = request.path === 'floor'
     const sent = await api($, floor ? 'PUT' : 'POST', floor ? FLOOR_PATH : REPORTS_PATH, { body: request.body })
     if (sent.ok) {
@@ -7902,8 +7888,8 @@ export const register: Register = (on, options) => {
   on('tool.call', onToolStamp)
   // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
   on('tool.call', { tool: toolName('session_connect') }, onConnectCall)
-  // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran sends it naming none, as an older server needs.
-  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called ? next(e) : next(withConversation(e as any, null))))
+  // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran still sends it naming its conversation.
+  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called ? next(e) : next(stampConversation(e, next))))
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
   on('ui.render', { component: 'SessionMode' }, drawSessionMode)
