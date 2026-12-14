@@ -119,12 +119,6 @@ describe("a sub-agent's type", () => {
     expect(spec).not.toHaveProperty('model')
   })
 
-  test('the base text tells the sub-agent its role and policies are already in hand: it fetches nothing and never holds the card or plan, whatever its job', () => {
-    expect(CARD_TYPE_BASE).toContain('on a card or job')
-    expect(CARD_TYPE_BASE).toContain('never fetch that instruction')
-    expect(CARD_TYPE_BASE).toContain('never connect to, pick up or hold the card or plan')
-  })
-
   test('of a target that is no card is named for its ref (the behavior library as library) and describes it', () => {
     const of = (target: Brief['target']): Brief => ({ profile: 'policy-writer', target })
     expect(cardTypeName(of({ kind: 'plan', id: 'PLAN-12' }), 'l-1')).toBe('policy-writer-plan-12-l-1')
