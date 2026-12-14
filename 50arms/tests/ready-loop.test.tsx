@@ -443,9 +443,9 @@ describe('the ready-agent loop', () => {
       expect(d.world.readyMark).toBe(REPO)
     })
 
-    // CP-315: a conversation that ends holding a registered sub-agent type must still carry the plugin's state across a /clear, whatever the type's teardown does. The test engine's handle has no teardown at all, so it fails there
-    // (a teardown that never returns cannot be written in the kit, which passes plain data only); the end of the conversation held on it before the carry ran, and the released /clear's report was never sent
-    testWithHeldEngine("a released /clear that ends a conversation holding a registered sub-agent type whose teardown does not finish still carries the ready loop and sends the clear report", async ($, on) => {
+    // CP-315 (EV-1340): a conversation that ends holding a registered sub-agent type must still carry the plugin's state across a /clear. The test engine's handle is plain data with no drop, so dropping the type fails here,
+    // as it did in the real engine when the plugin kept a copy of the handle without its drop: the failed drop threw out of the session end before the carry ran, and the released /clear's report was never sent
+    testWithHeldEngine("a released /clear that ends a conversation holding a registered sub-agent type whose drop fails still carries the ready loop and sends the clear report", async ($, on) => {
       answerEngineClear(on)
       on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
       on('agent.register', (_$: any, e: any) => ({ value: { agent: `50arms:${e.name}` } }) as any)

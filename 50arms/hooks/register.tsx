@@ -3299,9 +3299,8 @@ async function abortSignInWatch($: any): Promise<void> {
 }
 
 async function onSessionEnd($: any, e: any, next: any) {
-  // a sub-agent's own agent type lives only as long as the session that registered it. Its teardown is the engine's and is never waited for: the plugin's state is carried across a /clear by this hook's last
-  // step, and a teardown that does not return must not keep that step from running
-  detach($, 'Ending the sub-agent types', cardTypes.endAll())
+  // a sub-agent's own agent type lives only as long as the session that registered it
+  await cardTypes.endAll()
   if (PROCESS_ENDS.includes(e.reason)) {
     await endOpenHolds($)
     await releaseAgent($)

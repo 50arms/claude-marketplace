@@ -418,7 +418,8 @@ export class CardTypes {
       this.startCount += 1
       const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), read.instruction, tools.tools, effort)
       const registered = await env.register(spec)
-      this.types.set(spec.name, { ...registered, card })
+      // the engine's handle carries its drop as a function that is not one of its own enumerable keys, so a copy of its keys would lose it: the drop is called on the handle itself
+      this.types.set(spec.name, { agent: registered.agent, dispose: () => registered.dispose(), card })
       return registered
     } catch (err) {
       return { deny: registerFailedReason(brief, messageOf(err)) }
