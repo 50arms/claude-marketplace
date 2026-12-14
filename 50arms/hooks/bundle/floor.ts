@@ -14,10 +14,11 @@ export type { FloorReason, HoldReason }
 
 
 
-// What a session that is not signed in is told at a startup, in place of every 50 Arms text: 50 Arms cannot be asked before the sign-in. A bare "ready" or mention of 50 Arms joins the
-// ready queue (a sign-in with no target puts the session on its folder's ready list); work that 50 Arms could track is asked about first; anything else is no 50 Arms matter.
+// What a session that is not signed in is told at a startup, in place of every 50 Arms text: 50 Arms cannot be asked before the sign-in. A plan or card named by its ref is an order
+// to connect to it, so it connects at once with that ref as the target; a bare "ready" or mention of 50 Arms joins the ready queue (a sign-in with no target puts the session on its
+// folder's ready list); work that 50 Arms could track, named by no ref, is asked about first; anything else is no 50 Arms matter.
 export const SIGN_IN_INVITATION =
-  '50 Arms is installed in this session but not signed in. When the person says "ready", "ready 50 arms" or otherwise mentions 50 Arms without saying what to do, call `session_connect` with no target at once: it signs this session in (the person approves once) and puts it on this folder\'s ready list for queued work. When their message is about planning, cards or work that 50 Arms could track, ask them once whether to connect to 50 Arms to plan it. Otherwise assume no 50 Arms connection and continue normally.'
+  '50 Arms is installed in this session but not signed in. When the person names a 50 Arms plan or card by its ref (`PLAN-` and its number, or a card id such as `ABC-123`), call `session_connect` with that ref as `target` at once, without asking first: it signs this session in (the person approves once) and connects it to that plan or card. When the person says "ready", "ready 50 arms" or otherwise mentions 50 Arms without saying what to do, call `session_connect` with no target at once: it signs this session in and puts it on this folder\'s ready list for queued work. When their message is about planning, cards or work that 50 Arms could track but names no plan or card ref, ask them once whether to connect to 50 Arms to plan it. Otherwise assume no 50 Arms connection and continue normally.'
 
 // While the bundle is being fetched again (a deploy restart takes about 35 s), the agent is told this once; its tool calls run (dan, 2026-11-28: a failed fetch never holds a tool call).
 export const LOADING_LINE =
