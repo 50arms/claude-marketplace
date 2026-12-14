@@ -8,7 +8,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
+import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, gradeUnsetReason, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
 import { test, SURFACES, dashboard, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
@@ -60,6 +60,7 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
     },
     warn: text => void w.warned.push(text),
     designerCheck: async () => null,
+    inFiftyArmsSession: async () => true,
     // the plugin's own start: it raises the spawn hooks like any spawn, and the engine checks its type against no list
     start: async input => {
       const answered = await opts.started?.()
@@ -422,6 +423,61 @@ describe('a start with a structured brief', () => {
     expect(w.started).toEqual([])
   })
 
+  test('refuses an Explore call that names neither model nor effort, naming both, before anything starts', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type: 'Explore', prompt: 'Find where the clock is read.', model: undefined, effort: undefined }))
+    expect(out.deny).toBe(gradeUnsetReason(['model', 'effort']))
+    expect(wentOn).toBe(0)
+    expect(w.started).toEqual([])
+  })
+
+  test('refuses a general-purpose call that names a model and no effort, naming the effort', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out, wentOn } = await agentCall(types, env, w, call({ prompt: 'Fix the hotfix.', model: 'sonnet', effort: undefined }))
+    expect(out.deny).toBe(gradeUnsetReason(['effort']))
+    expect(wentOn).toBe(0)
+  })
+
+  test('refuses a general-purpose call that names an effort and no model, naming the model', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out } = await agentCall(types, env, w, call({ prompt: 'Fix the hotfix.', model: '', effort: 'high' }))
+    expect(out.deny).toBe(gradeUnsetReason(['model']))
+  })
+
+  test('lets an Explore call and a general-purpose call that name both start as they came, reading nothing', async () => {
+    const types = fresh()
+    let asked = 0
+    const { env, w } = worldOf(types, { inFiftyArmsSession: async () => (asked++, true) })
+    for (const subagent_type of ORDINARY) {
+      const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type, prompt: 'Find where the clock is read.', model: 'haiku', effort: 'low' }))
+      expect(out.deny).toBeUndefined()
+      expect(wentOn).toBe(1)
+    }
+    expect(w.started.map(s => [s.subagentType, s.prompt, s.model])).toEqual(ORDINARY.map(t => [t, 'Find where the clock is read.', 'haiku']))
+    expect(asked).toBe(0)
+    expect(w.reads).toEqual([])
+  })
+
+  test("lets a fork that names neither model nor effort start: it runs on its parent's", async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    // the test's engine lists no fork type, so only the hand-on to the engine is read, never its answer
+    const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type: 'fork', prompt: 'Try the other branch.', model: undefined, effort: undefined }))
+    expect(out.deny).not.toBe(gradeUnsetReason(['model', 'effort']))
+    expect(wentOn).toBe(1)
+  })
+
+  test('lets a call that names neither start in a session not signed in to 50 Arms', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, { inFiftyArmsSession: async () => false })
+    const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type: 'Explore', prompt: 'Find where the clock is read.', model: undefined, effort: undefined }))
+    expect(out.deny).toBeUndefined()
+    expect(wentOn).toBe(1)
+  })
+
   test('refuses a brief that cannot be read, with the reason: nothing is read and nothing starts', async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
@@ -562,7 +618,7 @@ describe('a start with an ordinary brief', () => {
   })
 
   test('goes on untouched and reads nothing: plain text, a card id that is not on a retired first line, JSON with no profile', async () => {
-    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'Review CP-200 and report.\nwork CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: undefined, effort: undefined })]
+    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'Review CP-200 and report.\nwork CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: 'haiku', effort: 'low' })]
     for (const e of cases) {
       const types = fresh()
       const { env, w } = worldOf(types)
@@ -1080,5 +1136,45 @@ describe('a designer start with a structured brief, through the whole plugin', (
     expect(out.deny).toMatch(/runs on opus at low effort/)
     expect(out.deny).not.toMatch(/names no effort/)
     expect(registered).toEqual([])
+  })
+})
+
+// an ordinary Agent call (a plain brief) through the whole plugin and the kit's stand-in dashboard: one that leaves its model or its effort to a default is refused before the engine's Agent tool runs;
+// one that names both reaches the engine's Agent tool as it came. The test's own `tool.call` answer stands for the engine's Agent tool and keeps each call it was handed.
+describe('an ordinary Agent call, through the whole plugin', () => {
+  async function plainSession($: any, on: any, options: Record<string, unknown> = {}) {
+    on('classic.SessionStart', () => ({}) as any)
+    on('tool.check', () => ({ decision: 'allow' }) as any)
+    const ran: Record<string, unknown>[] = []
+    on('tool.call', (_$: any, e: any) => (e.tool === 'Agent' && ran.push(e), { result: { status: 'async_launched', agentId: 'a0' }, text: 'ran', isError: false }) as any)
+    const d = dashboard(on, options)
+    await startSession($, d, 'desktop')
+    return { d, ran }
+  }
+  const plain = (over: Record<string, unknown> = {}) => ({ tool: 'Agent', subagent_type: 'Explore', prompt: 'Find where the clock is read.', description: 'find the clock', ...over })
+
+  for (const subagent_type of ORDINARY) {
+    test(`a signed-in session's ${subagent_type} call naming neither model nor effort is refused, naming both, and the Agent tool never runs`, async ($, on) => {
+      const { ran } = await plainSession($, on)
+      const out: any = await $.tool.call(plain({ subagent_type }) as any)
+      expect(out.deny).toBe(gradeUnsetReason(['model', 'effort']))
+      expect(ran).toEqual([])
+    })
+
+    test(`a signed-in session's ${subagent_type} call naming both reaches the Agent tool unchanged`, async ($, on) => {
+      const { ran } = await plainSession($, on)
+      const out: any = await $.tool.call(plain({ subagent_type, model: 'haiku', effort: 'low' }) as any)
+      expect(out.deny).toBeUndefined()
+      expect(ran).toHaveLength(1)
+      expect(ran[0]).toMatchObject({ subagent_type, prompt: 'Find where the clock is read.', description: 'find the clock', model: 'haiku', effort: 'low' })
+    })
+  }
+
+  test('a session not signed in to 50 Arms lets a call naming neither run', async ($, on) => {
+    const { d, ran } = await plainSession($, on, { signedOut: 'signed-out' })
+    d.world.tools = 'signed-out'
+    const out: any = await $.tool.call(plain() as any)
+    expect(out.deny).toBeUndefined()
+    expect(ran).toHaveLength(1)
   })
 })

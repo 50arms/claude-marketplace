@@ -6020,6 +6020,11 @@ function cardTypeEnv($: any): CardTypeEnv {
       const refused = await designerCallCheck(pacingEnv($, null), call, typeof call.agentId === 'string' ? call.agentId : undefined)
       return refused === null ? null : { deny: refused.reason }
     },
+    // signed in: the session's dashboard server lists the tools of a session with a key (or its list cannot be read, which the call itself would say)
+    inFiftyArmsSession: async () => {
+      const standing = await serverStanding($, await liveServer($))
+      return standing === 'ready' || standing === 'sign-in-due'
+    },
     // the plugin's own start: it passes the `agent.spawn` hooks (the worktree check, the pacing claim, the spawn records) like the model's own start, and is checked against no list of types
     start: input => $.agent.spawn(input),
     isBackground: async () => (await $.agent.limits()).isBackgroundEnabled === true,
