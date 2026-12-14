@@ -9,7 +9,7 @@ import { READY_TICK_MS } from '../hooks/ready/loop'
 import { PERSON_CAME, MOVE_POLL_MS, MOVE_WAIT_MS, REPO_MOVE_WAITS, CHANGE_DIRECTORY_TOOL, isPersonsPrompt, judgeRepoMove, settleVerdict } from '../hooks/ready/repo-move'
 import { SESSION_REPOS_FILE, sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath } from '../hooks/ready/session-repos'
 import type { RepoMove, RepoMoveFacts } from '../hooks/ready/repo-move'
-import { test, dashboard, startSession, HOME_DIR, OWN_SESSION, SESSION_ID, CLOCK_START } from './plan-kit'
+import { test, dashboard, startSession, bindRole, roleEntry, HOME_DIR, OWN_SESSION, SESSION_ID, CLOCK_START } from './plan-kit'
 
 const CARD = 'PL-3'
 const OTHER_CARD = 'PL-4'
@@ -158,7 +158,12 @@ describe('a ready session takes a card of another repo', () => {
     d.world.files[TRUST_FILE] = JSON.stringify({ projects: Object.fromEntries(folders.map(f => [f, { hasTrustDialogAccepted: true }])) })
     for (const folder of folders) d.world.files[`${folder}/.claude/settings.json`] = '{}'
   }
+  // the replies the stand-in connect answered, by `ref`; and the role envelope its next reply carries beside `body` (the MCP's role and the card's policy parts), null for none
+  let coreReplies: string[] = []
+  let connectRole: { role: unknown } | null = null
   async function ready($: any, on: any, over: { trusted?: readonly string[]; before?: (d: any) => void; connected?: boolean; seed?: (d: any) => void } = {}) {
+    coreReplies = []
+    connectRole = null
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SessionStart', () => ({}) as any)
@@ -166,7 +171,12 @@ describe('a ready session takes a card of another repo', () => {
     on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }) as any)
     const d = dashboard(on, { connected: over.connected ?? false, stateSteps: true })
     const app = { moves: [] as string[], refuses: null as string | null, shows: true }
-    on('tool.call', { tool: CONNECT }, (_$: any, e: any) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: e.target }, card: { id: e.target, title: 'The whole card text' } } }) }) as any)
+    // the connect's reply in the shape core answers an MCP tool: content blocks, the text joined, and the `ref` of the messages core keeps and shows the model verbatim when a hook hands it back (`coreReplies`)
+    on('tool.call', { tool: CONNECT }, (_$: any, e: any) => {
+      const text = JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: e.target }, card: { id: e.target, title: 'The whole card text' } }, ...(connectRole === null ? {} : connectRole) })
+      coreReplies.push(text)
+      return { ref: coreReplies.length, result: [{ type: 'text', text }], text } as any
+    })
     on('tool.call', { tool: CHANGE_DIRECTORY_TOOL }, (_$: any, e: any) => {
       if (app.refuses !== null) return { result: undefined, text: app.refuses, isError: true } as any
       app.moves.push(e.path)
@@ -218,7 +228,9 @@ describe('a ready session takes a card of another repo', () => {
   const givenBack = (d: any) => d.api.filter((a: any) => a.method === 'DELETE' && a.path === '/api/plan-sessions/me/connect')
   // CP-296: the code each give-back sent, which the queue decides its later offers by
   const reasonsSent = (d: any) => givenBack(d).map((a: any) => a.body.reason)
-  const textOf = (r: any) => JSON.parse(r.text)
+  // CP-326: what the model reads of a connect, as core decides it: the messages a `ref` names, verbatim, else a hook's own result blocks (a changed `text` beside a `ref` reaches nobody)
+  const modelReads = (r: any): string => (r.ref !== undefined ? coreReplies[r.ref - 1] : (r.result as { text: string }[]).map(b => b.text).join(''))
+  const textOf = (r: any) => JSON.parse(modelReads(r))
 
   test('the connect is answered without the card, nothing moves while the turn runs, and the look at its end moves the session, waits until it stands there and clears it holding the card', async ($, on) => {
     const { d, app } = await ready($, on)
@@ -230,7 +242,7 @@ describe('a ready session takes a card of another repo', () => {
     expect(body.repoMove).toContain(PLUGINS)
     expect(body.repoMove).toContain('plugins')
     // none of the card is read under the old repo's instructions
-    expect(answer.text).not.toContain('The whole card text')
+    expect(modelReads(answer)).not.toContain('The whole card text')
     expect(app.moves).toEqual([])
     expect(d.clearRuns).toEqual([])
     await turnEnds($, d)
@@ -241,6 +253,85 @@ describe('a ready session takes a card of another repo', () => {
     await d.clock.settle()
     expect(d.clearRuns).toHaveLength(1)
     expect(givenBack(d)).toEqual([])
+  })
+
+  // CP-326: a connect reply that carries the card's role and its policy parts whole, in a session whose bundle tells `session.bind`; the session's start told the role of a session on no card
+  const NO_CARD_ROLE = 'ROLE of a session on no card.'
+  const CARD_ROLE = 'ROLE of the card from the role route.'
+  const CARD_PART = 'PARTA of the card from the role route.'
+  const withRole = { before: (d: any) => {
+    bindRole(d, 99_000)
+    d.world.role = roleEntry(NO_CARD_ROLE)
+  } }
+  const cardRoleServed = (d: any) => {
+    d.world.role = roleEntry(CARD_ROLE)
+    d.world.cardPolicies = [{ ...roleEntry(CARD_PART), key: 'card_policies' }]
+    connectRole = { role: { computed: roleEntry(`${CARD_ROLE} Carried by the reply.`), card_policies: [{ ...roleEntry(`${CARD_PART} Carried by the reply.`), key: 'card_policies' }] } }
+  }
+  // a role read that waits until released, as one past the hook's deadline does: `reached` says whether any read came to it
+  const holdRoleRead = (d: any) => {
+    const read = { reached: false, release: () => {} }
+    d.world.roleHold = { reached: () => void (read.reached = true), until: new Promise<void>(r => (read.release = r)) }
+    return read
+  }
+  const bash = async ($: any) => ((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any).context ?? []
+  const count = (seen: readonly string[], text: string) => seen.filter(s => s.includes(text)).length
+
+  test("a connect answered with a move tells the card's role and parts nowhere in the conversation it leaves, even with a role read that would time out, and the conversation the move clears into is told them once", async ($, on) => {
+    on('tool.call', { tool: 'Bash' }, () => ({ result: {}, text: 'done' }) as any)
+    const { d, app } = await ready($, on, withRole)
+    // the session's start is told (its own moment read) before the card is handed
+    await bash($)
+    cardRoleServed(d)
+    const read = holdRoleRead(d)
+    handCard(d)
+    const answer = await connect($)
+    // the model reads the plugin's own answer: the move, none of the card's reply
+    expect(textOf(answer).body.repoMove).toContain(PLUGINS)
+    expect(modelReads(answer)).not.toContain('ROLE')
+    const before = [modelReads(answer), ...(answer.context ?? []), ...(await bash($))]
+    await d.clock.settle()
+    before.push(...(await bash($)))
+    expect(count(before, 'ROLE')).toBe(0)
+    expect(count(before, 'PARTA')).toBe(0)
+    expect(read.reached).toBe(false)
+    expect(d.world.roleReads).toEqual([])
+    read.release()
+    let release = () => {}
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+    await turnEnds($, d)
+    expect(app.moves).toEqual([PLUGINS])
+    // the engine's /clear around the plugin's command: the conversation ends, $.state is emptied, the new conversation starts in the card's folder
+    const cleared = `${OWN_SESSION.session_id}-cleared-1`
+    await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+    d.wipeState()
+    d.world.sessionId = cleared
+    await $.classic.SessionStart({ source: 'clear', cwd: PLUGINS, session_id: cleared, transcript_path: '/work/cleared.jsonl' } as any)
+    release()
+    await d.clock.settle()
+    expect(d.clearRuns).toHaveLength(1)
+    // the cleared conversation: what the plugin started it with, and its next prompt and tool call
+    const after = [...d.relay.submitted, ...((await $.prompt.submit({ text: 'next' })).context ?? []), ...(await bash($))]
+    expect(count(after, CARD_ROLE)).toBe(1)
+    expect(count(after, CARD_PART)).toBe(1)
+    expect(count([...before, ...after], 'Carried by the reply')).toBe(0)
+  })
+
+  test("a connect answered with the card given back tells the card's role and parts nowhere: the model reads the give-back, and the session that holds nothing reads no role", async ($, on) => {
+    on('tool.call', { tool: 'Bash' }, () => ({ result: {}, text: 'done' }) as any)
+    const { d } = await ready($, on, withRole)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any)
+    cardRoleServed(d)
+    holdRoleRead(d)
+    handCard(d)
+    const answer = await connect($)
+    expect(textOf(answer).body.message).toContain('person is talking')
+    const seen = [modelReads(answer), ...(answer.context ?? []), ...(await bash($))]
+    await d.clock.settle()
+    seen.push(...(await bash($)), ...((await $.prompt.submit({ text: 'next' })).context ?? []), ...(await bash($)))
+    expect(count(seen, CARD_ROLE)).toBe(0)
+    expect(count(seen, CARD_PART)).toBe(0)
+    expect(d.world.roleReads).toEqual([])
   })
 
   test("a card of the repo the session stands in is judged once and answered as it always was: no move, no clear", async ($, on) => {
@@ -550,7 +641,7 @@ describe('a ready session takes a card of another repo', () => {
       },
     })
     const answer = await connect($, OTHER_CARD)
-    expect(answer.text).not.toContain('The whole card text')
+    expect(modelReads(answer)).not.toContain('The whole card text')
     expect(textOf(answer).body.leftCard).toEqual({ id: OTHER_CARD })
     expect(textOf(answer).body.message).toContain(`where it was moved for ${CARD}`)
     expect(reasonsSent(d)).toEqual(['move_back_owed'])

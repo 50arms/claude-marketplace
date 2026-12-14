@@ -3680,7 +3680,9 @@ async function isQueueHanded($: any, card: string): Promise<boolean> {
 async function giveCardBack($: any, card: string, why: GiveBack): Promise<string> {
   const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: card }, body: { reason: why.reason } })
   detach($, 'Plan refresh', refresh($, true))
-  await noteCard($, null)
+  // given back, the session holds nothing: no hook reads the role of the card it gave back
+  if (gave.ok) await noteHolding($, 'none')
+  else await noteCard($, null)
   return gave.ok ? gaveBackText(card, why.text) : gaveBackFailedText(card, why.text, errText(gave))
 }
 
@@ -3752,6 +3754,16 @@ async function clearIntoRepo($: any, token: LookToken, move: RepoMove): Promise<
   }
 }
 
+// The key of the plugin's own connect answer that says the session moves into the card's repo (`withRepoMove`): the dashboard's reply never carries it, so `noteConnect` reads it as the move.
+const REPO_MOVE_KEY = 'repoMove'
+
+// An answer of the plugin's own in place of the connect's reply: the hook's own `result` (the MCP tool's content blocks), with no `ref`. Core keeps the messages a `ref` names and shows them to the model verbatim, so a reply
+// whose `text` alone is changed reaches the model unchanged (measured on Claude Code 2.1.345). `text` repeats the block for the plugin's own readers of the answer; the context the hooks below added (the named-thread note) is kept.
+function ownConnectAnswer(ran: any, envelope: object): any {
+  const text = JSON.stringify(envelope, null, 2)
+  return { result: [{ type: 'text', text }], text, context: ran.context ?? [] }
+}
+
 // The model's own connect to a card, in a session on the ready list: the answer of a card to be worked in another repo says that the session moves and holds back the card, and the answer of a card that cannot be moved
 // for says it was given back. Any other answer passes as it is. A card of the session's own repo is judged once.
 async function withRepoMove($: any, ran: any, card: string): Promise<any> {
@@ -3769,8 +3781,8 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
     repoJudgedFor = card
     return ran
   }
-  const answer = (body: object) => ({ ...ran, text: JSON.stringify({ ok: true, status: 200, body }, null, 2), context: [] })
-  if (judged.kind === 'move') return answer({ session: { cardId: card }, repoMove: movingText(card, judged.repo, judged.folder) })
+  const answer = (body: object) => ownConnectAnswer(ran, { ok: true, status: 200, body })
+  if (judged.kind === 'move') return answer({ session: { cardId: card }, [REPO_MOVE_KEY]: movingText(card, judged.repo, judged.folder) })
   const told = await giveCardBack($, card, judged)
   $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
   return answer({ leftCard: { id: card }, message: told })
@@ -4661,8 +4673,13 @@ async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any):
   if (!answer.ok) return
   const named = e.disconnect === true ? (target === null ? null : 'none') : target?.kind === 'card' ? `card:${connectedCardOf(answer) ?? target.ref}` : target?.kind === 'plan' ? `plan:${connectedPlanOf(answer)?.id ?? target.id}` : null
   if (named === null) return
-  await noteRoleKey($, named)
-  await update($, behavior, cur => heldNow(cur, named))
+  await noteHolding($, named)
+}
+
+// what the session holds now, by the role key `key`: noted for the role, and learnt by the tries under way, so none claims a role its read may have answered for what the session held before
+async function noteHolding($: any, key: string): Promise<void> {
+  await noteRoleKey($, key)
+  await update($, behavior, cur => heldNow(cur, key))
 }
 
 async function roleEntries($: any, budget: Budget): Promise<Item[]> {
@@ -7640,6 +7657,11 @@ const asItems = (texts: readonly string[]): Item[] => texts.map(text => ({ text,
 async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ told: boolean; notice: Item[] }> {
   if (e.tool !== toolName('session_connect') || e.disconnect === true) return { told: false, notice: [] }
   const answer = answerOf(r)
+  // a connect answered with a move into the card's repo: the card's role and parts belong to the conversation the move clears into, whose moment tells them, so none is read or told in this one (counted told, unreported)
+  if (answer.ok && typeof answer.body?.[REPO_MOVE_KEY] === 'string') {
+    await claimRole($, budget, { parts: true, besideMoment: true })
+    return { told: false, notice: [] }
+  }
   const carried = answer.ok ? roleOfConnectReply({ role: answer.role, card_policies_error: answer.cardPoliciesError }) : null
   if (carried === null) return { told: false, notice: [] }
   // the parts the reply carried whole are told with the role; left out (or cut), the next hook tells them alone
