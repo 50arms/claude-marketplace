@@ -397,7 +397,7 @@ export class CardTypes {
     const all = [...this.types.values()]
     this.types.clear()
     this.starts.clear()
-    await Promise.allSettled(all.map(t => t.dispose()))
+    await Promise.allSettled(all.map(async t => t.dispose()))
   }
 
   // reads the instruction and the role's tools, removes the types of finished cards and registers the start's own type

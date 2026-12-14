@@ -2,7 +2,7 @@ import "./run-tests-with-npm-test.generated"
 // CP-43 / CP-220 (PLAN-116 "The agent queue", DX-9227 DEC-4888): a session connected to 50 Arms waits on its team's list of ready agents for its folder's repo unless it holds a card or a plan: the dashboard puts it there at its sign-in,
 // with no word and no call of the plugin's. After its plan or card work the session clears by handshake (DEC-359: 50 Arms asks, the session wraps up and agrees, 50 Arms releases the clear) and reports that its clear ran
 // (`POST /api/plan-sessions/me/cleared`, DEC-4961), which puts it back on the list. A person's Stop takes it off the list and says so, and its next message starts the loop again.
-import { describe, expect } from 'claude-code/testing'
+import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
@@ -10,7 +10,7 @@ import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { AGENT_LIMIT_TOAST, noAgentInstruction, signInStep } from '../hooks/plan/sign-in'
 import { connectToolOutcome, isSignedOut, textOutcome, toolOutcome } from '../hooks/plan/mcp'
-import { answerEngineClear, engineClears, test, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, DASHBOARD_URL, REVOKER, dashboard, forceRefresh, leaveSession, startSession } from './plan-kit'
+import { answerEngineClear, engineClears, makeTest, test, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, DASHBOARD_URL, REVOKER, dashboard, forceRefresh, leaveSession, startSession } from './plan-kit'
 
 const AGENT = { id: 6, name: 'Tendai', avatar_url: null }
 const REPO = 'acme-app'
@@ -18,6 +18,18 @@ const TURN = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason
 const CARD = { id: 'DX-77', title: 'A held card' }
 // the route whose answer carries the server's ready loop on every look
 const ME = 'GET /api/plan-sessions/me'
+// the engine's answer to a start the plugin makes itself, held a minute of the harness clock (the test engine answers it with no agent id, so the start never completes)
+const heldEngine = {
+  name: 'held-engine',
+  tier: 'append',
+  register(on: any) {
+    on('agent.spawn', async ($: any) => {
+      await $.clock.sleep(60_000)
+      return { model: 'm' }
+    })
+  },
+}
+const testWithHeldEngine = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [heldEngine] }, body))
 
 describe('reading a session row, the ready loop and a clear file', () => {
   test('every GitHub origin form gives the owner and repo; any other host gives none', () => {
@@ -429,6 +441,37 @@ describe('the ready-agent loop', () => {
       await tick(d)
       expect(d.world.readySteps).toEqual(['clear', `leave ${CARD.id}`, `mark ${REPO}`])
       expect(d.world.readyMark).toBe(REPO)
+    })
+
+    // CP-315: a conversation that ends holding a registered sub-agent type must still carry the plugin's state across a /clear, whatever the type's teardown does. The test engine's handle has no teardown at all, so it fails there
+    // (a teardown that never returns cannot be written in the kit, which passes plain data only); the end of the conversation held on it before the carry ran, and the released /clear's report was never sent
+    testWithHeldEngine("a released /clear that ends a conversation holding a registered sub-agent type whose teardown does not finish still carries the ready loop and sends the clear report", async ($, on) => {
+      answerEngineClear(on)
+      on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
+      on('agent.register', (_$: any, e: any) => ({ value: { agent: `50arms:${e.name}` } }) as any)
+      const d = await started($, on, { stateSteps: true })
+      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: '# The mantra', tools: { builtin: ['Bash'], platform: ['50arms_api'] } } }
+      const running = $.tool.call({ tool: 'Agent', tool_use_id: 'toolu_1', subagent_type: 'general-purpose', prompt: JSON.stringify({ profile: 'work', card: 'CP-200', message: 'Build.' }), description: 'build', model: 'sonnet', effort: 'medium' } as any)
+      await d.clock.settle()
+      // the start answers and its call returns: the type it registered stays until the session ends
+      await d.clock.advance(60_000)
+      await running
+      handCard(d, 'Done')
+      released(d)
+      let release = () => {}
+      d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+      void $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.world.clearsStarted).toBe(1)
+      // the engine's /clear around the held command: the conversation ends $.state is emptied, the next conversation starts
+      void $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+      await d.clock.settle()
+      d.wipeState()
+      d.world.sessionId = `${OWN_SESSION.session_id}-cleared-1`
+      await $.classic.SessionStart({ source: 'clear', cwd: '/work', session_id: d.world.sessionId, transcript_path: '/work/cleared.jsonl' })
+      release()
+      await d.clock.settle()
+      expect(d.world.clearedReports).toEqual(['r1'])
     })
 
     test("the store keeps the newest sessions' spent clears only, this session's among them", async ($, on) => {
