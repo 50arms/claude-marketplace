@@ -326,6 +326,12 @@ export type UpdateRun = {
   how: 'compact' | 'clear' | null
 }
 
+// A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs (hooks/compaction/control.ts).
+export type ReadyRelease = { releaseId: string; untilMs: number; mode: 'compact' | 'clear' }
+
+// The event relay stopped because the session's platform MCP server is below the dashboard's event stream floor: the server's own detail and fix, and whether the agent was told something for it.
+export type OutdatedStop = { detail: string; fix: string; told: boolean }
+
 declare module 'claude-code' {
   interface PluginState {
     '50arms': {
@@ -446,6 +452,10 @@ declare module 'claude-code' {
       connectHeld: { key: string; token: string } | null
       // this session's update onto a new version, once a release below the floor started one (hooks/update/session-update.ts); null before. Kept across a module reload, so a reload in the middle of a step finds it and fails or goes on from it.
       sessionUpdate: UpdateRun | null
+      // set when the relay stopped for a platform MCP server below the event stream's floor (hooks/update/session-update.ts, UPDATE_READY_EVENT); null before.
+      outdatedStop: OutdatedStop | null
+      // the release the dashboard issued in the answer to the agent's own ready call while the relay was stopped, which no stream frame can carry to such a session; null when none waits.
+      heldRelease: ReadyRelease | null
       // a prompt that is not machine-made was sent in this conversation, so the plugin never moves the session to another repo's folder; starts true, since a conversation already in progress may hold a person's words.
       personSpoke: boolean
       // the move to a card's repo folder the plugin asked of the app and has not seen through (see RepoMove in hooks/ready/repo-move.ts); null when none is open. Kept across a module reload, so a move that lands late is still settled.

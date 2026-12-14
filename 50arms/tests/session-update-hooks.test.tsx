@@ -6,7 +6,8 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { AFTER_END_WAIT_MS, PROGRESS_PATH, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
-import { CLOCK_START, HOME_DIR, OWN_SESSION, dashboard, startSession, test } from './plan-kit'
+import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
+import { CLOCK_START, HOME_DIR, OWN_SESSION, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
 const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -461,3 +462,107 @@ describe('the root file at a session id change and at the end of the process', (
   })
 })
 
+
+// A session whose platform MCP server is below the event stream's floor: the stream stops its relay, so neither the dashboard's request to compact for the update nor the compaction's
+// release can reach it. The plugin tells the agent the update is ready, from the bundle's `session.update_ready`, and takes the release from the answer to the agent's own ready call.
+describe('a session whose server the event stream refused', () => {
+  const READY_TEMPLATE = 'Your update is ready.{{slot:notice_label}} say ready on {{slot:ready_path}} and compact now.'
+  const READY_TEXT = `Your update is ready.${UPDATE_READY_SLOTS.notice_label} say ready on ${UPDATE_READY_SLOTS.ready_path} and compact now.`
+  // the old server's own stop words, as it passes them on
+  const OLD_SERVER_STOP = { reason: 'mcp_outdated', detail: "the dashboard's event stream needs 0.1.812 or newer", fix: 'restart this Claude Code session, or reconnect its platform server in /mcp, to install the current version' }
+  const READY_RELEASE = (releaseId: string, mode = 'compact') => ({ release_id: releaseId, release_mode: mode, release_expires_at: CLOCK_START + 60_000 })
+  const readyAnswer = (body: Record<string, unknown>) => JSON.stringify({ ok: true, status: 200, body })
+
+  // `install` gates the install's answer: a promise the test settles when the install may finish
+  async function refusedSession($: any, on: any, options: { install?: Promise<unknown>; installFails?: boolean; noHandshake?: boolean; stopped?: boolean; readyBody?: Record<string, unknown> } = {}) {
+    on('turn.complete', () => ({ text: 'done' }) as any)
+    on('classic.PreCompact', () => ({}) as any)
+    on('session.compact', () => COMPACTED as any)
+    on('tool.call', { tool: API }, (_$: any, e: any) => (e.path === '/api/plan-sessions/me/compaction-ready' ? ({ result: {}, text: readyAnswer(options.readyBody ?? {}), isError: false } as any) : undefined))
+    const d = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
+    d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
+    Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
+    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    d.world.bundle.events[UPDATE_READY_EVENT] = bundleEvent(UPDATE_READY_EVENT, [READY_TEMPLATE], { id: 9100, slots: ['notice_label', 'ready_path'], hookSlots: ['notice_label', 'ready_path'], mechanism: 'plugin.prompt' })
+    d.world.processes['node update-for-restart.mjs'] = options.installFails === true ? line({ step: 'update', ok: false, detail: 'npm exited 1' }, 1) : options.install === undefined ? UPDATED : () => options.install!.then(() => UPDATED)
+    if (options.noHandshake === true) d.world.files[CONTROL_FILE] = control(null).replace(/"control":\{.*\}\}$/, '"control":null}')
+    d.world.processes['node check-reload.mjs'] = line({ ok: true, version: '0.18.0' })
+    d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
+    d.world.processes['node end-own-server.mjs'] = line({ ok: true, pid: 321 })
+    d.world.processes['node session-roots.mjs'] = line({ ok: true, removed: [] })
+    if (options.stopped === true) d.relay.server.stopped = OLD_SERVER_STOP
+    await startSession($, d, 'desktop')
+    await d.clock.settle()
+    return d
+  }
+  const noticesTold = (d: any) => d.relay.submitted.filter((t: string) => t.includes(READY_TEXT))
+  const everythingToldOf = (d: any) => [...d.relay.submitted, ...d.relay.told].join('\n')
+
+  test('the stop of an outdated server while the update waits tells the agent the update is ready, once, and never to restart or reconnect', async ($, on) => {
+    const d = await refusedSession($, on)
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+    d.relay.server.stopped = OLD_SERVER_STOP
+    d.relay.push({ cursor: 'c1', text: 'wake the wait' })
+    await d.clock.settle()
+    expect(noticesTold(d)).toHaveLength(1)
+    expect(everythingToldOf(d)).not.toContain('/mcp')
+    expect(everythingToldOf(d)).not.toContain('events stopped')
+    await d.clock.advance(120_000)
+    expect(noticesTold(d)).toHaveLength(1)
+  })
+
+  test('a server refused before its update was installed is told as soon as the install finishes, and nothing before', async ($, on) => {
+    let finish = () => {}
+    const d = await refusedSession($, on, { stopped: true, install: new Promise<void>(resolve => void (finish = resolve)) })
+    await d.clock.advance(5000)
+    expect(progress(d)).toEqual([{ step: 'update' }])
+    expect(noticesTold(d)).toHaveLength(0)
+    expect(everythingToldOf(d)).not.toContain('/mcp')
+    finish()
+    await d.clock.settle()
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+    expect(noticesTold(d)).toHaveLength(1)
+    expect(everythingToldOf(d)).not.toContain('/mcp')
+  })
+
+  test('a session whose install failed is told the stop in the server\'s own words and no update notice', async ($, on) => {
+    const d = await refusedSession($, on, { stopped: true, installFails: true })
+    expect(noticesTold(d)).toHaveLength(0)
+    expect(d.relay.told.join('\n')).toContain('events stopped')
+  })
+
+  test('a session under no compaction handshake is told no update notice, and its update runs no step beyond the install', async ($, on) => {
+    const d = await refusedSession($, on, { stopped: true, noHandshake: true })
+    expect(noticesTold(d)).toHaveLength(0)
+    expect(d.relay.told.join('\n')).toContain('events stopped')
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(0)
+  })
+
+  test('the ready call\'s answer carries the release while the stream is stopped: the server is replaced, the compaction runs and the update is done, as for any session', async ($, on) => {
+    const d = await refusedSession($, on, { stopped: true, readyBody: READY_RELEASE('rel-9') })
+    expect(noticesTold(d)).toHaveLength(1)
+    // the agent says ready; no control file has a release, the stream being down
+    await $.turn.start(START)
+    await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    await $.turn.complete(TURN)
+    await compactionComes($, d)
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(1)
+    expect(d.compactRuns).toHaveLength(1)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
+    // the same release arriving later in the control file is never spent twice
+    d.world.files[CONTROL_FILE] = control('rel-9')
+    await $.turn.start(START)
+    await $.turn.complete(TURN)
+    await d.clock.advance(10_000)
+    expect(d.compactRuns).toHaveLength(1)
+  })
+
+  test('a ready answer with a release while the stream runs is left to the control file', async ($, on) => {
+    const d = await refusedSession($, on, { readyBody: READY_RELEASE('rel-9') })
+    await $.turn.start(START)
+    await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    await $.turn.complete(TURN)
+    await d.clock.advance(10_000)
+    expect(d.compactRuns).toHaveLength(0)
+  })
+})

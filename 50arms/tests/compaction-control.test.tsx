@@ -6,7 +6,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from '../hooks/compaction/briefing'
-import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, staleReleaseKeys, usedReleaseKey, verdict } from '../hooks/compaction/control'
+import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, releaseOfReadyAnswer, staleReleaseKeys, usedReleaseKey, verdict, waitingRelease } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import type { AgentControl, ControlFile, GateControl, GateInput, ModelValves } from '../hooks/compaction/control'
 import { BAD_SESSION_ID, BAD_SESSION_ID_PATH, CLOCK_START, COMPACTED_MARK, EVENT_TEXT, CLEARED_SESSION_ID, HOME_DIR, OWN_SESSION, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
@@ -755,3 +755,33 @@ for (const surface of SURFACES) {
     })
   })
 }
+
+describe('the release carried by the answer to the ready call (pure)', () => {
+  const PATH = '/api/plan-sessions/me/compaction-ready'
+  const answer = { release_id: 'rel-9', release_mode: 'clear', release_expires_at: NOW + 60_000 }
+  const held = { releaseId: 'rel-9', untilMs: NOW + 60_000, mode: 'clear' as const }
+
+  test('an accepted ready answer with a release is that release; a sub-agent\'s ready, another route and a refusal carry none', () => {
+    expect(releaseOfReadyAnswer('POST', PATH, true, answer)).toEqual({ kind: 'release', release: held })
+    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: new Date(NOW + 60_000).toISOString() })).toEqual({ kind: 'release', release: held })
+    expect(releaseOfReadyAnswer('POST', PATH, true, { release_id: null, release_mode: null, release_expires_at: null })).toEqual({ kind: 'none' })
+    expect(releaseOfReadyAnswer('GET', PATH, true, answer)).toEqual({ kind: 'none' })
+    expect(releaseOfReadyAnswer('POST', '/api/plan-sessions/me/clear-ready', true, answer)).toEqual({ kind: 'none' })
+    expect(releaseOfReadyAnswer('POST', PATH, false, answer)).toEqual({ kind: 'none' })
+  })
+
+  test('a release whose mode or expiry cannot be read is told as unreadable, never guessed', () => {
+    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_mode: 'x' }).kind).toBe('bad')
+    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: 'soon' }).kind).toBe('bad')
+  })
+
+  test('the held release waits unless it expired or was spent, and the control file\'s own release comes first', () => {
+    const none = { kind: 'absent' } as const
+    expect(waitingRelease(none, held, new Set(), NOW)).toEqual(held)
+    expect(waitingRelease(none, held, new Set(['rel-9']), NOW)).toBeNull()
+    expect(waitingRelease(none, { ...held, untilMs: NOW }, new Set(), NOW)).toBeNull()
+    const file = withControl({ releaseUntilMs: NOW + 5_000, releaseId: 'from-file', mode: 'compact' })
+    expect(waitingRelease(file, held, new Set(), NOW)).toEqual({ releaseId: 'from-file', untilMs: NOW + 5_000, mode: 'compact' })
+    expect(waitingRelease(file, held, new Set(['from-file']), NOW)).toEqual(held)
+  })
+})

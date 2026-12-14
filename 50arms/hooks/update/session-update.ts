@@ -17,11 +17,26 @@
 // writes it at every load, whenever the session's id changes, and right before the server is ended; the start script skips a file whose writer (the engine's pid) has ended.
 
 import type { UpdateHold, UpdateRun, UpdateStep } from '../../types'
+import { COMPACTION_READY_PATH } from '../compaction/control'
 
 export type { UpdateHold, UpdateRun, UpdateStep }
 
 // The steps in the order they run, named as the dashboard's progress route names them.
 export const UPDATE_STEPS: readonly UpdateStep[] = ['update', 'waiting', 'server', 'compact', 'done']
+
+// The bundle event 50 Arms tells the agent its update is ready with, and the slots the plugin fills of it: the route the agent says ready on and the label of the notice. Told for a
+// session whose platform MCP server the dashboard's event stream refused, which cannot hear the dashboard's own request to compact for the update.
+export const UPDATE_READY_EVENT = 'session.update_ready'
+export const UPDATE_READY_SLOTS = { ready_path: COMPACTION_READY_PATH, notice_label: ' Session update ready:' }
+
+// The server's reason key for stopping the event relay of a platform MCP server below the event stream's version floor.
+export const MCP_OUTDATED_REASON = 'mcp_outdated'
+
+// Whether the install finished and the update waits for the session's next compaction: the one state a notice that it is ready is told in.
+export const updateWaits = (run: UpdateRun | null): boolean => run !== null && run.step === 'waiting' && run.failed === null && !run.busy
+
+// Whether the install is still on its way (running, not failed): an event stream stop met now holds its restart advice back, since the install ends in `waiting`.
+export const updateInstalling = (run: UpdateRun | null): boolean => run !== null && run.step === 'update' && run.failed === null
 
 export const PROGRESS_PATH = '/api/session-restart-progress'
 export const SESSION_SELF_PATH = '/api/plan-sessions/me'

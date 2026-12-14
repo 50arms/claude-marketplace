@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, enginePidOf, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, enginePidOf, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -30,8 +30,8 @@ import type { DiskEnv, HostKind } from './context/disk'
 import { APP_VERSION_FILE, checkoutBehind, versionFaultLine } from './context/app-version'
 import { CARDS_SHOWN, COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
 import type { BriefingAgent, BriefingCard, BriefingCards, GitState, OwedComment, Source } from './compaction/briefing'
-import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, parseControlFile, readyRelease, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict } from './compaction/control'
-import type { AgentSize, AgentVerdict, ControlFile, Verdict } from './compaction/control'
+import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, candidateReleaseIds, parseControlFile, releaseOfReadyAnswer, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict, waitingRelease } from './compaction/control'
+import type { AgentSize, AgentVerdict, ControlFile, ReadyRelease, Verdict } from './compaction/control'
 import { machineRegisteredNote, registrationFailedToast, registrationOf, registrationShownNote, registrationStep } from './plan/registration'
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
@@ -284,6 +284,11 @@ const refusedRepoMoves = atom({ plugin: '50arms', key: 'refusedRepoMoves' } as c
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
 // this session's update onto a new version (update/session-update.ts), once a release below the floor started one. $.state, so a reload in the middle of a step finds it.
 const sessionUpdate = atom({ plugin: '50arms', key: 'sessionUpdate' } as const, null as UpdateRun | null)
+// the event relay stopped because the session's platform MCP server is below the event stream's floor: such a server cannot hear the dashboard's request to compact for the update, so the plugin tells the
+// agent the update is ready itself (told: it did). $.state, so a reload keeps it.
+const outdatedStop = atom({ plugin: '50arms', key: 'outdatedStop' } as const, null as OutdatedStop | null)
+// the release the answer to the agent's own ready call carried while the relay was stopped (no stream frame reaches such a server): acted on like the control file's, once. $.state, so a reload keeps it.
+const heldRelease = atom({ plugin: '50arms', key: 'heldRelease' } as const, null as ReadyRelease | null)
 // the Browser pane tabs sub-agents opened (relay/browser-guard.ts): $.state outlives a reload of this module, so a sub-agent keeps its tab across one
 const browserTabs = atom({ plugin: '50arms', key: 'browserTabs' } as const, NO_BROWSER_TABS as BrowserTabs)
 
@@ -358,6 +363,8 @@ async function carryAcrossConversation($: any): Promise<void> {
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
     sessionUpdate: read($, sessionUpdate),
+    outdatedStop: read($, outdatedStop),
+    heldRelease: read($, heldRelease),
     cardWorktree: read($, cardWorktree),
     personSpoke: read($, personSpoke),
     refusedRepoMoves: read($, refusedRepoMoves),
@@ -433,6 +440,8 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, sessionUpdate, () => carried.sessionUpdate),
+    update($, outdatedStop, () => carried.outdatedStop),
+    update($, heldRelease, () => carried.heldRelease),
     update($, cardWorktree, () => carried.cardWorktree),
     update($, personSpoke, () => carried.personSpoke),
     update($, refusedRepoMoves, () => carried.refusedRepoMoves),
@@ -1009,6 +1018,7 @@ async function failStep($: any, release: string, reason: string): Promise<void> 
   })
   const failedStep = step as UpdateStep | null
   if (run !== null && failedStep !== null && failedStep !== 'done') await reportProgress($, failedStep, reason)
+  if (run !== null && failedStep === 'update') await tellHeldStop($)
 }
 
 // The run moves on to `step` (not failed), reported.
@@ -1050,6 +1060,7 @@ async function installUpdate($: any, release: string): Promise<void> {
   const installed = outcome.installed
   if ((await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, installed, busy: false }))) === null) return
   await reportProgress($, 'waiting', null, installed)
+  await noteUpdateReady($)
 }
 
 async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> {
@@ -1060,6 +1071,53 @@ async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> 
   } catch (err) {
     return { ok: false, reason: `the update step could not run: ${errMessage(err)}` }
   }
+}
+
+// The event stream refused the session's platform MCP server for being below its floor: the relay stops, and that server cannot hear the dashboard's request to compact for the
+// update, so the plugin tells the agent the update is ready itself (noteUpdateReady). The stop is kept for that, whatever the update's state is now (an install that finishes later
+// tells it then). True when the stop is handled here: the update is installing or waiting, so the server's own words ("restart this session, or reconnect in /mcp") are held back
+// (the one way to update a running session is in place, so no text may send the agent to do that by hand); false leaves the stop's own handling, which tells them. A session under no
+// compaction handshake is never told its update is ready, so its stop is handled as any other.
+async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fix: string }): Promise<boolean> {
+  if (await underNoHandshake($)) return false
+  await update($, outdatedStop, () => ({ detail: got.detail, fix: got.fix, told: false }))
+  const upd = await read($, sessionUpdate)
+  if (!updateInstalling(upd) && !updateWaits(upd)) return false
+  if (!(await setRelay($, run, 'stopped', got.fix))) return true
+  relayHalted = { planId: run.planId }
+  await noteUpdateReady($)
+  return true
+}
+
+// Whether the session's compaction control says it is under no handshake (the team setting is off, or its model's window is too small): the relay wrote the file with no control. An absent file says nothing.
+async function underNoHandshake($: any): Promise<boolean> {
+  const file = await compactionControl($)
+  return file.kind === 'control' && file.control === null
+}
+
+// Once the relay stopped for an outdated server and the update is installed and waiting, the agent is told, with the bundle's own text of the event, that the update is ready and the compaction
+// for it is mandatory (UPDATE_READY_EVENT). Once per stop: the claim is one compare-and-set. A text the bundle could not be read for is not told (a toast says so), and the claim is given back.
+async function noteUpdateReady($: any): Promise<void> {
+  if (!updateWaits(await read($, sessionUpdate)) || (await underNoHandshake($))) return
+  let claimed = false
+  await update($, outdatedStop, cur => {
+    claimed = cur !== null && !cur.told
+    return claimed ? { ...cur!, told: true } : cur
+  })
+  if (!claimed) return
+  if (await tellEventToModel($, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, 'plugin.prompt')) return
+  await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
+}
+
+// An install that failed leaves a stop whose own words were held back for it: they are told now, since no update is coming to say anything else.
+async function tellHeldStop($: any): Promise<void> {
+  let stop: OutdatedStop | null = null
+  await update($, outdatedStop, cur => {
+    stop = cur !== null && !cur.told ? cur : null
+    return stop === null ? cur : { ...cur!, told: true }
+  })
+  const held = stop as OutdatedStop | null
+  if (held !== null) await tellModel($, stoppedLine(held.detail, held.fix))
 }
 
 // A failed install starts again (the ready's compaction or clear runs alone).
@@ -1092,8 +1150,18 @@ async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'
     await retryInstall($)
     return false
   }
-  if (action === 'server' && !(await replaceServer($, release, row.body, how))) return false
+  if (action === 'server') {
+    if (!(await replaceServer($, release, row.body, how))) return false
+    await resumeRelayAfterReplace($)
+  }
   return takeCompactStep($, release, how)
+}
+
+// The new server is the one that serves the event stream: a relay that stopped for the old one (its stop is no longer true) starts again.
+async function resumeRelayAfterReplace($: any): Promise<void> {
+  await update($, outdatedStop, () => null)
+  relayHalted = null
+  await syncRelay($)
 }
 
 // Step `server`: the new version is started once as a check, the session's own server alone is ended, and the new one is checked. False when it did not pass (the failure is the
@@ -1520,9 +1588,9 @@ async function tellAwakeNow($: any, text: string): Promise<void> {
 }
 
 // What a moment the model did not cause (a person's button, a decided request, a changed agent) tells it: the bundle's texts for the event, each told the way the event's mechanism
-// carries it. A `plugin.prompt` text wakes an idle session; a `plugin.context` one is a row the model reads on its next turn. A hold line, or a session no bundle can be read for, is a toast
+// carries it. True when a text was told. A `plugin.prompt` text wakes an idle session; a `plugin.context` one is a row the model reads on its next turn. A hold line, or a session no bundle can be read for, is a toast
 // that carries what the model was not told, never silence.
-async function tellEventToModel($: any, event: string, extra: Record<string, string>, mechanism: 'plugin.prompt' | 'plugin.context'): Promise<void> {
+async function tellEventToModel($: any, event: string, extra: Record<string, string>, mechanism: 'plugin.prompt' | 'plugin.context'): Promise<boolean> {
   let outcome = await tellEvent($, event, null, await hookBudget($, null), { extra, mechanisms: [mechanism] })
   // a text the bundle could not be read for, or a sign-in not made, while the start-up is still waiting for a step is that step not being up yet: wait for it, then tell once more
   if (outcome.kind !== 'texts' && !(await startupOf($).settled())) {
@@ -1531,16 +1599,17 @@ async function tellEventToModel($: any, event: string, extra: Record<string, str
   }
   if (outcome.kind === 'signed-out') {
     notToldToast($, `the "${event}" text was not told: ${outcome.kind}`, '')
-    return
+    return false
   }
   if (outcome.kind === 'held') {
     notToldToast($, `the "${event}" text could not be read`, outcome.text ?? '')
-    return
+    return false
   }
   for (const text of outcome.entries) {
     if (mechanism === 'plugin.prompt') tellModelAwake(text)
     else await tellModel($, text)
   }
+  return outcome.entries.length > 0
 }
 
 // The write the operator asked for already happened: say the model was not told, and carry the row it was meant to read (the
@@ -2990,6 +3059,7 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     return { next: 'retry', cursor }
   }
   if (got.kind === 'stopped') {
+    if (got.reason === MCP_OUTDATED_REASON && (await stoppedForUpdate($, run, got))) return { next: 'end', cursor }
     await relayFailed($, run, 'stopped', got.fix, stoppedLine(got.detail, got.fix))
     return { next: 'end', cursor }
   }
@@ -4284,10 +4354,23 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
+  if (!raisedByPlugin(next.origin)) await noteReadyAnswer($, e, answer)
   const withName = named === null ? ran : withNamedNote(ran, named)
   const told = shown === null ? withName : withPermissionNote(withName, shown)
   if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin)) return told
   return withJobWorktree($, told, { accepted: { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] } })
+}
+
+// The agent's own ready call was accepted. While the event stream is stopped for this session no stream frame carries the compaction's release to it, so the release in the answer is kept
+// and acted on as the control file's would be (waitingRelease): the server replacement and the compaction run as for any session. The next sync starts it (the turn's end, or the idle check,
+// which this arms).
+async function noteReadyAnswer($: any, e: any, answer: { ok: boolean; body: any }): Promise<void> {
+  const got = releaseOfReadyAnswer(String(e.method ?? ''), String(e.path ?? ''), answer.ok, answer.body)
+  if (got.kind === 'none') return
+  if (got.kind === 'bad') return $.ui.toast(`The answer to the compaction ready call carried a release the plugin cannot read (${got.why}).`.slice(0, TOAST_ERROR_MAX))
+  if ((await read($, relay)).phase !== 'stopped') return
+  await update($, heldRelease, () => got.release)
+  detach($, 'Compaction', syncCompaction($, { start: false }))
 }
 
 // what the session is doing now, for its title's mark: any sub-agent running, and the main loop's turn
@@ -6380,6 +6463,12 @@ async function pruneSessionRecords($: any, prefix: string): Promise<void> {
   for (const key of staleSessionKeys(entries, prefix)) await storeOp($, { op: 'delete', key })
 }
 
+// the release kept from the ready call's answer that expired is dropped (a spent one is dropped where it is spent)
+async function dropExpiredHeldRelease($: any): Promise<void> {
+  const now = await $.clock.now()
+  await update($, heldRelease, cur => (cur !== null && cur.untilMs <= now ? null : cur))
+}
+
 // one read of the control file per main-loop moment (a turn's start, its end, the idle check) serves everything the plugin does with it: telling the person the
 // file is unreadable, arming the sub-agents, and starting the compaction an agent asked for. Never throws: a failure is one line to the person.
 async function syncCompaction($: any, { start }: { start: boolean }): Promise<void> {
@@ -6392,19 +6481,21 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
         compactionFaultTold = file.reason
       }
     } else compactionFaultTold = null
-    syncCompactionTicker($, file)
+    await dropExpiredHeldRelease($)
+    syncCompactionTicker($, underHandshake(file) || (await read($, heldRelease)) !== null)
     await armSubAgents($, file)
+    await noteUpdateReady($)
     if (start) await startReadyCompaction($, file)
   } catch (err: any) {
     $.ui.toast(`Compaction handshake could not run: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
   }
 }
 
-// the idle check runs only while the session is under the handshake (its control file carries a control): a ready can only come to such a session. A session
+// the idle check runs only while the session is under the handshake (its control file carries a control) or holds a release from its ready call's answer: a ready can only come to such a session. A session
 // with no handshake pays nothing; the check stops the moment the control goes (the switch off, the file pruned or unreadable). A ready lands after the sync that read the
 // file, so the check cannot wait for a release to appear in it.
-function syncCompactionTicker($: any, file: ControlFile): void {
-  const wanted = underHandshake(file)
+// A release the answer to the agent's ready call carried also starts the check, since no control file may exist for a session whose event stream stopped.
+function syncCompactionTicker($: any, wanted: boolean): void {
   if (wanted && compactionTicker === null) compactionTicker = $.clock.every(COMPACTION_IDLE_CHECK_MS, () => idleCompactionCheck($))
   else if (!wanted && compactionTicker !== null) {
     compactionTicker.cancel()
@@ -6460,16 +6551,27 @@ async function mainIsCompacting($: any): Promise<boolean> {
   return liveCompacting(await read($, compacting), await $.clock.now()).main !== null
 }
 
+// The release waiting to be acted on, from the control file or, for a session whose event stream stopped, the one the agent's ready call answered (heldRelease). The record of a spent release is in $.store.
+async function currentRelease($: any, file: ControlFile): Promise<ReadyRelease | null> {
+  const held = await read($, heldRelease)
+  const hostId = await hostSessionId($)
+  const spent = new Set<string>()
+  for (const id of candidateReleaseIds(file, held)) {
+    const spentId = spentReleaseId(await storeOp($, { op: 'get', key: usedReleaseKey(hostId, id) }))
+    if (spentId !== null) spent.add(spentId)
+  }
+  return waitingRelease(file, held, spent, await $.clock.now())
+}
+
 // The file's unexpired release, if the plugin has not spent it: spent now (kept in $.store, so one release is acted on once however many turns follow) and returned.
 async function spendReadyRelease($: any, file: ControlFile): Promise<string | null> {
   // the record names the release and the desktop session (never the engine id, which a clear moves): a clear that ends the process leaves a new process with a new engine id and an empty $.state, whose relay names its file
   // by its own id, while the dashboard keeps sending the same release until it expires. The desktop session's host id is the same in every process of the session, so the release stays spent for it.
-  const waiting = file.kind === 'control' && file.control !== null ? file.control.releaseId : null
-  if (waiting === null) return null
-  const key = usedReleaseKey(await hostSessionId($), waiting)
+  const ready = await currentRelease($, file)
+  if (ready === null) return null
+  const releaseId = ready.releaseId
+  const key = usedReleaseKey(await hostSessionId($), releaseId)
   const now = await $.clock.now()
-  const releaseId = readyRelease(file, spentReleaseId(await storeOp($, { op: 'get', key })), now)
-  if (releaseId === null) return null
   // the store record outlives this process (claimedRelease below does not): a new process must not start the same release again
   // the claim, one compare-and-set before any further await: of every caller that read the release as waiting, exactly one gets it
   let won = false
@@ -6479,6 +6581,8 @@ async function spendReadyRelease($: any, file: ControlFile): Promise<string | nu
   })
   if (!won) return null
   await storeOp($, { op: 'set', key, value: { releaseId, at: now } })
+  // a release kept from the ready call's answer is spent: a stream frame of the same id arriving later finds the record
+  await update($, heldRelease, cur => (cur !== null && cur.releaseId === releaseId ? null : cur))
   detach($, 'Cleaning up old spent compaction releases', pruneReleaseRecords($))
   return releaseId
 }
@@ -6500,7 +6604,7 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     await spendReadyRelease($, file)
     return
   }
-  const clears = file.kind === 'control' && file.control !== null && file.control.mode === 'clear' && (await sessionIsIdleForClear($))
+  const clears = (await currentRelease($, file))?.mode === 'clear' && (await sessionIsIdleForClear($))
   // the guard is taken before the release is spent, on both branches: the spend awaits, the update before the compaction or clear takes minutes, and a ready-loop clear or a second released
   // compaction deciding meanwhile must find it held (item 101903). It is held until the compaction or clear has come back.
   if (clearInProgress) return
