@@ -10,7 +10,7 @@ import { BROWSER_SERVER } from '../relay/browser'
 // profile's instruction for the target (and gate) from the dashboard, as the dashboard answers it to the orchestrator's own key (one text for every caller: the plugin only places it), with
 // the tools the role may use, registers one agent type for that start in the engine's memory (no file on disk) whose system prompt is the plugin's base text, that instruction and
 // `system_message`, whose tools are the role's and whose effort is the call's, and starts the sub-agent as that type with `message` as its first message. A brief that is no such object
-// starts an ordinary sub-agent, untouched, but for the retired plain-text brief (`<profile> <target> [<gate>]` on its first line), which is refused with the JSON form to write.
+// starts an ordinary sub-agent untouched when the call names its model and its effort (in a session signed in to 50 Arms an ordinary call naming fewer is refused, a fork excepted), but for the retired plain-text brief (`<profile> <target> [<gate>]` on its first line), which is refused with the JSON form to write.
 //
 // The Agent call's own hook starts the sub-agent itself. The engine fixes the list of types an Agent call may start before that call's hook runs, and a type registered inside the hook is
 // never in it, so a start left to the engine is denied as naming no agent it can dispatch (a type registered in an earlier turn is in the list). The plugin's own start of a type is checked against
@@ -46,6 +46,8 @@ export type CardTypeEnv = {
   // CP-312: the screen designer's floor (`designerCallCheck`), judged on the model's own Agent call, the one place its `effort` is: the refusal, or null when the call may go on (not a designer, or at or
   // above the floor). The engine's check of the plugin's own start below sees no effort (`StartInput` has none: the type carries it), so it never judges the designer there.
   designerCheck: (call: Record<string, unknown>) => Promise<{ deny: string } | null>
+  // whether the session is signed in to 50 Arms (its dashboard server holds a key): only there is an ordinary Agent call that names no model or no effort refused
+  inFiftyArmsSession: () => Promise<boolean>
   // the plugin's own start of a sub-agent (`$.agent.spawn`): it raises the `agent.spawn` hooks, then answers once the sub-agent has started, or with the refusal. Throws with the engine's reason.
   start: (input: StartInput) => Promise<Started>
   // whether the engine runs a sub-agent in the background (background tasks on): what an ordinary start of this session does
@@ -203,6 +205,9 @@ export const retiredBriefReason = (line: string, form: string) =>
 // Refusal (section 565 "Refusals" of the event-system plan): a start names its model and its effort in its own call, since its own agent type takes them from the call; stays code.
 export const modelAndEffortReason = (brief: Brief, missing: string[]) =>
   `This ${what(brief)} is refused: it names no ${missing.join(' and no ')} in its own call. A sub-agent of a brief's profile runs as its start's own agent type, which takes its model and effort from the call, so pass both in the Agent call and start it again.`
+// Refusal: an ordinary Agent call that leaves its model or its effort to a default, so the sub-agent would run at the agent type's or the session's instead of the grade of its work; stays code, as the brief's own does.
+export const gradeUnsetReason = (missing: string[]) =>
+  `This sub-agent start is refused: its Agent call names no ${missing.join(' and no ')}. Name both \`model\` and \`effort\` in every Agent call, set from the grade of the work you give it (each grade maps to a model and an effort: a card read answers them as \`agent_grades\`), and start it again. A fork (\`subagent_type: "fork"\`) needs neither: it runs on your own model and effort.`
 // Refusal (section 565 "Refusals" of the event-system plan): the role and policies could not be read (an unknown profile, target or gate among the causes), so the sub-agent would start without them; stays code.
 export const instructionFailedReason = (brief: Brief, failure: string) =>
   `This ${what(brief)} is refused: its agent role and behavior policies could not be read (${failure}), and a sub-agent never starts without them or with them left for it to fetch. Fix the profile, the target or the gate in the brief, or the cause named, and start it again.`
@@ -343,11 +348,17 @@ export class CardTypes {
 
   // `tool.call` of the Agent tool: a structured brief is read, its start's own type registered, the sub-agent started by the plugin and the model's call answered here. Any other call goes on.
   async onAgentCall(env: CardTypeEnv, e: Record<string, unknown>, next: (e: any) => Promise<any>): Promise<any> {
-    const read = e.subagent_type === 'fork' ? null : briefOf(e.prompt)
-    if (read === null) return next(e)
+    const fork = e.subagent_type === 'fork'
+    const read = fork ? null : briefOf(e.prompt)
+    // a fork runs on its parent's model and effort and ignores both, so only another start must name them
+    const missing = fork ? [] : [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
+    if (read === null) {
+      // an ordinary call naming both goes on with no read at all; one naming fewer is refused only in a session signed in to 50 Arms, whose work is graded
+      if (missing.length === 0 || !(await env.inFiftyArmsSession())) return next(e)
+      return { deny: gradeUnsetReason(missing) }
+    }
     if (!('brief' in read)) return { deny: refusalOf(read) }
     const { brief } = read
-    const missing = [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
     if (e.isolation !== undefined) return { deny: isolationRefusedReason(brief, String(e.isolation)) }
     const designer = await env.designerCheck(e)
