@@ -639,6 +639,7 @@ describe('the pause mark', () => {
   test("the band takes the pause from the session row: no load reads the pause route, and the pause stands across loads", async ($, on) => {
     const d = dashboard(on)
     d.world.agent = { id: 9, name: 'Tendai', avatar_url: null }
+    for (const c of d.world.cards) for (const p of c.problems) p.open = false
     d.world.pause = agentPause(CLOCK_START + 3_600_000)
     await startSession($, d, 'desktop')
     await forceRefresh($, d)
