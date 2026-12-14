@@ -11,9 +11,12 @@
     "platform": {
       "command": "node",
       "args": [
-        "${CLAUDE_PLUGIN_ROOT}/scripts/dashboard-mcp-server.mjs"
+        "--input-type=module",
+        "--eval",
+        "const fs=await import('node:fs'),path=await import('node:path'),url=await import('node:url');function fail(m){console.error('[50 Arms start] '+m);process.exit(1)}const id=process.env.CLAUDE_CODE_SESSION_ID,data=process.env.CLAUDE_PLUGIN_DATA;const okId=typeof id==='string'?(id!==''?id.replace(/[A-Za-z0-9_-]/g,'')==='':false):false;if(!okId)fail('CLAUDE_CODE_SESSION_ID is '+(typeof id==='string'?JSON.stringify(id):'unset')+', so no session root file can be named');if(typeof data!=='string')fail('CLAUDE_PLUGIN_DATA is unset');const file=path.join(data,'session-roots',id);let root=null,skipped=false;function alive(p){try{process.kill(p,0);return true}catch(e){return e.code==='EPERM'}}const t=Date.now();while(Math.max(0,15000-(Date.now()-t))){try{const r=JSON.parse(fs.readFileSync(file,'utf8'));if(typeof r.root==='string'?r.root!=='':false){if(Number.isInteger(r.writer)?alive(r.writer):false){root=r.root;break}skipped=true}}catch(e){}await new Promise(function(done){setTimeout(done,50)})}if(root===null)fail('no root file of session '+id+' at '+file+' within 15 s'+(skipped?' (a file whose writer had ended was skipped)':''));console.error(root);process.env.CLAUDE_PLUGIN_ROOT=root;const main=path.join(root,'scripts','dashboard-mcp-server.mjs');process.argv[1]=main;await import(url.pathToFileURL(main).href)"
       ],
       "env": {
+        "CLAUDE_PLUGIN_ROOT": "50arms-start-entry",
         "DANXBOT_PLUGIN_DASHBOARD_URL": "${user_config.dashboard_url}"
       }
     }

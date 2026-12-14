@@ -252,10 +252,10 @@ async function refreshBeforeStart(recorded, { env, spawnFn, stderr, waitMs, time
  * is called as soon as the server process is spawned, before anything else can happen to it. Returns `run`: `{child, version, release,
  * refreshChild}`. `release` ends the lease on `version` (the exit calls it). `refreshChild` is the detached refresh process (`unref`ed:
  * it outlives this launcher). Throws when the server cannot start (no dashboard URL, no version, a failed install). Seams: `spawnFn`
- * (npm, the server and the refresh child), `fetchFn` (the registry), `stderr`, `startWaitMs` (else START_WAIT_ENV), `timers` ({setTimeout, clearTimeout}: the start's wait, so a test fires it at a chosen moment), and `installVersion`'s
+ * (npm, the server and the refresh child), `fetchFn` (the registry), `stderr`, `startWaitMs` (else START_WAIT_ENV, else START_WAIT_MS less `uptimeMs()`, the process's run time so far), `timers` ({setTimeout, clearTimeout}: the start's wait, so a test fires it at a chosen moment), and `installVersion`'s
  * `npm` / `installTimeoutMs`.
  */
-export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fetch, stderr = process.stderr, onServer = () => {}, startWaitMs, timers = { setTimeout, clearTimeout }, cwd = process.cwd(), ...installOptions } = {}) {
+export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fetch, stderr = process.stderr, onServer = () => {}, startWaitMs, timers = { setTimeout, clearTimeout }, cwd = process.cwd(), uptimeMs = () => process.uptime() * 1000, ...installOptions } = {}) {
   const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
   const choice = dashboardChoice(env, projectDir);
   const { url, source } = choice;
@@ -268,7 +268,11 @@ export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fet
   // otherwise empty or one line, and a trace must not break that.
   if (env.DANXBOT_DASHBOARD_TRACE) stderr.write(`${PREFIX} dashboard ${url} from ${source}; project dir ${projectDir} (from ${env.CLAUDE_PROJECT_DIR ? "CLAUDE_PROJECT_DIR" : "the working directory"})
 `);
-  const waitMs = startWaitMs ?? (Number(env[START_WAIT_ENV]) > 0 ? Number(env[START_WAIT_ENV]) : START_WAIT_MS);
+  // The wait for the refresh is what is left of START_WAIT_MS once this process's own run time is spent: the fixed start entry's script (plugin.json) may have waited
+  // for the session's root file in this very process (up to 15 s) before it imported this launcher, and the whole start must stay inside Claude Code's 30 s limit,
+  // since a start that fails costs the session its 50 Arms tools for 15 minutes. A start that already ran past it takes no wait and runs the recorded version at once.
+  // The budget lives here because it may change later; the start script's text cannot.
+  const waitMs = startWaitMs ?? (Number(env[START_WAIT_ENV]) > 0 ? Number(env[START_WAIT_ENV]) : Math.max(0, START_WAIT_MS - uptimeMs()));
   const { tag, source: tagSource } = distTagChoice(env, projectDir);
   const options = { env, spawnFn, fetchFn, tag, ...installOptions };
   // the recorded version, installed (or, with no record, resolved from the registry and recorded): what a start falls back to
