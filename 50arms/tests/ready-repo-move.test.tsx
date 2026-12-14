@@ -280,6 +280,8 @@ describe('a ready session takes a card of another repo', () => {
   test("a connect answered with a move tells the card's role and parts nowhere in the conversation it leaves, even with a role read that would time out, and the conversation the move clears into is told them once", async ($, on) => {
     on('tool.call', { tool: 'Bash' }, () => ({ result: {}, text: 'done' }) as any)
     const { d, app } = await ready($, on, withRole)
+    // the session's start is told (its own moment read) before the card is handed
+    await bash($)
     cardRoleServed(d)
     const read = holdRoleRead(d)
     handCard(d)

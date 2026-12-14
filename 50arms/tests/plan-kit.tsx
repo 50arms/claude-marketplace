@@ -931,7 +931,11 @@ export function dashboard(
       return row === undefined ? reply({ error: 'Not found' }, 404) : reply(repoRow(row))
     }
     // DX-9096: a plan session's fix-job give-back; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
-    if (method === 'DELETE' && path === '/api/plan-sessions/me/connect') return reply(world.giveBack.body, world.giveBack.status)
+    if (method === 'DELETE' && path === '/api/plan-sessions/me/connect') {
+      // CP-326: an accepted give-back ends the session's hold of the card it names, as the dashboard's leave does
+      if (world.giveBack.status < 300 && world.card?.id === query?.target) world.card = null
+      return reply(world.giveBack.body, world.giveBack.status)
+    }
     if (method === 'POST' && /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
