@@ -1,6 +1,6 @@
 import "./designated-test-container.mjs";
 // DX-4857: the engine's test kit raises every call with origin `engine`, so no behavioural test can raise a plugin-origin tool.call. This pins by
-// source that onToolStamp passes such a call on (`raisedByPlugin(next.origin)`) as its first statement, before the session start, the disk notice and the finished sub-agent's reminder are taken (they belong to the next real result).
+// source that onToolStamp passes such a call on (`raisedByPlugin(next.origin, e)`) as its first statement, before the session start, the disk notice and the finished sub-agent's reminder are taken (they belong to the next real result).
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -12,7 +12,7 @@ const body = source.slice(source.indexOf('async function onToolStamp('))
 // which run within seconds of every prompt, never use a delivery up (EV-455's last unverified point, EV-455 round 2 on DX-8589). Nothing of the hook runs before the guard, so nothing it tells, takes or counts can.
 test('the first statement of onToolStamp passes a plugin-raised call on', () => {
   const statements = body.slice(body.indexOf('{\n') + 2).replace(/^\s*\/\/.*\n/gm, '')
-  assert.ok(statements.trimStart().startsWith('if (raisedByPlugin(next.origin)) return next(e)\n'))
+  assert.ok(statements.trimStart().startsWith('if (raisedByPlugin(next.origin, e)) return next(e)\n'))
 })
 
 // CP-197 code-architecture round 2: the plugin's own `session_connect` (its title re-connect after a `naming: needed` answer, Sign in, the band's) reaches onSessionConnect (through onConnectCall, which refuses a sub-agent's connect first, CP-217) as a plugin-origin call, which no behavioural test can raise

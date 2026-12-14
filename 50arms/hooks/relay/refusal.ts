@@ -8,25 +8,38 @@ export const PLUGIN_NAME = '50arms'
 // The origin the host stamps on a call the model (or the engine itself) made; every call a plugin raises carries that plugin's name instead.
 export const ENGINE_ORIGIN = 'engine'
 
-// a call a plugin raised itself (`$.mcp.call`, `$.tool.call`), any plugin's, not the model's. Its result goes to the plugin, never the model.
-export const raisedByPlugin = (origin: { plugin: string }): boolean => origin.plugin !== ENGINE_ORIGIN
+// Who raised a call, as the host stamps it on `next.origin`: the raising plugin's name (`engine` for the model's own call), and on a plugin's own `$` call the id of
+// the plugin load that made it (`pluginId`).
+export type CallOrigin = { plugin: string; pluginId?: string }
+
+// The loop a call runs in: a sub-agent's own id, absent on the main loop.
+type CallLoop = { agentId?: unknown }
+
+const inSubagentLoop = (e: CallLoop): boolean => typeof e.agentId === 'string' && e.agentId !== ''
+
+// a call a plugin raised itself (`$.mcp.call`, `$.tool.call`), any plugin's, not the model's. Its result goes to the plugin, never the model. The host also names a
+// plugin on every call made in the loop of a sub-agent that plugin started (`$.agent.spawn`: a card brief's builder or gate reviewer), yet that is the sub-agent's
+// model's own call, and the host leaves the load id off it; a plugin's own `$` call carries the load id. A call with a plugin's name and no load id outside any
+// sub-agent's loop is still that plugin's own: the host also leaves the id off a call made after its load was replaced (a reload).
+export const raisedByPlugin = (origin: CallOrigin, e: CallLoop): boolean => origin.plugin !== ENGINE_ORIGIN && (origin.pluginId !== undefined || !inSubagentLoop(e))
 
 // the sub-agent whose own call this is, null for the main conversation's and for a call a plugin raised (from a hook running in a sub-agent's loop it carries an `agentId` too).
-export const subagentOf = (e: { agentId?: unknown }, origin: { plugin: string }): string | null => (typeof e.agentId === 'string' && e.agentId !== '' && !raisedByPlugin(origin) ? e.agentId : null)
+export const subagentOf = (e: CallLoop, origin: CallOrigin): string | null => (inSubagentLoop(e) && !raisedByPlugin(origin, e) ? (e.agentId as string) : null)
 
 // Whose title a model's `set_session_title` call writes: a call the plugin raised itself (`plugin`, which already holds the title lock), a rename of this session
 // (`own`: the id `self`, or this session's own desktop id, `ownIds`) or of another session (`other`, no concern of this session's title). Only `own` takes the lock.
 export type RenameScope = 'plugin' | 'own' | 'other'
-export function renameScope(origin: { plugin: string }, sessionId: unknown, ownIds: readonly (string | null)[]): RenameScope {
-  if (raisedByPlugin(origin)) return 'plugin'
+export function renameScope(origin: CallOrigin, e: CallLoop & { session_id?: unknown }, ownIds: readonly (string | null)[]): RenameScope {
+  if (raisedByPlugin(origin, e)) return 'plugin'
+  const sessionId = e.session_id
   return sessionId === 'self' || (typeof sessionId === 'string' && sessionId !== '' && ownIds.includes(sessionId)) ? 'own' : 'other'
 }
 
 // the plugin names the thread (a second connect with the title) only for a call the model made, never for one the plugin raised (its second connect would answer naming again and loop) and never for a leave.
-export const namesThread = (origin: { plugin: string }, e: { disconnect?: unknown } = {}): boolean => !raisedByPlugin(origin) && e.disconnect !== true
+export const namesThread = (origin: CallOrigin, e: CallLoop & { disconnect?: unknown }): boolean => !raisedByPlugin(origin, e) && e.disconnect !== true
 
 // the model's own leave of a plan or card (`session_connect` with `disconnect: true`) is a natural break; the band's Disconnect is the plugin's own call, a person's press, and is never one.
-export const isModelLeave = (e: { disconnect?: unknown }, target: unknown, origin: { plugin: string }): boolean => e.disconnect === true && target !== null && !raisedByPlugin(origin)
+export const isModelLeave = (e: CallLoop & { disconnect?: unknown }, target: unknown, origin: CallOrigin): boolean => e.disconnect === true && target !== null && !raisedByPlugin(origin, e)
 
 // in auto permission mode the engine puts a hook-initiated `$.mcp.call` to its classifier like any tool call, and a call the
 // classifier "gave no verdict" on is refused: `$.mcp.call(<server>, <tool>) refused: The server-side auto mode classifier gave no verdict for
@@ -85,16 +98,16 @@ export function refusedKeys(message: string): string[] {
 // again, raised by this plugin only; the model's own call to the same tool keeps the engine's verdict.
 // also the desktop app's session tools the restart onto a new version calls (restart/handshake.ts): starting the fork, reading this session, detaching the
 // fork, archiving this session, and archiving a fork that failed its hand-off; raised by this plugin only, the model's own calls keep the engine's verdict.
-export function isOwnServerCall(origin: { plugin: string }, tool: string): boolean {
-  return origin.plugin === PLUGIN_NAME && (tool.startsWith(toolName('')) || isBrowserKeepaliveTool(tool) || isRestartAppTool(tool))
+export function isOwnServerCall(origin: CallOrigin, e: CallLoop, tool: string): boolean {
+  return origin.plugin === PLUGIN_NAME && raisedByPlugin(origin, e) && (tool.startsWith(toolName('')) || isBrowserKeepaliveTool(tool) || isRestartAppTool(tool))
 }
 
-type CheckInput = { tool: string; ceiling?: string }
+type CheckInput = CallLoop & { tool: string; ceiling?: string }
 type CheckVerdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
-type CheckNext = { (e: any): Promise<CheckVerdict>; origin: { plugin: string } }
+type CheckNext = { (e: any): Promise<CheckVerdict>; origin: CallOrigin }
 
 export async function ownServerCheck(e: CheckInput, next: CheckNext): Promise<CheckVerdict> {
-  if (!isOwnServerCall(next.origin, String(e.tool))) return next(e)
+  if (!isOwnServerCall(next.origin, e, String(e.tool))) return next(e)
   const engine = await next(e)
   if (engine.decision === 'deny' || e.ceiling === 'ask') return engine
   return { decision: 'allow', reason: `${PLUGIN_NAME}'s own call to its own server` }

@@ -19,7 +19,7 @@ import type { Loud } from './bundle/reports'
 import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
-import { CONVERSATION_ARG, callConversation, withConversation } from './context/conversation'
+import { callConversation, stampedCall } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
@@ -519,8 +519,8 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
 }
 
 // Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts): the model's call the loop it runs in, replacing whatever the model put in the
-// argument; a call the plugin made the conversation it named, else the main conversation. Registered after every other tool.call hook, so it runs innermost and what it sets is what the server receives.
-const stampConversation = (e: any, next: any) => withConversation(e, callConversation(raisedByPlugin(next.origin), e.agentId, e[CONVERSATION_ARG]))
+// argument (a sub-agent the plugin started included: its calls are its model's, `raisedByPlugin`); a call the plugin made the conversation it named, else the main conversation. Registered after every other tool.call hook, so it runs innermost and what it sets is what the server receives.
+const stampConversation = (e: any, next: any) => stampedCall(e, next.origin)
 
 async function onConversationStamp(_$: any, e: any, next: any) {
   return next(stampConversation(e, next))
@@ -899,7 +899,7 @@ const withNamedNote = (ran: any, named: Named) => ({
 // tool pass straight through: they already hold the lock.
 async function onModelSetTitle($: any, e: any, next: any) {
   // another session's rename (the desktop tool takes any session) is no write of this session's title: it neither takes the lock nor is remembered
-  if ((renameScope(next.origin, e.session_id, [await hostSessionId($)])) !== 'own') return next(e)
+  if ((renameScope(next.origin, e, [await hostSessionId($)])) !== 'own') return next(e)
   const ran = await underTitleLock($, async () => {
     const done = await next(e)
     if (done.isError !== true && done.deny === undefined && typeof e.title === 'string') await rememberTitle($, e.title.trim())
@@ -4181,7 +4181,7 @@ async function onSessionConnect($: any, e0: any, next: any) {
   await noteDashboardVersion($, answerOf(ran).appVersion)
   await noteOutdated($, isOutdatedRefusal(answerOf(ran).status, answerOf(ran).body) ? { kind: 'refused' } : null)
   // the model's own connect succeeded: when this session is a restart's fork, it takes the restart up (judges its own take-over, reports, follows the predecessor's detach and archive)
-  if (!raisedByPlugin(next.origin) && e.disconnect !== true && answerOf(ran).ok && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
+  if (!raisedByPlugin(next.origin, e) && e.disconnect !== true && answerOf(ran).ok && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
   // the model's own leave of a plan or card, accepted, is a natural break (a pause never is: the dashboard always gives it an expiry); the band's Disconnect (the plugin's own call) is a person's press and clears nothing
   if (isModelLeave(e, target, next.origin)) {
     const outcome = answerOf(ran)
@@ -4191,17 +4191,17 @@ async function onSessionConnect($: any, e0: any, next: any) {
   const named = namesThread(next.origin, e) ? await applyNaming($, e.target, answerOf(ran).body?.naming) : null
   if (named !== null) ran = withNamedNote(ran, named)
   // a fix Job card's connect answers its job: the worktree is made before the model is told the answer
-  if (!raisedByPlugin(next.origin) && e.disconnect !== true && target?.kind === 'card') ran = await withJobWorktree($, ran, { connect: e.target })
+  if (!raisedByPlugin(next.origin, e) && e.disconnect !== true && target?.kind === 'card') ran = await withJobWorktree($, ran, { connect: e.target })
   // a ready session that takes a card of another repo is told nothing of the card here: it moves first (moveToCardsRepo), so the card is read under its own repo's instructions
-  if (!raisedByPlugin(next.origin) && e.disconnect !== true && target?.kind === 'card' && answerOf(ran).ok) ran = await withRepoMove($, ran, connectedCardOf(answerOf(ran)) ?? target.ref)
+  if (!raisedByPlugin(next.origin, e) && e.disconnect !== true && target?.kind === 'card' && answerOf(ran).ok) ran = await withRepoMove($, ran, connectedCardOf(answerOf(ran)) ?? target.ref)
   // the model's own connect answered signed in, so the session holds a key: the sign-in it waited on is over, and its link and code leave the band with this answer
   // (any answer the sign-in watch reads as signed in: a connect's `{ok: true}` envelope, or the bare `signed_in` / `agent_held` state of a plan-less one)
-  if (!raisedByPlugin(next.origin) && signedInAnswer(ran) && (await read($, signInRequest)) !== null) await abortSignInWatch($)
+  if (!raisedByPlugin(next.origin, e) && signedInAnswer(ran) && (await read($, signInRequest)) !== null) await abortSignInWatch($)
   const registration = registrationOf(ran.text)
   if (registration !== null) {
     // an unregistered machine: the band shows the link and code, and the model is told to send the person there (and woken when they accept)
     // (a press of Sign in raises this call itself: the band shows the link, and nobody was told to send the person)
-    const byModel = !raisedByPlugin(next.origin)
+    const byModel = !raisedByPlugin(next.origin, e)
     await showRegistration($, registration, byModel)
     detach($, 'Machine registration', watchRegistration($))
     return byModel ? { ...ran, context: [...(ran.context ?? []), registrationShownNote(registration)] } : ran
@@ -4386,7 +4386,7 @@ async function onAckCall($: any, e: any, next: any) {
   await noteOutdated($, outdatedSignalOf(String(e.method ?? ''), String(e.path ?? ''), answer.status, answer.body))
   // the model's own call refused for permissions a person could grant: the dashboard opened a permission request for it, which the band shows and the claim poll
   // watches like one the model asked for, so the model is told the decision and the call it named (the plugin's own calls are not the model's to retry)
-  const opened = answer.ok || raisedByPlugin(next.origin) ? null : refusalPermissionRequestOf(answer.body)
+  const opened = answer.ok || raisedByPlugin(next.origin, e) ? null : refusalPermissionRequestOf(answer.body)
   const shown = opened === null ? null : await showPermissionRequest($, opened)
   // a manual pickup by a session holding nothing connects it, as session_connect does, so the dashboard gets its activity at once. Its answer carries the connect's whole answer, which can pass the
   // MCP's size limit, so only here is an answer sent as a file read whole; nothing else this hook reads needs the body
@@ -4395,14 +4395,14 @@ async function onAckCall($: any, e: any, next: any) {
     const connected = (await wholeAnswer($, answer, false)).body
     if (connected?.connectedByPickup === true) {
       await reportActivityOnConnect($)
-      if (namesThread(next.origin)) named = await namePickedUp($, next.origin, CARD_TRANSITION_PATH.exec(e.path)?.[1])
+      if (namesThread(next.origin, e)) named = await namePickedUp($, next.origin, CARD_TRANSITION_PATH.exec(e.path)?.[1])
     }
   }
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
   const withName = named === null ? ran : withNamedNote(ran, named)
   const told = shown === null ? withName : withPermissionNote(withName, shown)
-  if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin)) return told
+  if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin, e)) return told
   return withJobWorktree($, told, { accepted: { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] } })
 }
 
@@ -4908,7 +4908,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts detached, so it never holds the prompt
   readyStopped = false
   // the plugin's own prompts (a relay's event, a briefing) are no person's, whatever origin the engine stamps them with
-  if (!raisedByPlugin(next.origin) && isPersonsPrompt(e.origin)) await update($, personSpoke, () => true)
+  if (!raisedByPlugin(next.origin, e) && isPersonsPrompt(e.origin)) await update($, personSpoke, () => true)
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
   const budget = await hookBudget($, next.signal)
   // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
@@ -5009,7 +5009,7 @@ async function onToolStamp($: any, e: any, next: any) {
   // never the model, so the start text or a reminder put beside it is lost. The signal is the
   // documented `next.origin` (`e.origin` does not exist on tool.call): `engine` for the model's call, the plugin's name for one it raised (probed against the real engine). These calls also carry `toolu_plugin_` ids on 2.1.295, which is not relied on.
   // Returning here also skips the session start, the disk notice and the finished sub-agent's reminder, which would be lost. A test pins that it is seated.
-  if (raisedByPlugin(next.origin)) return next(e)
+  if (raisedByPlugin(next.origin, e)) return next(e)
   const budget = await hookBudget($, next.signal)
   const key = agentKeyOf(e.agentId)
   let notice: Item[] = []
@@ -5969,7 +5969,7 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
 // takes a relative path, and judges the whole call, from the shell's folder.
 async function onOwnMove($: any, e: any, next: any): Promise<any> {
   const r = await next(e)
-  if (e.agentId !== undefined || raisedByPlugin(next.origin)) return r
+  if (e.agentId !== undefined || raisedByPlugin(next.origin, e)) return r
   const env = checkEnv($, next.signal)
   if (r.deny === undefined && r.isError !== true) await noteOwnMove(env)
   else if (e.tool === 'EnterWorktree' && typeof e.path === 'string' && !next.signal.aborted) {
@@ -7810,11 +7810,11 @@ export const register: Register = (on, options) => {
   // The card session's worktree check on an Edit, Write or NotebookEdit of the main conversation: the move is made and that one call is refused, naming where the session now stands (its check on a sub-agent start is the first step of the
   // one agent.spawn hook below: the engine refuses a second agent.spawn registration without a matcher)
   on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, async ($, e, next) => {
-    if (e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
+    if (e.agentId !== undefined || raisedByPlugin(next.origin, e)) return next(e)
     const verdict = await worktreeCheck(checkEnv($, next.signal), 'edit')
     return verdict.go ? next(e) : { deny: verdict.deny }
   }).catch(async ($, e, next) => {
-    if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin)) return next(e)
+    if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin, e)) return next(e)
     return afterCheckFault($, e, next)
   })
   // a check that failed before the call ran refuses a sub-agent's call: an unjudged one could land on the person's tab

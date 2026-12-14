@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // check; a platform server too old to take it refuses it, and the plugin fails loudly with the restart line instead of sending the call without it.
 import { describe, expect } from 'claude-code/testing'
 
-import { callConversation, conversationOf, reportAgentId, withConversation } from '../hooks/context/conversation'
+import { callConversation, conversationOf, reportAgentId, stampedCall, withConversation } from '../hooks/context/conversation'
 import { dueRequests, enqueueDelivery, EMPTY_QUEUE } from '../hooks/bundle/reports'
 import { toolName } from '../hooks/plan/config'
 import { STALE_MCP_LINE } from '../hooks/relay/refusal'
@@ -21,6 +21,20 @@ describe('the conversation a call names (pure)', () => {
     expect(callConversation(false, 'a1', 'main')).toBe('a1')
     expect(callConversation(true, 'a1', undefined)).toBe('main')
     expect(callConversation(true, undefined, 'a2')).toBe('a2')
+  })
+
+  // CP-330 (EV-1448): the host names the plugin as the origin of every call made in the loop of a sub-agent the plugin started itself (a card brief's builder or gate
+  // reviewer), and leaves the plugin load's id off it; the plugin's own `$` call carries that id. Measured on Claude Code 2.1.345.
+  test("a call in the loop of a sub-agent the plugin started names that sub-agent, as any sub-agent's call does; the plugin's own call names what it was made for", () => {
+    const startedSubAgent = { plugin: '50arms', tier: 'user' }
+    const pluginsOwn = { plugin: '50arms', tier: 'user', pluginId: '50arms@inline' }
+    expect(stampedCall({ method: 'GET', agentId: 'a1' }, startedSubAgent)).toEqual({ method: 'GET', agentId: 'a1', conversation: 'a1' })
+    expect(stampedCall({ agentId: 'a1', conversation: 'main' }, startedSubAgent).conversation).toBe('a1')
+    expect(stampedCall({ agentId: 'a1' }, { plugin: 'engine', tier: 'core' }).conversation).toBe('a1')
+    expect(stampedCall({ agentId: 'a1' }, pluginsOwn).conversation).toBe('main')
+    expect(stampedCall({ agentId: 'a1', conversation: 'a2' }, pluginsOwn).conversation).toBe('a2')
+    // a call of a replaced plugin load carries no load id either; on the main loop it is still the plugin's own
+    expect(stampedCall({ conversation: 'a2' }, startedSubAgent).conversation).toBe('a2')
   })
 
   test('a name the server would not keep is never sent', () => {
