@@ -1980,7 +1980,8 @@ function handlers($: any): Handlers {
 
 // The first load can run before the plugin's MCP server connects: the start-up then waits for the MCP tools (startup.ts `afterLoad`; the band says so). Each STARTUP_POLL_MS
 // the load is asked again, until the server is there or the start-up window closes, when the same `afterLoad` fails the step (the band's red line and one toast).
-async function waitForMcp($: any): Promise<void> {
+// `load` false: only waits for that end; the start's own wait asks the loads, so a second waiter adds none.
+async function waitForMcp($: any, load = true): Promise<void> {
   while (await startupOf($).isWaiting('mcp')) {
     try {
       await $.clock.sleep(STARTUP_POLL_MS)
@@ -1988,7 +1989,7 @@ async function waitForMcp($: any): Promise<void> {
       // the wait rejects when the plugin's environment is unloaded (a reload): the wait ends with it
       return
     }
-    await refresh($, true)
+    if (load) await refresh($, true)
   }
 }
 
@@ -5367,7 +5368,7 @@ async function onClassicSessionStart($: any, e: any, next: any) {
   }
   const clearedHolds = await takeCompactionClearMark($, e, firstOfProcess)
   // a clear that ended the process left the update's last step to this new process: it reports `done` once the server answers (a start is not bound yet)
-  if (firstOfProcess) detach($, UPDATE_TASK, waitForMcp($).then(() => finishMarkedUpdate($)))
+  if (firstOfProcess) detach($, UPDATE_TASK, waitForMcp($, false).then(() => finishMarkedUpdate($)))
   const clearedForCompaction = clearedHolds !== null
   // a compaction that ends while no turn runs (the plugin's own after a ready, or a typed /compact) leaves nothing to carry the briefing: the plugin starts the turn, but only for
   // the main agent's OWN compaction (`restart.own`). A restart with no entry at all (an unattributed sub-agent compaction, a host without session.compact) is briefed passively and starts no turn.
