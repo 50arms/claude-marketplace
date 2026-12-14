@@ -57,6 +57,7 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
       return status[card]
     },
     warn: text => void w.warned.push(text),
+    designerCheck: async () => null,
     // the plugin's own start: it raises the spawn hooks like any spawn, and the engine checks its type against no list
     start: async input => {
       const answered = await opts.started?.()
@@ -244,6 +245,27 @@ describe('a start with a structured brief', () => {
     expect(w.started[0].model).toBe('sonnet')
     // the hooks above the type's own see the brief itself, which the usage guard and the brief records read
     expect(w.seenPrompts).toEqual([brief({ system_message: 'Keep to the card.' })])
+  })
+
+  // CP-312: the designer floor is judged on the model's own call, the one place its effort is, before the type is registered; the start then runs as a type carrying that effort
+  test("is judged by the designer check on the model's own call, with its model and effort: a refusal reads, registers and starts nothing; a pass starts a type at the call's effort", async () => {
+    const types = fresh()
+    const judged: Record<string, unknown>[] = []
+    const { env, w } = worldOf(types, { designerCheck: async c => (judged.push(c), c.effort === 'low' ? { deny: 'below the floor' } : null) })
+    const design = brief({ profile: 'gate-designer', gate: 'plan-design' })
+    const low = call({ prompt: design, model: 'opus', effort: 'low' })
+    expect((await agentCall(types, env, w, low)).out).toEqual({ deny: 'below the floor' })
+    expect(judged).toEqual([low])
+    expect(w.reads).toEqual([])
+    expect(w.registered).toEqual([])
+    expect(w.started).toEqual([])
+    const medium = call({ prompt: design, model: 'opus', effort: 'medium' })
+    expect((await agentCall(types, env, w, medium)).out.deny).toBeUndefined()
+    expect(judged).toEqual([low, medium])
+    expect(w.registered.map(s => s.effort)).toEqual(['medium'])
+    expect(w.started.map(s => [s.subagentType, s.model])).toEqual([[nth(1, 'gate-designer-cp-200-plan-design'), 'opus']])
+    expect(types.isOwnStart(nth(1, 'gate-designer-cp-200-plan-design'))).toBe(true)
+    expect(types.isOwnStart('general-purpose')).toBe(false)
   })
 
   test('with no message starts on the fixed first message, any profile is read for its card, and a gate is read with it', async () => {
@@ -941,3 +963,50 @@ for (const surface of SURFACES) {
     })
   })
 }
+
+// CP-312: a screen designer started from a structured brief, through the whole plugin and the kit's stand-in dashboard (the board's plan-design grade is Opus at medium). The plugin answers the model's
+// Agent call itself and starts the sub-agent with `$.agent.spawn`; the engine then checks that start's own Agent run, whose input names the registered type and no effort (the spawn takes none). The
+// test engine raises no such check, so the test asks it with `$.tool.check` while the held engine keeps the start open. On 0.24.0 that check refused every designer as naming no effort.
+describe('a designer start with a structured brief, through the whole plugin', () => {
+  const DESIGN_BRIEF = JSON.stringify({ profile: 'gate-designer', card: 'CP-200', gate: 'plan-design', message: 'Draw the screen.' })
+  const designCall = (effort: string) => ({ tool_use_id: 'toolu_d', subagent_type: 'general-purpose', prompt: DESIGN_BRIEF, description: 'design', model: 'opus', effort })
+
+  async function designerSession($: any, on: any) {
+    on('classic.SessionStart', () => ({}) as any)
+    on('classic.SubagentStart', () => ({}) as any)
+    on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
+    // the engine's own verdict beneath the plugin's check: the call may run
+    on('tool.check', () => ({ decision: 'allow' }) as any)
+    const registered: { agent: string; effort: unknown }[] = []
+    on('agent.register', (_$: any, e: any) => (registered.push({ agent: `50arms:${e.name}`, effort: e.effort }), { value: { agent: `50arms:${e.name}` } }) as any)
+    const d = dashboard(on, { designerGrade: { model: 'opus', effort: 'medium' } })
+    d.world.routeAnswers['GET /api/agent-profiles/gate-designer/instruction'] = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER } }
+    await startSession($, d, 'desktop')
+    return { d, registered }
+  }
+
+  testWithHeldEngine("a call at the board's grade starts as a type at the call's effort, and the engine's check of the plugin's own start, which names no effort, does not refuse it", async ($, on) => {
+    const { d, registered } = await designerSession($, on)
+    const running = $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)
+    await d.clock.settle()
+    expect(registered).toHaveLength(1)
+    expect(registered[0].agent).toMatch(/^50arms:gate-designer-cp-200-plan-design-/)
+    expect(registered[0].effort).toBe('medium')
+    // the engine's check of the start's own Agent run, as it names it: the registered type, the brief, the model and no effort
+    const checked = await $.tool.check({ tool: 'Agent', input: { subagent_type: registered[0].agent, prompt: DESIGN_BRIEF, description: 'design', model: 'opus' } } as any)
+    expect(String(checked.reason ?? '')).not.toMatch(/names no effort/)
+    expect(checked.decision).not.toBe('deny')
+    await d.clock.advance(60_000)
+    // the test engine answers the plugin's own start with no agent id, so the start ends there, past every designer check
+    expect(((await running) as any).deny).toBe(startFailedReason((briefOf(DESIGN_BRIEF) as { brief: Brief }).brief, 'the engine answered no agent id'))
+  })
+
+  test("a call below the board's grade on effort is refused naming the effort it named, before anything is registered", async ($, on) => {
+    const { registered } = await designerSession($, on)
+    const out: any = await $.tool.call({ tool: 'Agent', ...designCall('low') } as any)
+    expect(out.deny).toMatch(/grade is opus at medium effort/)
+    expect(out.deny).toMatch(/runs on opus at low effort/)
+    expect(out.deny).not.toMatch(/names no effort/)
+    expect(registered).toEqual([])
+  })
+})

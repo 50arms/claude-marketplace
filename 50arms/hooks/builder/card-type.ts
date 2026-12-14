@@ -43,6 +43,9 @@ export type CardTypeEnv = {
   statusOf: (card: string) => Promise<string>
   // a fault that refuses nothing (a type of a finished card that could not be checked stays until the session ends)
   warn: (text: string) => void
+  // the screen designer's floor (`designerCallCheck`), judged on the model's own Agent call, the one place its `effort` is: the refusal, or null when the call may go on (not a designer, or at or
+  // above the floor). The engine's check of the plugin's own start below sees no effort (`StartInput` has none: the type carries it), so it never judges the designer there.
+  designerCheck: (call: Record<string, unknown>) => Promise<{ deny: string } | null>
   // the plugin's own start of a sub-agent (`$.agent.spawn`): it raises the `agent.spawn` hooks, then answers once the sub-agent has started, or with the refusal. Throws with the engine's reason.
   start: (input: StartInput) => Promise<Started>
   // whether the engine runs a sub-agent in the background (background tasks on): what an ordinary start of this session does
@@ -305,6 +308,11 @@ export class CardTypes {
   // started before it asks for that sub-agent's type by name: the tag keeps a new start's type from taking that name, so the resume never runs under another start's prompt.
   constructor(private readonly load: string) {}
 
+  // whether an agent type is the type of a start the plugin made itself: the engine's check of that start's Agent run names it, and carries no effort
+  isOwnStart(subagentType: unknown): boolean {
+    return typeof subagentType === 'string' && this.starts.has(subagentType)
+  }
+
   // `agent.offer`: the model is never offered a registered type; a resume of an agent of it is (the engine gives that resume a task of its own). Null for a type that is no one's.
   offered(agent: string, resuming: boolean): boolean | null {
     return [...this.types.values()].some(t => t.agent === agent) ? resuming : null
@@ -319,6 +327,8 @@ export class CardTypes {
     const missing = [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
     if (e.isolation !== undefined) return { deny: isolationRefusedReason(brief, String(e.isolation)) }
+    const designer = await env.designerCheck(e)
+    if (designer !== null) return designer
     const effort = e.effort as string
     const made = await this.prepare(env, brief, effort)
     if ('deny' in made) return made
