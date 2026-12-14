@@ -7754,7 +7754,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, onCommand)
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
   on('tool.check', async ($, e, next) => {
-    // CP-312: the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort). A structured brief's call is judged
+    // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort). A structured brief's call is judged
     // in its own `tool.call` hook (`CardTypes.onAgentCall`) before its type is registered; the engine's check of the plugin's own start that follows carries no effort, so it is not judged again here
     if (isAgentTool(String(e.tool)) && !cardTypes.isOwnStart((e as any).input?.subagent_type)) {
       const refused = await designerCallCheck(pacingEnv($, null), (e as any).input, (e as any).agentId)

@@ -43,7 +43,7 @@ export type CardTypeEnv = {
   statusOf: (card: string) => Promise<string>
   // a fault that refuses nothing (a type of a finished card that could not be checked stays until the session ends)
   warn: (text: string) => void
-  // CP-312: the screen designer's floor (`designerCallCheck`), judged on the model's own Agent call, the one place its `effort` is: the refusal, or null when the call may go on (not a designer, or at or
+  // the screen designer's floor (`designerCallCheck`), judged on the model's own Agent call, the one place its `effort` is: the refusal, or null when the call may go on (not a designer, or at or
   // above the floor). The engine's check of the plugin's own start below sees no effort (`StartInput` has none: the type carries it), so it never judges the designer there.
   designerCheck: (call: Record<string, unknown>) => Promise<{ deny: string } | null>
   // the plugin's own start of a sub-agent (`$.agent.spawn`): it raises the `agent.spawn` hooks, then answers once the sub-agent has started, or with the refusal. Throws with the engine's reason.
