@@ -8,7 +8,7 @@ import * as readyLoopModule from '../hooks/ready/loop'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
-import { NO_AGENT, signInStep } from '../hooks/plan/sign-in'
+import { AGENT_LIMIT_TOAST, noAgentInstruction, signInStep } from '../hooks/plan/sign-in'
 import { connectToolOutcome, isSignedOut, textOutcome, toolOutcome } from '../hooks/plan/mcp'
 import { answerEngineClear, engineClears, test, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, DASHBOARD_URL, REVOKER, dashboard, forceRefresh, leaveSession, startSession } from './plan-kit'
 
@@ -113,7 +113,7 @@ describe('reading a session row, the ready loop and a clear file', () => {
   // DEC-405: the platform is 50 Arms. No text names danx.
   // DEC-405: the platform is 50 Arms. No text names danx. No text tells a person to say a word to join: the sign-in joins the list.
   test('nothing the ready loop says to a person or the model says danx or asks for a ready word: every text the loop module defines, and its no-agent words', () => {
-    const texts: string[] = [...Object.values(NO_AGENT)]
+    const texts: string[] = [AGENT_LIMIT_TOAST, noAgentInstruction({ state: 'agent_needed' }), noAgentInstruction({ state: 'agent_limit_reached' })]
     for (const [name, value] of Object.entries(readyLoopModule)) {
       if (typeof value === 'string') texts.push(value)
       // every text builder is named ready*; a job, where one takes one, reads as no job here, and its words are what is checked
@@ -134,13 +134,19 @@ describe('a plan-less session_connect that holds a key', () => {
     expect(signInStep(answer({ state: 'agent_held', agent: AGENT, instruction: 'Use this name.' }))).toEqual({ kind: 'done' })
   })
 
-  test('with no agent to hold it stops and says why in the words of the person', () => {
-    for (const [state, words] of [['agent_needed', 'no team agent exists'], ['agent_limit_reached', 'every team agent is in use']]) {
-      const step: any = signInStep(answer({ state, instruction: 'Tell the person.' }))
-      expect(step.kind).toBe('stop')
-      expect(step.message).toContain(words)
-      expect(step.message).not.toContain(state)
-    }
+  test('with no agent free it is signed in and the session proposes one itself, so there are no words for the person', () => {
+    const refusal = { state: 'agent_needed', instruction: 'Tell the person.' }
+    expect(signInStep(answer(refusal))).toEqual({ kind: 'agent_needed', refusal })
+  })
+
+  test('at the agent session limit it stops, signed in, with the words of the person, since only a person ends another session or raises the limit', () => {
+    const refusal = { state: 'agent_limit_reached', instruction: 'Tell the person.' }
+    expect(signInStep(answer(refusal))).toEqual({ kind: 'stop', message: AGENT_LIMIT_TOAST, signedIn: true, refusal })
+  })
+
+  test("a no-agent answer's policy texts are what the model is told, never its instruction", () => {
+    expect(noAgentInstruction({ state: 'agent_needed', instruction: 'OLD', policies: [{ text: 'A.' }, { text: ' B. ' }] })).toBe('A.\n\nB.')
+    expect(noAgentInstruction({ state: 'agent_needed', instruction: 'OLD' })).not.toContain('OLD')
   })
 })
 
@@ -265,9 +271,10 @@ describe('the ready-agent loop', () => {
     d.world.agentClaim = { state: 'agent_needed' }
     await tick(d)
     await tick(d)
-    expect(d.toasts.filter((t: string) => t.includes('no team agent exists'))).toHaveLength(1)
+    // CP-314: proposing an agent is the session's own job, so the model is told and the person is shown no toast
+    expect(d.toasts.filter((t: string) => t.includes(noAgentInstruction({ state: 'agent_needed' })))).toEqual([])
     // CP-255: an answer with no policies is told in the plugin's own words for its state, once
-    expect(d.relay.submitted.filter((t: string) => t.includes('no team agent exists'))).toHaveLength(1)
+    expect(d.relay.submitted.filter((t: string) => t.includes(noAgentInstruction({ state: 'agent_needed' })))).toHaveLength(1)
     expect(d.calls.filter((c: any) => c.tool === 'session_connect')).toEqual([])
     d.world.agentClaim = null
     await tick(d)
@@ -619,7 +626,7 @@ describe('the ready-agent loop', () => {
     })
   })
 
-  describe('a process that starts again, and a child started by ready-all', () => {
+  describe('a process that starts again, and a child started by a launch grant', () => {
     test('a resumed session that is still signed in is in the loop by the dashboards state alone: no judge prompt reaches the model, and no word is asked for', async ($, on) => {
       const d = dashboard(on, { connected: false })
       on('turn.complete', () => ({ text: 'done' }) as any)

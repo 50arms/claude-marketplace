@@ -23,12 +23,29 @@ export type SignInStep =
   | { kind: 'refused'; message: string }
   // a person revoked the key while signing in: nothing more to do, and the view reads the truth
   | { kind: 'revoked'; by: string }
+  // signed in, but no team agent is free: the session proposes one itself and a person confirms it, so the model is told what to do (`noAgentInstruction`) and the person is shown nothing
+  | { kind: 'agent_needed'; refusal: Record<string, unknown> }
   // nothing more to do. `signedIn`: the key exists and only a team agent is missing
   | { kind: 'stop'; message: string; signedIn?: true; refusal?: Record<string, unknown> }
 
-export const NO_AGENT: Record<string, string> = {
-  agent_needed: 'Signed in, but no team agent exists for this session: a person on the team needs to create one.',
-  agent_limit_reached: 'Signed in, but every team agent is in use: a person needs to end another session first.',
+// The answers that signed the session in but found no team agent for it
+export const NO_AGENT_STATES: readonly string[] = ['agent_needed', 'agent_limit_reached']
+
+// The person's words for the one no-agent state only a person can end: the cap on agent sessions is full. A missing agent is the session's own job (it proposes one), so it has no words for the person.
+export const AGENT_LIMIT_TOAST = 'Signed in, but the agent session limit is reached: end another 50 Arms session, or ask a team admin to raise the limit.'
+
+// What the model is told to do with no team agent when the answer carries no texts of its own
+const NO_AGENT_FALLBACK: Record<string, string> = {
+  agent_needed:
+    'This session is signed in to 50 Arms, but no team agent is free for it. Propose one yourself now, without asking in chat: read the spec of `POST /api/team/agent-proposals`, call it with a first name and a short bio for yourself, follow what its answer says next, and give the person its link to confirm the proposed agent.',
+  agent_limit_reached: 'This session is signed in to 50 Arms, but the agent session limit is reached, so it holds no team agent. Tell the person: they end another 50 Arms session or have the limit raised.',
+}
+
+// What the model is told for a no-agent answer: the texts of its `policies[]` (50 Arms' own words), else the plugin's for its state. `instruction` is never read.
+export function noAgentInstruction(refusal: Record<string, unknown>): string {
+  const texts = Array.isArray(refusal.policies) ? refusal.policies.map((p: any) => (typeof p?.text === 'string' ? p.text.trim() : '')).filter((t: string) => t !== '') : []
+  const state = String(refusal.state)
+  return texts.length > 0 ? texts.join('\n\n') : NO_AGENT_FALLBACK[state] ?? state
 }
 
 const STOPPED: Record<string, string> = {
@@ -37,7 +54,7 @@ const STOPPED: Record<string, string> = {
   no_session_id: 'This session has no id, so it cannot sign in.',
   request_failed: 'Sign in could not be completed: try again in a moment.',
   request_refused: 'The dashboard refused the sign-in request.',
-  ...NO_AGENT,
+  agent_limit_reached: AGENT_LIMIT_TOAST,
 }
 
 // why the dashboard refused a sign-in request, in the person's words, by the refusal's code (the MCP's `request_refused`
@@ -77,7 +94,8 @@ export function signInStep(result: any): SignInStep {
       return request === null ? { kind: 'stop', message: 'Sign in failed: the approval request had no usable link.' } : { kind: 'waiting', request }
     }
     if (parsed.state === 'request_refused') return { kind: 'stop', message: refusedMessage(parsed.body) }
-    return { kind: 'stop', message: STOPPED[parsed.state] ?? `Sign in stopped (${parsed.state}).`, ...(parsed.state in NO_AGENT ? { signedIn: true as const, refusal: parsed } : {}) }
+    if (parsed.state === 'agent_needed') return { kind: 'agent_needed', refusal: parsed }
+    return { kind: 'stop', message: STOPPED[parsed.state] ?? `Sign in stopped (${parsed.state}).`, ...(NO_AGENT_STATES.includes(parsed.state) ? { signedIn: true as const, refusal: parsed } : {}) }
   }
   const outcome = toolOutcome(result)
   return outcome.ok ? { kind: 'done' } : { kind: 'refused', message: `Signed in, but the plan connect was refused: ${refusalText(outcome)}` }

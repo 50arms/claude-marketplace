@@ -1,6 +1,6 @@
 {
   "name": "50arms",
-  "description": "50 Arms' way of working: the ready-all skill and plan event hooks.",
+  "description": "50 Arms' way of working: the plan event hooks and the 50 Arms dashboard server.",
   "version": "0.24.0",
   "author": {
     "name": "Dan Newman",

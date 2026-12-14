@@ -93,7 +93,7 @@ import { holdKey } from './plan/hold'
 import type { BandHold } from './plan/hold'
 import type { ToolOutcome } from './plan/mcp'
 import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from './plan/notes'
-import { NO_AGENT, signInStep } from './plan/sign-in'
+import { AGENT_LIMIT_TOAST, NO_AGENT_STATES, noAgentInstruction, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
@@ -2038,6 +2038,12 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
           if (!watch.byPress) await tell(shown, signInDeniedNote(shownRequest().code))
           return
         }
+        if (step.kind === 'agent_needed') {
+          // signed in with no team agent free: proposing one is the session's own job, which a person then confirms, so the model is told what to do and the person is shown no toast
+          await signInCompleted($)
+          await tell(shown, noAgentInstruction(step.refusal))
+          return
+        }
         if (step.kind === 'stop') {
           // a refused team agent is a signed-in session (the key is stored): its tool list is due like any sign-in's
           if (step.signedIn === true) await signInCompleted($)
@@ -3399,13 +3405,11 @@ async function tellReadyOnce($: any, text: string): Promise<void> {
   if (changed) $.ui.toast(text.slice(0, FAILURE_TOAST_MAX))
 }
 
-// the sign-in was refused a team agent (`agent_needed`, `agent_limit_reached`). The toast and the title mark say so to the person; the model is told the server's
-// instruction once per refusal state, so it can say what to do, and a retry that meets the same refusal tells nothing. A held agent clears the state, so the next refusal is told again.
+// the sign-in was refused a team agent (`agent_needed`, `agent_limit_reached`). The model is told what to do once per refusal state (with none free it proposes an agent itself, which a person
+// confirms), and a retry that meets the same refusal tells nothing. A held agent clears the state, so the next refusal is told again.
 async function tellAgentRefusal($: any, refusal: Record<string, unknown>): Promise<void> {
   const state = String(refusal.state)
-  // The texts of the answer's `policies[]`; the plugin's own per-state words only when it carries none. `instruction` is never read
-  const texts = Array.isArray(refusal.policies) ? refusal.policies.map((p: any) => (typeof p?.text === 'string' ? p.text.trim() : '')).filter((t: string) => t !== '') : []
-  const instruction = texts.length > 0 ? texts.join('\n\n') : NO_AGENT[state] ?? state
+  const instruction = noAgentInstruction(refusal)
   let first = false
   await update($, readyLoop, cur => {
     if (cur === null) return null
@@ -3949,8 +3953,9 @@ async function claimReadyAgent($: any, token: LookToken): Promise<boolean> {
     detach($, 'Plan refresh', refresh($, true))
     return true
   }
-  if (claimed.ok && typeof claimed.body?.state === 'string' && claimed.body.state in NO_AGENT) {
-    await tellReadyOnce($, NO_AGENT[claimed.body.state])
+  if (claimed.ok && typeof claimed.body?.state === 'string' && NO_AGENT_STATES.includes(claimed.body.state)) {
+    // only the cap is the person's to end; a missing agent the session proposes itself, so the person is shown nothing for it
+    if (claimed.body.state === 'agent_limit_reached') await tellReadyOnce($, AGENT_LIMIT_TOAST)
     await tellAgentRefusal($, claimed.body)
     return false
   }
@@ -4122,7 +4127,7 @@ const keyStoredAnswer = (ran: any): boolean => {
   const text = typeof ran.text === 'string' ? ran.text : ''
   const isError = ran.isError === true || ran.deny !== undefined
   const step = signInStep({ content: [{ type: 'text', text }], isError })
-  if (step.kind === 'done') return true
+  if (step.kind === 'done' || step.kind === 'agent_needed') return true
   if (step.kind === 'stop') return step.signedIn === true
   return step.kind === 'refused' && textOutcome(text, isError).status !== 0
 }
