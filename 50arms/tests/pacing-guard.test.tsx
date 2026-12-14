@@ -1084,8 +1084,9 @@ describe('what register wires', () => {
     // answers its result as it came (context-stamp.test.tsx): the guard is no tool.call handler, so none can sit on a commit, push or card write
     const toolCalls = wired.filter(w => w.event === 'tool.call')
     expect(toolCalls.filter(w => w.matcher === undefined)).toHaveLength(1)
-    // three hooks are matched by a pattern: the worktree check, on a file edit alone, the Browser pane guard (CP-65), on the pane's tools alone, and the conversation stamp (CP-298), on the
-    // plugin's own platform tools alone, which only names the call's conversation and refuses nothing; none sits on Bash, a commit or a push
+    // four hooks are matched by a pattern: the worktree check, on a file edit alone, the Browser pane guard (CP-65), on the pane's tools alone, the conversation stamp (CP-298), on the
+    // plugin's own platform tools alone, which only names the call's conversation and refuses nothing, and the hand-back watch (CP-309), on a sub-agent's hand-back call alone, which
+    // only notes the call's outcome and answers it as it came; none sits on Bash, a commit or a push
     const patterned = toolCalls.filter(w => (w.matcher as { tool?: unknown } | undefined)?.tool instanceof RegExp)
     const onlyOn = (tools: string[], others: string[]) => patterned.filter(w => {
       const { tool } = w.matcher as { tool: RegExp }
@@ -1099,7 +1100,8 @@ describe('what register wires', () => {
     expect(onlyOn(edits, [...apart, api, ...pane])).toHaveLength(1)
     expect(onlyOn(pane, [...apart, api, ...edits])).toHaveLength(1)
     expect(onlyOn(platform, [...apart, ...edits, ...pane])).toHaveLength(1)
-    expect(patterned).toHaveLength(3)
+    expect(onlyOn(['SubagentHandback'], [...apart, api, ...edits, ...pane, ...platform])).toHaveLength(1)
+    expect(patterned).toHaveLength(4)
     const matched = toolCalls.filter(w => w.matcher !== undefined && !patterned.includes(w))
     expect(matched.length).toBeGreaterThan(0)
     const toolOf = (w: { matcher: unknown }) => (w.matcher as { tool?: string })?.tool ?? ''
