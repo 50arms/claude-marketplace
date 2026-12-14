@@ -19,7 +19,7 @@ import type { Loud } from './bundle/reports'
 import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
-import { CONVERSATION_ARG, callConversation, runningMcpVersionOf, takesConversation, withConversation } from './context/conversation'
+import { CONVERSATION_ARG, callConversation, withConversation } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
@@ -93,7 +93,7 @@ import { holdKey } from './plan/hold'
 import type { BandHold } from './plan/hold'
 import type { ToolOutcome } from './plan/mcp'
 import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from './plan/notes'
-import { NO_AGENT, signInStep } from './plan/sign-in'
+import { AGENT_LIMIT_TOAST, NO_AGENT_STATES, noAgentInstruction, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
@@ -101,7 +101,7 @@ import { CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, repeatLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
@@ -112,7 +112,7 @@ import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
-import { CardTypes, endedCallerNotice, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
+import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -183,9 +183,6 @@ const mcpIds = atom({ plugin: '50arms', key: 'mcpIds' } as const, {} as McpIds)
 const MCP_ID_RETRY_MS = 30_000
 // every tool of the plugin's own platform server
 const PLATFORM_TOOLS = new RegExp(`^${toolName('')}`)
-// the platform server version the session's own row last named (runningMcpVersionOf), taken from every row read the plugin makes: until one names a version that takes it, no call names its
-// conversation. $.state, so a reload keeps it.
-const mcpVersion = atom({ plugin: '50arms', key: 'mcpVersion' } as const, null as string | null)
 // the id the engine answered at the session's own start (a startup, resume or compaction; a /clear start reports the NEW id, so it is not one): the server booted under it, so it needs no ask
 const bootEngineId = atom({ plugin: '50arms', key: 'bootEngineId' } as const, null as string | null)
 
@@ -328,7 +325,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     eventsWarned: read($, eventsWarned),
     turnReportedAt: read($, turnReportedAt),
     mcpIds: read($, mcpIds),
-    mcpVersion: read($, mcpVersion),
     bootEngineId: read($, bootEngineId),
     turn: read($, turn),
     finishedAgents: read($, finishedAgents),
@@ -405,7 +401,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, eventsWarned, () => carried.eventsWarned),
     update($, turnReportedAt, () => carried.turnReportedAt),
     update($, mcpIds, () => carried.mcpIds),
-    update($, mcpVersion, () => carried.mcpVersion),
     update($, bootEngineId, () => carried.bootEngineId),
     update($, turn, () => carried.turn),
     update($, finishedAgents, () => carried.finishedAgents),
@@ -504,11 +499,11 @@ let eventsToastHeld = false
 // x-danx-session-id header. EVERY call here is the plugin's background work, never the agent's own, so it carries
 // `background: true` (the MCP turns it into a request header): the dashboard keeps the session registered and live for it but does not take it as
 // the agent acting, which would end the agent's pause. The agent's own 50arms_api calls never pass through here. Any rejection (including the engine's "no such server") is an error shown as one.
-// The call names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, else the main conversation) only on the plugin's own server and only while that
-// server takes the argument (hooks/context/conversation.ts): an older one would refuse the call.
+// A call on the plugin's own server names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, else the main conversation; hooks/context/conversation.ts).
+// A platform server too old to take the argument refuses it, and that refusal is the "older than the plugin" failure that tells the person to restart the session.
 async function api($: any, method: string, path: string, extra: ApiExtra = {}, server: string = SERVER): Promise<Api> {
   const { conversation: given, ...rest } = extra
-  const conversation = server === SERVER ? callConversation(takesConversation(await read($, mcpVersion)), true, undefined, given) : null
+  const conversation = server === SERVER ? callConversation(true, undefined, given) : null
   let res
   try {
     res = await $.mcp.call(server, '50arms_api', { method, path, ...rest, background: true, ...(conversation === null ? {} : { conversation }) })
@@ -521,26 +516,18 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   const outcome = await wholeAnswer($, toolOutcome(res), extra.reply_to_file === true)
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
   if (outcome.ok) dashboardAnswered = true
-  if (outcome.ok && server === SERVER && method === 'GET' && path === SESSION_SELF_PATH) await noteMcpVersion($, outcome.body)
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
   // whichever call hears it first: a key a person revoked, one that lapsed and one that was superseded all end the session's hold in 50 Arms
   if (outcomeRevokedBy(outcome) !== null || isSignedOut(outcome) || takeOverOf(outcome) === 'taken-over') await noteCard($, null)
   return outcome
 }
 
-// the version the session's own row names for its running platform server, kept for the conversation the calls name; an answer that says nothing of it changes nothing
-async function noteMcpVersion($: any, body: unknown): Promise<void> {
-  const named = runningMcpVersionOf(body)
-  if (named === undefined) return
-  await update($, mcpVersion, cur => (cur === named ? cur : named))
-}
-
 // Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts): the model's call the loop it runs in, replacing whatever the model put in the
-// argument; a call the plugin made the conversation it named, else the main conversation. While the running server does not take the argument, it is taken out of every call. Registered after every
-// other tool.call hook, so it runs innermost and what it sets is what the server receives.
-async function onConversationStamp($: any, e: any, next: any) {
-  const takes = takesConversation(await read($, mcpVersion))
-  return next(withConversation(e, callConversation(takes, raisedByPlugin(next.origin), e.agentId, e[CONVERSATION_ARG])))
+// argument; a call the plugin made the conversation it named, else the main conversation. Registered after every other tool.call hook, so it runs innermost and what it sets is what the server receives.
+const stampConversation = (e: any, next: any) => withConversation(e, callConversation(raisedByPlugin(next.origin), e.agentId, e[CONVERSATION_ARG]))
+
+async function onConversationStamp(_$: any, e: any, next: any) {
+  return next(stampConversation(e, next))
 }
 
 // The names of the server's own tools in the session's tool list; null when the list cannot be read (not bound).
@@ -1994,6 +1981,12 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
           if (!watch.byPress) await tell(shown, signInDeniedNote(shownRequest().code))
           return
         }
+        if (step.kind === 'agent_needed') {
+          // signed in with no team agent free: proposing one is the session's own job, which a person then confirms, so the model is told what to do and the person is shown no toast
+          await signInCompleted($)
+          await tell(shown, noAgentInstruction(step.refusal))
+          return
+        }
         if (step.kind === 'stop') {
           // a refused team agent is a signed-in session (the key is stored): its tool list is due like any sign-in's
           if (step.signedIn === true) await signInCompleted($)
@@ -2620,8 +2613,8 @@ async function issueEvent($: any, text: string, urgent: boolean): Promise<{ done
   return { done: appendTrackedNote($, text) }
 }
 
-// A note into the running turn, and the turn atom told of it (noteAppended): a turn that ends with no tool result after the note tells it once as a prompt
-// (promptNotes), so no note is stranded. The one place a note is appended for an event (issueEvent, and the resume briefing of a turn that began during its reads).
+// A note into the running turn, and the turn atom told of it (noteAppended): a turn that ends with no tool result after the note sends one prompt that
+// points at it (pointAtNotes), so no note is stranded. The one place a note is appended for an event (issueEvent, and the resume briefing of a turn that began during its reads).
 async function appendTrackedNote($: any, text: string): Promise<string | null> {
   const failure = await appendNote($, relayLine(text))
   if (failure !== null) return failure
@@ -2634,21 +2627,19 @@ async function appendTrackedNote($: any, text: string): Promise<string | null> {
       prompt = appended.prompt
       return appended.turn
     })
-    if (prompt !== null) detach($, 'Telling the session', promptNotes($, [prompt]))
+    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
   } catch (err: any) {
     $.ui.toast(`Plan event delivered, but the turn's record failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
   }
   return null
 }
 
-// notes nothing will read (the turn ended after them, with no tool result between), each told once more as a prompt that says it is a
-// repeat, in order; every note is tried even when an earlier one was refused. Detached from the hook or delivery that found them: a prompt
-// the session did not take is a toast.
-async function promptNotes($: any, texts: string[]): Promise<void> {
-  for (const text of texts) {
-    const failure = await submitEvent($, repeatLine(text))
-    if (failure !== null) $.ui.toast(`Plan events not told to the session: ${failure}`.slice(0, TOAST_ERROR_MAX))
-  }
+// notes nothing read (the turn ended after them, with no tool result between): Claude Code keeps them and adds them beside the next prompt, so
+// one prompt (`line`, unreadNotesLine) wakes the session and points at them, never repeating their text. Detached from the hook or delivery that
+// found them: a prompt the session did not take is a toast (the notes are still in the conversation, read with the next prompt).
+async function pointAtNotes($: any, line: string): Promise<void> {
+  const failure = await submitEvent($, line)
+  if (failure !== null) $.ui.toast(`Unread plan events: the session was not woken to read them: ${failure}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // the outbox (relay/outbox.ts says why the poll loop does not deliver). The records of one answer are queued in the order the server sent them
@@ -3361,13 +3352,11 @@ async function tellReadyOnce($: any, text: string): Promise<void> {
   if (changed) $.ui.toast(text.slice(0, FAILURE_TOAST_MAX))
 }
 
-// the sign-in was refused a team agent (`agent_needed`, `agent_limit_reached`). The toast and the title mark say so to the person; the model is told the server's
-// instruction once per refusal state, so it can say what to do, and a retry that meets the same refusal tells nothing. A held agent clears the state, so the next refusal is told again.
+// the sign-in was refused a team agent (`agent_needed`, `agent_limit_reached`). The model is told what to do once per refusal state (with none free it proposes an agent itself, which a person
+// confirms), and a retry that meets the same refusal tells nothing. A held agent clears the state, so the next refusal is told again.
 async function tellAgentRefusal($: any, refusal: Record<string, unknown>): Promise<void> {
   const state = String(refusal.state)
-  // The texts of the answer's `policies[]`; the plugin's own per-state words only when it carries none. `instruction` is never read
-  const texts = Array.isArray(refusal.policies) ? refusal.policies.map((p: any) => (typeof p?.text === 'string' ? p.text.trim() : '')).filter((t: string) => t !== '') : []
-  const instruction = texts.length > 0 ? texts.join('\n\n') : NO_AGENT[state] ?? state
+  const instruction = noAgentInstruction(refusal)
   let first = false
   await update($, readyLoop, cur => {
     if (cur === null) return null
@@ -3651,7 +3640,9 @@ async function isQueueHanded($: any, card: string): Promise<boolean> {
 async function giveCardBack($: any, card: string, why: GiveBack): Promise<string> {
   const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: card }, body: { reason: why.reason } })
   detach($, 'Plan refresh', refresh($, true))
-  await noteCard($, null)
+  // given back, the session holds nothing: no hook reads the role of the card it gave back
+  if (gave.ok) await noteHolding($, 'none')
+  else await noteCard($, null)
   return gave.ok ? gaveBackText(card, why.text) : gaveBackFailedText(card, why.text, errText(gave))
 }
 
@@ -3723,6 +3714,16 @@ async function clearIntoRepo($: any, token: LookToken, move: RepoMove): Promise<
   }
 }
 
+// The key of the plugin's own connect answer that says the session moves into the card's repo (`withRepoMove`): the dashboard's reply never carries it, so `noteConnect` reads it as the move.
+const REPO_MOVE_KEY = 'repoMove'
+
+// An answer of the plugin's own in place of the connect's reply: the hook's own `result` (the MCP tool's content blocks), with no `ref`. Core keeps the messages a `ref` names and shows them to the model verbatim, so a reply
+// whose `text` alone is changed reaches the model unchanged (measured on Claude Code 2.1.345). `text` repeats the block for the plugin's own readers of the answer; the context the hooks below added (the named-thread note) is kept.
+function ownConnectAnswer(ran: any, envelope: object): any {
+  const text = JSON.stringify(envelope, null, 2)
+  return { result: [{ type: 'text', text }], text, context: ran.context ?? [] }
+}
+
 // The model's own connect to a card, in a session on the ready list: the answer of a card to be worked in another repo says that the session moves and holds back the card, and the answer of a card that cannot be moved
 // for says it was given back. Any other answer passes as it is. A card of the session's own repo is judged once.
 async function withRepoMove($: any, ran: any, card: string): Promise<any> {
@@ -3740,8 +3741,8 @@ async function withRepoMove($: any, ran: any, card: string): Promise<any> {
     repoJudgedFor = card
     return ran
   }
-  const answer = (body: object) => ({ ...ran, text: JSON.stringify({ ok: true, status: 200, body }, null, 2), context: [] })
-  if (judged.kind === 'move') return answer({ session: { cardId: card }, repoMove: movingText(card, judged.repo, judged.folder) })
+  const answer = (body: object) => ownConnectAnswer(ran, { ok: true, status: 200, body })
+  if (judged.kind === 'move') return answer({ session: { cardId: card }, [REPO_MOVE_KEY]: movingText(card, judged.repo, judged.folder) })
   const told = await giveCardBack($, card, judged)
   $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
   return answer({ leftCard: { id: card }, message: told })
@@ -3909,8 +3910,9 @@ async function claimReadyAgent($: any, token: LookToken): Promise<boolean> {
     detach($, 'Plan refresh', refresh($, true))
     return true
   }
-  if (claimed.ok && typeof claimed.body?.state === 'string' && claimed.body.state in NO_AGENT) {
-    await tellReadyOnce($, NO_AGENT[claimed.body.state])
+  if (claimed.ok && typeof claimed.body?.state === 'string' && NO_AGENT_STATES.includes(claimed.body.state)) {
+    // only the cap is the person's to end; a missing agent the session proposes itself, so the person is shown nothing for it
+    if (claimed.body.state === 'agent_limit_reached') await tellReadyOnce($, AGENT_LIMIT_TOAST)
     await tellAgentRefusal($, claimed.body)
     return false
   }
@@ -4089,7 +4091,7 @@ const keyStoredAnswer = (ran: any): boolean => {
   const text = typeof ran.text === 'string' ? ran.text : ''
   const isError = ran.isError === true || ran.deny !== undefined
   const step = signInStep({ content: [{ type: 'text', text }], isError })
-  if (step.kind === 'done') return true
+  if (step.kind === 'done' || step.kind === 'agent_needed') return true
   if (step.kind === 'stop') return step.signedIn === true
   return step.kind === 'refused' && textOutcome(text, isError).status !== 0
 }
@@ -4649,8 +4651,13 @@ async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any):
   if (!answer.ok) return
   const named = e.disconnect === true ? (target === null ? null : 'none') : target?.kind === 'card' ? `card:${connectedCardOf(answer) ?? target.ref}` : target?.kind === 'plan' ? `plan:${connectedPlanOf(answer)?.id ?? target.id}` : null
   if (named === null) return
-  await noteRoleKey($, named)
-  await update($, behavior, cur => heldNow(cur, named))
+  await noteHolding($, named)
+}
+
+// what the session holds now, by the role key `key`: noted for the role, and learnt by the tries under way, so none claims a role its read may have answered for what the session held before
+async function noteHolding($: any, key: string): Promise<void> {
+  await noteRoleKey($, key)
+  await update($, behavior, cur => heldNow(cur, key))
 }
 
 async function roleEntries($: any, budget: Budget): Promise<Item[]> {
@@ -5439,7 +5446,7 @@ async function resumeAfterCompaction($: any): Promise<void> {
   }
   // asked of the newest value: the person may have started a turn while this read
   if ((await update($, turn, cur => cur)).isRunning) {
-    // by the relay's one note path, so a turn that ends with no tool result after it still tells the briefing as a prompt
+    // by the relay's one note path, so a turn that ends with no tool result after it still wakes the session to read the briefing
     if ((await appendTrackedNote($, resume.text)) !== null) await refused()
     return
   }
@@ -5673,15 +5680,15 @@ async function onTurnComplete($: any, e: any, next: any) {
   if (e.agentId === undefined) {
     // a break is waiting for this turn end: the record shows the host raised the event (a missing turn-complete after a flag-set means it did not, or a step below threw before the decision)
     if (clearAtBreak) await noteBreak($, 'turn-complete', { isAborted: e.isAborted === true, reason: e.reason })
-    // `prompts` is set inside the updater, which sees the turn as it is when the write happens
-    let prompts = [] as string[]
+    // `prompt` is set inside the updater, which sees the turn as it is when the write happens
+    let prompt = null as string | null
     await update($, turn, cur => {
       const ended = turnEnded(cur, e.isAborted === true)
-      prompts = ended.prompts
+      prompt = ended.prompt
       return ended.turn
     })
     // detached: the turn.complete hook does not wait on the session taking a prompt
-    if (prompts.length > 0) detach($, 'Telling the session', promptNotes($, prompts))
+    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
     await reportTurnActivity($, 'idle')
     // a sub-agent's end is not the session going idle
     await armKeepalive($, false)
@@ -5889,8 +5896,8 @@ async function sessionStanding($: any, at?: string): Promise<Standing> {
   }
 }
 
-// The engine's own EnterWorktree or ExitWorktree, through the plugin's tool call: null when the session was moved, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
-async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' } | { tool: typeof CHANGE_DIRECTORY_TOOL; path: string }): Promise<{ error: string } | null> {
+// The engine's own EnterWorktree or ExitWorktree, or the shell's own `cd` (Bash), through the plugin's tool call: null when the session or its shell was moved, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
+async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' } | { tool: typeof CHANGE_DIRECTORY_TOOL; path: string } | { tool: 'Bash'; command: string }): Promise<{ error: string } | null> {
   try {
     const out = await $.tool.call(call)
     return out.deny !== undefined || out.isError === true ? { error: String(out.deny ?? out.text ?? 'the engine refused') } : null
@@ -5925,6 +5932,9 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
       const made = await runWorktreeCommand($, cardArgv(form.template, card), top)
       return 'error' in made ? { ...made, isOtherRepo: false } : made
     },
+    // the shell's folder as the hook began: the plugin's own `cd` does not change what this reads within the hook (EV-1375)
+    folders: async () => ({ shell: String(await $.session.cwd()), root: String(await $.session.root()) }),
+    cd: folder => moveSession($, { tool: 'Bash', command: `cd "${folder}"` }),
     enter: path => moveSession($, { tool: 'EnterWorktree', path }),
     tell: text => tellModel($, text),
     now: () => $.clock.now(),
@@ -6002,6 +6012,15 @@ function cardTypeEnv($: any): CardTypeEnv {
       return status
     },
     warn: (text: string) => void $.ui.toast(`${CARD_TYPE_FAULT}: ${text}`),
+    designerCheck: async call => {
+      const refused = await designerCallCheck(pacingEnv($, null), call, typeof call.agentId === 'string' ? call.agentId : undefined)
+      return refused === null ? null : { deny: refused.reason }
+    },
+    // signed in: the session's dashboard server lists the tools of a session with a key (or its list cannot be read, which the call itself would say)
+    inFiftyArmsSession: async () => {
+      const standing = await serverStanding($, await liveServer($))
+      return standing === 'ready' || standing === 'sign-in-due'
+    },
     // the plugin's own start: it passes the `agent.spawn` hooks (the worktree check, the pacing claim, the spawn records) like the model's own start, and is checked against no list of types
     start: input => $.agent.spawn(input),
     isBackground: async () => (await $.agent.limits()).isBackgroundEnabled === true,
@@ -7178,8 +7197,7 @@ async function runFlush($: any): Promise<void> {
   const version = await pluginVersion($)
   const now = await $.clock.now()
   // each delivery names the conversation it was told to (`agent_id`), as the calls do: one request carries the reports of several conversations
-  const takes = takesConversation(await read($, mcpVersion))
-  for (const request of dueRequests((await read($, behavior)).queue, now, takes)) {
+  for (const request of dueRequests((await read($, behavior)).queue, now)) {
     const floor = request.path === 'floor'
     const sent = await api($, floor ? 'PUT' : 'POST', floor ? FLOOR_PATH : REPORTS_PATH, { body: request.body })
     if (sent.ok) {
@@ -7670,6 +7688,11 @@ const asItems = (texts: readonly string[]): Item[] => texts.map(text => ({ text,
 async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ told: boolean; notice: Item[] }> {
   if (e.tool !== toolName('session_connect') || e.disconnect === true) return { told: false, notice: [] }
   const answer = answerOf(r)
+  // a connect answered with a move into the card's repo: the card's role and parts belong to the conversation the move clears into, whose moment tells them, so none is read or told in this one (counted told, unreported)
+  if (answer.ok && typeof answer.body?.[REPO_MOVE_KEY] === 'string') {
+    await claimRole($, budget, { parts: true, besideMoment: true })
+    return { told: false, notice: [] }
+  }
   const carried = answer.ok ? roleOfConnectReply({ role: answer.role, card_policies_error: answer.cardPoliciesError }) : null
   if (carried === null) return { told: false, notice: [] }
   // the parts the reply carried whole are told with the role; left out (or cut), the next hook tells them alone
@@ -7794,8 +7817,9 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, onCommand)
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
   on('tool.check', async ($, e, next) => {
-    // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort)
-    if (isAgentTool(String(e.tool))) {
+    // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort). A structured brief's call is judged
+    // in its own `tool.call` hook (`CardTypes.onAgentCall`) before its type is registered; the engine's check of the plugin's own start that follows carries no effort, so it is not judged again here
+    if (isAgentTool(String(e.tool)) && !cardTypes.isOwnStart((e as any).input?.subagent_type)) {
       const refused = await designerCallCheck(pacingEnv($, null), (e as any).input, (e as any).agentId)
       if (refused !== null) return refused
     }
@@ -7894,7 +7918,7 @@ export const register: Register = (on, options) => {
     const offered = cardTypes.offered(e.agent, e.agentId !== undefined)
     return offered === null ? next(e) : { isOffered: offered }
   })
-  // the engine gives the plugin's own start no task, so a background sub-agent's report reaches the orchestrator only as this hook delivers it; a foreground start's call is answered with it
+  // the engine gives the plugin's own start no task, so a background sub-agent's report that the engine does not hand back reaches the orchestrator only as this hook delivers it; a foreground start's call is answered with it
   on('agent.report', async ($, e, next) => {
     const report = { agentId: e.agentId, subagentType: e.subagentType, status: e.status, text: e.text }
     const recorded = cardTypes.onReport(report)
@@ -7916,6 +7940,23 @@ export const register: Register = (on, options) => {
     }
     return next(e)
   })
+  // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for the call: once it
+  // answers, the report is the engine's (delivered, or withheld by its review, which the plugin never tells around), so the plugin tells it nowhere; a call that fails delivered nothing, and the plugin tells the report as
+  // before. The report's finish is recorded at its `agent.report` either way.
+  on('tool.call', { tool: HANDBACK_TOOL }, async ($, e, next) => {
+    const agentId = (e as { agentId?: unknown }).agentId
+    if (typeof agentId !== 'string' || agentId === '') return next(e)
+    await update($, ownStartReports, cur => ownHandbackStarted(cur, agentId))
+    let answered = false
+    try {
+      const answer = await next(e)
+      answered = true
+      return answer
+    } finally {
+      await update($, ownStartReports, cur => ownHandbackEnded(cur, agentId, answered))
+      if (!answered) detach($, 'Telling a sub-agent report', deliverOwnReports($))
+    }
+  })
   // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
     if (typeof e.to === 'string' && e.to !== '') await update($, agentBriefs, cur => briefResumed(cur, e.to, e.text))
@@ -7930,8 +7971,8 @@ export const register: Register = (on, options) => {
   on('tool.call', onToolStamp)
   // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
   on('tool.call', { tool: toolName('session_connect') }, onConnectCall)
-  // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran sends it naming none, as an older server needs.
-  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called ? next(e) : next(withConversation(e as any, null))))
+  // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran still sends it naming its conversation.
+  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called ? next(e) : next(stampConversation(e, next))))
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
   on('ui.render', { component: 'SessionMode' }, drawSessionMode)

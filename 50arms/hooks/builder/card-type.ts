@@ -10,7 +10,7 @@ import { BROWSER_SERVER } from '../relay/browser'
 // profile's instruction for the target (and gate) from the dashboard, as the dashboard answers it to the orchestrator's own key (one text for every caller: the plugin only places it), with
 // the tools the role may use, registers one agent type for that start in the engine's memory (no file on disk) whose system prompt is the plugin's base text, that instruction and
 // `system_message`, whose tools are the role's and whose effort is the call's, and starts the sub-agent as that type with `message` as its first message. A brief that is no such object
-// starts an ordinary sub-agent, untouched, but for the retired plain-text brief (`<profile> <target> [<gate>]` on its first line), which is refused with the JSON form to write.
+// starts an ordinary sub-agent untouched when the call names its model and its effort (in a session signed in to 50 Arms an ordinary call naming fewer is refused, a fork excepted), but for the retired plain-text brief (`<profile> <target> [<gate>]` on its first line), which is refused with the JSON form to write.
 //
 // The Agent call's own hook starts the sub-agent itself. The engine fixes the list of types an Agent call may start before that call's hook runs, and a type registered inside the hook is
 // never in it, so a start left to the engine is denied as naming no agent it can dispatch (a type registered in an earlier turn is in the list). The plugin's own start of a type is checked against
@@ -43,6 +43,11 @@ export type CardTypeEnv = {
   statusOf: (card: string) => Promise<string>
   // a fault that refuses nothing (a type of a finished card that could not be checked stays until the session ends)
   warn: (text: string) => void
+  // the screen designer's floor (`designerCallCheck`), judged on the model's own Agent call, the one place its `effort` is: the refusal, or null when the call may go on (not a designer, or at or
+  // above the floor). The engine's check of the plugin's own start below sees no effort (`StartInput` has none: the type carries it), so it never judges the designer there.
+  designerCheck: (call: Record<string, unknown>) => Promise<{ deny: string } | null>
+  // whether the session is signed in to 50 Arms (its dashboard server holds a key): only there is an ordinary Agent call that names no model or no effort refused
+  inFiftyArmsSession: () => Promise<boolean>
   // the plugin's own start of a sub-agent (`$.agent.spawn`): it raises the `agent.spawn` hooks, then answers once the sub-agent has started, or with the refusal. Throws with the engine's reason.
   start: (input: StartInput) => Promise<Started>
   // whether the engine runs a sub-agent in the background (background tasks on): what an ordinary start of this session does
@@ -200,6 +205,9 @@ export const retiredBriefReason = (line: string, form: string) =>
 // Refusal (section 565 "Refusals" of the event-system plan): a start names its model and its effort in its own call, since its own agent type takes them from the call; stays code.
 export const modelAndEffortReason = (brief: Brief, missing: string[]) =>
   `This ${what(brief)} is refused: it names no ${missing.join(' and no ')} in its own call. A sub-agent of a brief's profile runs as its start's own agent type, which takes its model and effort from the call, so pass both in the Agent call and start it again.`
+// Refusal: an ordinary Agent call that leaves its model or its effort to a default, so the sub-agent would run at the agent type's or the session's instead of the grade of its work; stays code, as the brief's own does.
+export const gradeUnsetReason = (missing: string[]) =>
+  `This sub-agent start is refused: its Agent call names no ${missing.join(' and no ')}. Name both \`model\` and \`effort\` in every Agent call, set from the grade of the work you give it (each grade maps to a model and an effort: a card read answers them as \`agent_grades\`), and start it again. A fork (\`subagent_type: "fork"\`) needs neither: it runs on your own model and effort.`
 // Refusal (section 565 "Refusals" of the event-system plan): the role and policies could not be read (an unknown profile, target or gate among the causes), so the sub-agent would start without them; stays code.
 export const instructionFailedReason = (brief: Brief, failure: string) =>
   `This ${what(brief)} is refused: its agent role and behavior policies could not be read (${failure}), and a sub-agent never starts without them or with them left for it to fetch. Fix the profile, the target or the gate in the brief, or the cause named, and start it again.`
@@ -229,7 +237,8 @@ export const startFailedReason = (brief: Brief, failure: string) =>
 export const subAgentFailedReason = (agentId: string, status: Report['status'], text: string) =>
   `The sub-agent ${agentId} ${status === 'stopped' ? 'was stopped' : 'failed'}${text.trim() === '' ? '.' : `; what it had written: ${text}`}`
 
-// What the plugin tells the loop that started a background sub-agent when it ends (the engine gives such a start no task, so it tells nothing): the report as the sub-agent wrote it, under a line naming it.
+// What the plugin tells the loop that started a background sub-agent when it ends and the engine did not hand its report back (the engine gives such a start no task, so without a hand-back it tells nothing): the report as
+// the sub-agent wrote it, under a line naming it.
 export const reportNotice = (description: string, agentId: string, status: Report['status'], text: string) =>
   `[50 Arms sub-agent report] "${description}" (agent ${agentId}) ${status === 'completed' ? 'finished' : status === 'stopped' ? 'was stopped' : 'failed'}.${text.trim() === '' ? '' : `\n\n${text}`}`
 
@@ -251,8 +260,9 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
 
 // What the plugin owes the loop that made a start of its own, kept in `$.state` (`ownStartReports`) so a reload of the plugin loses none of it: written when the engine starts the sub-agent, given its notice
 // when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
-// `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), so nothing is told.
-export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null }
+// `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
+// `handback`: the sub-agent's hand-back call runs now, so the engine is delivering its report itself and the plugin tells nothing unless that call fails.
+export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true }
 export type OwnStartReports = Record<string, OwnStartReport>
 
 // the record after the engine started a sub-agent of the plugin's own start. Every entry is owed something until its report is told, so none is ever evicted: the engine reports a run that ends or is stopped, which ends the entry.
@@ -280,15 +290,36 @@ export function ownReportReceived(cur: OwnStartReports, r: Report): { next: OwnS
   return { next: { ...cur, [r.agentId]: { ...entry, notice: reportNotice(entry.description, r.agentId, r.status, r.text) } }, first: true }
 }
 
+// The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to the loop that made the call, and raises the report's `agent.report` inside the call, before
+// the call answers.
+export const HANDBACK_TOOL = /^SubagentHandback$/
+
+// the record as a start's sub-agent begins to hand its report back: its notice waits for the call's answer. A start the plugin did not make, or whose report has already arrived outside a hand-back, is left as it is.
+export function ownHandbackStarted(cur: OwnStartReports, agentId: string): OwnStartReports {
+  const entry = cur[agentId]
+  return entry === undefined || entry.notice !== null || entry.handback === true ? cur : { ...cur, [agentId]: { ...entry, handback: true } }
+}
+
+// the record once the hand-back call ended. A call that answered leaves the report to the engine, whatever it answered: a report its review withheld is never told around that verdict, so it owes nothing more (a report
+// still to come owes only its finish, as a foreground start's does). A call that failed delivered nothing, so its report is owed to the plugin's telling.
+export function ownHandbackEnded(cur: OwnStartReports, agentId: string, answered: boolean): OwnStartReports {
+  const entry = cur[agentId]
+  if (entry === undefined || entry.handback !== true) return cur
+  const { handback: _ended, ...rest } = entry
+  if (!answered) return { ...cur, [agentId]: rest }
+  return entry.notice !== null ? ownReportSettled(cur, agentId) : { ...cur, [agentId]: { ...rest, deliver: false } }
+}
+
 // the record after a notice was delivered (or its caller was found gone): the one place an owed notice is removed
 export function ownReportSettled(cur: OwnStartReports, agentId: string): OwnStartReports {
   const { [agentId]: _settled, ...rest } = cur
   return rest
 }
 
-// the notices owed now, oldest first
+// the notices owed now, oldest first: a notice whose hand-back call still runs is the engine's to deliver until that call answers
 export type OwedReport = { agentId: string; entry: OwnStartReport; notice: string }
-export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] => Object.entries(cur).flatMap(([agentId, entry]) => (entry.notice === null ? [] : [{ agentId, entry, notice: entry.notice }]))
+export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] =>
+  Object.entries(cur).flatMap(([agentId, entry]) => (entry.notice === null || entry.handback === true ? [] : [{ agentId, entry, notice: entry.notice }]))
 
 // one start's own record in memory: what its spawn and its foreground answer need. A reload of the plugin drops it with the hook that waits on it; whether the engine then ends that waiting call is not measured, and what the plugin owes is in `$.state`.
 type Start = { brief: Brief; message: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
@@ -305,6 +336,11 @@ export class CardTypes {
   // started before it asks for that sub-agent's type by name: the tag keeps a new start's type from taking that name, so the resume never runs under another start's prompt.
   constructor(private readonly load: string) {}
 
+  // whether an agent type is the type of a start the plugin made itself: the engine's check of that start's Agent run names it, and carries no effort
+  isOwnStart(subagentType: unknown): boolean {
+    return typeof subagentType === 'string' && this.starts.has(subagentType)
+  }
+
   // `agent.offer`: the model is never offered a registered type; a resume of an agent of it is (the engine gives that resume a task of its own). Null for a type that is no one's.
   offered(agent: string, resuming: boolean): boolean | null {
     return [...this.types.values()].some(t => t.agent === agent) ? resuming : null
@@ -312,13 +348,21 @@ export class CardTypes {
 
   // `tool.call` of the Agent tool: a structured brief is read, its start's own type registered, the sub-agent started by the plugin and the model's call answered here. Any other call goes on.
   async onAgentCall(env: CardTypeEnv, e: Record<string, unknown>, next: (e: any) => Promise<any>): Promise<any> {
-    const read = e.subagent_type === 'fork' ? null : briefOf(e.prompt)
-    if (read === null) return next(e)
+    const fork = e.subagent_type === 'fork'
+    const read = fork ? null : briefOf(e.prompt)
+    // a fork runs on its parent's model and effort and ignores both, so only another start must name them
+    const missing = fork ? [] : [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
+    if (read === null) {
+      // an ordinary call naming both goes on with no read at all; one naming fewer is refused only in a session signed in to 50 Arms, whose work is graded
+      if (missing.length === 0 || !(await env.inFiftyArmsSession())) return next(e)
+      return { deny: gradeUnsetReason(missing) }
+    }
     if (!('brief' in read)) return { deny: refusalOf(read) }
     const { brief } = read
-    const missing = [isText(e.model) ? null : 'model', isText(e.effort) ? null : 'effort'].filter((x): x is string => x !== null)
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
     if (e.isolation !== undefined) return { deny: isolationRefusedReason(brief, String(e.isolation)) }
+    const designer = await env.designerCheck(e)
+    if (designer !== null) return designer
     const effort = e.effort as string
     const made = await this.prepare(env, brief, effort)
     if ('deny' in made) return made
@@ -397,7 +441,7 @@ export class CardTypes {
     const all = [...this.types.values()]
     this.types.clear()
     this.starts.clear()
-    await Promise.allSettled(all.map(t => t.dispose()))
+    await Promise.allSettled(all.map(async t => t.dispose()))
   }
 
   // reads the instruction and the role's tools, removes the types of finished cards and registers the start's own type
@@ -418,7 +462,8 @@ export class CardTypes {
       this.startCount += 1
       const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), read.instruction, tools.tools, effort)
       const registered = await env.register(spec)
-      this.types.set(spec.name, { ...registered, card })
+      // the engine's handle carries its drop as a function that is not one of its own enumerable keys, so a copy of its keys would lose it: the drop is called on the handle itself
+      this.types.set(spec.name, { agent: registered.agent, dispose: () => registered.dispose(), card })
       return registered
     } catch (err) {
       return { deny: registerFailedReason(brief, messageOf(err)) }
@@ -459,3 +504,4 @@ export type HookFailure = { readonly kind: 'throw' | 'timeout'; readonly message
 const failureText = (failure: HookFailure): string => failure.message ?? (failure.kind === 'timeout' ? 'it ran past its budget' : 'it threw')
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+

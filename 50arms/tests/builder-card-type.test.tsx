@@ -8,7 +8,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
+import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, gradeUnsetReason, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
 import { test, SURFACES, dashboard, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
@@ -20,6 +20,8 @@ const BRIEF: Brief = { profile: 'work', target: { kind: 'card', id: 'CP-200' } }
 const TOOLS_ANSWER = { builtin: ['Bash', 'Read', 'Edit', 'Task'], platform: ['50arms_api', 'docs_read'] }
 const TOOLS = ['Bash', 'PowerShell', 'Read', 'Edit', 'Agent', 'mcp__plugin_50arms_platform__50arms_api', 'mcp__plugin_50arms_platform__docs_read', 'mcp__Claude_Browser__*']
 const fresh = () => new CardTypes('l')
+// CP-315: the engine's answer to `$.agent.register` as measured on claude 2.1.345 (EV-1340): `agent` is its one own enumerable key, and `dispose` is a function it carries that a copy of its keys loses
+const engineHandle = (agent: string, dispose: () => Promise<void>) => Object.defineProperty({ agent }, 'dispose', { value: dispose, enumerable: false }) as { agent: string; dispose: () => Promise<void> }
 const brief = (over: Record<string, unknown> = {}) => JSON.stringify({ profile: 'work', card: 'CP-200', message: 'Build acceptance item 95937.', ...over })
 const call = (over: Record<string, unknown> = {}) => ({ tool_use_id: 'toolu_1', subagent_type: 'general-purpose', prompt: brief(), description: 'build', model: 'sonnet', effort: 'medium', ...over })
 const ORDINARY = ['general-purpose', 'Explore']
@@ -49,7 +51,7 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
       w.registered.push(spec)
       const agent = `50arms:${spec.name}`
       w.known.add(agent)
-      return { agent, dispose: async () => void w.disposed.push(agent) }
+      return engineHandle(agent, async () => void w.disposed.push(agent))
     },
     statusOf: async card => {
       w.statusReads.push(card)
@@ -57,6 +59,8 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
       return status[card]
     },
     warn: text => void w.warned.push(text),
+    designerCheck: async () => null,
+    inFiftyArmsSession: async () => true,
     // the plugin's own start: it raises the spawn hooks like any spawn, and the engine checks its type against no list
     start: async input => {
       const answered = await opts.started?.()
@@ -246,6 +250,27 @@ describe('a start with a structured brief', () => {
     expect(w.seenPrompts).toEqual([brief({ system_message: 'Keep to the card.' })])
   })
 
+  // CP-312: the designer floor is judged on the model's own call, the one place its effort is, before the type is registered; the start then runs as a type carrying that effort
+  test("is judged by the designer check on the model's own call, with its model and effort: a refusal reads, registers and starts nothing; a pass starts a type at the call's effort", async () => {
+    const types = fresh()
+    const judged: Record<string, unknown>[] = []
+    const { env, w } = worldOf(types, { designerCheck: async c => (judged.push(c), c.effort === 'low' ? { deny: 'below the floor' } : null) })
+    const design = brief({ profile: 'gate-designer', gate: 'plan-design' })
+    const low = call({ prompt: design, model: 'opus', effort: 'low' })
+    expect((await agentCall(types, env, w, low)).out).toEqual({ deny: 'below the floor' })
+    expect(judged).toEqual([low])
+    expect(w.reads).toEqual([])
+    expect(w.registered).toEqual([])
+    expect(w.started).toEqual([])
+    const medium = call({ prompt: design, model: 'opus', effort: 'medium' })
+    expect((await agentCall(types, env, w, medium)).out.deny).toBeUndefined()
+    expect(judged).toEqual([low, medium])
+    expect(w.registered.map(s => s.effort)).toEqual(['medium'])
+    expect(w.started.map(s => [s.subagentType, s.model])).toEqual([[nth(1, 'gate-designer-cp-200-plan-design'), 'opus']])
+    expect(types.isOwnStart(nth(1, 'gate-designer-cp-200-plan-design'))).toBe(true)
+    expect(types.isOwnStart('general-purpose')).toBe(false)
+  })
+
   test('with no message starts on the fixed first message, any profile is read for its card, and a gate is read with it', async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
@@ -398,6 +423,61 @@ describe('a start with a structured brief', () => {
     expect(w.started).toEqual([])
   })
 
+  test('refuses an Explore call that names neither model nor effort, naming both, before anything starts', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type: 'Explore', prompt: 'Find where the clock is read.', model: undefined, effort: undefined }))
+    expect(out.deny).toBe(gradeUnsetReason(['model', 'effort']))
+    expect(wentOn).toBe(0)
+    expect(w.started).toEqual([])
+  })
+
+  test('refuses a general-purpose call that names a model and no effort, naming the effort', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out, wentOn } = await agentCall(types, env, w, call({ prompt: 'Fix the hotfix.', model: 'sonnet', effort: undefined }))
+    expect(out.deny).toBe(gradeUnsetReason(['effort']))
+    expect(wentOn).toBe(0)
+  })
+
+  test('refuses a general-purpose call that names an effort and no model, naming the model', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out } = await agentCall(types, env, w, call({ prompt: 'Fix the hotfix.', model: '', effort: 'high' }))
+    expect(out.deny).toBe(gradeUnsetReason(['model']))
+  })
+
+  test('lets an Explore call and a general-purpose call that name both start as they came, reading nothing', async () => {
+    const types = fresh()
+    let asked = 0
+    const { env, w } = worldOf(types, { inFiftyArmsSession: async () => (asked++, true) })
+    for (const subagent_type of ORDINARY) {
+      const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type, prompt: 'Find where the clock is read.', model: 'haiku', effort: 'low' }))
+      expect(out.deny).toBeUndefined()
+      expect(wentOn).toBe(1)
+    }
+    expect(w.started.map(s => [s.subagentType, s.prompt, s.model])).toEqual(ORDINARY.map(t => [t, 'Find where the clock is read.', 'haiku']))
+    expect(asked).toBe(0)
+    expect(w.reads).toEqual([])
+  })
+
+  test("lets a fork that names neither model nor effort start: it runs on its parent's", async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    // the test's engine lists no fork type, so only the hand-on to the engine is read, never its answer
+    const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type: 'fork', prompt: 'Try the other branch.', model: undefined, effort: undefined }))
+    expect(out.deny).not.toBe(gradeUnsetReason(['model', 'effort']))
+    expect(wentOn).toBe(1)
+  })
+
+  test('lets a call that names neither start in a session not signed in to 50 Arms', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, { inFiftyArmsSession: async () => false })
+    const { out, wentOn } = await agentCall(types, env, w, call({ subagent_type: 'Explore', prompt: 'Find where the clock is read.', model: undefined, effort: undefined }))
+    expect(out.deny).toBeUndefined()
+    expect(wentOn).toBe(1)
+  })
+
   test('refuses a brief that cannot be read, with the reason: nothing is read and nothing starts', async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
@@ -538,7 +618,7 @@ describe('a start with an ordinary brief', () => {
   })
 
   test('goes on untouched and reads nothing: plain text, a card id that is not on a retired first line, JSON with no profile', async () => {
-    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'Review CP-200 and report.\nwork CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: undefined, effort: undefined })]
+    const cases = [call({ prompt: 'Build it.' }), call({ prompt: 'Review CP-200 and report.\nwork CP-200' }), call({ prompt: '{"card": "CP-200"}' }), call({ prompt: 'Look around.', subagent_type: 'Explore', model: 'haiku', effort: 'low' })]
     for (const e of cases) {
       const types = fresh()
       const { env, w } = worldOf(types)
@@ -603,6 +683,29 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     for (let i = 0; i < 300; i++) cur = ownStartRecorded(cur, `a${i}`, { to: null, description: 'x', deliver: true })
     expect(Object.keys(cur)).toHaveLength(300)
     expect(Object.keys(cur)[0]).toBe('a0')
+  })
+
+  // CP-309 (EV-1311): on an engine that gives the sub-agent a SubagentHandback tool, the engine delivers its report and raises agent.report inside that call, before it answers
+  test('a report that arrives while its sub-agent hands it back through the engine waits for the hand-back: answered, it is settled; failed, it is owed', () => {
+    const notice = reportNotice('build', 'a1', 'completed', 'All done.')
+    const handing = ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1')
+    const received = ownReportReceived(handing, report())
+    expect(received.first).toBe(true)
+    expect(ownReportsOwed(received.next)).toEqual([])
+    expect(ownHandbackEnded(received.next, 'a1', true)).toEqual({})
+    expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
+  })
+
+  test('a hand-back the engine answered before the report arrived leaves that report owing nothing but its finish', () => {
+    const delivered = ownHandbackEnded(ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1'), 'a1', true)
+    expect(ownReportReceived(delivered, report())).toEqual({ next: {}, first: true })
+  })
+
+  test('a hand-back of an agent the plugin did not start, or of a start whose report is already owed, changes nothing', () => {
+    const owedAlready = ownReportReceived(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), report()).next
+    expect(ownHandbackStarted(owedAlready, 'a1')).toBe(owedAlready)
+    expect(ownHandbackStarted(owedAlready, 'a9')).toBe(owedAlready)
+    expect(ownHandbackEnded(owedAlready, 'a9', true)).toBe(owedAlready)
   })
 
   test("the first report of a start the plugin made returns its record once, for a report that comes before the owed record is written; the report of an agent that is not the start's returns none", async () => {
@@ -675,7 +778,7 @@ describe('the types a session holds', () => {
       register: async spec => {
         const agent = `50arms:${spec.name}`
         w.known.add(agent)
-        return { agent, dispose: async () => (failing && agent === nth(1, 'work-cp-1') ? Promise.reject(new Error('engine busy')) : void w.disposed.push(agent)) }
+        return engineHandle(agent, async () => (failing && agent === nth(1, 'work-cp-1') ? Promise.reject(new Error('engine busy')) : void w.disposed.push(agent)))
       },
     }
     await build(types, failDrop, w, 'CP-1')
@@ -926,6 +1029,53 @@ for (const surface of SURFACES) {
       expect(owed(d)).toEqual({})
     })
 
+    // CP-309 (EV-1311): the engine of the sub-agent's SubagentHandback call raises the start's report inside it and answers whether it delivered it
+    const handsBack = (on: any, $: any, result: unknown) => on('tool.call', { tool: /^SubagentHandback$/ }, async () => (await reportOf($), result) as any)
+    const handBack = ($: any) => $.tool.call({ tool: 'SubagentHandback', tool_use_id: 'toolu_hb', message: 'All done.', agentId: 'a1' } as any)
+    const DELIVERED = { result: { success: true, message: 'Report delivered to your caller.' }, text: '{"success":true,"message":"Report delivered to your caller."}' }
+
+    test("a report the engine hands back to the orchestrator is not told again, and the start ends as every start's does", async ($, on) => {
+      handsBack(on, $, DELIVERED)
+      const d = await started($, on)
+      await handBack($)
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([])
+      expect(owed(d)).toEqual({})
+      expect(finishRecords(d)).toContainEqual({ id: 'a1', label: '"build" (a1) (its brief named CP-200)' })
+      expect(briefsOf(d)['a1']).toBeUndefined()
+    })
+
+    test('a report the engine hands back to the sub-agent that made the call is not sent to it again', async ($, on) => {
+      handsBack(on, $, DELIVERED)
+      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: spawned({ direct: false, parent: 'a77' }) })
+      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
+      await handBack($)
+      await d.clock.settle()
+      expect(d.sends).toEqual([])
+      expect(owed(d)).toEqual({})
+    })
+
+    test("a hand-back the engine answered without delivering it (its review withheld the report) is the engine's verdict: the plugin does not tell the report around it", async ($, on) => {
+      handsBack(on, $, { result: { success: false, message: 'The report was withheld.' }, text: '{"success":false}' })
+      const d = await started($, on)
+      await handBack($)
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([])
+      expect(owed(d)).toEqual({})
+    })
+
+    test('a hand-back call that fails delivered nothing: the plugin tells the report once', async ($, on) => {
+      on('tool.call', { tool: /^SubagentHandback$/ }, async () => {
+        await reportOf($)
+        throw new Error('the hand-back could not be delivered')
+      })
+      const d = await started($, on)
+      await handBack($).catch(() => undefined)
+      await d.clock.settle()
+      expect(toldReports(d)).toEqual([NOTICE])
+      expect(owed(d)).toEqual({})
+    })
+
     test('a send the engine refuses to a running caller is a toast and is tried again', async ($, on) => {
       const d = await started($, on, { owed: owedRecord({ to: 'a77' }) })
       d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
@@ -941,3 +1091,90 @@ for (const surface of SURFACES) {
     })
   })
 }
+
+// CP-312: a screen designer started from a structured brief, through the whole plugin and the kit's stand-in dashboard (the board's plan-design grade is Opus at medium). The plugin answers the model's
+// Agent call itself and starts the sub-agent with `$.agent.spawn`; the engine then checks that start's own Agent run, whose input names the registered type and no effort (the spawn takes none). The
+// test engine raises no such check, so the test asks it with `$.tool.check` while the held engine keeps the start open. On 0.24.0 that check refused every designer as naming no effort.
+describe('a designer start with a structured brief, through the whole plugin', () => {
+  const DESIGN_BRIEF = JSON.stringify({ profile: 'gate-designer', card: 'CP-200', gate: 'plan-design', message: 'Draw the screen.' })
+  const designCall = (effort: string) => ({ tool_use_id: 'toolu_d', subagent_type: 'general-purpose', prompt: DESIGN_BRIEF, description: 'design', model: 'opus', effort })
+
+  async function designerSession($: any, on: any) {
+    on('classic.SessionStart', () => ({}) as any)
+    on('classic.SubagentStart', () => ({}) as any)
+    on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
+    // the engine's own verdict beneath the plugin's check: the call may run
+    on('tool.check', () => ({ decision: 'allow' }) as any)
+    const registered: { agent: string; effort: unknown }[] = []
+    on('agent.register', (_$: any, e: any) => (registered.push({ agent: `50arms:${e.name}`, effort: e.effort }), { value: { agent: `50arms:${e.name}` } }) as any)
+    const d = dashboard(on, { designerGrade: { model: 'opus', effort: 'medium' } })
+    d.world.routeAnswers['GET /api/agent-profiles/gate-designer/instruction'] = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER } }
+    await startSession($, d, 'desktop')
+    return { d, registered }
+  }
+
+  testWithHeldEngine("a call at the board's grade starts as a type at the call's effort, and the engine's check of the plugin's own start, which names no effort, does not refuse it", async ($, on) => {
+    const { d, registered } = await designerSession($, on)
+    const running = $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)
+    await d.clock.settle()
+    expect(registered).toHaveLength(1)
+    expect(registered[0].agent).toMatch(/^50arms:gate-designer-cp-200-plan-design-/)
+    expect(registered[0].effort).toBe('medium')
+    // the engine's check of the start's own Agent run, as it names it: the registered type, the brief, the model and no effort
+    const checked = await $.tool.check({ tool: 'Agent', input: { subagent_type: registered[0].agent, prompt: DESIGN_BRIEF, description: 'design', model: 'opus' } } as any)
+    expect(String(checked.reason ?? '')).not.toMatch(/names no effort/)
+    expect(checked.decision).not.toBe('deny')
+    await d.clock.advance(60_000)
+    // the test engine answers the plugin's own start with no agent id, so the start ends there, past every designer check
+    expect(((await running) as any).deny).toBe(startFailedReason((briefOf(DESIGN_BRIEF) as { brief: Brief }).brief, 'the engine answered no agent id'))
+  })
+
+  test("a call below the board's grade on effort is refused naming the effort it named, before anything is registered", async ($, on) => {
+    const { registered } = await designerSession($, on)
+    const out: any = await $.tool.call({ tool: 'Agent', ...designCall('low') } as any)
+    expect(out.deny).toMatch(/grade is opus at medium effort/)
+    expect(out.deny).toMatch(/runs on opus at low effort/)
+    expect(out.deny).not.toMatch(/names no effort/)
+    expect(registered).toEqual([])
+  })
+})
+
+// an ordinary Agent call (a plain brief) through the whole plugin and the kit's stand-in dashboard: one that leaves its model or its effort to a default is refused before the engine's Agent tool runs;
+// one that names both reaches the engine's Agent tool as it came. The test's own `tool.call` answer stands for the engine's Agent tool and keeps each call it was handed.
+describe('an ordinary Agent call, through the whole plugin', () => {
+  async function plainSession($: any, on: any, options: Record<string, unknown> = {}) {
+    on('classic.SessionStart', () => ({}) as any)
+    on('tool.check', () => ({ decision: 'allow' }) as any)
+    const ran: Record<string, unknown>[] = []
+    on('tool.call', (_$: any, e: any) => (e.tool === 'Agent' && ran.push(e), { result: { status: 'async_launched', agentId: 'a0' }, text: 'ran', isError: false }) as any)
+    const d = dashboard(on, options)
+    await startSession($, d, 'desktop')
+    return { d, ran }
+  }
+  const plain = (over: Record<string, unknown> = {}) => ({ tool: 'Agent', subagent_type: 'Explore', prompt: 'Find where the clock is read.', description: 'find the clock', ...over })
+
+  for (const subagent_type of ORDINARY) {
+    test(`a signed-in session's ${subagent_type} call naming neither model nor effort is refused, naming both, and the Agent tool never runs`, async ($, on) => {
+      const { ran } = await plainSession($, on)
+      const out: any = await $.tool.call(plain({ subagent_type }) as any)
+      expect(out.deny).toBe(gradeUnsetReason(['model', 'effort']))
+      expect(ran).toEqual([])
+    })
+
+    test(`a signed-in session's ${subagent_type} call naming both reaches the Agent tool unchanged`, async ($, on) => {
+      const { ran } = await plainSession($, on)
+      const out: any = await $.tool.call(plain({ subagent_type, model: 'haiku', effort: 'low' }) as any)
+      expect(out.deny).toBeUndefined()
+      expect(ran).toHaveLength(1)
+      expect(ran[0]).toMatchObject({ subagent_type, prompt: 'Find where the clock is read.', description: 'find the clock', model: 'haiku', effort: 'low' })
+    })
+  }
+
+  test('a session not signed in to 50 Arms lets a call naming neither run', async ($, on) => {
+    const { d, ran } = await plainSession($, on, { signedOut: 'signed-out' })
+    d.world.tools = 'signed-out'
+    const out: any = await $.tool.call(plain() as any)
+    expect(out.deny).toBeUndefined()
+    expect(ran).toHaveLength(1)
+  })
+})

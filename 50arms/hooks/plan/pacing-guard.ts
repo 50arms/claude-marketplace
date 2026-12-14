@@ -16,8 +16,9 @@ import type { PacingEnv } from './pacing-line'
 // A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`designerStartOf`): a structured brief whose `profile` is it (`briefOf`, the one reader of that brief;
 // the retired plain-text brief is refused by the Agent call's own hook, and is no designer here). A design is always drawn by Opus or a better model, whatever the
 // board says, so its floor is the higher of Opus and the model of the board's plan-design review grade, at that grade's effort: the model and effort that
-// `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. The floor is judged on the Agent tool's own call, in the `tool.check` hook (`designerCallCheck`),
-// because the start hook is never given the call's `effort` but the tool check sees the whole call: its `model`, its `effort` and its brief. A designer call below the floor
+// `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. The floor is judged on the model's own Agent call (`designerCallCheck`), in the Agent call's
+// `tool.call` hook (`CardTypes.onAgentCall`, before the start's type is registered; the engine's check of the plugin's own start after it carries no effort and is not judged), and in
+// the `tool.check` hook for a call no such hook answers, because the start hook is never given the call's `effort` but the call holds it all: its `model`, its `effort` and its brief. A designer call below the floor
 // on model or effort, or naming no model or no effort, is refused there before anything starts, with a reason naming the model and effort to pass; a grade that cannot be read
 // refuses it too (`designerGradeFailedReason`): no default floor stands in for it. This module's start guard (`spawnGuard`) only claims the slot and picks the haiku downgrade,
 // and `decideSpawn` never downgrades a designer. A designer refusal is not a pacing refusal (it does not start with the prefix below).
