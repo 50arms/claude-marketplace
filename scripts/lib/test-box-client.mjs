@@ -87,8 +87,6 @@ export function publishedBoxPort(dockerPortOutput) {
 /** What the box answered a request that is no run's connection: the cause named for the person running the tests. */
 function refusalOfStatus(status, body) {
   const said = body.trim().slice(0, 400);
-  if (status === 404)
-    return `the test box answered 404: its code has no entry for other repos' runs (it is from before DX-8553). Update the box (the landing runner replaces it when a batch lands); this repo's runs never start a container without its grant.${said === "" ? "" : ` It said: ${said}`}`;
   return `the test box answered ${status}${said === "" ? "" : `: ${said}`}`;
 }
 
@@ -192,7 +190,7 @@ export class RunConnection {
   }
 }
 
-/** Opens the run's connection with its first line. Rejects with a `BoxError` when no box answers or the box's answer is no stream (an older box: 404; a card container's daemon: 409; a bad line: 400). */
+/** Opens the run's connection with its first line. Rejects with a `BoxError` when no box answers or the box's answer is no stream (a card container's daemon: 409; a bad line: 400). */
 export async function openRun({ host, port, runId, first }) {
   const { req, res } = await request({ host, port, method: "POST", path: externalRunRoute(runId), first });
   if (res.statusCode !== 200) {

@@ -155,13 +155,12 @@ test("with no box running the run exits non-zero naming it and starts nothing", 
   assert.deepEqual(s.calls(), ["port"]);
 });
 
-test("a box whose code has no entry for other repos' runs (404) fails the run naming that and starts nothing", async (t) => {
-  const box = await withBox(t, { behavior: "old" });
+test("a box that answers 404 fails the run naming the status and starts nothing", async (t) => {
+  const box = await withBox(t, { behavior: "not-found" });
   const s = stubbedRunner(t, { box });
   const { code } = await s.done;
   assert.equal(code, 79);
-  assert.match(s.stderr(), /404/);
-  assert.match(s.stderr(), /no entry for other repos/);
+  assert.match(s.stderr(), /the test box answered 404/);
   assert.deepEqual(s.calls(), ["port"]);
 });
 

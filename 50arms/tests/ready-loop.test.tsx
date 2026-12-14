@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_RELAY_OLDER, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
+import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { NO_AGENT, signInStep } from '../hooks/plan/sign-in'
@@ -57,11 +57,9 @@ describe('reading a session row, the ready loop and a clear file', () => {
       expect(serverLoopOf({ ready_loop: { repo: REPO, job: { kind, id }, ended: true, release_id: 'r2' } }, ME)).toEqual({ repo: REPO, job: { kind, id }, ended: true, releaseId: 'r2' })
       expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind, id: 7 }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     }
-    for (const kind of ['docs_merge', 'docs_land'] as const) {
-      const docsJob = { kind, accept_id: 41 }
-      expect(serverLoopOf({ ready_loop: { repo: REPO, job: docsJob, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: docsJob, ended: false, releaseId: null })
-      expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind, accept_id: '41' }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
-    }
+    const docsJob = { kind: 'docs_merge', accept_id: 41 }
+    expect(serverLoopOf({ ready_loop: { repo: REPO, job: docsJob, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: docsJob, ended: false, releaseId: null })
+    expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'docs_merge', accept_id: '41' }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'lock', id: 9 }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     expect(serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'plan', id: 23 }, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: { kind: 'plan', id: 23 }, ended: false, releaseId: null })
     for (const body of [
@@ -518,37 +516,6 @@ describe('the ready-agent loop', () => {
       expect(d.world.clearedReports).toEqual([])
       expect(d.toasts).not.toContain(readyRejoined(REPO))
       expect(readyWrites(d)).toEqual([])
-    })
-  })
-
-  describe("an MCP server older than the clear handshake (it writes no clear file, so 50 Arms' ask and release never come)", () => {
-    const compactionFileAt = `${HOME_DIR}/.config/danxbot/compaction/${SESSION_ID}.json`
-    const olderTold = (d: any) => d.toasts.filter((t: string) => t === READY_RELAY_OLDER).length
-    const looks = (d: any) => d.world.fsExists.filter((p: string) => p === clearFileAt(SESSION_ID)).length
-
-    test('the first look that finds no clear file tells nothing; the second, on the ended job the session holds, tells once what is off and how to fix it, and the session keeps its work', async ($, on) => {
-      const d = await started($, on, { olderRelay: true })
-      expect(d.world.files[compactionFileAt]).toBeDefined()
-      expect(olderTold(d)).toBe(0)
-      handCard(d, 'Done')
-      await turnEnds($, d)
-      for (let i = 0; i < 30 && looks(d) < 2; i++) await tick(d)
-      expect(olderTold(d)).toBe(1)
-      for (let i = 0; i < 10; i++) await tick(d)
-      expect(olderTold(d)).toBe(1)
-      expect(d.world.card).toEqual(CARD)
-      // a reconnect brings a current server, whose file and release then clear and report as ever
-      released(d)
-      await tick(d)
-      expect(d.clearRuns).toHaveLength(1)
-      expect(d.world.readyMark).toBe(REPO)
-    })
-
-    test('a current server, whose clear file holds no release yet, is no older one: nothing is told', async ($, on) => {
-      const d = await started($, on)
-      handCard(d, 'In Progress')
-      for (let i = 0; i < 4; i++) await tick(d)
-      expect(olderTold(d)).toBe(0)
     })
   })
 

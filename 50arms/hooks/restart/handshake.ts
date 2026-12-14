@@ -40,7 +40,7 @@ export const PREDECESSOR_REPORTS: readonly RestartStep[] = ['update', 'quiet', '
 
 // How long the fork has, from its start, to take over and report: a process start, its MCP server's start and the fork's first connect.
 export const REPORT_DEADLINE_MS = 180_000
-// How long a hand-off read that proved nothing about this session's key (an unreachable dashboard, a server error, a thrown call; keyEndedOf) is read again
+// How long a hand-off read that proved nothing about this session's key (an unreachable dashboard, a server error, a thrown call; takeOverOf) is read again
 // before the run ends with nothing proven, both sessions kept: neither side is ever guessed.
 export const UNDECIDED_WAIT_MS = 120_000
 // How long the fork reads its own row again (one read a look, every REPORT_POLL_MS) when the read does not answer, before the report beside the record says
@@ -428,7 +428,7 @@ export function parseReport(text: string): ForkReport | string {
 
 // Whether a report shows the fork this run started connected as the grant's agent on its target, which is the take-over itself (the dashboard moves the agent
 // to the fork at its first connect, and one agent is held by one session). `ok: false` names why it does not show it: the first difference, or the fork's own
-// row read that failed. Neither proves that no take-over happened: the caller asks this session's own key before it stops the fork (keyEndedOf).
+// row read that failed. Neither proves that no take-over happened: the caller asks this session's own key before it stops the fork (takeOverOf).
 export function judgeReport(run: RestartRun, report: ForkReport): { ok: true } | { ok: false; reason: string } {
   const { grant, fork } = run
   if (grant === null || fork === null) return { ok: false, reason: 'the run holds no grant and fork to judge a report against' }

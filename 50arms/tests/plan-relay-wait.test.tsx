@@ -17,15 +17,14 @@ describe('the arguments of one call', () => {
     expect(waitArgs(23, 'c5', 'C:\\p\\sess.jsonl', SESSION_ROOT)).toEqual({ plan_id: 23, cursor: 'c5', timeout_ms: WAIT_MS, transcript_path: 'C:\\p\\sess.jsonl', session_root: SESSION_ROOT })
   })
 
-  test('no transcript path or folder: neither key at all; a first call has a null cursor', () => {
-    const args = waitArgs(23, null, null, null)
-    expect(args).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS })
+  test('no transcript path: no key at all; the folder is always named; a first call has a null cursor', () => {
+    const args = waitArgs(23, null, null, SESSION_ROOT)
+    expect(args).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT })
     expect('transcript_path' in args).toBe(false)
-    expect('session_root' in args).toBe(false)
   })
 
   test('an opaque cursor goes as it is', () => {
-    expect(waitArgs(23, 'opaque/7=', null, null).cursor).toBe('opaque/7=')
+    expect(waitArgs(23, 'opaque/7=', null, SESSION_ROOT).cursor).toBe('opaque/7=')
   })
 })
 

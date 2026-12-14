@@ -5,7 +5,7 @@ import http from "node:http";
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Starts a fake box on a loopback port. `behavior` is what it does with a run: `grant` (a status line, then the grant), `wait` (a status line, never a grant), `refuse` (a refusal at once) or `old` (404: a box from before the entry). `holdEndsWithHeld` makes a hold's answer end in the same write as its `held` line, as a grant that ended just before the hold opened does.
+ * Starts a fake box on a loopback port. `behavior` is what it does with a run: `grant` (a status line, then the grant), `wait` (a status line, never a grant), `refuse` (a refusal at once) or `not-found` (404 to every request). `holdEndsWithHeld` makes a hold's answer end in the same write as its `held` line, as a grant that ended just before the hold opened does.
  * Answers `{port, runs, endGrant(runId), close()}`; `runs` is by run id: `{first, container, grantLive, end, cancelled, holds, response}` as the run has gone so far.
  */
 export async function fakeBox({ behavior = "grant", holdEndsWithHeld = false, grant = { memoryMib: 3000, queuedSeconds: 1.5, cpuset: "0-3" } } = {}) {
@@ -15,7 +15,7 @@ export async function fakeBox({ behavior = "grant", holdEndsWithHeld = false, gr
     const url = new URL(req.url, "http://box");
     const hold = /^\/external-runs\/([^/]+)\/hold$/.exec(url.pathname);
     const run = /^\/external-runs\/([^/]+)$/.exec(url.pathname);
-    if (behavior === "old" || (!hold && !run)) {
+    if (behavior === "not-found" || (!hold && !run)) {
       res.writeHead(404).end("no such route");
       return;
     }

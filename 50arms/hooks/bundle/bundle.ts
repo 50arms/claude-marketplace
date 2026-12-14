@@ -98,9 +98,10 @@ function mechanismListed(v: unknown, where: string): BundleMechanism {
   if (!isString(mo.mechanism)) shape(`${where} has no mechanism`)
   const cap = mo.cap === null || mo.cap === undefined ? null : isCount(mo.cap) ? mo.cap : shape(`${where}.cap is not a count`)
   const pointer = mo.over_cap_pointer === null || mo.over_cap_pointer === undefined ? null : isString(mo.over_cap_pointer) ? mo.over_cap_pointer : shape(`${where}.over_cap_pointer is not text`)
-  // A newer bundle names a sub-agent's first context's own cap and pointer; one served before it has no `sub_agent` (none: that context is served as the rest)
+  // a sub-agent's first context's own cap and pointer, or null where that context is served as the rest
+  if (mo.sub_agent === undefined) shape(`${where} has no sub_agent`)
   let subAgent: BundleMechanism['sub_agent'] = null
-  if (mo.sub_agent !== null && mo.sub_agent !== undefined) {
+  if (mo.sub_agent !== null) {
     const so = record(mo.sub_agent, `${where}.sub_agent`)
     if (!isCount(so.cap)) shape(`${where}.sub_agent.cap is not a count`)
     const subPointer = so.over_cap_pointer === null || so.over_cap_pointer === undefined ? null : isString(so.over_cap_pointer) ? so.over_cap_pointer : shape(`${where}.sub_agent.over_cap_pointer is not text`)
@@ -505,8 +506,7 @@ export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAg
   return units.flatMap(({ mechanism, parts }, group): Entry[] => {
     const text = parts.join('\n\n')
     const listed = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
-    // an older bundle has no `sub_agent`: none
-    const sub = subAgentStart ? (listed.sub_agent ?? null) : null
+    const sub = subAgentStart ? listed.sub_agent : null
     const fullChars = length(text)
     // the plugin context is split (a pointer today's bundle still names for it is ignored), unless a sub-agent's first context has a pointer of its own
     if (mechanism === PLUGIN_CONTEXT && (sub === null || sub.over_cap_pointer === null)) {

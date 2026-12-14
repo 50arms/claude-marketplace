@@ -30,13 +30,13 @@ import type { DiskEnv, HostKind } from './context/disk'
 import { APP_VERSION_FILE, checkoutBehind, versionFaultLine } from './context/app-version'
 import { CARDS_SHOWN, COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
 import type { BriefingAgent, BriefingCard, BriefingCards, GitState, OwedComment, Source } from './compaction/briefing'
-import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, RELAY_OLDER_NOTICE, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, parseControlFile, readyRelease, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict } from './compaction/control'
+import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, parseControlFile, readyRelease, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict } from './compaction/control'
 import type { AgentSize, AgentVerdict, ControlFile, Verdict } from './compaction/control'
 import { machineRegisteredNote, registrationFailedToast, registrationOf, registrationShownNote, registrationStep } from './plan/registration'
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_RELAY_OLDER, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { BECAME_BUSY, CHANGE_DIRECTORY_TOOL, HOLDS_MORE, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME, clearFailed, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, movedBackText, moveNotShown, moveRefused, movingText, notBackText, repoMoveFailed, settleVerdict } from './ready/repo-move'
 import { sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath, type SessionRepo } from './ready/session-repos'
@@ -85,7 +85,7 @@ import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
 import { blockedOrigin, optionDashboardUrl } from './plan/origin'
 import type { Api } from './plan/load'
-import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, keyEndedOf, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
+import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, takeOverOf, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, readSessionHolds, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
 import { subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
@@ -97,7 +97,7 @@ import { NO_AGENT, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
-import { CURSOR_PREFIX, MIN_ROUND_MS, OLD_SERVER_AFTER_FAILURES, OLD_SERVER_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
+import { CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -105,9 +105,8 @@ import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, repeatLine, 
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
-import { legacyRuleCheck, legacySettingsPaths } from './relay/legacy-rule'
 import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
-import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, OLD_SERVER_DETAIL, OLD_SERVER_FIX, RELAY_ERROR_FIX, RELAY_NO_IDLE_ONLY_NOTICE, RELAY_NO_SESSION_ROOT_NOTICE, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
+import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
@@ -128,7 +127,7 @@ import { READY_CARDS_DEADLINE_MS, cardListSlots, issuesQuery, planOf, readyCards
 import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
 import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
 import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
-import { OLDER_DASHBOARD_LINE, PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
+import { PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
 import type { PauseRead } from './reports/pause'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 
@@ -218,12 +217,8 @@ const desktopHosted = atom({ plugin: '50arms', key: 'desktopHosted' } as const, 
 // when the current keepalive idle period began (epoch ms): the last main-loop turn end, or the start of the plan connection. A reload
 // of the module arms from it, so the period is not restarted by the reload; null while no plan is followed.
 const idleSince = atom({ plugin: '50arms', key: 'idleSince' } as const, null as number | null)
-// the person was told once that this dashboard has no agent-pause route (a plugin newer than the dashboard).
-const olderDashboardTold = atom({ plugin: '50arms', key: 'olderDashboardTold' } as const, false)
 // the person was told once that the Browser pane is not reachable from the plugin, so the plan tab is not kept open (a reload keeps it).
 const browserMissingTold = atom({ plugin: '50arms', key: 'browserMissingTold' } as const, false)
-// the leftover compaction-trigger variables an older plugin version armed were cleared in this process. $.state because the variables live in the process: a module reload keeps both.
-const leftoverArmingCleared = atom({ plugin: '50arms', key: 'leftoverArmingCleared' } as const, false)
 // the percent CLAUDE_AUTOCOMPACT_PCT_OVERRIDE holds because the plugin armed it for the sub-agents (null: the plugin armed none). $.state because the variable lives in the process: a module reload keeps both.
 const armedPercent = atom({ plugin: '50arms', key: 'armedPercent' } as const, null as number | null)
 // this host runs `session.compact`: raised by the first such event of the session. $.state, so a module reload keeps it (a reload that forgot it would take the armed percent back
@@ -342,11 +337,9 @@ async function carryAcrossConversation($: any): Promise<void> {
     endedSession: read($, endedSession),
     desktopHosted: read($, desktopHosted),
     idleSince: read($, idleSince),
-    olderDashboardTold: read($, olderDashboardTold),
     appVersion: read($, appVersion),
     browserMissingTold: read($, browserMissingTold),
     browserTabs: read($, browserTabs),
-    leftoverArmingCleared: read($, leftoverArmingCleared),
     armedPercent: read($, armedPercent),
     sessionCompactSeen: read($, sessionCompactSeen),
     engineCompact: read($, engineCompact),
@@ -419,11 +412,9 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, endedSession, () => carried.endedSession),
     update($, desktopHosted, () => carried.desktopHosted),
     update($, idleSince, () => carried.idleSince),
-    update($, olderDashboardTold, () => carried.olderDashboardTold),
     update($, appVersion, () => carried.appVersion),
     update($, browserMissingTold, () => carried.browserMissingTold),
     update($, browserTabs, () => carried.browserTabs),
-    update($, leftoverArmingCleared, () => carried.leftoverArmingCleared),
     update($, armedPercent, () => carried.armedPercent),
     update($, sessionCompactSeen, () => carried.sessionCompactSeen),
     update($, engineCompact, () => carried.engineCompact),
@@ -466,11 +457,10 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
 // call answers late be ignored.
 // `told`: the last failure line told to the session by this run (the same text is told once until a wait succeeds): per run, so an ended run
 // can never clear or set what the new run has told.
-// `lacking`: the run's failed waits in a row whose evidence is "the plugin server lists tools but not plan_events_wait" (count, and when the first came).
+// `toolGone`: the run's failed waits in a row whose evidence is "the plugin server lists tools but not plan_events_wait" (count, and when the first came).
 // `planId: null` is the relay of a signed-in session on no plan (session records only: pacing, auto-resume).
 // `beat` is the wall-clock time of the loop's last step (0 before the first), what the stall watch judges.
-// `namesRoot`: each wait names the folder the session stands in, until the session's server refuses the argument (it is older than the release that takes it).
-type RelayRun = { planId: number | null; dead: boolean; told: string | null; lacking: { count: number; since: number } | null; beat: number; namesRoot: boolean }
+type RelayRun = { planId: number | null; dead: boolean; told: string | null; toolGone: { count: number; since: number } | null; beat: number }
 let relayRun: RelayRun | null = null
 // the events the poll loop has taken and the pump has not delivered yet (relay/outbox.ts says why they are not delivered by the loop). Handles
 // (the delivery promises), so a module variable: a reload starts with none, and `restoreOutbox` rebuilds it from the `relayOutbox` atom, the copy $.state keeps.
@@ -528,7 +518,7 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
   await settleUnsettled($, outcome)
   // whichever call hears it first: a key a person revoked, one that lapsed and one the session's fork took over all end the session's hold in 50 Arms
-  if (outcomeRevokedBy(outcome) !== null || keyEndedOf(outcome) === 'ended') await noteCard($, null)
+  if (outcomeRevokedBy(outcome) !== null || isSignedOut(outcome) || takeOverOf(outcome) === 'taken-over') await noteCard($, null)
   return outcome
 }
 
@@ -1057,21 +1047,21 @@ async function endRun($: any, reason: string, unsettled: RestartRun['unsettled']
 }
 
 // A run that ended without knowing for sure whether the fork took over (endUndecided, endFork) is settled by the first of this session's own dashboard answers
-// that proves something (keyEndedOf). One saying the key has ended means the fork took over (after all, or in the moment before its archive): the person is
+// that proves something (takeOverOf). One saying the key was taken over means the fork took over (after all, or in the moment before its archive): the person is
 // told to archive this session, and its sign-in paths hold from then on (`takenOver`). One that answers reports an undecided run's failure at handover, which
 // this session's key can still report, and settles an archived fork as no take-over. Taken by one compare-and-set, so it is settled once.
 async function settleUnsettled($: any, outcome: Api): Promise<void> {
-  const key = keyEndedOf(outcome)
+  const key = takeOverOf(outcome)
   if (key === 'unknown' || (await read($, restartRun))?.unsettled == null) return
   let taken: RestartRun['unsettled'] = null
   await update($, restartRun, cur => {
     if (cur === null || cur.unsettled === null) return cur
     taken = cur.unsettled
-    return { ...cur, unsettled: null, takenOver: cur.takenOver || key === 'ended' }
+    return { ...cur, unsettled: null, takenOver: cur.takenOver || key === 'taken-over' }
   })
   const settled = taken as RestartRun['unsettled']
   if (settled === null) return
-  if (key === 'ended') return $.ui.toast(settled.kind === 'undecided' ? LATE_TAKE_OVER_TOAST : ARCHIVED_FORK_TAKE_OVER_TOAST)
+  if (key === 'taken-over') return $.ui.toast(settled.kind === 'undecided' ? LATE_TAKE_OVER_TOAST : ARCHIVED_FORK_TAKE_OVER_TOAST)
   if (settled.kind === 'undecided') await reportRestartProgress($, 'handover', settled.reason)
 }
 
@@ -1256,14 +1246,14 @@ async function lookForForkReport($: any): Promise<void> {
   await settleHandover($, run, forkId, fault ?? `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s`)
 }
 
-// No proof yet from the fork, so this session's own row read decides (keyEndedOf), before anything is archived, never on a guess. Its key has ended: the fork took
+// No proof yet from the fork, so this session's own row read decides (takeOverOf), before anything is archived, never on a guess. Its key was taken over: the fork took
 // over (the dashboard ends it at the fork's first connect), so the fork is kept (handOff). It still answers: no take-over, so the fork is stopped for `reason`
 // (endFork). A read that proved nothing (an unreachable dashboard, a server error, a thrown call) is read again on the next look for up to UNDECIDED_WAIT_MS
 // from the first such read; still nothing proven then, neither session is archived (endUndecided).
 async function settleHandover($: any, run: RestartRun, forkId: string, reason: string): Promise<void> {
   const me = await api($, 'GET', SESSION_SELF_PATH)
-  const key = keyEndedOf(me)
-  if (key === 'ended') return handOff($, forkId)
+  const key = takeOverOf(me)
+  if (key === 'taken-over') return handOff($, forkId)
   if (key === 'live') return endFork($, reason)
   const now = await $.clock.now()
   if (run.undecidedUntil === null) {
@@ -2132,11 +2122,6 @@ async function waitForMcp($: any): Promise<void> {
   }
 }
 
-// v0.10.0 pinned a status line; the footer is the PLAN-NN button alone, so unpin anything an older loaded version left.
-async function unpinStatus($: any): Promise<void> {
-  await $.ui.status(undefined)
-}
-
 function errMessage(err: any): string {
   return String(err?.message ?? err)
 }
@@ -2291,7 +2276,7 @@ function startRelay($: any, planId: number | null): void {
   if (outbox[0] !== head) outboxFailure = null
   // every start of a run (a stall restart, a replacing session_connect, a plan move) starts the refusal backoff afresh: earlier refusals do not lengthen the new run's first wait
   outboxRefusals = 0
-  const run: RelayRun = { planId, dead: false, told: null, lacking: null, beat: 0, namesRoot: true }
+  const run: RelayRun = { planId, dead: false, told: null, toolGone: null, beat: 0 }
   relayRun = run
   if (stallTicker === null) stallTicker = $.clock.every(RELAY_STALL_CHECK_MS, () => detach($, 'Plan event relay stall check', checkRelayStall($)))
   detach($, 'Plan event relay', relayLoop($, run))
@@ -2460,22 +2445,12 @@ async function keepaliveWake($: any, wait: KeepaliveWait): Promise<void> {
 }
 
 // whether the session is in an unexpired agent pause (reports/pause.ts), by the one read that does not end it. Signed out, revoked, or
-// on no plan: `nothing` (the caller has nothing to check either). A dashboard without the route (404) is free too, told once, never silently. Any other
-// failure is returned, and the Stop check allows the stop.
+// on no plan: `nothing` (the caller has nothing to check either). Any other failure is returned, and the Stop check allows the stop.
 async function readAgentPause($: any): Promise<PauseRead> {
   const r = await api($, 'GET', PAUSE_PATH)
   if (isNothingToCheck(r)) return { kind: 'nothing' }
-  // a session that has made no dashboard call yet is not registered: it has no pause, and this is not an older dashboard
+  // a session that has made no dashboard call yet is not registered: it has no pause
   if (r.status === 404 && isUnregisteredSession(r.body)) return { kind: 'free' }
-  if (r.status === 404) {
-    let first = false
-    await update($, olderDashboardTold, cur => {
-      first = !cur
-      return true
-    })
-    if (first) $.ui.toast(OLDER_DASHBOARD_LINE)
-    return { kind: 'free' }
-  }
   if (!r.ok) return { kind: 'failed', reason: errText(r) }
   return pauseOf(r.body, await $.clock.now())
 }
@@ -3059,74 +3034,48 @@ async function checkRelayStall($: any): Promise<void> {
   startRelay($, run.planId)
 }
 
-// what the evidence (a failed wait with the plugin server's tools listed but not the relay's) comes to. It is proof only after
-// OLD_SERVER_AFTER_FAILURES of them in a row spanning OLD_SERVER_AFTER_MS: with the backoff that is the 4th failure (3 counted, the 8 s passed). Then the
+// What the evidence (a failed wait with the plugin server's tools listed but not the relay's: what a session whose key was lost is served) comes to. It is
+// judged only after TOOL_GONE_AFTER_FAILURES of them in a row spanning TOOL_GONE_AFTER_MS: with the backoff that is the 4th failure (3 counted, the 8 s passed). Then the
 // dashboard is asked afresh, because the list is dynamic: it lags a sign-in or a grant, and shrinks to the bootstrap tools at a key loss.
-//   null: no proof yet (too early, or the dashboard could not say): the run retries.
-//   old-server: the session is signed in and still on this run's plan, and the server has no such tool.
+//   null: the session is signed in and still on this run's plan, or the dashboard could not say: the run retries.
 //   signed-out: the session is signed out, or on another plan or none: this run has nothing to serve, so it ends the way the real signed-out
 //   answer ends it (off, halted for this plan, nothing told) instead of retrying for good.
-async function oldServerVerdict($: any, run: RelayRun): Promise<WaitAnswer | null> {
+async function toolGoneVerdict($: any, run: RelayRun): Promise<WaitAnswer | null> {
   const now = await $.clock.now()
-  run.lacking = run.lacking === null ? { count: 1, since: now } : { count: run.lacking.count + 1, since: run.lacking.since }
-  if (run.lacking.count < OLD_SERVER_AFTER_FAILURES || now - run.lacking.since < OLD_SERVER_AFTER_MS) return null
+  run.toolGone = run.toolGone === null ? { count: 1, since: now } : { count: run.toolGone.count + 1, since: run.toolGone.since }
+  if (run.toolGone.count < TOOL_GONE_AFTER_FAILURES || now - run.toolGone.since < TOOL_GONE_AFTER_MS) return null
   const plan = await sessionPlan($)
   if (plan.kind === 'failed' || plan.kind === 'unreachable') return null
   // a run on no plan is still this run's while the session is on no plan
   const same = run.planId === null ? plan.kind === 'not-connected' : plan.kind === 'connected' && plan.planId === run.planId
-  return same ? { kind: 'old-server' } : { kind: 'signed-out' }
+  return same ? null : { kind: 'signed-out' }
 }
 
-// One wait of the loop. A server too old to take the session's folder still brings every event, so the same wait is made again without it and the person is told what is off.
-async function waitForEvents($: any, run: RelayRun, cursor: string | null): Promise<LoopAnswer> {
-  let got = await waitOnce($, run, cursor)
-  while (got.kind === 'no-session-root') {
-    run.namesRoot = false
-    tellOlderServer($, RELAY_NO_SESSION_ROOT_NOTICE)
-    got = await waitOnce($, run, cursor)
-  }
-  // a failed wait may be the server being replaced by a newer one, which takes the folder
-  if (got.kind === 'failed') run.namesRoot = true
-  return got
-}
-
-async function waitOnce($: any, run: RelayRun, cursor: string | null): Promise<WaitAnswer> {
+// One wait of the loop: the folder the session stands in is read at each call, since the session moves into another folder while this loop runs on.
+async function waitForEvents($: any, run: RelayRun, cursor: string | null): Promise<WaitAnswer> {
   const path = await read($, transcript)
   try {
-    // read at each call: the session moves into another folder while this loop runs on
-    const root = run.namesRoot ? String(await $.session.root()) : null
-    const got = readWaitAnswer(await $.mcp.call(SERVER, RELAY_TOOL, waitArgs(run.planId, cursor, path, root)))
-    run.lacking = null
+    const got = readWaitAnswer(await $.mcp.call(SERVER, RELAY_TOOL, waitArgs(run.planId, cursor, path, String(await $.session.root()))))
+    run.toolGone = null
     return got
   } catch (err: any) {
     const message = errMessage(err)
-    // the server's tools listed without the relay's: the evidence below (an old pinned server, or a session with no key, which the dashboard read in the verdict then says)
+    // the server's tools listed without the relay's: the evidence above
     const own = isServerNotConnected(message) ? await ownToolNames($, SERVER) : null
-    const lacksTool = own !== null && own.length > 0 && !own.includes(toolName(RELAY_TOOL))
-    if (!lacksTool) {
-      run.lacking = null
+    const gone = own !== null && own.length > 0 && !own.includes(toolName(RELAY_TOOL))
+    if (!gone) {
+      run.toolGone = null
       return classifyText(message)
     }
-    return (await oldServerVerdict($, run)) ?? classifyText(message)
+    return (await toolGoneVerdict($, run)) ?? classifyText(message)
   }
 }
-
-// What the loop is handed: every answer of a wait but the refused folder, which waitForEvents settles itself
-type LoopAnswer = Exclude<WaitAnswer, { kind: 'no-session-root' }>
 
 // What one answer to a wait asks of the loop: `again` (the next wait, at once), `retry` (the next wait after the backoff: the answer or its
 // delivery failed) or `end` (signed out, or the server said it cannot go on). `cursor` is the loop's, moved by the events delivered.
 type Handled = { next: 'again' | 'retry' | 'end'; cursor: string | null }
 
-// what the person was told, once per module instance, that this session's server is too old for
-const olderServerTold = new Set<string>()
-function tellOlderServer($: any, notice: string): void {
-  if (olderServerTold.has(notice)) return
-  olderServerTold.add(notice)
-  $.ui.toast(notice)
-}
-
-async function handleAnswer($: any, run: RelayRun, got: LoopAnswer, cursor: string | null, startedAt: number): Promise<Handled> {
+async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: string | null, startedAt: number): Promise<Handled> {
   if (got.kind === 'events') {
     // an ended run takes nothing (its events are the new run's to ask for)
     if (run.dead) return { next: 'end', cursor }
@@ -3134,7 +3083,6 @@ async function handleAnswer($: any, run: RelayRun, got: LoopAnswer, cursor: stri
     // a wait answered, so the calls are allowed again: a blocked view is replaced by a real load
     if ((await read($, view)).phase === 'blocked') detach($, 'Plan refresh', refresh($, true))
     await queueEvents($, run, got.events)
-    if (got.lacksIdleOnly) tellOlderServer($, RELAY_NO_IDLE_ONLY_NOTICE)
     if (got.events.length > 0) idleSinceLastWait = false
     else if (outbox.length === 0) await lookAtHeldNudge($, run)
     const last = got.events[got.events.length - 1]
@@ -3160,10 +3108,8 @@ async function handleAnswer($: any, run: RelayRun, got: LoopAnswer, cursor: stri
     await relayFailed($, run, 'retrying', BLOCKED_LINE, refusedLine(got.detail, got.fix))
     return { next: 'retry', cursor }
   }
-  if (got.kind === 'stopped' || got.kind === 'old-server') {
-    const detail = got.kind === 'stopped' ? got.detail : OLD_SERVER_DETAIL
-    const fix = got.kind === 'stopped' ? got.fix : OLD_SERVER_FIX
-    await relayFailed($, run, 'stopped', fix, stoppedLine(detail, fix))
+  if (got.kind === 'stopped') {
+    await relayFailed($, run, 'stopped', got.fix, stoppedLine(got.detail, got.fix))
     return { next: 'end', cursor }
   }
   await relayFailed($, run, 'retrying', got.message, delayedLine(got.message))
@@ -3180,7 +3126,7 @@ async function relayLoop($: any, run: RelayRun): Promise<void> {
     try {
       await restoreOutbox($, run)
     } catch (err: any) {
-      // a queued event a previous plugin version kept has no acks list: a fault, never a default. The relay stops with the remedy.
+      // a queued event not in the shape this plugin stores: a fault, never a default. The relay stops with the remedy.
       if (!(err instanceof StalePendingError)) throw err
       await relayFailed($, run, 'stopped', STALE_PENDING_FIX, stoppedLine(`${STALE_PENDING_DETAIL} (${err.message})`, STALE_PENDING_FIX))
       return
@@ -3240,7 +3186,6 @@ async function onSessionStart($: any, e: any, next: any) {
   // the id the session's MCP server boots under (a reload of this module keeps the first one, the atom survives it)
   const bootId = String(await $.session.id())
   await update($, bootEngineId, cur => cur ?? bootId)
-  await unpinStatus($)
   // never a command named after one of the plugin's skills: the engine refuses it (`"/50arms:ready" refused: it is the plugin's /50arms:ready`),
   // and the throw ends this hook here, before the usage ticker and everything below it start. The plugin has no `ready` skill or command: the word is read from the prompt (onPromptStamp).
   await $.command.register({ name: COMMAND, description: 'Show the 50 Arms plan band (connection + cards that need you)' })
@@ -3410,10 +3355,6 @@ let readyResetting = false
 let readyTurns = 0
 // the person's Stop (or a held bundle) ended the loop: no load starts it again, only the person's next message
 let readyStopped = false
-// the person was told that the session's MCP server is too old to bring a clear (READY_RELAY_OLDER): once per process
-let readyRelayOlderTold = false
-// the session id whose last look found its compaction file with no clear file beside it (`clearState`'s `olderSign`), or null: only a later look that finds the same tells
-let readyRelayOlderSeen: string | null = null
 
 function startReadyTicker($: any): void {
   if (readyTicker === null) readyTicker = $.clock.every(READY_TICK_MS, () => detach($, 'Ready list', syncReady($)))
@@ -3540,7 +3481,7 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
   const { session, server } = look
   let holds: boolean
   let ownId: string
-  let clear: ClearState
+  let spent: string | null
   try {
     holds = holdsWork(session, server)
     ownId = sessionIdOf(session)
@@ -3549,25 +3490,16 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
     return
   }
   try {
-    clear = await clearState($, ownId)
+    spent = await spentClear($, ownId)
   } catch (err: any) {
-    await tellReadyOnce($, readyFailed('reading the clear file', errMessage(err)))
+    await tellReadyOnce($, readyFailed('reading the spent clear', errMessage(err)))
     return
   }
   await lookGoesOn($, token)
-  // an MCP server older than the clear handshake never brings 50 Arms' ask or release. The person is told once, whether or not the session holds work, and the loop goes on, since a
-  // reconnect of the server fixes it. A current server's first connect writes the compaction file before the clear file, so one look can land between the two: only a later look that
-  // still finds no clear file tells.
-  const olderSeenBefore = readyRelayOlderSeen === ownId
-  readyRelayOlderSeen = clear.olderSign ? ownId : null
-  if (clear.olderSign && olderSeenBefore && !readyRelayOlderTold) {
-    readyRelayOlderTold = true
-    $.ui.toast(READY_RELAY_OLDER)
-  }
   // the release 50 Arms stands behind right now: the job has ended and the model agreed. The row's own `release_id` is the one word on it, so the clear runs at the end of the turn that
   // agreed, never at the stream's next frame, which the MCP's clear file waits for (up to 15 s, and the next look a minute)
   const releaseId = server?.ended === true ? server.releaseId : null
-  if (releaseId !== null && releaseId !== clear.spent) {
+  if (releaseId !== null && releaseId !== spent) {
     if (!(await resetSession($, token, ownId, releaseId))) return
     // the clear's own turn count is the look's from here
     token.turns = readyTurns
@@ -3998,23 +3930,10 @@ async function readyLook($: any, token: LookToken): Promise<ReadyLookAnswer | nu
   }
 }
 
-// The release this loop last ran (`spent`), kept under the session's dashboard id, and whether the session's MCP server is older than the clear handshake (`olderSign`). The files are the
-// ones of the session's dashboard id, which the MCP writes them under; never `$.session.id()`, which a /clear changes. Throws on an id that names no file. Which release 50 Arms stands behind
+// The release this loop last ran, kept under the session's dashboard id, never `$.session.id()`, which a /clear changes. Which release 50 Arms stands behind
 // is the row's word (`release_id`), never the clear file's: the MCP writes it there only at its stream's next frame.
-// `olderSign`: the sign of an MCP server older than the clear handshake. Every MCP server the plugin serves writes the session's compaction file at each connect of its event stream, and a
-// current one writes the clear file after it (the stream sends the compaction control, then the clear control). A compaction file with no clear file is a stream that connected through an
-// older server, whatever work the session holds, or a current server's first connect caught between its two frames, which a later look tells apart (syncReadyOnce). No file at all is a
-// stream not up yet, which says nothing of the server. The compaction file is read first, so both frames landing between the two reads read as a current server.
-type ClearState = { spent: string | null; olderSign: boolean }
-async function clearState($: any, sessionId: string): Promise<ClearState> {
-  const home = await homeDir($)
-  if (home === null) throw new Error('no home directory')
-  const path = sessionFilePath(home, 'clear', sessionId)
-  const compaction = sessionFilePath(home, 'compaction', sessionId)
-  if (path === null || compaction === null) throw new Error(`the session id ${JSON.stringify(sessionId)} names no file`)
-  const compactionWritten = await $.fs.exists(compaction)
-  const olderSign = compactionWritten && !(await $.fs.exists(path))
-  return { spent: spentReleaseId(await storeOp($, { op: 'get', key: clearSpentKey(sessionId) })), olderSign }
+async function spentClear($: any, sessionId: string): Promise<string | null> {
+  return spentReleaseId(await storeOp($, { op: 'get', key: clearSpentKey(sessionId) }))
 }
 
 
@@ -4214,11 +4133,6 @@ const signedInAnswer = (ran: any): boolean => signInStep({ content: [{ type: 'te
 async function onApiCall($: any, e: any, next: any) {
   const refused = subagentApiConnectRefusal(e, next)
   return refused === null ? onAckCall($, e, next) : { deny: refused }
-}
-// the old tool name `danxbot_api`: a pass-through that only refuses (it goes when the server drops the old name)
-async function onOldNamedApiCall(_$: any, e: any, next: any) {
-  const refused = subagentApiConnectRefusal(e, next)
-  return refused === null ? next(e) : { deny: refused }
 }
 async function onConnectCall($: any, e: any, next: any) {
   const refused = subagentSessionConnectRefusal(e, next)
@@ -5222,18 +5136,6 @@ async function mcpSessionId($: any, id: string): Promise<{ id: string; fault: st
 async function homeDir($: any): Promise<string | null> {
   const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
   return typeof home === 'string' && home !== '' ? home : null
-}
-
-// TEMPORARY dual name. The text of each settings file that exists (user, project, local), read only; the plugin never writes them.
-async function readLegacySettings($: any): Promise<string[]> {
-  const home = await homeDir($)
-  if (home === null) return []
-  // any host that is neither Windows nor WSL joins with '/', as WSL does
-  const kind = hostKindOf({ SystemDrive: await $.env.get('SystemDrive'), WSL_DISTRO_NAME: await $.env.get('WSL_DISTRO_NAME') } as any) ?? 'wsl'
-  const paths = legacySettingsPaths({ kind, configDir: await $.env.get('CLAUDE_CONFIG_DIR'), home, cwd: await $.session.cwd() })
-  const texts: string[] = []
-  for (const path of paths) if (await $.fs.exists(path)) texts.push(String(await $.fs.read(path)))
-  return texts
 }
 
 // What a session start's wait for the plugin's server came to: it is there, its environment was unloaded, or the deadline came first.
@@ -6503,7 +6405,7 @@ async function onReportStop($: any, e: any, next: any) {
 
 // ---- an operator session is compacted only after its agent says ready ----------------------------------------------
 // The control is a local file the session's dashboard MCP relay writes (hooks/compaction/control.ts has the shape and the reasoning). This block
-// starts the compaction when the agent says ready (`$.command.run({ command: 'compact' })` at the main loop's turn end), clears what older plugin versions armed,
+// starts the compaction when the agent says ready (`$.command.run({ command: 'compact' })` at the main loop's turn end), arms the sub-agents' early proposal,
 // and answers every automatic compaction proposal (`classic.PreCompact`) with a refusal while the session is under the handshake. It fails
 // OPEN: whatever it cannot establish lets Claude Code's own compaction through (a refusal with no way out ends the session), and says so once.
 
@@ -6515,8 +6417,6 @@ let clearInProgress = false
 // the model left its plan or card, and the session is at a natural break: the next main turn end clears it when nothing runs. Set by the model's own call that the
 // dashboard accepted; spent at that turn end whether or not it cleared (work still running means nothing new happens). A module variable, not $.state: a clear ends it either way.
 let clearAtBreak = false
-// the relay-older-than-plugin notice last shown (null while the control is whole); shown once, and again if it changes or the session returns to a whole control and falls back
-let relayOlderTold: string | null = null
 // the person was told once that the engine's release could not be read, so sub-agent compaction waits for the first compaction event
 let engineVersionTold = false
 // each sub-agent's last model response (its context size and model), noted at `turn.step`: `session.compact` names the proposing sub-agent but not its size, and
@@ -6590,7 +6490,7 @@ async function pruneSessionRecords($: any, prefix: string): Promise<void> {
 }
 
 // one read of the control file per main-loop moment (a turn's start, its end, the idle check) serves everything the plugin does with it: telling the person the
-// file is unreadable, clearing what an older plugin version armed, and starting the compaction an agent asked for. Never throws: a failure is one line to the person.
+// file is unreadable, arming the sub-agents, and starting the compaction an agent asked for. Never throws: a failure is one line to the person.
 async function syncCompaction($: any, { start }: { start: boolean }): Promise<void> {
   try {
     const file = await compactionControl($)
@@ -6601,11 +6501,7 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
         compactionFaultTold = file.reason
       }
     } else compactionFaultTold = null
-    const relayOlder = file.kind === 'control' && file.control !== null && file.control.subagents === null ? RELAY_OLDER_NOTICE : null
-    if (relayOlder !== null && relayOlderTold !== relayOlder) $.ui.toast(relayOlder)
-    relayOlderTold = relayOlder
     syncCompactionTicker($, file)
-    await clearLeftoverArming($, file)
     await armSubAgents($, file)
     if (start) await startReadyCompaction($, file)
   } catch (err: any) {
@@ -6623,19 +6519,6 @@ function syncCompactionTicker($: any, file: ControlFile): void {
     compactionTicker.cancel()
     compactionTicker = null
   }
-}
-
-// The plugin arms nothing for the MAIN agent's own start (it runs /compact itself). An older plugin version armed CLAUDE_CODE_AUTO_COMPACT_WINDOW and
-// then CLAUDE_AUTOCOMPACT_PCT_OVERRIDE in this process, and a variable stays in a running process after a plugin reload: the first shrinks the context meter's window,
-// the second makes every loop propose early. Once the session has a control file (it is under the handshake) both are cleared, ONCE per process (`leftoverArmingCleared`): the
-// sub-agents' percent (armSubAgents), which outlives main turns, is never wiped by a later turn, and armSubAgents sets the flag BEFORE it first sets the variable, so
-// the clear can never wipe the value it armed. `$.env.set(name)` with no value restores the default at once (verified, Claude Code 2.1.299). The literal names are kept so
-// the engine lists them as writes of this module. A session with no control file keeps whatever its person set.
-async function clearLeftoverArming($: any, file: ControlFile): Promise<void> {
-  if (file.kind === 'absent' || (await read($, leftoverArmingCleared))) return
-  if ((await $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW')) !== undefined) await $.env.set('CLAUDE_CODE_AUTO_COMPACT_WINDOW')
-  if ((await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')) !== undefined) await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')
-  await update($, leftoverArmingCleared, () => true)
 }
 
 // a sub-agent has no command form that starts its compaction (`$.command.run` compacts the main session only), so the only compaction it can have is Claude Code's own
@@ -6676,8 +6559,6 @@ async function armSubAgents($: any, file: ControlFile): Promise<void> {
     $.ui.toast(ENGINE_VERSION_NOTICE)
   }
   if (wanted === (await read($, armedPercent))) return
-  // the once-per-process clear must never wipe the value armed here, so `leftoverArmingCleared` is already true when this first sets it: syncCompaction runs
-  // clearLeftoverArming first, and it raises the flag on the first control file of the session (the one that can arm). A test pins the order.
   if (wanted === null) await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')
   else await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', String(wanted))
   await update($, armedPercent, () => wanted)
@@ -7875,21 +7756,18 @@ export const register: Register = (on, options) => {
   on('session.end', onSessionEnd)
   on('command.run', { command: COMMAND }, onCommand)
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
-  // the second answer is a TEMPORARY dual name, removed with its tests once installs have moved: the person's allow rule for the old server key still covers the platform tools
   on('tool.check', async ($, e, next) => {
     // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort)
     if (isAgentTool(String(e.tool))) {
       const refused = await designerCallCheck(pacingEnv($, null), (e as any).input, (e as any).agentId)
       if (refused !== null) return refused
     }
-    return ownServerCheck(e, Object.assign((x: any) => legacyRuleCheck(x, next, () => readLegacySettings($)), { origin: next.origin }))
+    return ownServerCheck(e, next)
   })
   on('tool.call', { tool: `mcp__${DESKTOP_SESSION_SERVER}__set_session_title` }, onModelSetTitle)
   on('tool.call', { tool: toolName('request_permission') }, onRequestPermission)
-  // a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect`, by `50arms_api`, and by its old name `danxbot_api`,
-  // which the running MCP still serves with the same handler until the old name is dropped from the server (remove this registration with it)
+  // a sub-agent's move of the session (a connect, or a hold or leave of a plan) is refused before it is sent: by `session_connect` and by `50arms_api`
   on('tool.call', { tool: toolName('50arms_api') }, onApiCall)
-  on('tool.call', { tool: toolName('danxbot_api') }, onOldNamedApiCall)
   on('turn.start', onTurnStart)
   on('turn.complete', onTurnComplete)
   // an automatic compaction is held while the session is under the handshake; the agent's ready starts /compact itself (startReadyCompaction)
