@@ -3,7 +3,7 @@ import { CARD_PROGRESS_FIELDS, EMPTY, ERROR_BODY_MAX, IN_PROGRESS_QUERY, NEEDS_Y
 import { agentBlockOf, isSignedOut, outcomeRevokedBy, type AgentBlock } from './mcp'
 import { readSessionHolds } from './agent'
 import type { Refusal } from '../relay/refusal'
-import { PAUSE_PATH, pauseOf } from '../reports/pause'
+import { pauseOf } from '../reports/pause'
 import { serverLoopOf, type ServerLoop } from '../ready/loop'
 
 // `$` cannot be passed across an import (`claude plugin validate`), so everything here is pure:
@@ -100,9 +100,10 @@ async function readPlan(call: Call, refreshedAt: string): Promise<PlanView> {
   // the agent the session signs in as and the card it holds, from the same session row
   const holds = readSessionHolds(session)
   if ('error' in holds) return { ...EMPTY, phase: 'load-failed', error: holds.error }
-  // a session on nothing has no pause to show; one on a plan or a card reads it with the load
+  // CP-198 / DEC-5982: the pause mark comes from the `pause` of the session row this load already read (the same view the dedicated pause route answers), so the load makes no pause read of its own
+  // a session on nothing has no pause to show
   const onNothing = connectedId === null && holds.card === null
-  const pause = onNothing ? null : await readPause(call, Date.parse(refreshedAt))
+  const pause = onNothing ? null : readPause(session, Date.parse(refreshedAt))
   const paused = pause !== null
   const pausedWaitsOn = pause?.waitsOn ?? null
   const noPlan = { dashboardUrl, connected: null, listener, paused, pausedWaitsOn, ...holds }
@@ -160,12 +161,10 @@ async function readPlan(call: Call, refreshedAt: string): Promise<PlanView> {
   }
 }
 
-// What the agent's pause waits on, or null when it is not paused. The plugin's call carries `background: true` (register.tsx `api`), so this GET never ends the pause it reads.
-// An unexpired or untimed agent pause is the only one that counts (pauseOf); a failed or malformed answer is no mark, never a failed load, since the mark is display only.
-async function readPause(call: Call, now: number): Promise<{ waitsOn: string | null } | null> {
-  const r = await call('GET', PAUSE_PATH)
-  if (!r.ok) return null
-  const read = pauseOf(r.body, now)
+// What the agent's pause waits on, or null when it is not paused. The row's `pause` carries the same view as the pause route's answer (`pauseOf` reads either).
+// An unexpired or untimed agent pause is the only one that counts (pauseOf); a malformed pause is no mark, never a failed load, since the mark is display only.
+function readPause(session: any, now: number): { waitsOn: string | null } | null {
+  const read = pauseOf({ pause: session?.pause }, now)
   return read.kind === 'paused' ? { waitsOn: read.waitsOn } : null
 }
 

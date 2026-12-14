@@ -803,6 +803,8 @@ export function dashboard(
                 card_id: world.card?.id ?? null,
                 card_title: world.card?.title ?? null,
                 agent: world.agent,
+                // CP-198: the row carries the pause (the view the pause route answers), which the band reads
+                pause: world.pause,
                 ready: world.readyMark === null ? null : { repo: world.readyMark, since: '2026-10-03T08:00:00.000Z' },
               },
         // DX-5553: a session holding a card is bound to work and keeps its health, as one on a plan does

@@ -27,7 +27,6 @@ const SUBAGENT = { subAgents: true, turnRunning: true, slotRefused: false }
 const IDLE_NOW = { subAgents: false, turnRunning: false, slotRefused: false }
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
 const PAUSE_PATH = '/api/plan-sessions/me/pause'
-const LOADS_AT_START = 1
 const paused = (needsYou: number | null) => ({ ...on(needsYou), paused: true }) as any
 const agentPause = (until: number | null) => ({ limit: 'agent', state: 'agent_waiting', reason: 'waiting for a build', ends_when: null, since: '2026-10-03T07:00:00.000Z', until: until === null ? null : new Date(until).toISOString(), held: 0 })
 
@@ -624,30 +623,29 @@ describe('the pause mark', () => {
     expect(d.world.appSession.title).toBe(`${UP}Tendai: PLAN-23 Agent mode`)
   })
 
-  test('a pause read that fails or answers no pause field shows no mark and leaves the load ready, with no toast', async ($, on) => {
+  test('a pause on the session row that is not a pause view shows no mark and leaves the load ready, with no toast', async ($, on) => {
     const d = dashboard(on)
     d.world.agent = { id: 9, name: 'Tendai', avatar_url: null }
     for (const c of d.world.cards) for (const p of c.problems) p.open = false
     d.world.pause = agentPause(CLOCK_START + 3_600_000)
     await startSession($, d, 'desktop')
     expect(d.world.appSession.title).toBe(`${PAUSE}Tendai: PLAN-23 Agent mode`)
-    for (const answer of [{ status: 500, body: { error: 'pause boom' } }, { status: 200, body: {} }]) {
-      d.world.reportReplies[`GET ${PAUSE_PATH}`] = answer
-      await forceRefresh($, d)
-      expect(d.world.appSession.title).toBe(`${UP}Tendai: PLAN-23 Agent mode`)
-    }
+    d.world.pause = 'not a pause'
+    await forceRefresh($, d)
+    expect(d.world.appSession.title).toBe(`${UP}Tendai: PLAN-23 Agent mode`)
     expect(d.toasts.filter(t => /Plan load failed/.test(t))).toEqual([])
   })
 
-  test("the load's pause read never ends the pause: every one is marked background, and the pause stands across loads", async ($, on) => {
+  test("the band takes the pause from the session row: no load reads the pause route, and the pause stands across loads", async ($, on) => {
     const d = dashboard(on)
     d.world.agent = { id: 9, name: 'Tendai', avatar_url: null }
     d.world.pause = agentPause(CLOCK_START + 3_600_000)
     await startSession($, d, 'desktop')
     await forceRefresh($, d)
     await forceRefresh($, d)
-    expect(d.loadPauseReads).toHaveLength(LOADS_AT_START)
-    expect(d.reports.filter((r: any) => r.path === PAUSE_PATH)).toHaveLength(2)
+    expect(d.world.appSession.title).toBe(`${PAUSE}Tendai: PLAN-23 Agent mode`)
+    expect(d.loadPauseReads).toHaveLength(0)
+    expect(d.reports.filter((r: any) => r.path === PAUSE_PATH)).toHaveLength(0)
     expect(d.unmarked).toEqual([])
   })
 
