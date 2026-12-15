@@ -58,9 +58,20 @@ export const cardArgv = (template: readonly string[], card: string): string[] =>
 // What the session holds and where it works on it, in `$.state` so a module reload keeps it. `card`: the card 50 Arms last answered the session holds, so a load that could not read it changes nothing (no record: it
 // answered none, or that the session's key has ended). `job`: the worktree a fix job's connect prepared. `tree`: the card's worktree by its path, as the repo's command gave it or a step found the session in it. `stays`: another
 // folder the check settled on after a failure. `last`: what the check's last decision did, until a step finds the session in the card's worktree or the session moves itself; `shut`: it refused, and the app then refused the
-// session its way out.
-export type CardWorktree = { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null }
-export const heldCard = (card: string): CardWorktree => ({ card, job: null, tree: null, stays: null, last: null })
+// session its way out. `ended`: the card's work is over (a transition answered it Done or Cancelled), so the session has left its worktree and the check moves it there no more, while it still holds the card until it, or the
+// ready loop's clear, lets go of it.
+export type CardWorktree = { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }
+export const heldCard = (card: string): CardWorktree => ({ card, job: null, tree: null, stays: null, last: null, ended: false })
+
+// The card states in which a card's work is over
+const ENDED_STATUSES: readonly string[] = ['Done', 'Cancelled']
+
+// What a transition's answer says of the card it moved (`POST /api/issues/<card>/transition` answers the card's row as `issue`): its id, and whether its work is over. An answer with no such row is a failure, never a guess.
+export function movedCardOf(body: unknown): { card: string; ended: boolean } {
+  const issue = (body as { issue?: { id?: unknown; status?: unknown } } | null)?.issue
+  if (!isText(issue?.id) || !isText(issue?.status)) throw new Error('bad_response: the transition answered no card id or status')
+  return { card: issue.id, ended: ENDED_STATUSES.includes(issue.status) }
+}
 
 // Where the session stands, from ONE git call: `git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel --abbrev-ref HEAD`. The first two differ in a linked worktree and are equal in a
 // main checkout. The branch is `HEAD` while it is detached (a rebase, a checkout of a commit): then there is none. Git that cannot answer (no checkout, no git, a repo with no commit) is `unknown`, never a guess.
@@ -96,14 +107,20 @@ export const otherCardOf = (standing: Standing, card: string): string | null => 
 }
 
 const isFolder = (standing: Standing, folder: string | null): boolean => folder !== null && sameFolder(folder, standing.top)
+const isNamedFor = (folder: string, card: string): boolean => plain(folder).split('/').at(-1) === card.toLowerCase()
 
 // THE question of the check: is this folder the card's worktree? A worktree on the card's branch or named after the card, and, whatever it is called and whatever branch is checked out there, a fix job's own and the path the repo's
 // command gave.
 export const isCardsWorktree = (standing: Standing, { card, job, tree }: CardWorktree): boolean =>
-  standing.kind === 'linked' && (isFolder(standing, job) || isFolder(standing, tree) || standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase())
+  standing.kind === 'linked' && (isFolder(standing, job) || isFolder(standing, tree) || standing.branch === `card/${card}` || isNamedFor(standing.top, card))
 
 // Where the session may work on its card: there, or in the folder the check settled on.
 export const isRightPlace = (standing: Standing, record: CardWorktree): boolean => isCardsWorktree(standing, record) || isFolder(standing, record.stays)
+
+// Whether the session, whose own folder is `root` and of which git answered `standing`, stands where it was put for its card, so it leaves that place when the card ends or is let go. The folder decides by its path too: the
+// repo's clean-up of a finished card can remove the worktree but not the folder the session holds, and git in that folder then answers the checkout around it.
+export const standsInCardsPlace = (root: string, standing: Standing, record: CardWorktree): boolean =>
+  [record.job, record.tree, record.stays].some(folder => folder !== null && sameFolder(folder, root)) || isNamedFor(root, record.card) || isRightPlace(standing, record)
 
 // The only places a step is ever refused for a worktree: a repo's main checkout and another card's branch. From both the app lets the session enter a worktree of the same repo.
 export const isRefusable = (standing: Standing, card: string): boolean => standing.kind === 'main' || otherCardOf(standing, card) !== null
