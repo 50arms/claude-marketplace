@@ -28,6 +28,7 @@ const control = (releaseId: string | null, mode = 'compact') =>
 
 const progress = (d: any) => d.api.filter((a: any) => a.method === 'POST' && a.path === PROGRESS_PATH).map((a: any) => a.body)
 const API = 'mcp__plugin_50arms_platform__50arms_api'
+const CONNECT_TOOL = 'mcp__plugin_50arms_platform__session_connect'
 const HIGHER = { outdated: true, mcp: { version: '0.1.646', required: '0.1.660' }, plugin: { version: '0.17.204', required: null } }
 // a refusal below an endpoint's floor: the model's call to the dashboard answers it, and the plugin asks for the session's row, whose floors name the release
 const REFUSED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_outdated', endpoint: 'GET /api/plans/:id', behind: 'mcp', mcp: { have: '0.1.646', need: '0.1.577' }, plugin: null, message: 'update' } })
@@ -482,11 +483,14 @@ describe('a session whose server the event stream refused', () => {
   const readyAnswer = (body: Record<string, unknown>) => JSON.stringify({ ok: true, status: 200, body })
 
   // `install` gates the install's answer: a promise the test settles when the install may finish
-  async function refusedSession($: any, on: any, options: { install?: Promise<unknown>; installFails?: boolean; noHandshake?: boolean; stopped?: boolean; readyBody?: Record<string, unknown> } = {}) {
+  // `readyReply` answers the agent's ready call as the dashboard does at that moment (read at each call); else `readyBody`, accepted
+  async function refusedSession($: any, on: any, options: { install?: Promise<unknown>; installFails?: boolean; noHandshake?: boolean; stopped?: boolean; readyBody?: Record<string, unknown>; readyReply?: () => string } = {}) {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.PreCompact', () => ({}) as any)
     on('session.compact', () => COMPACTED as any)
-    on('tool.call', { tool: API }, (_$: any, e: any) => (e.path === '/api/plan-sessions/me/compaction-ready' ? ({ result: {}, text: readyAnswer(options.readyBody ?? {}), isError: false } as any) : undefined))
+    on('tool.call', { tool: API }, (_$: any, e: any) => (e.path === '/api/plan-sessions/me/compaction-ready' ? ({ result: {}, text: options.readyReply?.() ?? readyAnswer(options.readyBody ?? {}), isError: false } as any) : undefined))
+    // the model's own connect to the plan the session holds
+    on('tool.call', { tool: CONNECT_TOOL }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23, planName: 'A plan' } } }), isError: false }) as any)
     const d = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
     Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
@@ -516,6 +520,52 @@ describe('a session whose server the event stream refused', () => {
     expect(everythingToldOf(d)).not.toContain('/mcp')
     expect(everythingToldOf(d)).not.toContain('events stopped')
     await d.clock.advance(120_000)
+    expect(noticesTold(d)).toHaveLength(1)
+  })
+
+  // EV-1483: the agent's ready came before the dashboard had asked for the compaction and was refused; the notice, told once per stop, was then never told again while the
+  // dashboard asked 14 times. The notice's own text says it comes again on every turn until the update is applied.
+  test('a ready the dashboard refused does not use the notice up: each turn the session begins tells it again, once, until a ready is accepted', async ($, on) => {
+    let reply = JSON.stringify({ ok: false, status: 409, body: { error: 'compaction_not_enabled' } })
+    const d = await refusedSession($, on, { stopped: true, readyReply: () => reply })
+    expect(noticesTold(d)).toHaveLength(1)
+    // the agent says ready before the dashboard has asked: refused, and its turn ends
+    await $.turn.start(START)
+    await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    await $.turn.complete(TURN)
+    await d.clock.advance(120_000)
+    expect(noticesTold(d)).toHaveLength(1)
+    // the next turn the session begins (another session's message, a person's, a finished sub-agent's notice) is told the notice again, once
+    await $.prompt.submit({ text: 'a message from another session' })
+    await d.clock.settle()
+    expect(noticesTold(d)).toHaveLength(2)
+    await d.clock.advance(120_000)
+    expect(noticesTold(d)).toHaveLength(2)
+    expect(everythingToldOf(d)).not.toContain('/mcp')
+    // the ready accepted: no turn tells it again, and the update runs to its end
+    reply = readyAnswer(READY_RELEASE('rel-9'))
+    await $.turn.start(START)
+    await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    await $.prompt.submit({ text: 'a person asks something meanwhile' })
+    await d.clock.settle()
+    expect(noticesTold(d)).toHaveLength(2)
+    await $.turn.complete(TURN)
+    await compactionComes($, d)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
+    await $.prompt.submit({ text: 'after the update' })
+    await d.clock.settle()
+    expect(noticesTold(d)).toHaveLength(2)
+  })
+
+  // EV-1483: each update-ready prompt carried the notice twice: every stop of a restarted relay claimed the notice again while the one before it still waited to enter
+  test('the relay stopped again before the next turn tells no second notice', async ($, on) => {
+    const d = await refusedSession($, on, { stopped: true })
+    expect(noticesTold(d)).toHaveLength(1)
+    // the model's own connect starts the relay again, and the stream stops it again
+    await $.turn.start(START)
+    await $.tool.call({ tool: CONNECT_TOOL, target: 'PLAN-23' } as any)
+    await d.clock.settle()
+    expect(d.relay.server.calls.length).toBeGreaterThan(1)
     expect(noticesTold(d)).toHaveLength(1)
   })
 

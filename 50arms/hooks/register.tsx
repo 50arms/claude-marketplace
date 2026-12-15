@@ -1067,7 +1067,8 @@ async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> 
 // compaction handshake is never told its update is ready, so its stop is handled as any other.
 async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fix: string }): Promise<boolean> {
   if (await underNoHandshake($)) return false
-  await update($, outdatedStop, () => ({ detail: got.detail, fix: got.fix, told: false }))
+  // the relay stopped again (a connect or a load started it again) is the same stop: a notice it already claimed is not claimed a second time, which would only enter beside the first
+  await update($, outdatedStop, cur => (cur === null ? { detail: got.detail, fix: got.fix, told: false } : { ...cur, detail: got.detail, fix: got.fix }))
   const upd = await read($, sessionUpdate)
   if (!updateInstalling(upd) && !updateWaits(upd) && !updateReplacing(upd)) return false
   if (!(await setRelay($, run, 'stopped', got.fix))) return true
@@ -1083,11 +1084,12 @@ async function underNoHandshake($: any): Promise<boolean> {
 }
 
 // Once the relay stopped for an outdated server and the update is installed and waiting, the agent is told, with the bundle's own text of the event, that the update is ready and the compaction
-// for it is mandatory (UPDATE_READY_EVENT). Once per stop: the claim is one compare-and-set. A text the bundle could not be read for is not told and the claim is given back, so the next
-// compaction sync (every turn end and idle check) tells it once the bundle is current again. No toast: the held context's own hold line already tells the agent, and the idle check runs
-// every few seconds, so a toast per failed try would repeat for as long as the bundle is held.
+// for it is mandatory (UPDATE_READY_EVENT). Once at the stop, and again once at each main-loop turn the session begins (updateNoticeAtTurn), until a ready is accepted: the claim is one
+// compare-and-set. A text the bundle could not be read for is not told and the claim is given back, so the next compaction sync (every turn end and idle check) tells it once the bundle is
+// current again. No toast: the held context's own hold line already tells the agent, and the idle check runs every few seconds, so a toast per failed try would repeat for as long as the
+// bundle is held.
 async function noteUpdateReady($: any): Promise<void> {
-  if (!updateWaits(await read($, sessionUpdate)) || (await underNoHandshake($))) return
+  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null || (await underNoHandshake($))) return
   let claimed = false
   await update($, outdatedStop, cur => {
     claimed = cur !== null && !cur.told
@@ -1100,6 +1102,15 @@ async function noteUpdateReady($: any): Promise<void> {
     return
   }
   await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
+}
+
+// A main-loop turn begun by anything but the plugin's own prompt (a person, another session, a finished sub-agent or command) while the stopped stream cannot carry the dashboard's
+// request: the notice is told once more. Its text says it comes again on every turn until the update is applied, and a ready refused because the dashboard had not asked yet (it had
+// no compaction request open) must not use it up. The plugin's own prompt arms nothing, so the notice never starts a turn that tells it again.
+async function updateNoticeAtTurn($: any): Promise<void> {
+  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null) return
+  await update($, outdatedStop, cur => (cur === null || !cur.told ? cur : { ...cur, told: false }))
+  await noteUpdateReady($)
 }
 
 // An install that failed leaves a stop whose own words were held back for it: they are told now, since no update is coming to say anything else.
@@ -4888,6 +4899,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   // the plugin's own prompts (a relay's event, a briefing) are no person's, whatever origin the engine stamps them with
   if (!raisedByPlugin(next.origin, e) && isPersonsPrompt(e.origin)) await update($, personSpoke, () => true)
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
+  if (!raisedByPlugin(next.origin, e)) $.clock.after(0, () => detach($, 'Update notice', updateNoticeAtTurn($)))
   const budget = await hookBudget($, next.signal)
   // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
   // the stamp is the plugin's own line, no bundle text. It comes first, and it is no item of `hookTells`: kept for a later hook it would tell the wrong time

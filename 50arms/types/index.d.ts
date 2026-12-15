@@ -450,7 +450,7 @@ declare module 'claude-code' {
       connectHeld: { key: string; token: string } | null
       // this session's update onto a new version, once a release below the floor started one (hooks/update/session-update.ts); null before. Kept across a module reload, so a reload in the middle of a step finds it and fails or goes on from it.
       sessionUpdate: UpdateRun | null
-      // set when the relay stopped for a platform MCP server below the event stream's floor (hooks/update/session-update.ts, UPDATE_READY_EVENT); null before.
+      // set when the relay stopped for a platform MCP server below the event stream's floor (hooks/update/session-update.ts, UPDATE_READY_EVENT); null before. `told`: the update-ready notice (or, after a failed install, the stop's own words) was claimed since the stop or the last main-loop turn began.
       outdatedStop: OutdatedStop | null
       // the release the dashboard issued in the answer to the agent's own ready call while the relay was stopped, which no stream frame can carry to such a session; null when none waits.
       heldRelease: ReadyRelease | null
