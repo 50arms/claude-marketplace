@@ -932,13 +932,13 @@ export function dashboard(
       const row = world.repos.find(r => r.name === repoOne[1])
       return row === undefined ? reply({ error: 'Not found' }, 404) : reply(repoRow(row))
     }
-    // DX-9096: a plan session's fix-job give-back; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
     if (method === 'DELETE' && path === '/api/plan-sessions/me/connect') {
       // CP-326: an accepted give-back ends the session's hold of the card it names, as the dashboard's leave does
       if (world.giveBack.status < 300 && world.card?.id === query?.target) world.card = null
       return reply(world.giveBack.body, world.giveBack.status)
     }
-    if (method === 'POST' && /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
+    // DX-9096, CP-344: the give-back of a job accepted beside a plan or card, on the general route or the older fix-job one; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
+    if (method === 'POST' && /^\/api\/dispatch-queue\/(jobs|fix-jobs)\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
 
@@ -1937,6 +1937,8 @@ export function dashboard(
   // Every `$.process.run` the plugin makes, as its argv, and the folder each ran in
   const runCalls: string[][] = []
   const runFolders: { argv: string[]; cwd: string | undefined }[] = []
+  // CP-344: the repo's worktrees as `git worktree list --porcelain` lists them: the main checkout `/work` first, then the worktree the session stands in by default
+  const KIT_WORKTREES: ProcessAnswer = { stdout: `worktree /work\nHEAD abc\nbranch refs/heads/main\n\nworktree /work/.claude/worktrees/kit\nHEAD def\nbranch refs/heads/card/${world.card?.id ?? 'KIT-1'}\n` }
   // the `env` each `$.process.run` was given, in the order of runCalls (undefined: none given)
   const runEnvs: (Record<string, string> | undefined)[] = []
   // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
@@ -1954,7 +1956,7 @@ export function dashboard(
     const given = world.processes[scriptKey] ?? world.processes[e.argv[0]]
     // where the session stands, by default: in a linked worktree on the held card's own branch, so the worktree check goes on in a test that is not about it
     const standing: ProcessAnswer = { stdout: `/work/.git/worktrees/kit\n/work/.git\n/work/.claude/worktrees/kit\ncard/${world.card?.id ?? 'KIT-1'}\n` }
-    const answer: ProcessAnswer = typeof given === 'function' ? await given([...e.argv], e.init?.cwd) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : world.gitStatus))
+    const answer: ProcessAnswer = typeof given === 'function' ? await given([...e.argv], e.init?.cwd) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : e.argv[0] === 'git' && e.argv[1] === 'worktree' ? KIT_WORKTREES : world.gitStatus))
     if (answer.throws !== undefined) return { deny: answer.throws } as any
     return { value: { exitCode: answer.exitCode ?? 0, stdout: answer.stdout, stderr: answer.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } } as any
   })
