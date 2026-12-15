@@ -82,7 +82,7 @@ import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
 import { blockedOrigin, optionDashboardUrl } from './plan/origin'
 import type { Api } from './plan/load'
-import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, takeOverOf, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
+import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, readSessionHolds, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
 import { subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
@@ -501,8 +501,8 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
   if (outcome.ok) dashboardAnswered = true
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
-  // whichever call hears it first: a key a person revoked, one that lapsed and one that was superseded all end the session's hold in 50 Arms
-  if (outcomeRevokedBy(outcome) !== null || isSignedOut(outcome) || takeOverOf(outcome) === 'taken-over') await noteCard($, null)
+  // whichever call hears it first: a key a person revoked and one that lapsed both end the session's hold in 50 Arms
+  if (outcomeRevokedBy(outcome) !== null || isSignedOut(outcome)) await noteCard($, null)
   return outcome
 }
 
@@ -1009,11 +1009,6 @@ async function runUpdateScript($: any, args: string[], env: unknown, timeoutMs: 
   }
 }
 
-// The desktop app's record of a session (`get_session`), parsed; it throws when the app refuses it.
-async function appSession($: any, sessionId: string): Promise<any> {
-  return JSON.parse(mcpText(await desktopCall($, 'get_session', { session_id: sessionId })))
-}
-
 // Step `update`, then `waiting`: the newest plugin and platform MCP are installed (scripts/update-for-restart.mjs, detached from whatever found the release), and reporting
 // `waiting` is what makes 50 Arms tell the agent. A failure is the step's, and a ready tries it again.
 async function installUpdate($: any, release: string): Promise<void> {
@@ -1221,7 +1216,7 @@ async function checkNewServer($: any, before: UpdateHold | null, minimum: string
 async function takeCompactStep($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
   const idBefore = String(await $.session.id())
   updateDriven = true
-  if ((await updateOwned($, release, cur => ({ ...cur, step: 'compact', failed: null, busy: true, idBefore, how }))) === null) return false
+  if ((await updateOwned($, release, cur => ({ ...cur, step: 'compact', failed: null, busy: true, idBefore, how, acted: false }))) === null) return false
   await reportProgress($, 'compact')
   const host = how === 'clear' ? await hostSessionId($) : null
   if (host !== null) {
@@ -1262,6 +1257,8 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   }
   let ran: 'compact' | 'clear' | null = null
   let thrown: unknown = null
+  // CP-241: a reload after this write finds the compaction or clear started; one before it finds it owed and starts it
+  if (follows && release !== null) await updateOwned($, release, cur => ({ ...cur, acted: true }))
   try {
     ran = await act(true)
   } catch (err) {
@@ -1327,8 +1324,14 @@ async function resumeUpdate($: any): Promise<void> {
     detach($, UPDATE_TASK, guardUpdate($, run.release, installUpdate($, run.release)))
     return
   }
+  // CP-241: the server step set busy and `how` while the run was still at `waiting` (it moves to `server` only after the reload check): nothing is reported, the agreed compaction or clear starts
+  if (run.step === 'waiting' && run.how !== null) {
+    await updateOwned($, run.release, cur => ({ ...cur, busy: false }))
+    await startOwedAct($, run.how)
+    return
+  }
   await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
-  if (run.step === 'server' && run.how !== null) await startOwedAct($, run.how)
+  if (run.how !== null && (run.step === 'server' || (run.step === 'compact' && !run.acted))) await startOwedAct($, run.how)
 }
 
 // The compaction or clear the cut-off server step still owed.

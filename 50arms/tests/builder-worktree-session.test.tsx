@@ -499,7 +499,7 @@ describe('leaving the worktree', () => {
     expect(app.exited).toBe(1)
   })
 
-  for (const how of ['revoked', 'lapsed', 'superseded'] as const) {
+  for (const how of ['revoked', 'lapsed'] as const) {
     test(`a key that is ${how} holds no card any more: the session is taken out, and nothing moves or refuses it afterwards`, async ($, on) => {
       const { d, app } = build(on)
       await startSession($, d, 'desktop')

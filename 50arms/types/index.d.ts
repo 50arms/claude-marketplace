@@ -324,6 +324,8 @@ export type UpdateRun = {
   idBefore: string | null
   // what the ready chose: Claude Code's own /compact, or a /clear (the agent's `clear: true`, or the ready list's); a reload that cuts the server step off starts it
   how: 'compact' | 'clear' | null
+  // whether the compaction or clear of step `compact` was started: a reload that finds it not started starts it
+  acted: boolean
 }
 
 // A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs (hooks/compaction/control.ts).
