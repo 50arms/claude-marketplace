@@ -1009,11 +1009,6 @@ async function runUpdateScript($: any, args: string[], env: unknown, timeoutMs: 
   }
 }
 
-// The desktop app's record of this session (`get_session` with `self`), parsed; it throws when the app refuses it.
-async function appSelf($: any): Promise<any> {
-  return appSession($, 'self')
-}
-
 // The desktop app's record of a session (`get_session`), parsed; it throws when the app refuses it.
 async function appSession($: any, sessionId: string): Promise<any> {
   return JSON.parse(mcpText(await desktopCall($, 'get_session', { session_id: sessionId })))
