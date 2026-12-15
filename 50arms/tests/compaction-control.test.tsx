@@ -291,6 +291,47 @@ for (const surface of SURFACES) {
       expect((await $.classic.PreCompact(PRE('auto'))).block).toBeUndefined()
     })
 
+    // CP-343: the dashboard answers every accepted main-agent ready with its release, a session with no handshake included (PBLM-7550); the plugin takes it from the answer whether or not the
+    // stream also carries it, and one release id compacts once
+    const API = 'mcp__plugin_50arms_platform__50arms_api'
+    const READY_PATH = '/api/plan-sessions/me/compaction-ready'
+    const answersReady = (on: any, releaseId: string) =>
+      on('tool.call', { tool: API }, (_$: any, e: any) => (e.path === READY_PATH ? ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { release_id: releaseId, release_mode: 'compact', release_expires_at: new Date(CLOCK_START + 60_000).toISOString() } }), isError: false } as any) : undefined))
+    const saysReady = ($: any) => $.tool.call({ tool: API, method: 'POST', path: READY_PATH } as any)
+
+    test('a session under no handshake whose agent says ready compacts once at its turn end, from the release the ready answered', async ($, on) => {
+      answersReady(on, 'answer-1')
+      const d = await started($, on)
+      d.world.files[CONTROL_FILE] = fileText(null)
+      await $.turn.start(START)
+      await saysReady($)
+      expect(compactRuns(d)).toEqual([])
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(compactRuns(d)).toHaveLength(1)
+      await $.turn.start(START)
+      await $.turn.complete(TURN)
+      await d.clock.advance(10_000)
+      expect(compactRuns(d)).toHaveLength(1)
+    })
+
+    test('a release both the ready answer and the live stream carry compacts once', async ($, on) => {
+      answersReady(on, 'ready-1')
+      const d = await started($, on)
+      d.world.files[CONTROL_FILE] = fileText(gateControl())
+      await $.turn.start(START)
+      await saysReady($)
+      // the stream's copy of the same release lands in the control file before the turn ends
+      d.world.files[CONTROL_FILE] = READY('ready-1')
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(compactRuns(d)).toHaveLength(1)
+      await $.turn.start(START)
+      await $.turn.complete(TURN)
+      await d.clock.advance(10_000)
+      expect(compactRuns(d)).toHaveLength(1)
+    })
+
     // DX-5231 / DX-5222: the main agent's compaction is started by the plugin's own /compact; the early-proposal percent is armed for the SUB-AGENTS (whose proposals are the only way they
     // compact), once, from the floor (compaction-agents.test.tsx has the rest)
     test('the plugin arms the sub-agents percent once, from the floor, however many turns follow', async ($, on) => {

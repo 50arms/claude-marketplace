@@ -589,11 +589,18 @@ describe('a session whose server the event stream refused', () => {
     expect(d.relay.told.join('\n')).toContain('events stopped')
   })
 
-  test('a session under no compaction handshake is told no update notice, and its update runs no step beyond the install', async ($, on) => {
-    const d = await refusedSession($, on, { stopped: true, noHandshake: true })
-    expect(noticesTold(d)).toHaveLength(0)
-    expect(d.relay.told.join('\n')).toContain('events stopped')
-    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(0)
+  // CP-343 (PBLM-7550): no session is left out for its compaction state; its ready is answered with a release like any other's
+  test('a session under no compaction handshake is told the update is ready, and its ready runs the update and the compaction', async ($, on) => {
+    const d = await refusedSession($, on, { stopped: true, noHandshake: true, readyBody: READY_RELEASE('rel-9') })
+    expect(noticesTold(d)).toHaveLength(1)
+    expect(everythingToldOf(d)).not.toContain('/mcp')
+    await $.turn.start(START)
+    await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    await $.turn.complete(TURN)
+    await compactionComes($, d)
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(1)
+    expect(d.compactRuns).toHaveLength(1)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
   })
 
   test('the ready call\'s answer carries the release while the stream is stopped: the server is replaced, the compaction runs and the update is done, as for any session', async ($, on) => {
@@ -638,12 +645,20 @@ describe('a session whose server the event stream refused', () => {
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
   })
 
-  test('a ready answer with a release while the stream runs is left to the control file', async ($, on) => {
+  // CP-343: the answer's release is acted on while the stream runs too, and the stream's copy of the same id is the same release
+  test('a ready answer with a release while the stream runs runs the update and one compaction, its stream copy spent with it', async ($, on) => {
     const d = await refusedSession($, on, { readyBody: READY_RELEASE('rel-9') })
     await $.turn.start(START)
     await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    d.world.files[CONTROL_FILE] = control('rel-9')
+    await $.turn.complete(TURN)
+    await compactionComes($, d)
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(1)
+    expect(d.compactRuns).toHaveLength(1)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
+    await $.turn.start(START)
     await $.turn.complete(TURN)
     await d.clock.advance(10_000)
-    expect(d.compactRuns).toHaveLength(0)
+    expect(d.compactRuns).toHaveLength(1)
   })
 })

@@ -452,7 +452,7 @@ declare module 'claude-code' {
       sessionUpdate: UpdateRun | null
       // set when the relay stopped for a platform MCP server below the event stream's floor (hooks/update/session-update.ts, UPDATE_READY_EVENT); null before. `told`: the update-ready notice (or, after a failed install, the stop's own words) was claimed since the stop or the last main-loop turn began.
       outdatedStop: OutdatedStop | null
-      // the release the dashboard issued in the answer to the agent's own ready call while the relay was stopped, which no stream frame can carry to such a session; null when none waits.
+      // the release the dashboard issued in the answer to the agent's own ready call, the only carrier of it for a session with no compaction handshake or whose relay stopped; null when none waits.
       heldRelease: ReadyRelease | null
       // a prompt that is not machine-made was sent in this conversation, so the plugin never moves the session to another repo's folder; starts true, since a conversation already in progress may hold a person's words.
       personSpoke: boolean

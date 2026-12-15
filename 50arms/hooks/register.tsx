@@ -1064,9 +1064,8 @@ async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> 
 // update, so the plugin tells the agent the update is ready itself (noteUpdateReady). The stop is kept for that, whatever the update's state is now (an install that finishes later
 // tells it then). True when the stop is handled here: the update is installing or waiting, so the server's own words ("restart this session, or reconnect in /mcp") are held back
 // (the one way to update a running session is in place, so no text may send the agent to do that by hand); false leaves the stop's own handling, which tells them. A session under no
-// compaction handshake is never told its update is ready, so its stop is handled as any other.
+// compaction handshake is told too: its agent's ready is answered with a release like any other's (noteReadyAnswer).
 async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fix: string }): Promise<boolean> {
-  if (await underNoHandshake($)) return false
   // the relay stopped again (a connect or a load started it again) is the same stop: a notice it already claimed is not claimed a second time, which would only enter beside the first
   await update($, outdatedStop, cur => (cur === null ? { detail: got.detail, fix: got.fix, told: false } : { ...cur, detail: got.detail, fix: got.fix }))
   const upd = await read($, sessionUpdate)
@@ -1077,19 +1076,13 @@ async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fi
   return true
 }
 
-// Whether the session's compaction control says it is under no handshake (the team setting is off, or its model's window is too small): the relay wrote the file with no control. An absent file says nothing.
-async function underNoHandshake($: any): Promise<boolean> {
-  const file = await compactionControl($)
-  return file.kind === 'control' && file.control === null
-}
-
 // Once the relay stopped for an outdated server and the update is installed and waiting, the agent is told, with the bundle's own text of the event, that the update is ready and the compaction
 // for it is mandatory (UPDATE_READY_EVENT). Once at the stop, and again once at each main-loop turn the session begins (updateNoticeAtTurn), until a ready is accepted: the claim is one
 // compare-and-set. A text the bundle could not be read for is not told and the claim is given back, so the next compaction sync (every turn end and idle check) tells it once the bundle is
 // current again. No toast: the held context's own hold line already tells the agent, and the idle check runs every few seconds, so a toast per failed try would repeat for as long as the
 // bundle is held.
 async function noteUpdateReady($: any): Promise<void> {
-  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null || (await underNoHandshake($))) return
+  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null) return
   let claimed = false
   await update($, outdatedStop, cur => {
     claimed = cur !== null && !cur.told
@@ -4383,14 +4376,14 @@ async function onAckCall($: any, e: any, next: any) {
   return withJobWorktree($, told, { accepted: { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] } })
 }
 
-// The agent's own ready call was accepted. While the event stream is stopped for this session no stream frame carries the compaction's release to it, so the release in the answer is kept
-// and acted on as the control file's would be (waitingRelease): the server replacement and the compaction run as for any session. The next sync starts it (the turn's end, or the idle check,
-// which this arms).
+// The agent's own ready call was accepted: the release in the answer is kept and acted on as the control file's would be (waitingRelease), whether or not the event stream runs. A session
+// with no compaction handshake has no control on its stream, and one whose stream stopped hears no frame, so for either the answer is the only carrier of the release; a session whose
+// stream also carries it holds one release under one id, spent once. The server replacement and the compaction run as for any session. The next sync starts it (the turn's end, or the
+// idle check, which this arms).
 async function noteReadyAnswer($: any, e: any, answer: { ok: boolean; body: any }): Promise<void> {
   const got = releaseOfReadyAnswer(String(e.method ?? ''), String(e.path ?? ''), answer.ok, answer.body)
   if (got.kind === 'none') return
   if (got.kind === 'bad') return $.ui.toast(`The answer to the compaction ready call carried a release the plugin cannot read (${got.why}).`.slice(0, TOAST_ERROR_MAX))
-  if ((await read($, relay)).phase !== 'stopped') return
   await update($, heldRelease, () => got.release)
   detach($, 'Compaction', syncCompaction($, { start: false }))
 }
@@ -6532,9 +6525,9 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
 }
 
 // the idle check runs only while the session is under the handshake (its control file carries a control) or holds a release from its ready call's answer: a ready can only come to such a session. A session
-// with no handshake pays nothing; the check stops the moment the control goes (the switch off, the file pruned or unreadable). A ready lands after the sync that read the
+// with no handshake and no release pays nothing; the check stops the moment the control goes (the switch off, the file pruned or unreadable) and no release is held. A ready lands after the sync that read the
 // file, so the check cannot wait for a release to appear in it.
-// A release the answer to the agent's ready call carried also starts the check, since no control file may exist for a session whose event stream stopped.
+// A release the answer to the agent's ready call carried also starts the check, since a session with no handshake, or whose event stream stopped, has no control file carrying it.
 function syncCompactionTicker($: any, wanted: boolean): void {
   if (wanted && compactionTicker === null) compactionTicker = $.clock.every(COMPACTION_IDLE_CHECK_MS, () => idleCompactionCheck($))
   else if (!wanted && compactionTicker !== null) {
@@ -6591,7 +6584,7 @@ async function mainIsCompacting($: any): Promise<boolean> {
   return liveCompacting(await read($, compacting), await $.clock.now()).main !== null
 }
 
-// The release waiting to be acted on, from the control file or, for a session whose event stream stopped, the one the agent's ready call answered (heldRelease). The record of a spent release is in $.store.
+// The release waiting to be acted on, from the control file or the one the agent's ready call answered (heldRelease). The record of a spent release is in $.store.
 async function currentRelease($: any, file: ControlFile): Promise<ReadyRelease | null> {
   const held = await read($, heldRelease)
   const hostId = await hostSessionId($)
