@@ -87,6 +87,18 @@ export function standingOf(run: { exitCode: number; stdout: string; stderr: stri
   return gitDir === common ? { kind: 'main', top } : { kind: 'linked', top, branch: head === 'HEAD' ? null : head }
 }
 
+// The repo's main checkout, from ONE git call run anywhere in the repo, a linked worktree included: `git worktree list --porcelain` lists the main worktree first. A job's worktree is made from there, so a
+// session standing in a card's worktree gets the job's worktree beside that worktree, never inside it. A bare repo has no main checkout, and git that cannot answer is the error, never a guess.
+export const MAIN_CHECKOUT_QUESTION = ['git', 'worktree', 'list', '--porcelain'] as const
+export function mainCheckoutOf(run: { exitCode: number; stdout: string; stderr: string }): { path: string } | { error: string } {
+  if (run.exitCode !== 0) return { error: `git could not list the repo's worktrees (it exited ${run.exitCode}${run.stderr.trim() === '' ? '' : `: ${run.stderr.trim().slice(0, 200)}`})` }
+  const first = run.stdout.split(/\r?\n\r?\n/)[0].split(/\r?\n/).map(l => l.trim())
+  const path = first[0]?.startsWith('worktree ') ? first[0].slice('worktree '.length).trim() : ''
+  if (path === '') return { error: "git listed no main checkout of this session's repo" }
+  if (first.includes('bare')) return { error: `this session's repo at ${path} is bare, so it has no main checkout to make a worktree from` }
+  return { path }
+}
+
 // The same folder as text: paths differ in slashes and case on Windows. Two texts this cannot match cost one more decision, never a refusal for ever (guard.ts, row 4).
 const plain = (path: string) => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
 export const sameFolder = (a: string, b: string): boolean => plain(a) === plain(b)
