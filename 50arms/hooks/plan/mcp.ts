@@ -1,6 +1,6 @@
 import { validAppVersion } from '../context/app-version'
 import { approvalRequestOf } from './approval'
-import { ERROR_BODY_MAX, KEY_REVOKED_HALT, KEY_SUPERSEDED_HALT, SIGNED_OUT_MARK, SIGNED_OUT_PATTERN } from './config'
+import { ERROR_BODY_MAX, KEY_REVOKED_HALT, SIGNED_OUT_MARK, SIGNED_OUT_PATTERN } from './config'
 
 // What `$.mcp.call` rejects with, as the engine words it.
 
@@ -95,18 +95,6 @@ export function refusalText(o: ToolOutcome): string {
 // mentions signing in is a plain failure.
 export function isSignedOut(o: ToolOutcome): boolean {
   return !o.ok && o.status === 0 && typeof o.body?.error === 'string' && SIGNED_OUT_PATTERN.test(o.body.error)
-}
-
-// What one of the session's own dashboard answers proves about a take-over of its key, so a restart decides which session holds the work only on proof, never on a guess. `taken-over`: its platform MCP
-// answered its superseded halt, or the dashboard's own 401 `key_superseded` came through. `live`: the dashboard answered 2xx. Anything else proves nothing either way (`unknown`): a
-// 503 `dashboard_unreachable` after the MCP's retries, a 5xx, a thrown call (not connected, an auto-mode classifier refusal), the MCP's outdated error, its signed-out
-// halt (a key that lapsed or was never granted, which is no take-over), and a person's revoke halt, which ends the key but is no take-over.
-export type TakeOver = 'taken-over' | 'live' | 'unknown'
-export function takeOverOf(o: ToolOutcome): TakeOver {
-  if (o.ok && o.status >= 200 && o.status < 300) return 'live'
-  if (!o.ok && o.status === 0 && typeof o.body?.error === 'string' && KEY_SUPERSEDED_HALT.test(o.body.error)) return 'taken-over'
-  if (!o.ok && o.status === 401 && o.body?.error === 'key_superseded') return 'taken-over'
-  return 'unknown'
 }
 
 // The agent gate. A session must hold a team agent before it reads a plan or a card, and two things say it holds none.
