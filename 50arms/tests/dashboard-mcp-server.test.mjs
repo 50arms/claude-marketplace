@@ -136,7 +136,8 @@ function harness({ npmMode = "ok" } = {}) {
     return fetch(url, init);
   };
   const stderr = { write: (text) => errLines.push(text) };
-  return { timeline, spawns, servers, npms, refreshes, errLines, options: { env, spawnFn, fetchFn, stderr, npm: NPM } };
+  return { timeline, spawns, servers, npms, refreshes, errLines, // uptimeMs 0: the test process has run for longer than the start's budget, which a start's own run time is taken off (CP-241)
+    options: { env, spawnFn, fetchFn, stderr, npm: NPM, uptimeMs: () => 0 } };
 }
 
 describe("dashboardUrl: chosen per session folder, never machine-wide", () => {
@@ -347,6 +348,18 @@ describe("launch: the version the server starts from (DX-4235)", () => {
     assert.equal(waits[1], 1234, "the env seam overrides it");
     await launch({ ...seam.options, timers, startWaitMs: 77 });
     assert.equal(waits[2], 77, "the option beats the env seam");
+  });
+
+  test("CP-241: the start's wait is what is left of START_WAIT_MS after the process's own run time, never below 0", async () => {
+    recordAt(A);
+    layDown(A);
+    const waits = [];
+    const timers = { setTimeout: (fn, ms) => waits.push(ms), clearTimeout: () => {} };
+    const h = harness();
+    await launch({ ...h.options, timers, uptimeMs: () => 15_000 });
+    assert.deepEqual(waits, [START_WAIT_MS - 15_000], "a start that waited for its root file 15 s has 7 s left");
+    await launch({ ...h.options, timers, uptimeMs: () => START_WAIT_MS + 5_000 });
+    assert.equal(waits[1], 0, "a start that ran past the budget waits no time and runs the recorded version at once");
   });
 
   test("DX-5075: a refresh whose install fails starts the recorded version, and its one line is printed at this start", async () => {

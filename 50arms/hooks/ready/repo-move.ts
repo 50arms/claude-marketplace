@@ -6,8 +6,11 @@
 // start hooks do not run again after a move, so the clear is the start of the new repo's conversation.
 
 import { sameFolder } from '../builder/worktree'
-import { permitsRestart } from '../restart/handshake'
 import { SESSION_REPOS_FILE, checkoutsOf, type SessionRepo } from './session-repos'
+
+// The permission modes in which the app's move asks no one; in any other mode (or none known) the card is given back.
+const AUTOMATIC_MODES: readonly string[] = ['auto', 'bypassPermissions']
+const permitsMove = (mode: unknown): boolean => typeof mode === 'string' && AUTOMATIC_MODES.includes(mode)
 
 // The app's tool that moves a running session into another folder. The user approves the exact folder, unless their permission mode asks no one.
 export const CHANGE_DIRECTORY_TOOL = 'mcp__ccd_directory__change_directory'
@@ -89,7 +92,7 @@ export function judgeRepoMove(f: RepoMoveFacts): RepoMoveJudgement {
   if (refused !== undefined) return { kind: 'give-back', reason: refused.reason, text: `an earlier move of this session into ${f.repo} was refused (${refused.text})` }
   if (f.conversation) return { kind: 'give-back', ...PERSON_TALKING }
   if (f.holds !== null && !(f.holds.length === 1 && f.holds[0] === f.card)) return { kind: 'give-back', reason: 'session_holds_more', text: `this session holds ${f.holds.length === 0 ? 'nothing' : f.holds.join(' and ')}, not only ${f.card}, and a move clears what it holds` }
-  if (!permitsRestart(f.mode)) return { kind: 'give-back', reason: 'permission_mode_asks', text: `this session's permission mode (${f.mode ?? 'not known'}) asks a person before the app moves it into another folder` }
+  if (!permitsMove(f.mode)) return { kind: 'give-back', reason: 'permission_mode_asks', text: `this session's permission mode (${f.mode ?? 'not known'}) asks a person before the app moves it into another folder` }
   const folders = f.repoRemote === null ? [] : checkoutsOf(f.folders, f.repoRemote)
   if (folders.length === 0) return { kind: 'give-back', reason: 'no_folder_for_repo', text: `this machine has no checkout of the repo ${f.repo}${f.repoRemote === null ? '' : ` (${f.repoRemote})`} in a folder the person trusted for Claude (${SESSION_REPOS_FILE})` }
   if (folders.length > 1) return { kind: 'give-back', reason: 'several_folders_for_repo', text: `this machine has ${folders.length} trusted checkouts of the repo ${f.repo} (${folders.join(', ')}), and the plugin does not choose between them` }

@@ -6,7 +6,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from '../hooks/compaction/briefing'
-import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, staleReleaseKeys, usedReleaseKey, verdict } from '../hooks/compaction/control'
+import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, releaseOfReadyAnswer, staleReleaseKeys, usedReleaseKey, verdict, waitingRelease } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import type { AgentControl, ControlFile, GateControl, GateInput, ModelValves } from '../hooks/compaction/control'
 import { BAD_SESSION_ID, BAD_SESSION_ID_PATH, CLOCK_START, COMPACTED_MARK, EVENT_TEXT, CLEARED_SESSION_ID, HOME_DIR, OWN_SESSION, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
@@ -289,6 +289,47 @@ for (const surface of SURFACES) {
       await $.turn.complete(TURN)
       expect(compactRuns(d)).toEqual([])
       expect((await $.classic.PreCompact(PRE('auto'))).block).toBeUndefined()
+    })
+
+    // CP-343: the dashboard answers every accepted main-agent ready with its release, a session with no handshake included (PBLM-7550); the plugin takes it from the answer whether or not the
+    // stream also carries it, and one release id compacts once
+    const API = 'mcp__plugin_50arms_platform__50arms_api'
+    const READY_PATH = '/api/plan-sessions/me/compaction-ready'
+    const answersReady = (on: any, releaseId: string) =>
+      on('tool.call', { tool: API }, (_$: any, e: any) => (e.path === READY_PATH ? ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { release_id: releaseId, release_mode: 'compact', release_expires_at: new Date(CLOCK_START + 60_000).toISOString() } }), isError: false } as any) : undefined))
+    const saysReady = ($: any) => $.tool.call({ tool: API, method: 'POST', path: READY_PATH } as any)
+
+    test('a session under no handshake whose agent says ready compacts once at its turn end, from the release the ready answered', async ($, on) => {
+      answersReady(on, 'answer-1')
+      const d = await started($, on)
+      d.world.files[CONTROL_FILE] = fileText(null)
+      await $.turn.start(START)
+      await saysReady($)
+      expect(compactRuns(d)).toEqual([])
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(compactRuns(d)).toHaveLength(1)
+      await $.turn.start(START)
+      await $.turn.complete(TURN)
+      await d.clock.advance(10_000)
+      expect(compactRuns(d)).toHaveLength(1)
+    })
+
+    test('a release both the ready answer and the live stream carry compacts once', async ($, on) => {
+      answersReady(on, 'ready-1')
+      const d = await started($, on)
+      d.world.files[CONTROL_FILE] = fileText(gateControl())
+      await $.turn.start(START)
+      await saysReady($)
+      // the stream's copy of the same release lands in the control file before the turn ends
+      d.world.files[CONTROL_FILE] = READY('ready-1')
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(compactRuns(d)).toHaveLength(1)
+      await $.turn.start(START)
+      await $.turn.complete(TURN)
+      await d.clock.advance(10_000)
+      expect(compactRuns(d)).toHaveLength(1)
     })
 
     // DX-5231 / DX-5222: the main agent's compaction is started by the plugin's own /compact; the early-proposal percent is armed for the SUB-AGENTS (whose proposals are the only way they
@@ -755,3 +796,33 @@ for (const surface of SURFACES) {
     })
   })
 }
+
+describe('the release carried by the answer to the ready call (pure)', () => {
+  const PATH = '/api/plan-sessions/me/compaction-ready'
+  const answer = { release_id: 'rel-9', release_mode: 'clear', release_expires_at: new Date(NOW + 60_000).toISOString() }
+  const held = { releaseId: 'rel-9', untilMs: NOW + 60_000, mode: 'clear' as const }
+
+  test('an accepted ready answer with a release is that release; a sub-agent\'s ready, another route and a refusal carry none', () => {
+    expect(releaseOfReadyAnswer('POST', PATH, true, answer)).toEqual({ kind: 'release', release: held })
+    expect(releaseOfReadyAnswer('POST', PATH, true, { release_id: null, release_mode: null, release_expires_at: null })).toEqual({ kind: 'none' })
+    expect(releaseOfReadyAnswer('GET', PATH, true, answer)).toEqual({ kind: 'none' })
+    expect(releaseOfReadyAnswer('POST', '/api/plan-sessions/me/clear-ready', true, answer)).toEqual({ kind: 'none' })
+    expect(releaseOfReadyAnswer('POST', PATH, false, answer)).toEqual({ kind: 'none' })
+  })
+
+  test('a release whose mode or expiry cannot be read is told as unreadable, never guessed', () => {
+    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_mode: 'x' }).kind).toBe('bad')
+    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: 'soon' }).kind).toBe('bad')
+    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: NOW + 60_000 }).kind).toBe('bad')
+  })
+
+  test('the held release waits unless it expired or was spent, and the control file\'s own release comes first', () => {
+    const none = { kind: 'absent' } as const
+    expect(waitingRelease(none, held, new Set(), NOW)).toEqual(held)
+    expect(waitingRelease(none, held, new Set(['rel-9']), NOW)).toBeNull()
+    expect(waitingRelease(none, { ...held, untilMs: NOW }, new Set(), NOW)).toBeNull()
+    const file = withControl({ releaseUntilMs: NOW + 5_000, releaseId: 'from-file', mode: 'compact' })
+    expect(waitingRelease(file, held, new Set(), NOW)).toEqual({ releaseId: 'from-file', untilMs: NOW + 5_000, mode: 'compact' })
+    expect(waitingRelease(file, held, new Set(['from-file']), NOW)).toEqual(held)
+  })
+})
