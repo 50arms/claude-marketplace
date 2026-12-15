@@ -108,7 +108,7 @@ import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
-import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, leaveFailedText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
@@ -3853,10 +3853,10 @@ async function runWorktreeCommand($: any, argv: readonly string[], top: string):
   }
 }
 
-// A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
-// path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
+// A connect or accept answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the repo's main checkout before the model sees the answer, which then gains one line, the
+// worktree's path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
 // answer with no fix job, or for a message dispatch, passes as it is.
-async function withJobWorktree($: any, ran: any, via: { connect: string } | { accepted: { body: any; card: string } }): Promise<any> {
+async function withJobWorktree($: any, ran: any, via: { connect: string } | { accepted: JobAccept & { body: any } }): Promise<any> {
   const outcome = answerOf(ran)
   if (!outcome.ok) return ran
   const accepted = 'accepted' in via ? via.accepted : null
@@ -3874,20 +3874,20 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
     error = plan.malformed
   } else {
     itemId = plan.itemId
-    const top = (await sessionStanding($)).top || (await $.session.root())
-    // an accept beside a plan: the command never runs in a folder that is another repo's
-    const folder = accepted === null ? null : await folderRepoError($, jobRepoOf(body), top)
+    const main = await mainCheckout($)
+    // an accept beside a plan or card: the command never runs in a folder that is another repo's
+    const folder = 'error' in main ? { error: main.error, other: false } : accepted === null ? null : await folderRepoError($, jobRepoOf(body), main.path)
     error = folder === null ? null : folder.error
     // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
     if (folder !== null && folder.other && accepted !== null) {
-      const back = await api($, 'POST', `/api/dispatch-queue/fix-jobs/${encodeURIComponent(accepted.card)}/give-back`)
+      const back = await api($, 'POST', accepted.giveBack)
       gaveBack = back.ok ? null : errText(back)
     }
-    if (error === null) {
-      const made = await runWorktreeCommand($, plan.argv, top)
+    if (error === null && !('error' in main)) {
+      const made = await runWorktreeCommand($, plan.argv, main.path)
       if (!('error' in made)) {
         await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
-        // the worktree check moves the session that holds the job there; a job accepted beside a plan is no card it holds
+        // the worktree check moves the session that holds the job there; a job accepted beside a plan or card is no card it holds
         const held = connectedCardOf(outcome) ?? card
         await update($, cardWorktree, cur => (cur?.card === held ? { ...cur, job: made.path } : cur))
         return line(worktreeReadyLine(card, made.path, plan.worktree, accepted === null))
@@ -3903,7 +3903,7 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   })
   if (!first) return ran
   if (gaveBack !== undefined) return line(gaveBackLine(card, told, gaveBack))
-  if ('accepted' in via) return line(worktreeFailedLine(card, error, { accept: via.accepted.card }))
+  if ('accepted' in via) return line(worktreeFailedLine(card, error, { giveBack: via.accepted.giveBack }))
   // A connect's job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
   const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: error } })
   return line(gave.ok ? worktreeFailedLine(card, error) : giveBackFailedLine(card, error, errText(gave)))
@@ -3941,10 +3941,26 @@ async function folderRepoError($: any, repo: string | null, top: string): Promis
   return reason === null ? null : { error: reason, other: folderIsOtherRepo(folder, repoRemote) }
 }
 
-// a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
-// before the model reads the answer (onAckCall, the one handler of `50arms_api`). A refused accept (any answer but ok) runs nothing.
-const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/([^/]+)\/accept$/
-const isFixJobAccept = (e: any): boolean => String(e.method).toUpperCase() === 'POST' && FIX_JOB_ACCEPT_PATH.test(String(e.path))
+// The repo's main checkout, found from the session's own folder (a card's worktree included), or why git could not name it
+async function mainCheckout($: any): Promise<{ path: string } | { error: string }> {
+  try {
+    const out = await $.process.run([...MAIN_CHECKOUT_QUESTION], { cwd: await $.session.root(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
+    return mainCheckoutOf({ exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
+  } catch (err: any) {
+    return { error: `git could not list the repo's worktrees: ${errMessage(err)}` }
+  }
+}
+
+// a session holding a plan or a card accepted a queued Job card beside it (`POST /api/dispatch-queue/jobs/<card>/accept`): the answer carries `fixJob`, the connect's shape, when the job is a fix job, so its
+// worktree is made the connect's way before the model reads the answer (onAckCall, the one handler of `50arms_api`); a job of any other kind answers no `fixJob` and needs nothing prepared. A refused accept
+// (any answer but ok) runs nothing.
+// `fix-jobs` is the older accept route, which the dashboard serves until it moves the beside accept to the general route: it is read only for that deploy and removed once it is out.
+const JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/(jobs|fix-jobs)\/([^/]+)\/accept$/
+type JobAccept = { card: string; giveBack: string }
+function jobAcceptOf(e: any): JobAccept | null {
+  const m = String(e.method).toUpperCase() === 'POST' ? JOB_ACCEPT_PATH.exec(String(e.path)) : null
+  return m === null ? null : { card: m[2], giveBack: `/api/dispatch-queue/${m[1]}/${m[2]}/give-back` }
+}
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
 // (no page is opened by the plugin); never a toast.
@@ -4015,8 +4031,9 @@ async function onAckCall($: any, e: any, next: any) {
   if (!raisedByPlugin(next.origin)) await noteReadyAnswer($, e, answer)
   const withName = named === null ? ran : withNamedNote(ran, named)
   const told = shown === null ? withName : withPermissionNote(withName, shown)
-  if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin, e)) return told
-  return withJobWorktree($, told, { accepted: { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] } })
+  const accepted = jobAcceptOf(e)
+  if (!answer.ok || accepted === null || raisedByPlugin(next.origin, e)) return told
+  return withJobWorktree($, told, { accepted: { ...accepted, body: (await wholeAnswer($, answer, false)).body } })
 }
 
 // The agent's own ready call was accepted: the release in the answer is kept and acted on as the control file's would be (waitingRelease), whether or not the event stream runs. A session

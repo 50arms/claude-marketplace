@@ -58,6 +58,8 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
   d.world.cardBoards = { [CARD]: 9 }
   d.world.repos = [{ name: 'app', github_remote: { owner: 'acme', repo: 'app' }, worktree_card_command: ['make', 'add-worktree', 'ID={card}'] }]
   d.world.processes['git'] = (argv, cwd = '') => {
+    // CP-344: a job's worktree command runs from the main checkout git lists first
+    if (argv[1] === 'worktree') return { stdout: `worktree ${REPO}\nHEAD abc\nbranch refs/heads/main\n` }
     if (argv[1] !== 'rev-parse') return { stdout: `${app.origin}\n` }
     const top = Object.keys(app.branches).find(folder => cwd === folder || cwd.startsWith(`${folder}/`))
     return { stdout: top === undefined ? `${REPO}/.git\n${REPO}/.git\n${REPO}\nmain\n` : `${REPO}/.git/worktrees/x\n${REPO}/.git\n${top}\n${app.branches[top]}\n` }
