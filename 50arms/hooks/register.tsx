@@ -111,7 +111,7 @@ import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
-import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, isRightPlace, leaveFailedText, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, leaveFailedText, movedCardOf, repoOfBoard, sameFolder, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
@@ -4063,9 +4063,10 @@ async function onCommand($: any) {
   return { text: 'Plan band shown.' }
 }
 
-// the model's own pickup of a card (`POST /api/issues/<id>/transition` with `action: pickup`)
+// a transition of a card (`POST /api/issues/<id>/transition`), and the model's own pickup of one (`action: pickup`)
 const CARD_TRANSITION_PATH = /^\/api\/issues\/([^/]+)\/transition$/
-const isPickup = (e: any): boolean => typeof e.method === 'string' && e.method.toUpperCase() === 'POST' && typeof e.path === 'string' && CARD_TRANSITION_PATH.test(e.path) && e.body?.action === 'pickup'
+const isCardTransition = (e: any): boolean => typeof e.method === 'string' && e.method.toUpperCase() === 'POST' && typeof e.path === 'string' && CARD_TRANSITION_PATH.test(e.path)
+const isPickup = (e: any): boolean => isCardTransition(e) && e.body?.action === 'pickup'
 
 // what a tool call's answer says happened: its text, read as a refusal when the call errored or was denied
 function answerOf(ran: any) {
@@ -4396,6 +4397,13 @@ async function onAckCall($: any, e: any, next: any) {
     if (connected?.connectedByPickup === true) {
       await reportActivityOnConnect($)
       if (namesThread(next.origin, e)) named = await namePickedUp($, next.origin, CARD_TRANSITION_PATH.exec(e.path)?.[1])
+    }
+  }
+  if (answer.ok && isCardTransition(e) && !raisedByPlugin(next.origin, e)) {
+    try {
+      await noteCardMoved($, answer.body)
+    } catch (err) {
+      $.ui.toast(`50 Arms could not tell whether ${CARD_TRANSITION_PATH.exec(String(e.path))![1]} ended, so this session stays where it stands: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
     }
   }
   const id = ackedEventId(e.method, e.path)
@@ -5997,8 +6005,27 @@ async function noteCard($: any, card: string | null): Promise<void> {
   })
   const left = before.record
   if (left === null || left.card === card) return
-  const standing = await sessionStanding($)
-  if (standing.kind !== 'linked' || !isRightPlace(standing, left)) return
+  await leaveCardsPlace($, left)
+}
+
+// A transition of the card the session holds, as the dashboard answered it: one that ends the card's work (Done or Cancelled) takes the session out of the card's worktree at once, before its next step, since the
+// next thing a finished card's session does is remove that worktree, which the app cannot do while the session stands in it; one that opens the card again lets the check move it back in. The session still holds the card.
+async function noteCardMoved($: any, body: unknown): Promise<void> {
+  const moved = movedCardOf(body)
+  const ending: { record: CardWorktree | null } = { record: null }
+  await update($, cardWorktree, cur => {
+    ending.record = null
+    if (cur === null || cur.card !== moved.card || cur.ended === moved.ended) return cur
+    if (moved.ended) ending.record = cur
+    // the session leaves the place an earlier decision found for it, so nothing that decision remembered holds when the card opens again
+    return moved.ended ? { ...cur, ended: true, stays: null, last: null } : { ...cur, ended: false }
+  })
+  if (ending.record !== null) await leaveCardsPlace($, ending.record)
+}
+
+// The session leaves the place it was put for its card, when it stands there, with the engine's own ExitWorktree and `keep`
+async function leaveCardsPlace($: any, left: CardWorktree): Promise<void> {
+  if (!standsInCardsPlace(String(await $.session.root()), await sessionStanding($), left)) return
   const refused = await moveSession($, { tool: 'ExitWorktree', action: 'keep' })
   // a session opened in the worktree entered none: the engine answers that as an error which says `No-op`, and there is nothing to leave
   if (refused !== null && !/\bno-op\b/i.test(refused.error)) await tellModel($, leaveFailedText(left.card, refused.error))
