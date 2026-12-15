@@ -286,8 +286,6 @@ export const SESSION_ROOT = '/work/repo'
 export const CLASSIFIER_REFUSAL = 'The server-side auto mode classifier gave no verdict for mcp__plugin_50arms_platform__plan_events_wait'
 export const SIGN_IN_HALT = "Not signed in to the 50 Arms dashboard. Call `session_connect` (with `title`: your session's own title) to request access; the user approves it in their browser, then this tool works."
 export const KEY_LAPSED_HALT = `The dashboard no longer accepts this session's key (it lapsed after a day unused), so this session is signed out. ${SIGN_IN_HALT}`
-// CP-226: what a newer platform MCP answers every call once the session's fork took over its team agent (the dashboard's 401 key_superseded), as a tool error
-export const KEY_SUPERSEDED_HALT = "This session was superseded at 2026-10-03T08:05:00.000Z by its fork, session fork-1, which now holds this session's team agent and its plan or card and carries on the work.\n\nMake no further 50 Arms call: do not call session_connect or any other 50 Arms dashboard tool again and do not request access again. End this session."
 export const REVOKER = 'dana'
 export const REVOKED_AT = '2026-10-04T07:00:00.000Z'
 export const KEY_REVOKED_HALT = `STOP ALL WORK NOW. ${REVOKER} revoked your access to the 50 Arms dashboard at ${REVOKED_AT}.\n\nCommit your work in progress now (commit what you have; do not run agent-finalize.sh and do not merge). Then end this session: tell the person what you committed and stop.\n\nDo not call session_connect or any other 50 Arms dashboard tool again, do not request access again and do not look for another route.`
@@ -416,7 +414,7 @@ export function dashboard(
     // answers KEY_LAPSED_HALT, a session that never signed in SIGN_IN_HALT; 'revoked' answers KEY_REVOKED_HALT to every tool and never asks) and the connect tools run the request-and-approve dance
     // (world.signIn): approval_required, then approval_pending after `waitMs` on the fake clock, until a test sets `approved`
     // (then the key is stored: the tools work again and session_connect connects to the plan it is given) or `answer`
-    signedOut?: 'signed-out' | 'lapsed' | 'revoked' | 'superseded'
+    signedOut?: 'signed-out' | 'lapsed' | 'revoked'
     // CP-88: the machine has no registration yet
     unregistered?: boolean
     // session_connect refuses (ok: false, 409 plan_archived) / throws
@@ -628,6 +626,10 @@ export function dashboard(
       afterMove: undefined as ((move: string) => void) | undefined },
     // CP-226: what GET /api/plan-sessions/me answers as `clientVersions` (where the session's clients stand against the Upgrade required floors); left out while undefined
     clientVersions: undefined as unknown,
+    // CP-241: the description `restart_notice` has in the session's tool list (the platform MCP version marker); the tool is not listed while undefined
+    noticeDescription: undefined as string | undefined,
+    storeDeleteFails: undefined as string | undefined,
+    sessionIdFail: undefined as { skip: number; reason: string } | undefined,
     // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
     appStart: { calls: [] as any[], answer: undefined as { text: string; isError?: boolean } | undefined },
     // CP-226: answers a test scripts for a dashboard route by `<METHOD> <path>`, served before every other route
@@ -738,7 +740,7 @@ export function dashboard(
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
     // DX-4423: null while the session holds a key
-    signedOut: (options.signedOut ?? null) as 'signed-out' | 'lapsed' | 'revoked' | 'superseded' | null,
+    signedOut: (options.signedOut ?? null) as 'signed-out' | 'lapsed' | 'revoked' | null,
     signIn: { requested: false, approved: false, waitMs: 45_000, expireAfterCalls: undefined as number | undefined, answer: undefined as { text: string; isError?: boolean; waits?: boolean } | undefined, calls: [] as any[] },
     // CP-88: the machine's registration. Registered by default; `unregistered` opens it. A `registration_only` call is kept out of `calls` (the suites that count the
     // sign-in's session_connect calls stay about their own subject) and recorded here: the first answers required, the next ones wait `waitMs` and answer pending until `registered` is set
@@ -933,13 +935,13 @@ export function dashboard(
       const row = world.repos.find(r => r.name === repoOne[1])
       return row === undefined ? reply({ error: 'Not found' }, 404) : reply(repoRow(row))
     }
-    // DX-9096: a plan session's fix-job give-back; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
     if (method === 'DELETE' && path === '/api/plan-sessions/me/connect') {
       // CP-326: an accepted give-back ends the session's hold of the card it names, as the dashboard's leave does
       if (world.giveBack.status < 300 && world.card?.id === query?.target) world.card = null
       return reply(world.giveBack.body, world.giveBack.status)
     }
-    if (method === 'POST' && /^\/api\/dispatch-queue\/fix-jobs\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
+    // DX-9096, CP-344: the give-back of a job accepted beside a plan or card, on the general route or the older fix-job one; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
+    if (method === 'POST' && /^\/api\/dispatch-queue\/(jobs|fix-jobs)\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
 
@@ -1565,14 +1567,14 @@ export function dashboard(
       if (options.mcp === 'flaky') return { deny: 'request timed out after 60000ms' }
       if (options.mcp === 'refused') return { deny: CLASSIFIER_REFUSAL }
       if (e.tool === '50arms_api' && world.routeThrows[`${e.args.method} ${e.args.path}`] !== undefined) return { deny: world.routeThrows[`${e.args.method} ${e.args.path}`] }
-      const haltText = () => (world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : world.signedOut === 'superseded' ? KEY_SUPERSEDED_HALT : SIGN_IN_HALT)
+      const haltText = () => (world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT)
       // DX-4233: a scripted wait answer is the engine's own (a refusal it makes before the server sees the call: not connected, not bound), so it
       // comes first, whatever the key's state
       if (e.tool === 'plan_events_wait' && server.script.length > 0) return planEventsWait(e.args)
       // a revoked key stops EVERY tool, session_connect included, and asks for nothing; only session_connect with person_sign_in clears it and asks
       if (world.signedOut === 'revoked' && e.tool === 'session_connect' && e.args.person_sign_in === true) world.signedOut = 'signed-out'
-      // CP-226: a superseded key, like a revoked one, stops every tool, session_connect included
-      if (world.signedOut === 'revoked' || world.signedOut === 'superseded' || (world.signedOut !== null && e.tool !== 'session_connect')) {
+      // a revoked key stops every tool, session_connect included
+      if (world.signedOut === 'revoked' || (world.signedOut !== null && e.tool !== 'session_connect')) {
         return { value: { content: [{ type: 'text', text: haltText() }], isError: true } }
       }
       // an unregistered machine answers a plain session_connect with its registration, and makes no access request
@@ -1864,7 +1866,8 @@ export function dashboard(
     await storeKeysHold
     return storeRefusal() ?? ({ value: [...stored.keys()] }) as any
   })
-  on('store.delete', (_$: any, e: any) => storeRefusal() ?? lockRefusal('delete') ?? (storeDeleteFails === undefined ? undefined : ({ deny: storeDeleteFails } as any)) ?? (stored.delete(e.key), { value: undefined }) as any)
+  // CP-241: a test makes every store delete refuse with this reason (a fault inside the update's last step); otherwise main's refusals (failStoreDeletes, a held lock)
+  on('store.delete', (_$: any, e: any) => (world.storeDeleteFails !== undefined ? ({ deny: world.storeDeleteFails } as any) : storeRefusal() ?? lockRefusal('delete') ?? (storeDeleteFails === undefined ? undefined : ({ deny: storeDeleteFails } as any)) ?? (stored.delete(e.key), { value: undefined }) as any))
   on('session.start', (_$: any, e: any) => ({ cwd: e.cwd }))
   // the tools the session lists: the plugin's when its server is connected
   // DX-4234: how many times the session's tool list was read (a poll for the plugin's server that outlives its deadline keeps counting)
@@ -1879,7 +1882,9 @@ export function dashboard(
       if (clock.now() - world.keyStoredAt >= world.listDelayMs) world.tools = 'full'
     }
     if (world.tools === 'signed-out') return { value: sessionServers().flatMap(server => [tool(server, 'session_connect'), tool(server, 'restart_notice')]) } as any
-    return { value: sessionServers().flatMap(server => (world.tools === 'old' ? [tool(server, '50arms_api')] : [tool(server, '50arms_api'), tool(server, 'plan_events_wait')])) } as any
+    // CP-241: `restart_notice` is listed with the description a test names (the announcement of the platform MCP version the update's check reads); none by default
+    const notice = (server: string) => (world.noticeDescription === undefined ? [] : [{ ...tool(server, 'restart_notice'), description: world.noticeDescription }])
+    return { value: sessionServers().flatMap(server => (world.tools === 'old' ? [tool(server, '50arms_api')] : [tool(server, '50arms_api'), tool(server, 'plan_events_wait'), ...notice(server)])) } as any
   }
   on('tool.list', () => (toolLists.n++, world.bound ? toolListAnswer() : unboundCall('$.tool.list')))
   // the engine's per-session path as the OS spells it (C:\home\u\... on Windows)
@@ -1946,6 +1951,8 @@ export function dashboard(
   // Every `$.process.run` the plugin makes, as its argv, and the folder each ran in
   const runCalls: string[][] = []
   const runFolders: { argv: string[]; cwd: string | undefined }[] = []
+  // CP-344: the repo's worktrees as `git worktree list --porcelain` lists them: the main checkout `/work` first, then the worktree the session stands in by default
+  const KIT_WORKTREES: ProcessAnswer = { stdout: `worktree /work\nHEAD abc\nbranch refs/heads/main\n\nworktree /work/.claude/worktrees/kit\nHEAD def\nbranch refs/heads/card/${world.card?.id ?? 'KIT-1'}\n` }
   // the `env` each `$.process.run` was given, in the order of runCalls (undefined: none given)
   const runEnvs: (Record<string, string> | undefined)[] = []
   // CP-226: the variables a command hook gets, as `$.process.hookEnv` answers them (the restart's update step passes them to its child; the test harness has
@@ -1958,14 +1965,24 @@ export function dashboard(
     runFolders.push({ argv: [...e.argv], cwd: e.init?.cwd })
     const processHold = world.processHolds.findIndex(h => h.command === e.argv.join(' '))
     if (processHold !== -1) await world.processHolds.splice(processHold, 1)[0].hold
-    const given = world.processes[e.argv[0]]
+    // CP-241: a script of the plugin is answered by its own entry, `node <script file name>` (`node end-own-server.mjs`), before the program's
+    const scriptKey = `${e.argv[0]} ${String(e.argv[1] ?? '').split('/').pop()}`
+    const given = world.processes[scriptKey] ?? world.processes[e.argv[0]]
     // where the session stands, by default: in a linked worktree on the held card's own branch, so the worktree check goes on in a test that is not about it
     const standing: ProcessAnswer = { stdout: `/work/.git/worktrees/kit\n/work/.git\n/work/.claude/worktrees/kit\ncard/${world.card?.id ?? 'KIT-1'}\n` }
-    const answer: ProcessAnswer = typeof given === 'function' ? await given([...e.argv], e.init?.cwd) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : world.gitStatus))
+    const answer: ProcessAnswer = typeof given === 'function' ? await given([...e.argv], e.init?.cwd) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : e.argv[0] === 'git' && e.argv[1] === 'worktree' ? KIT_WORKTREES : world.gitStatus))
     if (answer.throws !== undefined) return { deny: answer.throws } as any
     return { value: { exitCode: answer.exitCode ?? 0, stdout: answer.stdout, stderr: answer.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } } as any
   })
-  on('session.id', () => ({ value: world.sessionId }) as any)
+  // CP-241: `sessionIdFail` lets `skip` reads answer, then refuses the next one with `reason` (once)
+  on('session.id', () => {
+    const fail = world.sessionIdFail
+    if (fail !== undefined && fail.skip-- <= 0) {
+      world.sessionIdFail = undefined
+      return { deny: fail.reason } as any
+    }
+    return { value: world.sessionId } as any
+  })
   // DX-5222: every `$.session.send` the plugin makes (the recipient as the engine spells it, and the text), and how the host answers it: delivered, refused or a rejection
   const sends: { to: string; text: string }[] = []
   const sendMode = { current: 'delivered' as 'delivered' | 'refused' | 'throws' }

@@ -306,49 +306,36 @@ export type Behavior = {
 // a sub-agent that finished and whose finish the main session has not been told yet: its id (the `sub_agent_id` slot of the bundle's `subagent.stop` texts) and the label the `Finished:` line names it by
 export type FinishedAgent = { id: string; label: string }
 
-// The restart of a desktop session onto a new version (hooks/restart/handshake.ts): its steps, in order, as the dashboard's restart progress route names them.
-export type RestartStep = 'update' | 'quiet' | 'stop' | 'fork' | 'handover' | 'detach' | 'archive' | 'done'
+// The in-place update of a desktop session onto a new version (hooks/update/session-update.ts): its steps, in order, as the dashboard's progress route names them.
+export type UpdateStep = 'update' | 'waiting' | 'server' | 'compact' | 'done'
 
-// What the fork takes over, as the succession grant names it: the plan or card the session holds, or its ready place when it holds neither.
-export type RestartTarget = { plan_id: number } | { card_id: string } | { ready: true }
+// What the session held when its server's step began: its team agent and its plan or card, as its own row (`GET /api/plan-sessions/me`) names them. The check after the end compares the row with it.
+export type UpdateHold = { agentId: number | null; planId: number | null; cardId: string | null }
 
-// One restart: the release that started it (`release` names it once, by the floors the session must reach), the step reached, how it ended (`reason` when
-// it failed or was not automatic), when the ask to wrap up entered the session (`askedAt`: the quiet point must come within the stop deadline of it) and
-// whether a main turn ended after it (`askEnded`: only then can the session be at its quiet point), the session's own desktop session id (the restart record
-// is named by it), the succession grant and the fork once made (`fork.deadline`: the epoch ms by which it must have taken over), and whether the fork took
-// over (`takenOver`: this session's key has ended and it holds nothing, so it never asks for access again). `undecidedUntil`: once a hand-off read proved
-// nothing about this session's key, the epoch ms until which it is read again. `unsettled`: a run that ended without knowing for sure whether the fork took
-// over: with nothing proven (`undecided`, holding the failure to report), or having archived its fork (`fork_archived`: a fork that connected in the moment
-// before its archive took over). The first of this session's dashboard answers that proves something settles it: one whose key has ended sets `takenOver`
-// and tells the person to archive this session; one that answers reports an undecided failure, and settles an archived fork as no take-over.
-export type RestartRun = {
+// One update: the release that started it (`release` names it once, by the floors the session must reach), the last step reached and the reason it failed (`failed`, null while it has not),
+// what the install got (`installed`), the platform MCP version the session must reach (`minimum`, from its row), whether a task of this module instance is working on the step now (`busy`: a
+// reload empties the task, never this flag, so a module that loads and finds it set knows the step was cut off), the hold read before the server's step (`before`), and, once the
+// compaction or clear was started, the engine's session id then (`idBefore`: a changed id proves a clear).
+export type UpdateRun = {
   release: string
-  step: RestartStep | null
-  outcome: 'running' | 'done' | 'failed' | 'not_automatic'
-  reason: string | null
-  askedAt: number | null
-  askEnded: boolean
-  appSessionId: string | null
-  grant: { id: string; agentId: number; agentName: string; target: RestartTarget } | null
-  fork: { sessionId: string; deadline: number } | null
-  takenOver: boolean
-  undecidedUntil: number | null
-  unsettled: { kind: 'undecided'; reason: string } | { kind: 'fork_archived' } | null
+  step: UpdateStep
+  failed: string | null
+  installed: { platform_mcp: string | null; plugin: string | null } | null
+  minimum: string | null
+  busy: boolean
+  before: UpdateHold | null
+  idBefore: string | null
+  // what the ready chose: Claude Code's own /compact, or a /clear (the agent's `clear: true`, or the ready list's); a reload that cuts the server step off starts it
+  how: 'compact' | 'clear' | null
+  // whether the compaction or clear of step `compact` was started: a reload that finds it not started starts it
+  acted: boolean
 }
 
-// A fork following its predecessor's hand-off (hooks/restart/handshake.ts): the predecessor's desktop session id and its own, what it must hold (the restart
-// record's agent and target), the last step its row holds (null until it judged its own row and reported handover), until when a row read that does not
-// answer is retried before the report beside the record says the read failed (`readUntil`) and whether it said so (`reportedUnread`), and the epoch ms by
-// which the current wait ends: its own row answering while `last` is null, then the predecessor's detach and archive.
-export type ForkWatch = {
-  parent: string
-  self: string
-  hold: { agent_id: number; agent_name: string; target: RestartTarget }
-  last: RestartStep | null
-  readUntil: number
-  reportedUnread: boolean
-  until: number
-}
+// A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs (hooks/compaction/control.ts).
+export type ReadyRelease = { releaseId: string; untilMs: number; mode: 'compact' | 'clear' }
+
+// The event relay stopped because the session's platform MCP server is below the dashboard's event stream floor: the server's own detail and fix, and whether the agent was told something for it.
+export type OutdatedStop = { detail: string; fix: string; told: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -468,16 +455,12 @@ declare module 'claude-code' {
       behavior: Behavior
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.
       connectHeld: { key: string; token: string } | null
-      // this session's restart onto a new version, once a release below the floor started one; null before. Kept across a module reload, so a reload mid-restart neither starts a second fork nor loses the one started.
-      restartRun: RestartRun | null
-      // this session, a restart's fork that took over, following its predecessor's detach and archive; null when it follows none. Kept across a module reload, so a reload mid-watch picks it up again.
-      forkWatch: ForkWatch | null
-      // a prompt that is not machine-made was sent in this conversation, so the plugin never moves the session to another repo's folder; starts true, since a conversation already in progress may hold a person's words.
-      personSpoke: boolean
-      // the move to a card's repo folder the plugin asked of the app and has not seen through (see RepoMove in hooks/ready/repo-move.ts); null when none is open. Kept across a module reload, so a move that lands late is still settled.
-      repoMove: { card: string; repo: string; folder: string; origin: string; failed: boolean; backAsked: boolean; until: number } | null
-      // the repos a move was refused for, by repo, with why (GiveBack in hooks/ready/repo-move.ts): no later card of such a repo is taken by this session.
-      refusedRepoMoves: Record<string, { reason: string; text: string }>
+      // this session's update onto a new version, once a release below the floor started one (hooks/update/session-update.ts); null before. Kept across a module reload, so a reload in the middle of a step finds it and fails or goes on from it.
+      sessionUpdate: UpdateRun | null
+      // set when the relay stopped for a platform MCP server below the event stream's floor (hooks/update/session-update.ts, UPDATE_READY_EVENT); null before. `told`: the update-ready notice (or, after a failed install, the stop's own words) was claimed since the stop or the last main-loop turn began.
+      outdatedStop: OutdatedStop | null
+      // the release the dashboard issued in the answer to the agent's own ready call, the only carrier of it for a session with no compaction handshake or whose relay stopped; null when none waits.
+      heldRelease: ReadyRelease | null
       // the Browser pane tabs sub-agents opened: the pane's generation as its last answer named it, and the sub-agent that opened each tab, by tab id (see hooks/relay/browser-guard.ts).
       browserTabs: { generation: string | null; owners: Record<string, string> }
     }

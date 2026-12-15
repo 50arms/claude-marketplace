@@ -1,6 +1,5 @@
 import { toolName } from '../plan/config'
 import { isBrowserKeepaliveTool } from './browser'
-import { isRestartAppTool } from '../restart/handshake'
 
 // The plugin's name as the host stamps it on a call the plugin raised (`next.origin.plugin`).
 export const PLUGIN_NAME = '50arms'
@@ -96,10 +95,8 @@ export function refusedKeys(message: string): string[] {
 // organization `ceiling` of `ask` also stands, as the ceiling is the most permissive verdict it lets the tool reach.
 // also the three tools of the desktop's Browser pane the plan-tab keepalive calls (relay/browser.ts): a look at the pane and the plan page opened
 // again, raised by this plugin only; the model's own call to the same tool keeps the engine's verdict.
-// also the desktop app's session tools the restart onto a new version calls (restart/handshake.ts): starting the fork, reading this session, detaching the
-// fork, archiving this session, and archiving a fork that failed its hand-off; raised by this plugin only, the model's own calls keep the engine's verdict.
 export function isOwnServerCall(origin: CallOrigin, e: CallLoop, tool: string): boolean {
-  return origin.plugin === PLUGIN_NAME && raisedByPlugin(origin, e) && (tool.startsWith(toolName('')) || isBrowserKeepaliveTool(tool) || isRestartAppTool(tool))
+  return origin.plugin === PLUGIN_NAME && raisedByPlugin(origin, e) && (tool.startsWith(toolName('')) || isBrowserKeepaliveTool(tool))
 }
 
 type CheckInput = CallLoop & { tool: string; ceiling?: string }

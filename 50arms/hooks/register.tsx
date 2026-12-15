@@ -1,12 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { APP_START_SERVER, ARCHIVED_FORK_TAKE_OVER_TOAST, FORK_FOLLOW_MS, LATE_TAKE_OVER_TOAST, PREDECESSOR_REPORTS, QUIET_CHECK_MS, RECORD_WAIT_MS, REPORT_DEADLINE_MS, REPORT_POLL_MS, RESTART_PROGRESS_PATH, SESSION_SELF_PATH, STOP_DEADLINE_MS, UNDECIDED_WAIT_MS, UPDATE_TIMEOUT_MS, advance, failRun, failedStepToReport, failureToast, forkPromptText, forkReportPath, forkStall, forkStepsToReport, holdsSignIn, isOutdatedRefusal, forkedRun, judgeReport, judgeTakeOver, newForkWatch, newRun, notAutomatic, outdatedSignalOf, parseRecord, parseReport, permitsRestart, progressBody, progressOutcomeOf, quietStep, recordText, reportText, restartAskText, restartFailedText, restartRecordPath, startedSessionIdOf, startsRestart, stillRunning, successionGrantOf, undecidedToast, updateOutcomeOf } from './restart/handshake'
-import type { ForkWatch, OutdatedSignal, RestartRecord, RestartRun, RestartStep, UpdateOutcome } from './restart/handshake'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateReplacing, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, enginePidOf, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf } from './update/session-update'
+import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, RoleRead, Told } from './bundle/bundle'
@@ -32,17 +32,14 @@ import type { DiskEnv, HostKind } from './context/disk'
 import { APP_VERSION_FILE, checkoutBehind, versionFaultLine } from './context/app-version'
 import { CARDS_SHOWN, COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
 import type { BriefingAgent, BriefingCard, BriefingCards, GitState, OwedComment, Source } from './compaction/briefing'
-import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, parseControlFile, readyRelease, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict } from './compaction/control'
-import type { AgentSize, AgentVerdict, ControlFile, Verdict } from './compaction/control'
+import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, candidateReleaseIds, parseControlFile, releaseOfReadyAnswer, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict, waitingRelease } from './compaction/control'
+import type { AgentSize, AgentVerdict, ControlFile, ReadyRelease, Verdict } from './compaction/control'
 import { machineRegisteredNote, registrationFailedToast, registrationOf, registrationShownNote, registrationStep } from './plan/registration'
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
 import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
-import { BECAME_BUSY, CHANGE_DIRECTORY_TOOL, HOLDS_MORE, MOVE_POLL_MS, MOVE_WAIT_MS, PERSON_CAME, REPO_MOVE_KEEP_MS, REPO_MOVE_WAITS, TURN_CAME, clearFailed, gaveBackFailedText, gaveBackText, isPersonsPrompt, judgeRepoMove, movedBackText, moveNotShown, moveRefused, movingText, notBackText, repoMoveFailed, settleVerdict } from './ready/repo-move'
-import { sessionReposOf, sessionReposPath, sessionReposText, trustedFoldersOf, trustFilePath, type SessionRepo } from './ready/session-repos'
-import type { GiveBack, RepoMove, RepoMoveJudgement } from './ready/repo-move'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, refusalPermissionRequestOf, settle } from './plan/permission'
 import type { Telling } from './plan/permission'
@@ -87,7 +84,7 @@ import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
 import { blockedOrigin, optionDashboardUrl } from './plan/origin'
 import type { Api } from './plan/load'
-import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, takeOverOf, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
+import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, readSessionHolds, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
 import { subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
@@ -113,7 +110,7 @@ import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
-import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, leaveFailedText, movedCardOf, repoOfBoard, sameFolder, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
@@ -272,19 +269,15 @@ const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as 
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
 const cardWorktree = atom({ plugin: '50arms', key: 'cardWorktree' } as const, null as CardWorktree | null)
-// a prompt that is not machine-made (ready/repo-move.ts isPersonsPrompt) was sent in this conversation: a move clears it, so a session in talk with a person never moves. $.state, so a reload keeps it; a /clear and a startup reset it, a /resume sets it.
-// It starts true: a conversation already in progress when the hooks module loads (the reload that installs a release) may hold a person's words, so unknown counts as a person.
-const personSpoke = atom({ plugin: '50arms', key: 'personSpoke' } as const, true)
-// the move the plugin asked of the app and has not seen through, with the folder the conversation began in (ready/repo-move.ts RepoMove). $.state, so a reload keeps it and a later look settles a move that landed late.
-const repoMove = atom({ plugin: '50arms', key: 'repoMove' } as const, null as RepoMove | null)
-// the repos a move was refused for (the app refused it, or never showed the session there), with why, so no later card of that repo is taken here again. $.state, so a reload keeps it.
-const refusedRepoMoves = atom({ plugin: '50arms', key: 'refusedRepoMoves' } as const, {} as Record<string, GiveBack>)
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
-// this session's restart onto a new version (restart/handshake.ts), once a release below the floor started one. $.state, so a reload mid-restart neither starts a second fork nor loses the one started.
-const restartRun = atom({ plugin: '50arms', key: 'restartRun' } as const, null as RestartRun | null)
-// this session, a restart's fork that took over, following its predecessor's detach and archive (restart/handshake.ts). $.state, so a reload mid-watch picks it up again.
-const forkWatch = atom({ plugin: '50arms', key: 'forkWatch' } as const, null as ForkWatch | null)
+// this session's update onto a new version (update/session-update.ts), once a release below the floor started one. $.state, so a reload in the middle of a step finds it.
+const sessionUpdate = atom({ plugin: '50arms', key: 'sessionUpdate' } as const, null as UpdateRun | null)
+// the event relay stopped because the session's platform MCP server is below the event stream's floor: such a server cannot hear the dashboard's request to compact for the update, so the plugin tells the
+// agent the update is ready itself (told: it did). $.state, so a reload keeps it.
+const outdatedStop = atom({ plugin: '50arms', key: 'outdatedStop' } as const, null as OutdatedStop | null)
+// the release the answer to the agent's own ready call carried while the relay was stopped (no stream frame reaches such a server): acted on like the control file's, once. $.state, so a reload keeps it.
+const heldRelease = atom({ plugin: '50arms', key: 'heldRelease' } as const, null as ReadyRelease | null)
 // the Browser pane tabs sub-agents opened (relay/browser-guard.ts): $.state outlives a reload of this module, so a sub-agent keeps its tab across one
 const browserTabs = atom({ plugin: '50arms', key: 'browserTabs' } as const, NO_BROWSER_TABS as BrowserTabs)
 
@@ -357,12 +350,10 @@ async function carryAcrossConversation($: any): Promise<void> {
     heldNudge: read($, heldNudge),
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
+    sessionUpdate: read($, sessionUpdate),
+    outdatedStop: read($, outdatedStop),
+    heldRelease: read($, heldRelease),
     cardWorktree: read($, cardWorktree),
-    personSpoke: read($, personSpoke),
-    refusedRepoMoves: read($, refusedRepoMoves),
-    repoMove: read($, repoMove),
-    restartRun: read($, restartRun),
-    forkWatch: read($, forkWatch),
     behavior: read($, behavior),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
@@ -432,12 +423,10 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, heldNudge, () => carried.heldNudge),
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
+    update($, sessionUpdate, () => carried.sessionUpdate),
+    update($, outdatedStop, () => carried.outdatedStop),
+    update($, heldRelease, () => carried.heldRelease),
     update($, cardWorktree, () => carried.cardWorktree),
-    update($, personSpoke, () => carried.personSpoke),
-    update($, refusedRepoMoves, () => carried.refusedRepoMoves),
-    update($, repoMove, () => carried.repoMove),
-    update($, restartRun, () => carried.restartRun),
-    update($, forkWatch, () => carried.forkWatch),
     update($, behavior, () => carried.behavior),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
@@ -514,9 +503,8 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   // a dashboard call that succeeded proves the session signed in; the spawn claim then refuses when the server is later unreachable
   if (outcome.ok) dashboardAnswered = true
   await noteOutdated($, outdatedSignalOf(method, path, outcome.status, outcome.body))
-  await settleUnsettled($, outcome)
-  // whichever call hears it first: a key a person revoked, one that lapsed and one the session's fork took over all end the session's hold in 50 Arms
-  if (outcomeRevokedBy(outcome) !== null || isSignedOut(outcome) || takeOverOf(outcome) === 'taken-over') await noteCard($, null)
+  // whichever call hears it first: a key a person revoked and one that lapsed both end the session's hold in 50 Arms
+  if (outcomeRevokedBy(outcome) !== null || isSignedOut(outcome)) await noteCard($, null)
   return outcome
 }
 
@@ -709,7 +697,7 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   await syncRelay($)
   // a signed-out session reads the machine's registration (registration_only: the call makes no access request); a working connection has none to show
   // a watch that stopped on an error is not started again by every load: each restart would toast the failure again
-  if (loaded.phase === 'signed-out' && !(await registrationRecentlyStopped($)) && !(await restartHoldsSignIn($))) detach($, 'Machine registration', watchRegistration($))
+  if (loaded.phase === 'signed-out' && !(await registrationRecentlyStopped($))) detach($, 'Machine registration', watchRegistration($))
   else if (loaded.phase === 'ready') await abortRegistrationWatch($)
   // the session waits on the ready list from its sign-in on: the loop that clears it after a job starts with it
   await ensureReadyLoop($)
@@ -914,33 +902,24 @@ async function onModelSetTitle($: any, e: any, next: any) {
 // the desktop app's session server (its `get_session` / `set_session_title` tools)
 const DESKTOP_SESSION_SERVER = 'ccd_session_mgmt'
 
-// ---- The restart onto a new version (restart/handshake.ts holds the rules; every `$` call is here) ----
-// The session's own row read saying the "Upgrade required" toast lists it starts it (a refusal below an endpoint's floor asks for that row read), once per
-// release, on a desktop session in auto or bypass permissions mode: update, ask the model to wrap up, wait for the quiet point, write the succession grant,
-// start the fork, wait for the take-over, detach the fork, archive this session. Each step is reported to the dashboard (reportRestartProgress): this
-// session reports update through fork; the fork, which holds the live key once it took over, reports handover through done.
-// The steps live in `restartRun` and the fork's watch in `forkWatch` ($.state); the timers below are module variables, armed again from them after a reload
-// (resumeRestart, resumeForkWatch).
-let restartTicker: { cancel(): void } | null = null
-// this module instance drives the run under way (it started it, or took it up after a reload): a session start inside the same instance (a /clear's) leaves its timers alone
-let restartDriven = false
-// the fork's watch timer, and whether one of its looks is still running (the next tick then skips, so no step is reported twice)
-let forkTicker: { cancel(): void } | null = null
-let forkLookBusy = false
-// a fork is taking its restart record up now: a second connect in the meantime takes nothing up
-let forkTakingUp = false
+// ---- The update of an outdated session onto a new version, in place (update/session-update.ts holds the rules and the reasoning; every `$` call is here) ----
+// The session's own row read saying the "Upgrade required" toast lists it starts it (a refusal below an endpoint's floor asks for that row read), once per release, on a
+// desktop session: the newest plugin and platform MCP are installed in the background and `waiting` is reported, which makes 50 Arms tell the agent. The session goes on working
+// and nobody is asked anything. At the agent's next compaction through 50 Arms (its ready), or the clear the agent or the ready list chose, `updateBeforeAct` replaces the
+// session's server first (step `server`), and the compaction or clear then runs (step `compact`, then `done`). Whatever goes wrong, the compaction or clear runs.
+// The run is the `sessionUpdate` atom ($.state); a reload of the module finds it and fails or goes on from it (resumeUpdate).
+const UPDATE_TASK = '50 Arms update'
+// this module instance works on the run under way (it started a step, or took it up after a reload): a session start inside the same instance (a /clear's) leaves it alone
+let updateDriven = false
+// an update run exists in this session (noteOutdated started one, or a load found one): until then a ready's compaction or clear starts at once, with no read of the run before it
+let updateKnown = false
 // a row read a refusal asked for is under way: another refusal asks for none
 let rowReadAsked = false
-// a look for the fork's report is under way (its row read can take the MCP's whole retry window): the next tick skips
-let forkReportBusy = false
-
-function stopRestartTicker(): void {
-  restartTicker?.cancel()
-  restartTicker = null
-}
+// what the main agent's last compaction came back with (set by settledCompaction); step `compact` judges a compaction by it
+let mainCompaction: { ok: boolean; reason: string | null } | null = null
 
 // What a dashboard answer the session got says about its versions (the plugin's own call or the model's; `outdatedSignalOf`). Its own row read naming a
-// release starts the restart. A refusal below one endpoint's floor names only that endpoint's floor, so it asks for the row read, which names the floors the
+// release starts the update. A refusal below one endpoint's floor names only that endpoint's floor, so it asks for the row read, which names the floors the
 // session must reach: the one key a release starts a run under, whichever trigger saw it first.
 async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void> {
   if (signal === null) return
@@ -950,517 +929,478 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
     return
   }
   const release = signal.release
-  if (desktop) await markForkRelease($)
   let started = false
-  await update($, restartRun, cur => {
-    started = startsRestart(cur, release, desktop)
+  await update($, sessionUpdate, cur => {
+    started = startsUpdate(cur, release, desktop)
     return started ? newRun(release) : cur
   })
   if (!started) return
-  restartDriven = true
-  detach($, '50 Arms restart', guardRestart($, runRestart($)))
-}
-
-// A restart's fork never starts a second restart for the release its parent restarted for (a fork does not inherit its parent's run): before the first
-// release signal acts, a session whose parent wrote a restart record marks that record's release done in its own run (forkedRun). Looked at once per module
-// instance; a look that failed (the app refused get_session) is made again on the next signal.
-let forkReleaseMarked: Promise<void> | null = null
-function markForkRelease($: any): Promise<void> {
-  forkReleaseMarked ??= markForkReleaseOnce($).catch(() => void (forkReleaseMarked = null))
-  return forkReleaseMarked
-}
-
-async function markForkReleaseOnce($: any): Promise<void> {
-  const home = await homeDir($)
-  if (home === null) return
-  const parent = (await appSelf($))?.parentSessionId
-  const path = typeof parent === 'string' ? restartRecordPath(home, parent) : null
-  if (path === null || !(await $.fs.exists(path))) return
-  const record = parseRecord(await $.fs.read(path))
-  if (record !== null) await update($, restartRun, cur => (cur === null ? forkedRun(record.release) : cur))
+  updateDriven = true
+  updateKnown = true
+  detach($, UPDATE_TASK, guardUpdate($, release.key, installUpdate($, release.key)))
 }
 
 // One row read for a refusal: its answer goes through api(), whose check starts the run when the row names a release.
 function askRowRead($: any): void {
   if (rowReadAsked) return
   rowReadAsked = true
-  detach($, '50 Arms restart', api($, 'GET', SESSION_SELF_PATH).finally(() => void (rowReadAsked = false)))
+  detach($, UPDATE_TASK, api($, 'GET', SESSION_SELF_PATH).finally(() => void (rowReadAsked = false)))
 }
 
-// Every restart task ends the run on a throw, so a fault never leaves it running (which would hold every later release).
-async function guardRestart($: any, task: Promise<void>): Promise<void> {
+// Every update task ends its step as failed on a throw, so a fault never leaves the run busy for ever (which would hold every later release).
+async function guardUpdate($: any, release: string, task: Promise<void>): Promise<void> {
   try {
     await task
   } catch (err) {
-    await failRestart($, errMessage(err))
+    await failStep($, release, errMessage(err))
   }
 }
 
-// The run moves on to `step`: false when it already reached it or ended (another trigger took the step), and the caller stops. A step this session reports
-// (update through fork) is reported before the caller goes on.
-async function takeRestartStep($: any, step: RestartStep): Promise<boolean> {
-  let taken = false
-  await update($, restartRun, cur => {
-    const next = advance(cur, step)
-    taken = next !== null
-    return next ?? cur
+// Every step's write lands only on the run of the release the step belongs to (one owner per step): a step whose run another release replaced writes nothing and reports nothing.
+async function updateOwned($: any, release: string, change: (cur: UpdateRun) => UpdateRun): Promise<UpdateRun | null> {
+  let applied: UpdateRun | null = null
+  await update($, sessionUpdate, cur => {
+    if (cur === null || cur.release !== release) return cur
+    applied = change(cur)
+    return applied
   })
-  if (taken && PREDECESSOR_REPORTS.includes(step)) await reportRestartProgress($, step)
-  return taken
+  return applied as UpdateRun | null
 }
 
-// The reports go out one after another, in the order their steps were taken: two triggers taking consecutive steps never race their reports, which the
-// route would refuse out of order.
-let restartReports: Promise<void> = Promise.resolve()
+// The reports go out one after another, in the order their steps were taken: two tasks taking consecutive steps never race their reports, which the route would refuse out of
+// order. Each has a time limit: a report that gets no answer holds up nothing.
+let updateReports: Promise<void> = Promise.resolve()
 
-// One step, or its failure, reported to the dashboard's restart progress route (the "Upgrade required" toast shows it). A step the session's row already
-// holds is taken as reported; any other refusal is told in a toast and the restart carries on: the report shows the operator where it stands, it decides nothing.
-function reportRestartProgress($: any, step: RestartStep, failed: string | null = null): Promise<void> {
-  const sent = restartReports.then(async () => {
-    const answer = await api($, 'POST', RESTART_PROGRESS_PATH, { body: progressBody(step, failed) })
-    if (progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body).kind === 'refused') $.ui.toast(`50 Arms could not report the restart step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX))
+// One step, or its failure, reported to the dashboard's progress route (the "Upgrade required" toast shows it). A step the session's row already holds is taken as reported;
+// any other refusal is told in a toast and the update carries on: the report shows the operator where it stands, it decides nothing.
+function reportProgress($: any, step: UpdateStep, failed: string | null = null, installed: UpdateRun['installed'] = null): Promise<void> {
+  const sent = updateReports.then(async () => {
+    const answer = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'POST', PROGRESS_PATH, { body: progressBody(step, failed, installed) }), (): Api => ({ ok: false, status: 0, body: { error: 'the dashboard did not answer the progress report in time' }, sentence: true }))
+    if (progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body).kind === 'refused') $.ui.toast(`50 Arms could not report the update step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX))
   })
-  restartReports = sent.catch(() => {})
+  updateReports = sent.catch(() => {})
   return sent
 }
 
-// The run leaves `running` with `reason`, by one compare-and-set: the run as it ended, or null when it had already ended. Only the task whose end won acts on it.
-// `unsettled`: the run ends without knowing for sure whether the fork took over, so the first answer that proves something settles it (settleUnsettled).
-async function endRun($: any, reason: string, unsettled: RestartRun['unsettled'] = null): Promise<RestartRun | null> {
-  stopRestartTicker()
-  let ended: RestartRun | null = null
-  await update($, restartRun, cur => {
-    if (cur === null || cur.outcome !== 'running') return cur
-    ended = { ...failRun(cur, reason), unsettled }
-    return ended
+// The run's current step failed with `reason`: kept on the run and reported. The next ready tries it again (readyAction).
+async function failStep($: any, release: string, reason: string): Promise<void> {
+  let step: UpdateStep | null = null
+  const run = await updateOwned($, release, cur => {
+    step = cur.step
+    return cur.step === 'done' ? cur : { ...cur, failed: reason.slice(0, PROGRESS_FAILED_MAX), busy: false }
   })
-  return ended as RestartRun | null
+  const failedStep = step as UpdateStep | null
+  if (run !== null && failedStep !== null && failedStep !== 'done') await reportProgress($, failedStep, reason)
+  if (run !== null && failedStep === 'update') await tellHeldStop($)
 }
 
-// A run that ended without knowing for sure whether the fork took over (endUndecided, endFork) is settled by the first of this session's own dashboard answers
-// that proves something (takeOverOf). One saying the key was taken over means the fork took over (after all, or in the moment before its archive): the person is
-// told to archive this session, and its sign-in paths hold from then on (`takenOver`). One that answers reports an undecided run's failure at handover, which
-// this session's key can still report, and settles an archived fork as no take-over. Taken by one compare-and-set, so it is settled once.
-async function settleUnsettled($: any, outcome: Api): Promise<void> {
-  const key = takeOverOf(outcome)
-  if (key === 'unknown' || (await read($, restartRun))?.unsettled == null) return
-  let taken: RestartRun['unsettled'] = null
-  await update($, restartRun, cur => {
-    if (cur === null || cur.unsettled === null) return cur
-    taken = cur.unsettled
-    return { ...cur, unsettled: null, takenOver: cur.takenOver || key === 'taken-over' }
-  })
-  const settled = taken as RestartRun['unsettled']
-  if (settled === null) return
-  if (key === 'taken-over') return $.ui.toast(settled.kind === 'undecided' ? LATE_TAKE_OVER_TOAST : ARCHIVED_FORK_TAKE_OVER_TOAST)
-  if (settled.kind === 'undecided') await reportRestartProgress($, 'handover', settled.reason)
+// The run moves on to `step` (not failed), reported.
+async function takeStep($: any, release: string, step: UpdateStep): Promise<boolean> {
+  if ((await updateOwned($, release, cur => ({ ...cur, step, failed: null }))) === null) return false
+  await reportProgress($, step)
+  return true
 }
 
-// A failed run is told once: the toast names the step and why, and the step is reported failed while this session can still report it (failedStepToReport).
-async function tellFailure($: any, run: RestartRun, reason: string): Promise<void> {
-  $.ui.toast(failureToast(run.step, reason).slice(0, FAILURE_TOAST_MAX))
-  const step = failedStepToReport(run.step)
-  if (step !== null) await reportRestartProgress($, step, reason)
-}
-
-// The run ended at its current step. A run that had asked the model to wrap up and never started a fork leaves a model that stopped its work and ended its turn:
-// it is told once that the restart did not happen and to carry on (tellModelNotRestarted); one that did start a fork is never told (the fork may hold the work).
-// `tellModel` false: a run cut off by a reload inside the fork's start cannot know whether the fork exists, so the model is not told to carry on.
-async function failRestart($: any, reason: string, tellModel = true): Promise<void> {
-  const run = await endRun($, reason)
-  if (run === null) return
-  await tellFailure($, run, reason)
-  if (tellModel && run.fork === null && !run.takenOver) await tellModelNotRestarted($, run, reason)
-}
-
-// The ask told the model to stop everything and end its turn, so a run that fails after it leaves the model idle with nothing to wake it: one event tells it the
-// restart did not happen, why, and to carry on. It is the run's only telling, sent by whichever task won the run's end, so once. A run never asked (askedAt null) tells nothing.
-async function tellModelNotRestarted($: any, run: RestartRun, reason: string): Promise<void> {
-  if (run.askedAt === null) return
-  const notTold = await submitEvent($, restartFailedText(reason))
-  if (notTold !== null) $.ui.toast(`50 Arms could not tell the session its restart did not happen: ${notTold}`.slice(0, FAILURE_TOAST_MAX))
-}
-
-// Whether the restart holds every sign-in path still (handshake.ts holdsSignIn): read by the sign-in watch, the ready loop's access stop and the machine
-// registration watch.
-async function restartHoldsSignIn($: any): Promise<boolean> {
-  return holdsSignIn(await read($, restartRun))
-}
-
-// The desktop app's record of this session (`get_session` with `self`), parsed; it throws when the app refuses it.
-async function appSelf($: any): Promise<any> {
-  return appSession($, 'self')
-}
-
-// the permission mode in the app's record of a session, or null when it names none: the one reader, for the restart and the move
-const permissionModeOf = (record: any): string | null => (typeof record?.permissionMode === 'string' ? record.permissionMode : null)
-
-// The desktop app's record of a session (`get_session`: its `isArchived`, and for a session another started its `parentSessionId` and `detached`), parsed;
-// it throws when the app refuses it.
-async function appSession($: any, sessionId: string): Promise<any> {
-  return JSON.parse(mcpText(await desktopCall($, 'get_session', { session_id: sessionId })))
-}
-
-// The first steps: the permission-mode gate, the update step, and the one ask to the model; the quiet check takes it from there.
-async function runRestart($: any): Promise<void> {
-  const self = await appSelf($)
-  const mode = permissionModeOf(self)
-  if (!permitsRestart(mode)) {
-    await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' ? cur : notAutomatic(cur, mode)))
-    return
+// One of the plugin's scripts (`node <script> <args>`), its last printed line read as its outcome.
+async function runUpdateScript($: any, args: string[], env: unknown, timeoutMs: number, what: string): Promise<ScriptOutcome> {
+  try {
+    const r = await $.process.run(['node', ...args], { env, timeoutMs })
+    return scriptOutcomeOf(what, r.exitCode, r.stdout)
+  } catch (err) {
+    return { ok: false, reason: `${what} could not run: ${errMessage(err)}` }
   }
-  const appSessionId = typeof self?.sessionId === 'string' ? self.sessionId : null
-  if (appSessionId === null) return failRestart($, 'the desktop app named no session id for this session')
-  await update($, restartRun, cur => (cur === null ? cur : { ...cur, appSessionId }))
-  if (!(await takeRestartStep($, 'update'))) return
-  const updated = await runUpdateStep($)
-  if (!updated.ok) return failRestart($, updated.reason)
-  if (!(await takeRestartStep($, 'quiet'))) return
-  armRestartQuiet($)
-  // the prompt settles when it enters the session, so a turn end after this is the ask's own turn or a later one, never a turn that was running before it
-  const notTold = await submitEvent($, restartAskText())
-  if (notTold !== null) return failRestart($, `the session could not be asked to wrap up: ${notTold}`)
-  const askedAt = await $.clock.now()
-  await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' ? cur : { ...cur, askedAt }))
 }
 
-// The plugin's update step (scripts/update-for-restart.mjs): the newest plugin and platform MCP installed and recorded, so the fork's server starts the new version.
-async function runUpdateStep($: any): Promise<UpdateOutcome> {
+// Step `update`, then `waiting`: the newest plugin and platform MCP are installed (scripts/update-for-restart.mjs, detached from whatever found the release), and reporting
+// `waiting` is what makes 50 Arms tell the agent. A failure is the step's, and a ready tries it again.
+async function installUpdate($: any, release: string): Promise<void> {
+  await reportProgress($, 'update')
+  const outcome = await runInstall($)
+  if (!outcome.ok) return failStep($, release, outcome.reason)
+  const installed = outcome.installed
+  if ((await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, installed, busy: false }))) === null) return
+  await reportProgress($, 'waiting', null, installed)
+  await noteUpdateReady($)
+}
+
+async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> {
   try {
     const env = await $.process.hookEnv()
-    const r = await $.process.run(['node', `${$.plugin.root}/scripts/update-for-restart.mjs`], { env, timeoutMs: UPDATE_TIMEOUT_MS })
-    return updateOutcomeOf(r.exitCode, r.stdout)
+    const r = await $.process.run(['node', `${$.plugin.root}/scripts/update-for-restart.mjs`, await $.session.cwd()], { env, timeoutMs: UPDATE_TIMEOUT_MS })
+    return installOutcomeOf(r.exitCode, r.stdout)
   } catch (err) {
     return { ok: false, reason: `the update step could not run: ${errMessage(err)}` }
   }
 }
 
-function armRestartQuiet($: any): void {
-  stopRestartTicker()
-  restartTicker = $.clock.every(QUIET_CHECK_MS, () => detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($))))
+// The event stream refused the session's platform MCP server for being below its floor: the relay stops, and that server cannot hear the dashboard's request to compact for the
+// update, so the plugin tells the agent the update is ready itself (noteUpdateReady). The stop is kept for that, whatever the update's state is now (an install that finishes later
+// tells it then). True when the stop is handled here: the update is installing or waiting, so the server's own words ("restart this session, or reconnect in /mcp") are held back
+// (the one way to update a running session is in place, so no text may send the agent to do that by hand); false leaves the stop's own handling, which tells them. A session under no
+// compaction handshake is told too: its agent's ready is answered with a release like any other's (noteReadyAnswer).
+async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fix: string }): Promise<boolean> {
+  // the relay stopped again (a connect or a load started it again) is the same stop: a notice it already claimed is not claimed a second time, which would only enter beside the first
+  await update($, outdatedStop, cur => (cur === null ? { detail: got.detail, fix: got.fix, told: false } : { ...cur, detail: got.detail, fix: got.fix }))
+  const upd = await read($, sessionUpdate)
+  if (!updateInstalling(upd) && !updateWaits(upd) && !updateReplacing(upd)) return false
+  if (!(await setRelay($, run, 'stopped', got.fix))) return true
+  relayHalted = { planId: run.planId }
+  await noteUpdateReady($)
+  return true
 }
 
-// A main turn ended: the model has ended a turn since it was asked to wrap up, and this may be the quiet point.
-async function restartTurnEnded($: any): Promise<void> {
-  const run = await read($, restartRun)
-  if (run === null || run.outcome !== 'running' || run.askedAt === null || (run.step !== 'quiet' && run.step !== 'stop')) return
-  if (!run.askEnded) await update($, restartRun, cur => (cur === null ? cur : { ...cur, askEnded: true }))
-  detach($, '50 Arms restart', guardRestart($, checkRestartQuiet($)))
-}
-
-// Where the session stands while it waits for its quiet point; at the quiet point the fork starts, once (the step is taken before it). `stop` is taken at the
-// first look that finds the ask's turn over (a no-op after), so it is reported even when nothing was left running to stop. Past the stop deadline (from the
-// ask) the run fails at `stop`, naming what still runs, so no run waits forever.
-async function checkRestartQuiet($: any): Promise<void> {
-  const run = await read($, restartRun)
-  if (run === null || run.outcome !== 'running' || (run.step !== 'quiet' && run.step !== 'stop')) return
-  const activity = { askEnded: run.askEnded, turnRunning: (await read($, turn)).isRunning, subAgents: await read($, runningAgents), shells: await read($, readyShells) }
-  const where = quietStep(activity)
-  if (where !== 'waiting') await takeRestartStep($, 'stop')
-  if (where === 'ready') {
-    if (!(await takeRestartStep($, 'fork'))) return
-    stopRestartTicker()
-    return forkSession($)
-  }
-  if (run.askedAt === null || (await $.clock.now()) < run.askedAt + STOP_DEADLINE_MS) return
-  await takeRestartStep($, 'stop')
-  await failRestart($, stillRunning(activity))
-}
-
-// The succession grant, the restart record, the fork; then the take-over is awaited. The record is written before the fork starts and names the fork once its
-// start answered, so the fork's plugin knows it is this restart's fork, and what it must hold.
-async function forkSession($: any): Promise<void> {
-  const run = await read($, restartRun)
-  const home = await homeDir($)
-  const recordPath = home === null || run?.appSessionId == null ? null : restartRecordPath(home, run.appSessionId)
-  if (run === null || recordPath === null) return failRestart($, 'no home folder or no plain desktop session id to write the restart record under')
-  const answer = await api($, 'POST', SUCCESSION_GRANT_PATH, { body: { succession: true } })
-  if (!answer.ok) return failRestart($, `the succession grant was refused: ${refusalText(answer)}`)
-  const grant = successionGrantOf(answer.body)
-  if (typeof grant === 'string') return failRestart($, grant)
-  await update($, restartRun, cur => (cur === null ? cur : { ...cur, grant }))
-  const record = { predecessor: run.appSessionId as string, release: run.release, grant_id: grant.id, agent_id: grant.agentId, agent_name: grant.agentName, target: grant.target, written_at: await $.clock.now(), taken_up_at: null }
-  await $.fs.write(recordPath, recordText({ ...record, fork_session_id: null }))
-  const forkTitle = (await read($, title)) ?? 'Restarted session'
-  const started = await $.mcp.call(APP_START_SERVER, 'start_session', { initiation: 'user_asked', context: 'fork', title: forkTitle.slice(0, FORK_TITLE_MAX), prompt: forkPromptText(grant) })
-  const said = mcpText(started)
-  const forkId = started?.isError === true ? null : startedSessionIdOf(said)
-  // no fork started: the grant ends by itself at its deadline, and this session carries on as it is
-  if (forkId === null) return failRestart($, `the desktop app started no fork: ${said.slice(0, 200) || 'no answer'}`)
-  await $.fs.write(recordPath, recordText({ ...record, fork_session_id: forkId }))
-  const deadline = (await $.clock.now()) + REPORT_DEADLINE_MS
-  await update($, restartRun, cur => (cur === null ? cur : { ...cur, fork: { sessionId: forkId, deadline } }))
-  if (!(await takeRestartStep($, 'handover'))) return
-  armRestartReport($)
-}
-
-const SUCCESSION_GRANT_PATH = '/api/session-launch-grants'
-// the desktop app shows a session's title in its row; the start tool takes one under 60 characters
-const FORK_TITLE_MAX = 59
-
-function armRestartReport($: any): void {
-  stopRestartTicker()
-  restartTicker = $.clock.every(REPORT_POLL_MS, () => detach($, '50 Arms restart', guardRestart($, checkForkReport($))))
-}
-
-// The hand-off, looked at until its deadline. A report from this run's fork that shows the grant's team agent and target is the take-over itself (judgeReport):
-// this session detaches the fork and archives itself at once, whatever the fork judged of its own version (it reports that itself). A report that does not
-// show it (another agent or hold, or the fork's own row read that failed), or no report by the deadline, proves nothing on its own: this session's own key
-// decides (settleHandover). A report from an earlier fork is no report. One look at a time: a look whose row read is slow makes the next ticks skip.
-async function checkForkReport($: any): Promise<void> {
-  if (forkReportBusy) return
-  forkReportBusy = true
-  try {
-    await lookForForkReport($)
-  } finally {
-    forkReportBusy = false
-  }
-}
-
-async function lookForForkReport($: any): Promise<void> {
-  const run = await read($, restartRun)
-  if (run === null || run.outcome !== 'running' || run.step !== 'handover' || run.fork === null || run.appSessionId === null) return stopRestartTicker()
-  const forkId = run.fork.sessionId
-  const home = await homeDir($)
-  const path = home === null ? null : forkReportPath(home, run.appSessionId)
-  // a report that does not parse may be one the fork is still writing (a file write is not atomic): it is read again until the deadline, then its fault is named
-  let fault: string | null = home === null ? 'no home folder to read the fork report from' : null
-  if (path !== null && (await $.fs.exists(path))) {
-    const report = parseReport(await $.fs.read(path))
-    if (typeof report === 'string') fault = report
-    else if (report.fork_session_id === forkId) {
-      const verdict = judgeReport(run, report)
-      return verdict.ok ? handOff($, forkId) : settleHandover($, run, forkId, verdict.reason)
-    }
-  }
-  if ((await $.clock.now()) < run.fork.deadline) return
-  await settleHandover($, run, forkId, fault ?? `the fork took nothing over within ${REPORT_DEADLINE_MS / 1000} s`)
-}
-
-// No proof yet from the fork, so this session's own row read decides (takeOverOf), before anything is archived, never on a guess. Its key was taken over: the fork took
-// over (the dashboard ends it at the fork's first connect), so the fork is kept (handOff). It still answers: no take-over, so the fork is stopped for `reason`
-// (endFork). A read that proved nothing (an unreachable dashboard, a server error, a thrown call) is read again on the next look for up to UNDECIDED_WAIT_MS
-// from the first such read; still nothing proven then, neither session is archived (endUndecided).
-async function settleHandover($: any, run: RestartRun, forkId: string, reason: string): Promise<void> {
-  const me = await api($, 'GET', SESSION_SELF_PATH)
-  const key = takeOverOf(me)
-  if (key === 'taken-over') return handOff($, forkId)
-  if (key === 'live') return endFork($, reason)
-  const now = await $.clock.now()
-  if (run.undecidedUntil === null) {
-    await update($, restartRun, cur => (cur === null || cur.outcome !== 'running' || cur.undecidedUntil !== null ? cur : { ...cur, undecidedUntil: now + UNDECIDED_WAIT_MS }))
+// Once the relay stopped for an outdated server and the update is installed and waiting, the agent is told, with the bundle's own text of the event, that the update is ready and the compaction
+// for it is mandatory (UPDATE_READY_EVENT). Once at the stop, and again once at each main-loop turn the session begins (updateNoticeAtTurn), until a ready is accepted: the claim is one
+// compare-and-set. A text the bundle could not be read for is not told and the claim is given back, so the next compaction sync (every turn end and idle check) tells it once the bundle is
+// current again. No toast: the held context's own hold line already tells the agent, and the idle check runs every few seconds, so a toast per failed try would repeat for as long as the
+// bundle is held.
+async function noteUpdateReady($: any): Promise<void> {
+  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null) return
+  let claimed = false
+  await update($, outdatedStop, cur => {
+    claimed = cur !== null && !cur.told
+    return claimed ? { ...cur!, told: true } : cur
+  })
+  if (!claimed) return
+  const outcome = await tellEvent($, UPDATE_READY_EVENT, null, await hookBudget($, null), { extra: UPDATE_READY_SLOTS, mechanisms: ['plugin.prompt'] })
+  if (outcome.kind === 'texts' && outcome.entries.length > 0) {
+    for (const text of outcome.entries) tellModelAwake(text)
     return
   }
-  if (now < run.undecidedUntil) return
-  await endUndecided($, `${reason}; and this session's own dashboard read proved nothing about its key for ${UNDECIDED_WAIT_MS / 1000} s (last: ${refusalText(me)})`)
+  await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
 }
 
-// A fork that failed its hand-off before taking over (this session's key still answers) is stopped (archived, which ends its process; the app's stop tool only
-// interrupts a turn) and this session keeps running. The run is ended first, by its compare-and-set, and only the task whose end won stops the fork; the
-// failure says whether the stop itself failed. A fork can still connect by its grant in the moment between this session's last read and the archive, and no
-// route withdraws a grant first, so the run stays unsettled (`fork_archived`): the failure report goes first, and its own answer (or any later one) settles it;
-// the toast that this session keeps running is shown only when no answer so far said this session's key has ended.
-async function endFork($: any, reason: string): Promise<void> {
-  const run = await endRun($, reason, { kind: 'fork_archived' })
-  if (run === null || run.fork === null) return
-  let stopped = ''
+// A main-loop turn begun by anything but the plugin's own prompt (a person, another session, a finished sub-agent or command) while the stopped stream cannot carry the dashboard's
+// request: the notice is told once more. Its text says it comes again on every turn until the update is applied, and a ready refused because the dashboard had not asked yet (it had
+// no compaction request open) must not use it up. The plugin's own prompt arms nothing, so the notice never starts a turn that tells it again.
+async function updateNoticeAtTurn($: any): Promise<void> {
+  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null) return
+  await update($, outdatedStop, cur => (cur === null || !cur.told ? cur : { ...cur, told: false }))
+  await noteUpdateReady($)
+}
+
+// An install that failed leaves a stop whose own words were held back for it: they are told now, since no update is coming to say anything else.
+async function tellHeldStop($: any): Promise<void> {
+  let stop: OutdatedStop | null = null
+  await update($, outdatedStop, cur => {
+    stop = cur !== null && !cur.told ? cur : null
+    return stop === null ? cur : { ...cur!, told: true }
+  })
+  const held = stop as OutdatedStop | null
+  if (held !== null) await tellModel($, stoppedLine(held.detail, held.fix))
+}
+
+// A failed install starts again (the ready's compaction or clear runs alone).
+async function retryInstall($: any): Promise<void> {
+  let taken: string | null = null
+  await update($, sessionUpdate, cur => {
+    if (cur === null || cur.step !== 'update' || cur.failed === null || cur.busy) return cur
+    taken = cur.release
+    return { ...cur, failed: null, busy: true }
+  })
+  const release = taken as string | null
+  if (release === null) return
+  updateDriven = true
+  detach($, UPDATE_TASK, guardUpdate($, release, installUpdate($, release)))
+}
+
+// The one function that acts on a ready (item 101903), called where the plugin starts a compaction or clear for it: `startReadyCompaction` (both branches) and `runReset`, through
+// actWithUpdate. It acts only when the session's own row still lists it as behind, or the last compaction step failed. True when the compaction or clear that follows reports `compact`
+// and `done`: only after a server step that passed its checks, or a compaction tried again. After a failed or skipped update the compaction or clear runs alone and reports nothing.
+async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
+  // the row read goes through api(), whose check starts the install of a higher release once no step works (readyAction then finds it busy: not while installing)
+  const row = await api($, 'GET', SESSION_SELF_PATH)
+  const outdated = row.ok && releaseOfClientVersions(row.body) !== null
+  const run = await read($, sessionUpdate)
+  // another release took the run over meanwhile: this ready's update is not its
+  if (run === null || run.release !== release) return false
+  const action = readyAction(run, outdated)
+  if (action === 'none') return false
+  if (action === 'install') {
+    await retryInstall($)
+    return false
+  }
+  if (action === 'server' && !(await replaceServer($, release, row.body, how))) return false
+  return takeCompactStep($, release, how)
+}
+
+// The new server is the one that serves the event stream: a relay that stopped for the old one starts again as soon as the old one has ended (its stop is no longer true).
+async function resumeRelayAfterReplace($: any): Promise<void> {
+  await update($, outdatedStop, () => null)
+  relayHalted = null
+  await syncRelay($)
+}
+
+// Step `server`: the new version is started once as a check, the session's own server alone is ended, and the new one is checked. False when it did not pass (the failure is the
+// step's, and reported) or was not due (the desktop's reload has not come). Never throws.
+async function replaceServer($: any, release: string, rowBody: any, how: 'compact' | 'clear'): Promise<boolean> {
+  let taken = false
+  await updateOwned($, release, cur => {
+    taken = !cur.busy
+    return taken ? { ...cur, busy: true, before: holdOf(rowBody), how } : cur
+  })
+  if (!taken) return false
+  updateDriven = true
   try {
-    await desktopCall($, 'archive_session', { session_id: run.fork.sessionId, reason: 'A restart fork that failed its hand-off' })
+    const env = await $.process.hookEnv()
+    const root = String($.plugin.root)
+    const reload = await runUpdateScript($, [`${root}/scripts/check-reload.mjs`, root, await $.session.cwd()], env, RELOAD_CHECK_TIMEOUT_MS, 'the reload check')
+    if (!reload.ok && reload.pending === true) {
+      // the desktop's plugin reload has not loaded the installed version yet: the compaction or clear runs alone and the next ready tries the update
+      await updateOwned($, release, cur => ({ ...cur, busy: false }))
+      return false
+    }
+    if (!(await takeStep($, release, 'server'))) return false
+    if (!reload.ok) return await serverFailed($, release, reload.reason)
+    const run = await read($, sessionUpdate)
+    const minimum = releaseOfClientVersions(rowBody)?.mcp?.need ?? (typeof rowBody?.clientVersions?.mcp?.version === 'string' ? rowBody.clientVersions.mcp.version : (run?.minimum ?? null))
+    if (minimum === null) return await serverFailed($, release, 'the session row names no platform MCP version the new server must reach')
+    const started = await runUpdateScript($, [`${root}/scripts/check-server-start.mjs`, root, minimum], env, START_CHECK_TIMEOUT_MS, 'the start check')
+    if (!started.ok) return await serverFailed($, release, started.reason)
+    // once more right before the end, so the start the end causes finds this module's root under the id current at that moment (item 101830)
+    await writeRootFile($)
+    const host = await hostSessionId($)
+    const home = await homeDir($)
+    const pointer = host === null || home === null ? null : pointerPath(home, host)
+    const engine = enginePidOf(env)
+    if (pointer === null || engine === null) return await serverFailed($, release, 'the session has no desktop session id, home folder or engine pid to name its own server by')
+    const ended = await runUpdateScript($, [`${root}/scripts/end-own-server.mjs`, pointer, String(engine)], env, END_TIMEOUT_MS, 'the end of the server')
+    if (!ended.ok) return await serverFailed($, release, ended.reason)
+    // at once, before the checks: a new platform MCP server sends no heartbeat and opens no event stream until the relay's first wait, and the dashboard keeps the session's
+    // team agent only while one of them (or the agent's own call) stamps it alive within a minute, so a relay started only after the checks lost the agent while they ran
+    await resumeRelayAfterReplace($)
+    const found = await checkNewServer($, (await read($, sessionUpdate))?.before ?? null, minimum)
+    if (found !== null) return await serverFailed($, release, found)
+    return true
   } catch (err) {
-    stopped = `; stopping the fork failed too: ${errMessage(err)}`
-  }
-  const failed = `${reason}${stopped}`
-  const step = failedStepToReport(run.step)
-  if (step !== null) await reportRestartProgress($, step, failed)
-  const settled = await read($, restartRun)
-  if (settled?.takenOver !== true) {
-    $.ui.toast(failureToast(run.step, failed).slice(0, FAILURE_TOAST_MAX))
-    // the fork is stopped and this session keeps its work, so it is told to carry on (the model had stopped everything for the ask)
-    await tellModelNotRestarted($, run, reason)
+    return await serverFailed($, release, errMessage(err))
   }
 }
 
-// Nothing proven within the bounded wait: neither session is archived, the run ends failed, and the person is told both sessions run and which to close. The
-// failure is reported once one of this session's dashboard calls answers again (settleUnsettled): now it would only be refused.
-async function endUndecided($: any, reason: string): Promise<void> {
-  const run = await endRun($, reason, { kind: 'undecided', reason })
-  if (run !== null) $.ui.toast(undecidedToast(run, reason).slice(0, FAILURE_TOAST_MAX))
+async function serverFailed($: any, release: string, reason: string): Promise<false> {
+  await failStep($, release, reason)
+  return false
 }
 
-// The fork took over: it moves to top level, then this session archives itself (its conversation ends there). A refused detach or archive is a failed step:
-// the fork keeps running and carries the work on, this session stays with nothing held, and nothing retries.
-async function handOff($: any, forkId: string): Promise<void> {
-  if (!(await takeRestartStep($, 'detach'))) return
-  stopRestartTicker()
-  await update($, restartRun, cur => (cur === null ? cur : { ...cur, takenOver: true }))
-  try {
-    await desktopCall($, 'detach_session', { session_id: forkId })
-  } catch (err) {
-    return failRestart($, `detaching the fork failed: ${errMessage(err)}`)
-  }
-  if (!(await takeRestartStep($, 'archive'))) return
-  try {
-    await desktopCall($, 'archive_session', { session_id: 'self', reason: 'Restarted onto the new 50 Arms version; its fork carries on the work' })
-  } catch (err) {
-    return failRestart($, `archiving this session failed: ${errMessage(err)}`)
-  }
-  await takeRestartStep($, 'done')
-}
-
-// After a reload of the module: a run waiting for its quiet point or its take-over takes that up again. A run cut off inside a step that awaits the outside
-// world (the update, the fork's start, the detach or the archive) cannot know where that step got to, so it ends there: never a second fork.
-async function resumeRestart($: any): Promise<void> {
-  if (restartDriven) return
-  const run = await read($, restartRun)
-  if (run === null || run.outcome !== 'running') return
-  restartDriven = true
-  if (run.step === 'quiet' || run.step === 'stop') return armRestartQuiet($)
-  if (run.step === 'handover') return armRestartReport($)
-  await failRestart($, `the plugin reloaded during ${run.step === null ? 'its start' : `"${run.step}"`}; not retried, so no second fork starts`, run.step !== 'fork')
-}
-
-// This session's own connect succeeded. When it is a restart's fork (its parent session wrote a restart record naming it, not yet taken up), it starts its
-// watch (`forkWatch`, kept in $.state, so a reload of the module goes on from it) and then marks the record taken up (so no later connect takes it up again).
-// The watch judges the fork's own take-over from its own row read (judgeTakeOver: its agent, its hold, whether the dashboard still lists it as behind),
-// writes the report beside the record, reports handover or its failure, and then follows its predecessor's detach and archive. A session that is no such fork
-// does nothing.
-async function takeUpRestart($: any): Promise<void> {
-  if (forkTakingUp || (await read($, forkWatch)) !== null) return
-  forkTakingUp = true
-  try {
-    await takeUpRecord($)
-  } finally {
-    forkTakingUp = false
-  }
-}
-
-async function takeUpRecord($: any): Promise<void> {
-  const home = await homeDir($)
-  if (home === null) return
-  const self = await appSelf($)
-  const parent = self?.parentSessionId
-  const own = self?.sessionId
-  if (typeof parent !== 'string' || typeof own !== 'string') return
-  const recordPath = restartRecordPath(home, parent)
-  if (recordPath === null || forkReportPath(home, parent) === null) return
-  // the predecessor names its fork in the record right after the start answered, which can be after this connect: looked for a short while
-  const until = (await $.clock.now()) + RECORD_WAIT_MS
-  // no record at all: this session is no restart's fork. One that does not parse may be one the predecessor is still writing.
-  let record: RestartRecord | null = null
+// The checks after the end (item 101831), each tried until AFTER_END_WAIT_MS has passed: one own call gets an answer from the new server (Claude Code starts it by itself for the
+// call), the session's row names the same agent and hold, and its tool list is the new server's, at `minimum` or newer (the version marker in `restart_notice`, the new server's own
+// answer and the only proof that counts that the server switched; the row's versions lag it). Null when they pass, else what was found last.
+async function checkNewServer($: any, before: UpdateHold | null, minimum: string): Promise<string | null> {
+  const until = (await $.clock.now()) + AFTER_END_WAIT_MS
+  let found = 'the new server answered nothing'
   for (;;) {
-    if (!(await $.fs.exists(recordPath))) return
-    record = parseRecord(await $.fs.read(recordPath))
-    if (record?.fork_session_id === own) break
-    if ((await $.clock.now()) >= until) return
-    await $.clock.sleep(RECORD_POLL_MS)
+    const row = await api($, 'GET', SESSION_SELF_PATH)
+    if (!row.ok) found = `the session's own call after the end failed: ${refusalText(row)}`
+    else {
+      const checked = rowCheck(before, row.body)
+      if (!checked.ok) found = checked.reason
+      else {
+        let tools: unknown = null
+        try {
+          tools = await $.tool.list()
+        } catch (err) {
+          found = `the session's tool list could not be read: ${errMessage(err)}`
+        }
+        if (tools !== null) {
+          const listed = toolListCheck(tools, minimum)
+          if (listed.ok) return null
+          found = listed.reason
+        }
+      }
+    }
+    if ((await $.clock.now()) >= until) return found
+    await $.clock.sleep(AFTER_END_POLL_MS)
   }
-  if (record === null || record.taken_up_at !== null) return
-  const { v: _v, ...fields } = record
-  const now = await $.clock.now()
-  // the watch is written before the record is marked: a reload between the two finds the watch and goes on from it, and a later connect takes nothing up
-  await update($, forkWatch, () => newForkWatch(parent, own, record as RestartRecord, now))
-  await $.fs.write(recordPath, recordText({ ...fields, taken_up_at: now }))
-  armForkWatch($)
-  await lookAtPredecessor($)
 }
 
-const RECORD_POLL_MS = 1_000
-
-function armForkWatch($: any): void {
-  forkTicker?.cancel()
-  forkTicker = $.clock.every(REPORT_POLL_MS, () => detach($, '50 Arms restart', lookAtPredecessor($)))
+// Step `compact`: reported before the compaction or clear starts. A clear can end the session's process, which takes `$.state` with it, so what the step needs is kept in `$.store`
+// under the desktop session's host id as the clear's own mark is; the new process's first start judges it (finishMarkedUpdate).
+async function takeCompactStep($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
+  const idBefore = String(await $.session.id())
+  updateDriven = true
+  if ((await updateOwned($, release, cur => ({ ...cur, step: 'compact', failed: null, busy: true, idBefore, how, acted: false }))) === null) return false
+  await reportProgress($, 'compact')
+  const host = how === 'clear' ? await hostSessionId($) : null
+  if (host !== null) {
+    const now = await $.clock.now()
+    await storeOp($, { op: 'set', key: updateMarkKey(host), value: { release, at: now, until: now + UPDATE_MARK_TTL_MS } })
+  }
+  return true
 }
 
-function endForkWatch($: any): Promise<void> {
-  forkTicker?.cancel()
-  forkTicker = null
-  return update($, forkWatch, () => null)
-}
-
-// One look of the fork. Until it has judged its own row (`last` null) the look is that judgement (judgeOwnRow). Then it looks at its predecessor: detach once
-// it was moved to top level, then archive and done once the predecessor is archived (the predecessor's key ended at the take-over, so it cannot report them);
-// each step reported is kept in `forkWatch`, so a reload goes on from it. A step that has not happened by the watch's end is reported failed, with why.
-async function lookAtPredecessor($: any): Promise<void> {
-  if (forkLookBusy) return
-  forkLookBusy = true
-  try {
-    const watch = await read($, forkWatch)
-    if (watch === null) return endForkWatch($)
-    if (watch.last === null) return judgeOwnRow($, watch)
-    let seen = { detached: false, parentArchived: false }
-    let fault: string | null = null
+// The compaction or clear a ready starts, with the update before it. `act` is that compaction or clear: it answers which one it ran (a clear a turn made unsafe becomes a compaction),
+// or null when it ran none, and throws when it failed. It ALWAYS runs: an update that fails, or one that is not due, never holds it back. When the update's server step passed (or a
+// failed compaction is tried again), what came back is judged after it and reported (`done`, or the failure of step `compact`).
+async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boolean) => Promise<'compact' | 'clear' | null>): Promise<void> {
+  // no update in this session: the compaction or clear starts at once, as it did before updates existed
+  if (!updateKnown) {
+    await act(false)
+    return
+  }
+  // `hasRun` (the act's argument) says this session has an update run, so time may have passed since the ready: the act judges again whether its clear is still safe
+  const release = (await read($, sessionUpdate))?.release ?? null
+  let follows = false
+  if (release !== null) {
     try {
-      seen = { detached: (await appSelf($))?.detached === true, parentArchived: (await appSession($, watch.parent))?.isArchived === true }
+      follows = await updateBeforeAct($, release, how)
     } catch (err) {
-      fault = errMessage(err)
+      await failStep($, release, errMessage(err)).catch(() => {})
     }
-    let last: RestartStep = watch.last
-    for (const step of forkStepsToReport(last, seen)) {
-      await reportRestartProgress($, step)
-      last = step
-      await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: step }))
-    }
-    if (last === 'done') return endForkWatch($)
-    if ((await $.clock.now()) < watch.until) return
-    const stall = forkStall(last)
-    if (stall !== null) await reportRestartProgress($, stall.step, fault === null ? stall.failed : `${stall.failed}; reading the sessions failed: ${fault}`)
-    await endForkWatch($)
-  } finally {
-    forkLookBusy = false
+  }
+  // only the act that reports its result resets it: another ready acting while this one's compaction is judged must not clear what it waits for
+  if (follows) mainCompaction = null
+  // a session id that cannot be read must not keep the compaction or clear from running, nor leave the step busy: the step fails with it, and finishCompact ends it
+  let idBefore = ''
+  let idFault: string | null = null
+  try {
+    idBefore = String(await $.session.id())
+  } catch (err) {
+    idFault = `the session id could not be read: ${errMessage(err)}`
+  }
+  let ran: 'compact' | 'clear' | null = null
+  let thrown: unknown = null
+  // a reload after this write finds the compaction or clear started; one before it finds it owed and starts it
+  if (follows && release !== null) await updateOwned($, release, cur => ({ ...cur, acted: true }))
+  try {
+    ran = await act(true)
+  } catch (err) {
+    thrown = err
+  }
+  if (follows && release !== null) await finishCompact($, release, ran, idBefore, thrown === null ? idFault : errMessage(thrown))
+  if (thrown !== null) throw thrown
+}
+
+// What came back, judged: a clear by the session's id changing, a compaction by the result `session.compact` settled (a skip or an error is a failed step, never a done one).
+async function compactionFailure($: any, ran: 'compact' | 'clear' | null, idBefore: string, actError: string | null): Promise<string | null> {
+  if (actError !== null) return `the ${ran ?? 'compaction'} failed: ${actError}`
+  if (ran === null) return 'the compaction or clear did not run: the session had work again'
+  if (ran === 'clear') return String(await $.session.id()) !== idBefore ? null : 'the clear did not change the session id'
+  const until = (await $.clock.now()) + COMPACT_RESULT_WAIT_MS
+  for (;;) {
+    const result = mainCompaction
+    if (result !== null) return result.ok ? null : (result.reason ?? 'the compaction was skipped')
+    if ((await $.clock.now()) >= until) return 'the compaction came back with no result'
+    await $.clock.sleep(COMPACT_RESULT_POLL_MS)
   }
 }
 
-// The fork's judgement of its own take-over, from its own row read. A read that does not answer proves nothing: the fork connected by the grant, so it may
-// well hold the work, and it reads again on the next look. Past `readUntil` the report beside the record says the read failed (never another agent: the
-// predecessor then asks its own key), and the fork keeps reading; once a read answers, the report is written from it and handover is reported (or its
-// failure, which ends the watch), and the watch follows the predecessor. A row that never answers by the watch's end is reported as the handover failing.
-async function judgeOwnRow($: any, watch: ForkWatch): Promise<void> {
-  const home = await homeDir($)
-  const reportPath = home === null ? null : forkReportPath(home, watch.parent)
-  if (reportPath === null) return endForkWatch($)
-  const me = await api($, 'GET', SESSION_SELF_PATH)
-  const now = await $.clock.now()
-  const blank = { fork_session_id: watch.self, agent_id: null, plan_id: null, card_id: null, mcp_version: null, failed: null }
-  if (!me.ok) {
-    const readFailed = `reading this fork's own session row failed: ${refusalText(me)}`
-    if (!watch.reportedUnread && now >= watch.readUntil) {
-      await $.fs.write(reportPath, reportText({ ...blank, read_failed: readFailed, at: now }))
-      await update($, forkWatch, cur => (cur === null ? cur : { ...cur, reportedUnread: true }))
-    }
-    if (now < watch.until) return
-    $.ui.toast(failureToast('handover', readFailed).slice(0, FAILURE_TOAST_MAX))
-    await reportRestartProgress($, 'handover', readFailed)
-    return endForkWatch($)
+async function finishCompact($: any, release: string, ran: 'compact' | 'clear' | null, idBefore: string, actError: string | null): Promise<void> {
+  try {
+    const failure = await compactionFailure($, ran, idBefore, actError)
+    const host = await hostSessionId($)
+    if (host !== null) await storeOp($, { op: 'delete', key: updateMarkKey(host) })
+    if (failure !== null) return await failStep($, release, failure)
+    if ((await updateOwned($, release, cur => ({ ...cur, step: 'done', failed: null, busy: false }))) === null) return
+    await reportProgress($, 'done')
+  } catch (err) {
+    // the step ends failed on its own release, whatever threw: a step left busy would hold every later release
+    $.ui.toast(`50 Arms could not finish the update's last step: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
+    await failStep($, release, `the update's last step could not be finished: ${errMessage(err)}`).catch(() => {})
   }
-  const verdict = judgeTakeOver(watch.hold, me.body)
-  const session = me.body?.session
-  const mcpVersion = me.body?.clientVersions?.mcp?.version
-  await $.fs.write(
-    reportPath,
-    reportText({
-      ...blank,
-      agent_id: typeof session?.agent?.id === 'number' ? session.agent.id : null,
-      plan_id: typeof session?.plan_id === 'number' ? session.plan_id : null,
-      card_id: typeof session?.card_id === 'string' ? session.card_id : null,
-      mcp_version: typeof mcpVersion === 'string' && mcpVersion !== '' ? mcpVersion : null,
-      failed: verdict.ok ? null : verdict.reason,
-      read_failed: null,
-      at: now,
-    }),
-  )
-  if (!verdict.ok) {
-    $.ui.toast(failureToast('handover', verdict.reason).slice(0, FAILURE_TOAST_MAX))
-    await reportRestartProgress($, 'handover', verdict.reason)
-    return endForkWatch($)
-  }
-  await reportRestartProgress($, 'handover')
-  await update($, forkWatch, cur => (cur === null ? cur : { ...cur, last: 'handover' as const, until: now + FORK_FOLLOW_MS }))
 }
 
-// After a reload of the module: a fork's watch under way takes its timer up again.
-async function resumeForkWatch($: any): Promise<void> {
-  if (forkTicker !== null || (await read($, forkWatch)) === null) return
-  armForkWatch($)
+// The first start of a new process (a clear that ended the process took `$.state` with it): the update's compact step was reported by the old process, and the start of this one is
+// the proof the clear came, so `done` is reported, once, from the mark the old process left in `$.store` under this desktop session's host id.
+async function finishMarkedUpdate($: any): Promise<void> {
+  const host = await hostSessionId($)
+  if (host === null) return
+  const key = updateMarkKey(host)
+  const mark = updateMarkOf(await storeOp($, { op: 'get', key }))
+  if (mark === null) return
+  await storeOp($, { op: 'delete', key })
+  if (mark.until <= (await $.clock.now())) return
+  await reportProgress($, 'done')
+}
+
+// After a reload of the module (the desktop reloads the plugin into every open session whenever a new plugin version is installed): the run's busy step belonged to the earlier
+// instance. At `update` the install runs again (what is installed is skipped). At `server` the step fails and the compaction or clear the ready chose, which that instance never
+// started, starts now. At `compact` the step is reported failed (the compaction either ran or the next ready tries it). At `waiting` there is nothing to do.
+async function resumeUpdate($: any): Promise<void> {
+  if (updateDriven) return
+  const run = await read($, sessionUpdate)
+  if (run === null) return
+  updateKnown = true
+  if (!run.busy) return
+  updateDriven = true
+  if (run.step === 'update') {
+    detach($, UPDATE_TASK, guardUpdate($, run.release, installUpdate($, run.release)))
+    return
+  }
+  // the server step set busy and `how` while the run was still at `waiting` (it moves to `server` only after the reload check): nothing is reported, the agreed compaction or clear starts
+  if (run.step === 'waiting' && run.how !== null) {
+    await updateOwned($, run.release, cur => ({ ...cur, busy: false }))
+    await startOwedAct($, run.how)
+    return
+  }
+  await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
+  if (run.how !== null && (run.step === 'server' || (run.step === 'compact' && run.acted === false))) await startOwedAct($, run.how)
+}
+
+// The compaction or clear the cut-off server step still owed.
+async function startOwedAct($: any, how: 'compact' | 'clear'): Promise<void> {
+  if (clearInProgress || (await mainIsCompacting($))) return
+  if (how === 'compact') return detach($, 'Compaction', $.command.run({ command: 'compact' }))
+  if (!(await sessionIsIdleForClear($))) return detach($, 'Compaction', $.command.run({ command: 'compact' }))
+  clearInProgress = true
+  detach($, 'Compaction clear', clearForCompaction($, 'update-reload', await heldTargets($)))
+}
+
+// ---- the session's root file (item 101830) ----
+// `<CLAUDE_PLUGIN_DATA>/session-roots/<session id>`: the plugin folder the session runs and the engine's pid, one line. The fixed start entry's script reads it to find the launcher of the
+// plugin version this session runs. Written at every load, whenever the session's id changes and right before step `server` ends the server; deleted by scripts/session-roots.mjs.
+let rootFileFaultTold = false
+
+async function pluginDataDir($: any, env: any): Promise<string | null> {
+  const fromHook = typeof env?.CLAUDE_PLUGIN_DATA === 'string' && env.CLAUDE_PLUGIN_DATA !== '' ? env.CLAUDE_PLUGIN_DATA : null
+  if (fromHook !== null) return fromHook
+  const own = await $.env.get('CLAUDE_PLUGIN_DATA')
+  return typeof own === 'string' && own !== '' ? own : null
+}
+
+// Writes the root file under `sessionId` (else the session's current id), whole in one write. Throws what it could not do.
+async function writeRootFile($: any, sessionId?: string): Promise<void> {
+  const env = await $.process.hookEnv()
+  const data = await pluginDataDir($, env)
+  const engine = enginePidOf(env)
+  const id = sessionId ?? String(await $.session.id())
+  const path = data === null ? null : rootFilePath(data, id)
+  if (data === null) throw new Error('CLAUDE_PLUGIN_DATA is not set')
+  // an id that names no file (the start script refuses such an id at once, naming it) gets none
+  if (path === null) return
+  if (engine === null) throw new Error('CLAUDE_PID is not set')
+  await $.fs.write(path, rootFileText(String($.plugin.root), engine))
+}
+
+// The write a load or an id change makes: a failure never stops what called it, and is told once.
+async function noteRootFile($: any, sessionId?: string): Promise<void> {
+  try {
+    await writeRootFile($, sessionId)
+  } catch (err) {
+    if (rootFileFaultTold) return
+    rootFileFaultTold = true
+    $.ui.toast(`50 Arms could not write the session's root file, so a restarted platform server may not start: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
+  }
+}
+
+// Every load deletes the root files whose writer no longer runs; a session.end that ends the process deletes every file its own engine wrote. Both through the script (`$.fs` has no delete).
+async function tidyRootFiles($: any, mode: 'sweep' | 'drop'): Promise<void> {
+  try {
+    const env = await $.process.hookEnv()
+    const data = await pluginDataDir($, env)
+    const engine = enginePidOf(env)
+    if (data === null || (mode === 'drop' && engine === null)) return
+    await $.process.run(['node', `${$.plugin.root}/scripts/session-roots.mjs`, mode, data, ...(mode === 'drop' ? [String(engine)] : [])], { env, timeoutMs: 10_000 })
+  } catch {
+    // housekeeping: a file left behind is swept by the next load
+  }
+}
+
+// The engine swapped this process's own conversation (/resume, /clear, /branch, /btw, /rewind, a plan): the new id needs a root file too, because a server started later in this process
+// (the update's own) gets the new id, while the running server keeps the old one. Pass-through: a failed write never vetoes the swap.
+async function onSessionLoad($: any, e: any, next: any) {
+  const loaded = await next(e)
+  if (typeof loaded?.id === 'string') await noteRootFile($, loaded.id)
+  return loaded
 }
 
 function mcpText(r: any): string {
@@ -1629,9 +1569,9 @@ async function tellAwakeNow($: any, text: string): Promise<void> {
 }
 
 // What a moment the model did not cause (a person's button, a decided request, a changed agent) tells it: the bundle's texts for the event, each told the way the event's mechanism
-// carries it. A `plugin.prompt` text wakes an idle session; a `plugin.context` one is a row the model reads on its next turn. A hold line, or a session no bundle can be read for, is a toast
+// carries it. True when a text was told. A `plugin.prompt` text wakes an idle session; a `plugin.context` one is a row the model reads on its next turn. A hold line, or a session no bundle can be read for, is a toast
 // that carries what the model was not told, never silence.
-async function tellEventToModel($: any, event: string, extra: Record<string, string>, mechanism: 'plugin.prompt' | 'plugin.context'): Promise<void> {
+async function tellEventToModel($: any, event: string, extra: Record<string, string>, mechanism: 'plugin.prompt' | 'plugin.context'): Promise<boolean> {
   let outcome = await tellEvent($, event, null, await hookBudget($, null), { extra, mechanisms: [mechanism] })
   // a text the bundle could not be read for, or a sign-in not made, while the start-up is still waiting for a step is that step not being up yet: wait for it, then tell once more
   if (outcome.kind !== 'texts' && !(await startupOf($).settled())) {
@@ -1640,16 +1580,17 @@ async function tellEventToModel($: any, event: string, extra: Record<string, str
   }
   if (outcome.kind === 'signed-out') {
     notToldToast($, `the "${event}" text was not told: ${outcome.kind}`, '')
-    return
+    return false
   }
   if (outcome.kind === 'held') {
     notToldToast($, `the "${event}" text could not be read`, outcome.text ?? '')
-    return
+    return false
   }
   for (const text of outcome.entries) {
     if (mechanism === 'plugin.prompt') tellModelAwake(text)
     else await tellModel($, text)
   }
+  return outcome.entries.length > 0
 }
 
 // The write the operator asked for already happened: say the model was not told, and carry the row it was meant to read (the
@@ -1956,8 +1897,6 @@ let signInGeneration = 0
 type SignInWatch = { args: object } & ({ byPress: true; wasSignedOut: boolean } | { byPress: false; known: ApprovalRequest })
 
 async function watchSignIn($: any, watch: SignInWatch): Promise<void> {
-  // a session whose restart's fork took over, or is about to, asks for no access: the fork holds the agent's work
-  if (await restartHoldsSignIn($)) return
   // the sign-in is a start-up step too: not up until the watch ends (a person approves it, so it has no deadline)
   await startupOf($).waiting('sign-in')
   try {
@@ -2107,7 +2046,8 @@ function handlers($: any): Handlers {
 
 // The first load can run before the plugin's MCP server connects: the start-up then waits for the MCP tools (startup.ts `afterLoad`; the band says so). Each STARTUP_POLL_MS
 // the load is asked again, until the server is there or the start-up window closes, when the same `afterLoad` fails the step (the band's red line and one toast).
-async function waitForMcp($: any): Promise<void> {
+// `load` false: only waits for that end; the start's own wait asks the loads, so a second waiter adds none.
+async function waitForMcp($: any, load = true): Promise<void> {
   while (await startupOf($).isWaiting('mcp')) {
     try {
       await $.clock.sleep(STARTUP_POLL_MS)
@@ -2115,7 +2055,7 @@ async function waitForMcp($: any): Promise<void> {
       // the wait rejects when the plugin's environment is unloaded (a reload): the wait ends with it
       return
     }
-    await refresh($, true)
+    if (load) await refresh($, true)
   }
 }
 
@@ -3104,6 +3044,7 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     return { next: 'retry', cursor }
   }
   if (got.kind === 'stopped') {
+    if (got.reason === MCP_OUTDATED_REASON && (await stoppedForUpdate($, run, got))) return { next: 'end', cursor }
     await relayFailed($, run, 'stopped', got.fix, stoppedLine(got.detail, got.fix))
     return { next: 'end', cursor }
   }
@@ -3170,6 +3111,9 @@ async function onSessionAttach($: any, e: any, next: any) {
 }
 
 async function onSessionStart($: any, e: any, next: any) {
+  // the session's root file, before the module's other start work: the start script of the platform server reads it (item 101830); housekeeping of the files whose engine has ended follows
+  await noteRootFile($)
+  detach($, 'Session root files', tidyRootFiles($, 'sweep'))
   // only ever raised here, never cleared. A reload of this module (the app's reload_plugins, paced to when the session is hidden) fires
   // session.start with the desktop detached (surfaces() is []); a flag set from that would forget the desktop hosts the session. `desktopHosted` is
   // $.state, which a reload keeps and a new process starts without.
@@ -3210,9 +3154,8 @@ async function onSessionStart($: any, e: any, next: any) {
   // a reload starts with no ready-list ticker; a session still in the loop needs it again, and no sign-in watch survives it
   stopReadyTicker()
   if ((await read($, readyLoop)) !== null) startReadyTicker($)
-  // a reload starts with no restart timer; a restart under way takes its step up again, or ends where a step was cut off; a fork's watch takes its timer up again
-  await resumeRestart($)
-  await resumeForkWatch($)
+  // a reload empties the update's tasks; a step that was cut off fails, or starts again (resumeUpdate)
+  await resumeUpdate($)
   // a new session starts with no pacing state (never the previous session's last good answer) and reads the verdict now; later reads are a sub-agent start when the cache is a minute old, and every spawn
   resetPacing()
   dashboardAnswered = false
@@ -3286,6 +3229,8 @@ async function abortSignInWatch($: any): Promise<void> {
 }
 
 async function onSessionEnd($: any, e: any, next: any) {
+  // the first step of a session end that ends the process, before its calls to the dashboard: every root file its own engine wrote goes (never at a /clear or a /resume, whose process and server go on)
+  if (PROCESS_ENDS.includes(e.reason)) await tidyRootFiles($, 'drop')
   // a sub-agent's own agent type lives only as long as the session that registered it
   await cardTypes.endAll()
   if (PROCESS_ENDS.includes(e.reason)) {
@@ -3368,8 +3313,6 @@ async function ensureReadyLoop($: any): Promise<void> {
   await update($, readyLoop, () => joiningLoop())
   startReadyTicker($)
   detach($, 'Ready list', syncReady($))
-  // a session that joins the ready list writes the machine's list of repos it may move into, so the file the dashboard shows is current before any card of another repo is offered
-  detach($, 'Listing the repos this session may move into', writeSessionRepos($))
 }
 
 // Out of the loop, for the reason `told` (null: nothing to say). `stopped`: a person's Stop or a held bundle, which only the person's next message ends. Nothing is sent to the dashboard: a session leaves the list by its disconnect, its sign-out,
@@ -3415,8 +3358,6 @@ async function readyAccessStop($: any, r: Api): Promise<boolean> {
     return true
   }
   if (!isSignedOut(r)) return false
-  // a session whose restart's fork took over, or is about to, asks for no access: the sync ends here
-  if (await restartHoldsSignIn($)) return true
   // a key that lapsed needs a person's approval again: the loop ends with the sign-out, the band draws the approval link and the Sign in button, and the load that follows the sign-in starts it again
   await leaveReady($, null)
   detach($, 'Plan refresh', refresh($, true))
@@ -3500,11 +3441,7 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
   }
   // the release was run, and the report that it ran is still owed (it failed, or a Stop cut it off): it is made again, with no second /clear
   if (releaseId !== null) return reportAfter($, token, releaseId, session.agent.name, again)
-  // a move the plugin asked of the app and has not seen through is settled before anything else is judged
-  if (await settleRepoMove($, token, server)) return
   if (server?.job != null) {
-    // a card of another repo is worked there: the session moves into that repo and clears first
-    if (holds && server.ended !== true && server.job.kind === 'card' && (await moveToCardsRepo($, token, server.job.id))) return
     // on the job, or past it and waiting for 50 Arms to ask for and release the clear: the model wraps up in turns of its own, and nothing here acts until the release
     await update($, readyLoop, cur => (cur === null ? null : { ...cur, phase: 'working' }))
     // a claim can hand another agent, and a model carrying on with a job would go on signing as the old one. Not on a job about to clear. Detached: a prompt's promise is not known to settle when it merges into a queued turn
@@ -3513,7 +3450,6 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
     await update($, readyLoop, cur => (cur === null ? null : { ...cur, agentName: session.agent.name }))
     return
   }
-  repoJudgedFor = null
   // no job: the session waits on the list the dashboard put it on (its sign-in, or the report of its clear). A session with no mark is told why by its sign-in's answer, and a lost mark comes back with the claim a look makes for a session that lost its agent
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, agentName: session.agent.name }))
   if (typeof session.ready?.repo === 'string') await becameWaiting($, session.ready.repo, session.agent.name, false)
@@ -3572,340 +3508,6 @@ async function reportAfter($: any, token: LookToken, releaseId: string, agentNam
   // the release no longer stands: no ask stands now, the job reopened, or the session left the loop. Nothing is owed
   if (r.status === 409 && CLEARED_NOT_OWED.has(r.body?.error)) return
   await tellReadyOnce($, readyFailed('reporting that the clear ran', errText(r)))
-}
-
-// ---- a ready session moves into the repo of the card it takes (ready/repo-move.ts has the rules and the words) ------------------------------------------------------------------------------------------
-//
-// The dashboard hands a ready session a card, and the model takes it with its own `session_connect`. When the card's repo is another repo than the one the session's folder is the checkout of (proven by the folder's origin against
-// the repo's GitHub remote, never guessed), the connect's answer says only that the session moves, so nothing of the card is read under the old repo's instructions. At the turn's end, the look (`moveToCardsRepo`) moves the session with
-// the app's own tool, waits until the session stands in the folder, and clears it by the compaction clear's path: the new conversation holds the card again, is told its start texts and works under the new repo's own
-// instructions, hooks, skills, MCP servers and permissions. Session start hooks do not run again after a move, so the clear is what puts them in force.
-// What no step does: move a session that is in a conversation with a person, holds more than the card, has a sub-agent or a background task running, or is refused by the app; each of those gives the card back with the reason.
-
-// The card whose repo was found to be the session's own: judged once, until the session holds no job. Only a cache: a reload judges it again.
-let repoJudgedFor: string | null = null
-
-// A conversation's start. A /clear and a startup open one no person has spoken in; a /resume may open one a person did. The atoms are written after a /clear's carried values are back (restoreCarried).
-// A conversation that opens while the session stands in the card folder of a recorded move is that folder's conversation, so the record ends here and is not carried past this start (a person's /clear there included).
-async function noteConversationStart($: any, source: unknown): Promise<void> {
-  if (source === 'resume') {
-    await update($, personSpoke, () => true)
-    return
-  }
-  if (source !== 'clear' && source !== 'startup') return
-  await update($, personSpoke, () => false)
-  const move = await read($, repoMove)
-  if (move !== null && sameFolder(String(await $.session.root()), move.folder)) await update($, repoMove, () => null)
-}
-
-// the repos this machine lets a session move into, built from what is there (ready/session-repos.ts): the folders the Claude config file trusts by their own entry, each one that is the main checkout of a
-// GitHub repo. A folder that is gone, or is no checkout, is left out, never a failure; a trust record that cannot be read fails loud. Building writes nothing: the move judgement uses the built list only.
-type SessionReposBuilt = { at: number; repos: SessionRepo[]; trustFile: string }
-async function buildSessionRepos($: any): Promise<SessionReposBuilt> {
-  const home = await homeDir($)
-  if (home === null) throw new Error('no home directory')
-  const trustFile = trustFilePath(home, await $.env.get('CLAUDE_CONFIG_DIR'))
-  const checked: SessionRepo[] = []
-  for (const folder of trustedFoldersOf((await $.fs.exists(trustFile)) ? String(await $.fs.read(trustFile)) : null, trustFile)) {
-    if (!(await $.fs.exists(folder))) continue
-    const standing = await sessionStanding($, folder)
-    if (standing.kind !== 'main' || !sameFolder(standing.top, folder)) continue
-    const repo = await folderRepo($, folder)
-    if ('origin' in repo) checked.push({ remote: repo.origin, folder })
-  }
-  sessionReposKept = { at: await $.clock.now(), repos: sessionReposOf(checked), trustFile }
-  return sessionReposKept
-}
-
-// The list as last built, for at most SESSION_REPOS_KEEP_MS: one card's judgements (its connect, its look and the look's second read) build it once. Only a cache: a reload builds it again.
-const SESSION_REPOS_KEEP_MS = 60_000
-let sessionReposKept: SessionReposBuilt | null = null
-async function sessionRepos($: any): Promise<SessionRepo[]> {
-  const kept = sessionReposKept
-  if (kept !== null && (await $.clock.now()) - kept.at < SESSION_REPOS_KEEP_MS) return kept.repos
-  return (await buildSessionRepos($)).repos
-}
-
-// the machine's file, for the dashboard to show (nothing here reads it back). A step of its own, run detached at a ready join: a failed write is a toast and never fails a move. The engine's `$.fs` has no rename, so the
-// file is written whole in one call, and only when the list differs from the one this process last wrote (or the file is gone), so a session joining again rewrites nothing.
-let sessionReposWritten: string | null = null
-async function writeSessionRepos($: any): Promise<void> {
-  const home = await homeDir($)
-  if (home === null) throw new Error('no home directory')
-  const path = sessionReposPath(home)
-  await sessionRepos($)
-  const built = sessionReposKept!
-  const key = JSON.stringify(built.repos)
-  if (sessionReposWritten === key && (await $.fs.exists(path))) return
-  await $.fs.write(path, sessionReposText(built.repos, new Date(await $.clock.now()).toISOString(), built.trustFile))
-  sessionReposWritten = key
-}
-
-// What the move is judged on, and the judgement: the ONE judgement of a queue card, the model's connect (withRepoMove) and the look (moveToCardsRepo) alike. null: a Job card, which is never moved. `holds` is what the session
-// holds as the look reads it, null for the connect's own answer, which has not refreshed the view yet. A read that fails throws: the session then stays where it is, as it always did, and says why.
-// The move record (`repoMove`) is read here, so while the session stands in a recorded move's card folder no path works a card there (judgeRepoMove).
-async function judgeCardRepo($: any, card: string, holds: readonly string[] | null): Promise<RepoMoveJudgement | null> {
-  const repo = await readCardRepo($, card)
-  if (repo === null) return null
-  const root = String(await $.session.root())
-  const move = await read($, repoMove)
-  // the same question the fix job's worktree command asks: null is the repo's own checkout, `other` is proof of another repo's, anything else is a doubt
-  const remote = await readRepoRemote($, repo)
-  const notItsRepo = await folderRepoError($, repo, (await sessionStanding($)).top || root, remote)
-  const folderIs = notItsRepo === null ? 'same' : notItsRepo.other ? 'other' : 'unknown'
-  // only a session proven to stand in another repo checks where it may move, and how it is let move
-  const other = folderIs === 'other'
-  return judgeRepoMove({
-    card,
-    repo,
-    folderIs,
-    repoRemote: 'remote' in remote ? remote.remote : null,
-    folders: other ? await sessionRepos($) : [],
-    mode: other ? permissionModeOf(await appSelf($)) : null,
-    refused: new Map(Object.entries(await read($, refusedRepoMoves))),
-    conversation: await read($, personSpoke),
-    holds,
-    standing: move !== null && sameFolder(root, move.folder) ? move : null,
-  })
-}
-
-// Whether the card is the job the queue handed this session (the dashboard's `ready_loop.job`). A card the model or a person connected to on its own is never judged: it is worked where the session stands, as it always was.
-// A row that cannot be read throws, and the session then stays where it is.
-async function isQueueHanded($: any, card: string): Promise<boolean> {
-  const me = await api($, 'GET', '/api/plan-sessions/me')
-  if (!me.ok) throw new Error(`50 Arms could not read this session's ready loop: ${errText(me)}`)
-  const job = serverLoopOf(me.body, 'GET /api/plan-sessions/me')?.job
-  return job?.kind === 'card' && job.id === card
-}
-
-// The card goes back to the queue (the session's own leave of it, the same call a failed worktree makes) with the coded reason the queue decides its later offers by, and the text that says so
-async function giveCardBack($: any, card: string, why: GiveBack): Promise<string> {
-  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: card }, body: { reason: why.reason } })
-  detach($, 'Plan refresh', refresh($, true))
-  // given back, the session holds nothing: no hook reads the role of the card it gave back
-  if (gave.ok) await noteHolding($, 'none')
-  else await noteCard($, null)
-  return gave.ok ? gaveBackText(card, why.text) : gaveBackFailedText(card, why.text, errText(gave))
-}
-
-// A move that failed after the card was taken: the card goes back, and the person and the model are told. `move`: the record of the move the app was asked for (null when the app never took it); its `origin` is the folder the
-// conversation began in, which the session is asked to return to (the folder and the conversation's instructions must agree, so a half-moved session is never left). The move back is observed, never assumed: the app is asked once and
-// the session is waited for in `origin`; when it is not shown there the person is told and no look asks again (`backAsked`). The record stays, marked failed, until it expires, so a move the app accepted and lands late is found by a
-// later look (`settleRepoMove`). `remember`: no later card of that repo is taken here (the app refused the move or never showed it).
-async function moveFailed($: any, card: string, repo: string, why: GiveBack, how: { move: RepoMove | null; remember: boolean }): Promise<void> {
-  if (how.remember) await update($, refusedRepoMoves, cur => ({ ...cur, [repo]: why }))
-  const gaveBack = await giveCardBack($, card, why)
-  const back = how.move === null ? null : await moveBack($, how.move.origin)
-  await update($, repoMove, () => (how.move === null ? null : { ...how.move, failed: true, backAsked: back?.confirmed === false }))
-  const told = back === null ? gaveBack : `${gaveBack} ${back.text}`
-  $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
-  await tellModel($, told)
-}
-
-// Waits until the session's root is `folder`: null when it is, else the folder it stands in once the wait is over
-async function waitForRoot($: any, folder: string): Promise<string | null> {
-  const deadline = (await $.clock.now()) + MOVE_WAIT_MS
-  for (;;) {
-    const root = String(await $.session.root())
-    if (sameFolder(root, folder)) return null
-    if ((await $.clock.now()) >= deadline) return root
-    await $.clock.sleep(MOVE_POLL_MS)
-  }
-}
-
-// Asks the app to move the session back to `origin` and waits to see it there; the text says plainly where it ended. A refusal is no reason to wait: the root is read once.
-async function moveBack($: any, origin: string): Promise<{ text: string; confirmed: boolean }> {
-  const refused = await moveSession($, { tool: CHANGE_DIRECTORY_TOOL, path: origin })
-  const root = String(await $.session.root())
-  const standing = refused !== null ? (sameFolder(root, origin) ? null : root) : await waitForRoot($, origin)
-  if (standing === null) return { text: movedBackText(origin), confirmed: true }
-  return { text: `${notBackText(origin, standing)}${refused === null ? '' : ` The app answered: ${refused.error}.`}`, confirmed: false }
-}
-
-// Whether a move that has arrived may be cleared, read as the last step before the clear (the one question every clear into a repo asks): null when it may, else why not. The clear wipes the conversation, so it never runs when a
-// person spoke, when a turn began since the look began (`lookGoesOn`, a take-over counts) or when anything runs in the session.
-async function whyNotCleared($: any, token: LookToken): Promise<GiveBack | null> {
-  if (await read($, personSpoke)) return PERSON_CAME
-  try {
-    await lookGoesOn($, token)
-  } catch (err: any) {
-    if (err instanceof LookTakenOver) return TURN_CAME
-    throw err
-  }
-  return (await sessionIsIdleForClear($)) ? null : BECAME_BUSY
-}
-
-// What follows a move the session stands in: the new repo has its own worktree for the card, so nothing the old folder decided is kept, and the clear is the compaction clear's. It runs wholly under `clearInProgress`, which
-// its caller took and frees in its own finally once this has returned or thrown, so a refused clear's move back and a failed clear's move back run under the same hold as the clear, and no compaction or look starts a clear or a
-// move meanwhile. Nothing here takes or frees the guard. A clear that reported a failure but ran (the session's id changed) is a clear that happened. Any other failure puts the move back like the others.
-async function clearIntoRepo($: any, token: LookToken, move: RepoMove): Promise<void> {
-  await update($, cardWorktree, cur => (cur?.card === move.card ? heldCard(move.card) : cur))
-  // written off before the clear: a late look must not clear the new conversation again
-  await update($, repoMove, () => null)
-  const idBefore = String(await $.session.id())
-  const why = await whyNotCleared($, token)
-  if (why !== null) {
-    await moveFailed($, move.card, move.repo, why, { move, remember: false })
-    return
-  }
-  try {
-    await clearForCompaction($, 'repo-move', [move.card])
-  } catch (err: any) {
-    if (String(await $.session.id()) !== idBefore) return
-    await moveFailed($, move.card, move.repo, clearFailed(errMessage(err)), { move, remember: false })
-  }
-}
-
-// The key of the plugin's own connect answer that says the session moves into the card's repo (`withRepoMove`): the dashboard's reply never carries it, so `noteConnect` reads it as the move.
-const REPO_MOVE_KEY = 'repoMove'
-
-// An answer of the plugin's own in place of the connect's reply: the hook's own `result` (the MCP tool's content blocks), with no `ref`. Core keeps the messages a `ref` names and shows them to the model verbatim, so a reply
-// whose `text` alone is changed reaches the model unchanged (measured on Claude Code 2.1.345). `text` repeats the block for the plugin's own readers of the answer; the context the hooks below added (the named-thread note) is kept.
-function ownConnectAnswer(ran: any, envelope: object): any {
-  const text = JSON.stringify(envelope, null, 2)
-  return { result: [{ type: 'text', text }], text, context: ran.context ?? [] }
-}
-
-// The model's own connect to a card, in a session on the ready list: the answer of a card to be worked in another repo says that the session moves and holds back the card, and the answer of a card that cannot be moved
-// for says it was given back. Any other answer passes as it is. A card of the session's own repo is judged once.
-async function withRepoMove($: any, ran: any, card: string): Promise<any> {
-  if ((await read($, readyLoop)) === null) return ran
-  let judged: RepoMoveJudgement | null
-  try {
-    // a card connected on the session's own account is no job of the queue's: nothing is judged, nothing changes
-    if (!(await isQueueHanded($, card))) return ran
-    judged = await judgeCardRepo($, card, null)
-  } catch (err: any) {
-    $.ui.toast(repoMoveFailed('reading the card\'s repo', errMessage(err)).slice(0, FAILURE_TOAST_MAX))
-    return ran
-  }
-  if (judged === null || judged.kind === 'stay') {
-    repoJudgedFor = card
-    return ran
-  }
-  const answer = (body: object) => ownConnectAnswer(ran, { ok: true, status: 200, body })
-  if (judged.kind === 'move') return answer({ session: { cardId: card }, [REPO_MOVE_KEY]: movingText(card, judged.repo, judged.folder) })
-  const told = await giveCardBack($, card, judged)
-  $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
-  return answer({ leftCard: { id: card }, message: told })
-}
-
-// The look's step for a job that is a card: true when it acted or is waiting to (the look ends), false when the session goes on as it is. Re-judged from the row, so a reload between the connect and this look loses nothing.
-async function moveToCardsRepo($: any, token: LookToken, card: string): Promise<boolean> {
-  // the cache stands only while no move is recorded: a recorded move is judged every time (judgeCardRepo); it is read before the guard, so a card of the session's own repo is never delayed by a clear
-  if (repoJudgedFor === card && (await read($, repoMove)) === null) return false
-  // a clear (or a move under one) is running: the look ends, and the look after it judges the card
-  if (clearInProgress) return true
-  let judged: RepoMoveJudgement | null
-  try {
-    judged = await judgeCardRepo($, card, null)
-    await lookGoesOn($, token)
-    if (judged?.kind === 'move') {
-      // what the session holds is read once the view is current, and the move is judged again on it
-      await refresh($, true)
-      judged = await judgeCardRepo($, card, await heldTargets($))
-      await lookGoesOn($, token)
-    }
-  } catch (err: any) {
-    if (err instanceof LookTakenOver) throw err
-    await tellReadyOnce($, readyFailed("reading the card's repo", errMessage(err)))
-    return false
-  }
-  if (judged === null || judged.kind === 'stay') {
-    repoJudgedFor = card
-    return false
-  }
-  if (judged.kind === 'give-back') {
-    const told = await giveCardBack($, card, judged)
-    $.ui.toast(told.slice(0, FAILURE_TOAST_MAX))
-    await tellModel($, told)
-    return true
-  }
-  // a move clears the session, which needs nothing running in it: the next look tries again
-  if (!(await sessionIsIdleForClear($))) {
-    await tellReadyOnce($, REPO_MOVE_WAITS)
-    return true
-  }
-  if (clearInProgress) return true
-  // the guard's one owner for this move: taken here, freed only by this finally, after the move, the clear and any move back have ended
-  clearInProgress = true
-  try {
-    // the folder the conversation began in is kept before the app is asked, so a look after a reload or a late move knows where the session belongs
-    const move: RepoMove = { card, repo: judged.repo, folder: judged.folder, origin: String(await $.session.root()), failed: false, backAsked: false, until: (await $.clock.now()) + REPO_MOVE_KEEP_MS }
-    await update($, repoMove, () => move)
-    const refused = await moveSession($, { tool: CHANGE_DIRECTORY_TOOL, path: judged.folder })
-    if (refused !== null) {
-      await moveFailed($, card, judged.repo, moveRefused(judged.repo, refused.error), { move: null, remember: true })
-      return true
-    }
-    if ((await waitForRoot($, judged.folder)) !== null) {
-      await moveFailed($, card, judged.repo, moveNotShown(judged.repo, judged.folder), { move, remember: true })
-      return true
-    }
-    // The app moves a session when a turn ends, so the wait may have run through a person's turn: whether it may be cleared is asked as the last step before the clear (`clearIntoRepo`), which sends the card back otherwise
-    await clearIntoRepo($, token, move)
-    // the clear's own turn count is the look's from here
-    token.turns = readyTurns
-    return true
-  } finally {
-    clearInProgress = false
-  }
-}
-
-// The look's step for a move the plugin asked of the app and has not seen through (`repoMove`, kept in $.state): true when it acted. The app may land a move accepted long ago, at the end of a later turn, and a reload may come between
-// the move and its clear, so where the session stands is compared with the record at every look. A move that landed for the card the queue still holds, with nobody having spoken, is cleared into as it was meant; any other session found
-// in the card's folder is moved back and confirmed, and told plainly when it did not get there (it is asked once). A queue card is never worked while the session stands in the card's folder: the one judgement of a card
-// (judgeCardRepo, on the look's and the model's connect alike) gives it back with the reason, and the record ends when a conversation starts there (noteConversationStart).
-async function settleRepoMove($: any, token: LookToken, server: ServerLoop | null): Promise<boolean> {
-  const move = await read($, repoMove)
-  if (move === null) return false
-  // a clear (or the move under way) is running: the look ends, and the look after it settles the record
-  if (clearInProgress) return true
-  const root = String(await $.session.root())
-  // a move back that was asked and not shown is asked once: the person was told, and a second change of folder each look would put a prompt to them every minute. The look goes on, and the card judgement gives the queue's card back
-  if (move.backAsked && sameFolder(root, move.folder)) return false
-  const verdict = settleVerdict(move, {
-    now: await $.clock.now(),
-    root,
-    queueJob: server?.job?.kind === 'card' ? server.job.id : null,
-    personSpoke: await read($, personSpoke),
-  })
-  if (verdict === 'drop') {
-    await update($, repoMove, () => null)
-    return false
-  }
-  if (verdict === 'wait') {
-    // the session stands in its first folder again: a later landing of the move is asked back anew
-    if (move.backAsked && sameFolder(root, move.origin)) await update($, repoMove, () => ({ ...move, backAsked: false }))
-    return false
-  }
-  if (!(await sessionIsIdleForClear($))) return true
-  if (clearInProgress) return true
-  // the guard's one owner for this settling: taken here, freed only by this finally, after the clear or the move back has ended
-  clearInProgress = true
-  try {
-    if (verdict === 'clear') {
-      // what the session holds is read once the view is current: only the card itself may be cleared into
-      await refresh($, true)
-      const holds = await heldTargets($)
-      if (holds.length === 1 && holds[0] === move.card) {
-        await clearIntoRepo($, token, move)
-        // the clear's own turn count is the look's from here
-        token.turns = readyTurns
-        return true
-      }
-    }
-    if (!move.failed && server?.job?.kind === 'card' && server.job.id === move.card) await moveFailed($, move.card, move.repo, verdict === 'clear' ? HOLDS_MORE : PERSON_CAME, { move, remember: false })
-    else {
-      const back = await moveBack($, move.origin)
-      await update($, repoMove, () => ({ ...move, failed: true, backAsked: !back.confirmed }))
-      $.ui.toast(back.text.slice(0, FAILURE_TOAST_MAX))
-      await tellModel($, back.text)
-    }
-    return true
-  } finally {
-    clearInProgress = false
-  }
 }
 
 // the 409 codes of `POST /api/plan-sessions/me/cleared` that say the release is not owed any more
@@ -4009,7 +3611,14 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
     return false
   }
   try {
-    return await resetCleared($, sessionId, releaseId)
+    let cleared = false
+    await actWithUpdate($, 'clear', async hasRun => {
+      // whether nothing runs is judged again when the session has an update run (time may have passed): a turn can have begun, and the release stays unspent for the next look
+      if (hasRun && !(await sessionIsIdleForClear($))) return null
+      cleared = await resetCleared($, sessionId, releaseId)
+      return 'clear'
+    })
+    return cleared
   } finally {
     clearInProgress = false
   }
@@ -4183,8 +3792,6 @@ async function onSessionConnect($: any, e0: any, next: any) {
   let ran = target?.kind === 'card' ? await afterCardConnect($, e, noting) : await afterPlanConnect($, e, noting, target)
   await noteDashboardVersion($, answerOf(ran).appVersion)
   await noteOutdated($, isOutdatedRefusal(answerOf(ran).status, answerOf(ran).body) ? { kind: 'refused' } : null)
-  // the model's own connect succeeded: when this session is a restart's fork, it takes the restart up (judges its own take-over, reports, follows the predecessor's detach and archive)
-  if (!raisedByPlugin(next.origin, e) && e.disconnect !== true && answerOf(ran).ok && (await read($, desktopHosted))) detach($, '50 Arms restart', takeUpRestart($))
   // the model's own leave of a plan or card, accepted, is a natural break (a pause never is: the dashboard always gives it an expiry); the band's Disconnect (the plugin's own call) is a person's press and clears nothing
   if (isModelLeave(e, target, next.origin)) {
     const outcome = answerOf(ran)
@@ -4195,8 +3802,6 @@ async function onSessionConnect($: any, e0: any, next: any) {
   if (named !== null) ran = withNamedNote(ran, named)
   // a fix Job card's connect answers its job: the worktree is made before the model is told the answer
   if (!raisedByPlugin(next.origin, e) && e.disconnect !== true && target?.kind === 'card') ran = await withJobWorktree($, ran, { connect: e.target })
-  // a ready session that takes a card of another repo is told nothing of the card here: it moves first (moveToCardsRepo), so the card is read under its own repo's instructions
-  if (!raisedByPlugin(next.origin, e) && e.disconnect !== true && target?.kind === 'card' && answerOf(ran).ok) ran = await withRepoMove($, ran, connectedCardOf(answerOf(ran)) ?? target.ref)
   // the model's own connect answered signed in, so the session holds a key: the sign-in it waited on is over, and its link and code leave the band with this answer
   // (any answer the sign-in watch reads as signed in: a connect's `{ok: true}` envelope, or the bare `signed_in` / `agent_held` state of a plan-less one)
   if (!raisedByPlugin(next.origin, e) && signedInAnswer(ran) && (await read($, signInRequest)) !== null) await abortSignInWatch($)
@@ -4250,10 +3855,10 @@ async function runWorktreeCommand($: any, argv: readonly string[], top: string):
   }
 }
 
-// A connect answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the session's checkout before the model sees the answer, which then gains one line, the worktree's
-// path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
+// A connect or accept answer that carries a fix job (ready/connect-job.ts): the repo's worktree command runs from the repo's main checkout before the model sees the answer, which then gains one line, the
+// worktree's path or why it could not be made. Nothing is taken or left: the connect holds the job on the server, so a reload mid-run releases nothing. A failure is told once per job and error (`jobFailuresTold`); an
 // answer with no fix job, or for a message dispatch, passes as it is.
-async function withJobWorktree($: any, ran: any, via: { connect: string } | { accepted: { body: any; card: string } }): Promise<any> {
+async function withJobWorktree($: any, ran: any, via: { connect: string } | { accepted: JobAccept & { body: any } }): Promise<any> {
   const outcome = answerOf(ran)
   if (!outcome.ok) return ran
   const accepted = 'accepted' in via ? via.accepted : null
@@ -4271,20 +3876,20 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
     error = plan.malformed
   } else {
     itemId = plan.itemId
-    const top = (await sessionStanding($)).top || (await $.session.root())
-    // an accept beside a plan: the command never runs in a folder that is another repo's
-    const folder = accepted === null ? null : await folderRepoError($, jobRepoOf(body), top)
+    const main = await mainCheckout($)
+    // an accept beside a plan or card: the command never runs in a folder that is another repo's
+    const folder = 'error' in main ? { error: main.error, other: false } : accepted === null ? null : await folderRepoError($, jobRepoOf(body), main.path)
     error = folder === null ? null : folder.error
     // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
     if (folder !== null && folder.other && accepted !== null) {
-      const back = await api($, 'POST', `/api/dispatch-queue/fix-jobs/${encodeURIComponent(accepted.card)}/give-back`)
+      const back = await api($, 'POST', accepted.giveBack)
       gaveBack = back.ok ? null : errText(back)
     }
-    if (error === null) {
-      const made = await runWorktreeCommand($, plan.argv, top)
+    if (error === null && !('error' in main)) {
+      const made = await runWorktreeCommand($, plan.argv, main.path)
       if (!('error' in made)) {
         await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
-        // the worktree check moves the session that holds the job there; a job accepted beside a plan is no card it holds
+        // the worktree check moves the session that holds the job there; a job accepted beside a plan or card is no card it holds
         const held = connectedCardOf(outcome) ?? card
         await update($, cardWorktree, cur => (cur?.card === held ? { ...cur, job: made.path } : cur))
         return line(worktreeReadyLine(card, made.path, plan.worktree, accepted === null))
@@ -4300,7 +3905,7 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   })
   if (!first) return ran
   if (gaveBack !== undefined) return line(gaveBackLine(card, told, gaveBack))
-  if ('accepted' in via) return line(worktreeFailedLine(card, error, { accept: via.accepted.card }))
+  if ('accepted' in via) return line(worktreeFailedLine(card, error, { giveBack: via.accepted.giveBack }))
   // A connect's job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
   const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: error } })
   return line(gave.ok ? worktreeFailedLine(card, error) : giveBackFailedLine(card, error, errText(gave)))
@@ -4328,21 +3933,36 @@ async function folderRepo($: any, top: string): Promise<FolderRepo> {
 
 // Whether the checkout `top` is the one of `repo`, the job's registered repo: the folder's origin against the repo row's GitHub remote. Null when it is, else why not (never a guess).
 // `other`: the folder is proven another repo's checkout (the hook gives the job back); any other reason is a doubt the model is told.
-// `remote`: the repo row's remote when the caller has read it already (readRepoRemote), so one judgement reads the row once.
-async function folderRepoError($: any, repo: string | null, top: string, remote?: RepoRemote): Promise<{ error: string; other: boolean } | null> {
+async function folderRepoError($: any, repo: string | null, top: string): Promise<{ error: string; other: boolean } | null> {
   if (repo === null) return { error: folderIsRepoError(null, { error: 'no repo' }, null)!, other: false }
   const folder = await folderRepo($, top)
-  const read = remote ?? (await readRepoRemote($, repo))
+  const read = await readRepoRemote($, repo)
   if ('error' in read) return { error: read.error, other: false }
   const repoRemote = read.remote
   const reason = folderIsRepoError(repo, folder, repoRemote)
   return reason === null ? null : { error: reason, other: folderIsOtherRepo(folder, repoRemote) }
 }
 
-// a plan session accepted a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept`): the answer is `{fixJob}`, the connect's shape, so its worktree is made the connect's way
-// before the model reads the answer (onAckCall, the one handler of `50arms_api`). A refused accept (any answer but ok) runs nothing.
-const FIX_JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/fix-jobs\/([^/]+)\/accept$/
-const isFixJobAccept = (e: any): boolean => String(e.method).toUpperCase() === 'POST' && FIX_JOB_ACCEPT_PATH.test(String(e.path))
+// The repo's main checkout, found from the session's own folder (a card's worktree included), or why git could not name it
+async function mainCheckout($: any): Promise<{ path: string } | { error: string }> {
+  try {
+    const out = await $.process.run([...MAIN_CHECKOUT_QUESTION], { cwd: await $.session.root(), timeoutMs: GIT_STATUS_TIMEOUT_MS })
+    return mainCheckoutOf({ exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
+  } catch (err: any) {
+    return { error: `git could not list the repo's worktrees: ${errMessage(err)}` }
+  }
+}
+
+// a session holding a plan or a card accepted a queued Job card beside it (`POST /api/dispatch-queue/jobs/<card>/accept`): the answer carries `fixJob`, the connect's shape, when the job is a fix job, so its
+// worktree is made the connect's way before the model reads the answer (onAckCall, the one handler of `50arms_api`); a job of any other kind answers no `fixJob` and needs nothing prepared. A refused accept
+// (any answer but ok) runs nothing.
+// `fix-jobs` is the older accept route, which the dashboard serves until it moves the beside accept to the general route: it is read only for that deploy and removed once it is out.
+const JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/(jobs|fix-jobs)\/([^/]+)\/accept$/
+type JobAccept = { card: string; giveBack: string }
+function jobAcceptOf(e: any): JobAccept | null {
+  const m = String(e.method).toUpperCase() === 'POST' ? JOB_ACCEPT_PATH.exec(String(e.path)) : null
+  return m === null ? null : { card: m[2], giveBack: `/api/dispatch-queue/${m[1]}/${m[2]}/give-back` }
+}
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
 // (no page is opened by the plugin); never a toast.
@@ -4410,10 +4030,24 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
+  if (!raisedByPlugin(next.origin)) await noteReadyAnswer($, e, answer)
   const withName = named === null ? ran : withNamedNote(ran, named)
   const told = shown === null ? withName : withPermissionNote(withName, shown)
-  if (!answer.ok || !isFixJobAccept(e) || raisedByPlugin(next.origin, e)) return told
-  return withJobWorktree($, told, { accepted: { body: (await wholeAnswer($, answer, false)).body, card: FIX_JOB_ACCEPT_PATH.exec(String(e.path))![1] } })
+  const accepted = jobAcceptOf(e)
+  if (!answer.ok || accepted === null || raisedByPlugin(next.origin, e)) return told
+  return withJobWorktree($, told, { accepted: { ...accepted, body: (await wholeAnswer($, answer, false)).body } })
+}
+
+// The agent's own ready call was accepted: the release in the answer is kept and acted on as the control file's would be (waitingRelease), whether or not the event stream runs. A session
+// with no compaction handshake has no control on its stream, and one whose stream stopped hears no frame, so for either the answer is the only carrier of the release; a session whose
+// stream also carries it holds one release under one id, spent once. The server replacement and the compaction run as for any session. The next sync starts it (the turn's end, or the
+// idle check, which this arms).
+async function noteReadyAnswer($: any, e: any, answer: { ok: boolean; body: any }): Promise<void> {
+  const got = releaseOfReadyAnswer(String(e.method ?? ''), String(e.path ?? ''), answer.ok, answer.body)
+  if (got.kind === 'none') return
+  if (got.kind === 'bad') return $.ui.toast(`The answer to the compaction ready call carried a release the plugin cannot read (${got.why}).`.slice(0, TOAST_ERROR_MAX))
+  await update($, heldRelease, () => got.release)
+  detach($, 'Compaction', syncCompaction($, { start: false }))
 }
 
 // what the session is doing now, for its title's mark: any sub-agent running, and the main loop's turn
@@ -4917,9 +4551,8 @@ async function onPromptStamp($: any, e: any, next: any) {
   if (held !== null) return { drop: held }
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts detached, so it never holds the prompt
   readyStopped = false
-  // the plugin's own prompts (a relay's event, a briefing) are no person's, whatever origin the engine stamps them with
-  if (!raisedByPlugin(next.origin, e) && isPersonsPrompt(e.origin)) await update($, personSpoke, () => true)
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
+  if (!raisedByPlugin(next.origin, e)) $.clock.after(0, () => detach($, 'Update notice', updateNoticeAtTurn($)))
   const budget = await hookBudget($, next.signal)
   // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
   // the stamp is the plugin's own line, no bundle text. It comes first, and it is no item of `hookTells`: kept for a later hook it would tell the wrong time
@@ -5380,7 +5013,6 @@ async function onClassicSessionStart($: any, e: any, next: any) {
   await endAllPrompts($)
   // first, so every read below (the ended session, the start's own `loopReset`) sees what the ended conversation held
   await restoreCarried($, e.source)
-  await noteConversationStart($, e.source)
   const below = await onTitle($, e, next)
   const path = typeof e.transcript_path === 'string' ? e.transcript_path : null
   // the ended session is consumed by this start only: a later clear that saw no end must not be asked about this one's
@@ -5404,6 +5036,8 @@ async function onClassicSessionStart($: any, e: any, next: any) {
     if (isSignedInWithAgent(await read($, view))) detach($, '50 Arms live sub-agents report', sendLiveAgents($))
   }
   const clearedHolds = await takeCompactionClearMark($, e, firstOfProcess)
+  // a clear that ended the process left the update's last step to this new process: it reports `done` once the server answers (a start is not bound yet)
+  if (firstOfProcess) detach($, UPDATE_TASK, waitForMcp($, false).then(() => finishMarkedUpdate($)))
   const clearedForCompaction = clearedHolds !== null
   // a compaction that ends while no turn runs (the plugin's own after a ready, or a typed /compact) leaves nothing to carry the briefing: the plugin starts the turn, but only for
   // the main agent's OWN compaction (`restart.own`). A restart with no entry at all (an unattributed sub-agent compaction, a host without session.compact) is briefed passively and starts no turn.
@@ -5828,7 +5462,6 @@ async function onTurnComplete($: any, e: any, next: any) {
     // the agent's ready, said during this turn, starts the compaction now that the turn is over
     await syncCompaction($, { start: true })
     await clearAtNaturalBreak($)
-    await restartTurnEnded($)
     // a person's Stop takes the session off the ready list; any other turn's end is when finished work is noticed
     if (e.isAborted === true && (await read($, readyLoop)) !== null) detach($, 'Ready list', leaveReady($, READY_STOPPED, true))
     else detach($, 'Ready list', syncReady($))
@@ -6031,7 +5664,7 @@ async function sessionStanding($: any, at?: string): Promise<Standing> {
 }
 
 // The engine's own EnterWorktree or ExitWorktree, or the shell's own `cd` (Bash), through the plugin's tool call: null when the session or its shell was moved, else why not. The move itself is the engine's: where the app asks the person, or refuses, that is the answer here.
-async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' } | { tool: typeof CHANGE_DIRECTORY_TOOL; path: string } | { tool: 'Bash'; command: string }): Promise<{ error: string } | null> {
+async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string } | { tool: 'ExitWorktree'; action: 'keep' } | { tool: 'Bash'; command: string }): Promise<{ error: string } | null> {
   try {
     const out = await $.tool.call(call)
     return out.deny !== undefined || out.isError === true ? { error: String(out.deny ?? out.text ?? 'the engine refused') } : null
@@ -6644,6 +6277,12 @@ async function pruneSessionRecords($: any, prefix: string): Promise<void> {
   for (const key of staleSessionKeys(entries, prefix)) await storeOp($, { op: 'delete', key })
 }
 
+// the release kept from the ready call's answer that expired is dropped (a spent one is dropped where it is spent)
+async function dropExpiredHeldRelease($: any): Promise<void> {
+  const now = await $.clock.now()
+  await update($, heldRelease, cur => (cur !== null && cur.untilMs <= now ? null : cur))
+}
+
 // one read of the control file per main-loop moment (a turn's start, its end, the idle check) serves everything the plugin does with it: telling the person the
 // file is unreadable, arming the sub-agents, and starting the compaction an agent asked for. Never throws: a failure is one line to the person.
 async function syncCompaction($: any, { start }: { start: boolean }): Promise<void> {
@@ -6656,19 +6295,21 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
         compactionFaultTold = file.reason
       }
     } else compactionFaultTold = null
-    syncCompactionTicker($, file)
+    await dropExpiredHeldRelease($)
+    syncCompactionTicker($, underHandshake(file) || (await read($, heldRelease)) !== null)
     await armSubAgents($, file)
+    await noteUpdateReady($)
     if (start) await startReadyCompaction($, file)
   } catch (err: any) {
     $.ui.toast(`Compaction handshake could not run: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
   }
 }
 
-// the idle check runs only while the session is under the handshake (its control file carries a control): a ready can only come to such a session. A session
-// with no handshake pays nothing; the check stops the moment the control goes (the switch off, the file pruned or unreadable). A ready lands after the sync that read the
+// the idle check runs only while the session is under the handshake (its control file carries a control) or holds a release from its ready call's answer: a ready can only come to such a session. A session
+// with no handshake and no release pays nothing; the check stops the moment the control goes (the switch off, the file pruned or unreadable) and no release is held. A ready lands after the sync that read the
 // file, so the check cannot wait for a release to appear in it.
-function syncCompactionTicker($: any, file: ControlFile): void {
-  const wanted = underHandshake(file)
+// A release the answer to the agent's ready call carried also starts the check, since a session with no handshake, or whose event stream stopped, has no control file carrying it.
+function syncCompactionTicker($: any, wanted: boolean): void {
   if (wanted && compactionTicker === null) compactionTicker = $.clock.every(COMPACTION_IDLE_CHECK_MS, () => idleCompactionCheck($))
   else if (!wanted && compactionTicker !== null) {
     compactionTicker.cancel()
@@ -6724,16 +6365,27 @@ async function mainIsCompacting($: any): Promise<boolean> {
   return liveCompacting(await read($, compacting), await $.clock.now()).main !== null
 }
 
+// The release waiting to be acted on, from the control file or the one the agent's ready call answered (heldRelease). The record of a spent release is in $.store.
+async function currentRelease($: any, file: ControlFile): Promise<ReadyRelease | null> {
+  const held = await read($, heldRelease)
+  const hostId = await hostSessionId($)
+  const spent = new Set<string>()
+  for (const id of candidateReleaseIds(file, held)) {
+    const spentId = spentReleaseId(await storeOp($, { op: 'get', key: usedReleaseKey(hostId, id) }))
+    if (spentId !== null) spent.add(spentId)
+  }
+  return waitingRelease(file, held, spent, await $.clock.now())
+}
+
 // The file's unexpired release, if the plugin has not spent it: spent now (kept in $.store, so one release is acted on once however many turns follow) and returned.
 async function spendReadyRelease($: any, file: ControlFile): Promise<string | null> {
   // the record names the release and the desktop session (never the engine id, which a clear moves): a clear that ends the process leaves a new process with a new engine id and an empty $.state, whose relay names its file
   // by its own id, while the dashboard keeps sending the same release until it expires. The desktop session's host id is the same in every process of the session, so the release stays spent for it.
-  const waiting = file.kind === 'control' && file.control !== null ? file.control.releaseId : null
-  if (waiting === null) return null
-  const key = usedReleaseKey(await hostSessionId($), waiting)
+  const ready = await currentRelease($, file)
+  if (ready === null) return null
+  const releaseId = ready.releaseId
+  const key = usedReleaseKey(await hostSessionId($), releaseId)
   const now = await $.clock.now()
-  const releaseId = readyRelease(file, spentReleaseId(await storeOp($, { op: 'get', key })), now)
-  if (releaseId === null) return null
   // the store record outlives this process (claimedRelease below does not): a new process must not start the same release again
   // the claim, one compare-and-set before any further await: of every caller that read the release as waiting, exactly one gets it
   let won = false
@@ -6743,6 +6395,8 @@ async function spendReadyRelease($: any, file: ControlFile): Promise<string | nu
   })
   if (!won) return null
   await storeOp($, { op: 'set', key, value: { releaseId, at: now } })
+  // a release kept from the ready call's answer is spent: a stream frame of the same id arriving later finds the record
+  await update($, heldRelease, cur => (cur !== null && cur.releaseId === releaseId ? null : cur))
   detach($, 'Cleaning up old spent compaction releases', pruneReleaseRecords($))
   return releaseId
 }
@@ -6764,14 +6418,9 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     await spendReadyRelease($, file)
     return
   }
-  const clears = file.kind === 'control' && file.control !== null && file.control.mode === 'clear' && (await sessionIsIdleForClear($))
-  if (!clears) {
-    if ((await spendReadyRelease($, file)) === null) return
-    detach($, 'Compaction', $.command.run({ command: 'compact' }))
-    return
-  }
-  // the guard is taken before the release is spent: the spend awaits, and a ready-loop clear deciding meanwhile must find it held. This is its one owner: it is freed here when nothing is spent, else by the clear's
-  // own finally below, once the clear and its bookkeeping have ended
+  const clears = (await currentRelease($, file))?.mode === 'clear' && (await sessionIsIdleForClear($))
+  // the guard is taken before the release is spent, on both branches: the spend awaits, the update before the compaction or clear takes minutes, and a ready-loop clear or a second released
+  // compaction deciding meanwhile must find it held (item 101903). It is held until the compaction or clear has come back.
   if (clearInProgress) return
   clearInProgress = true
   let spent: string | null = null
@@ -6781,18 +6430,51 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     if (spent === null) clearInProgress = false
   }
   if (spent === null) return
-  const releaseId = spent
-  detach(
-    $,
-    'Compaction clear',
-    (async () => {
+  // the guard is given back by the act once its compaction has been started (and has come back) or its clear has ended, not after the update's judgement of it (a compaction queued behind a
+  // person's turn would otherwise hold the ready list's clear for minutes); an act that throws before that gives it back here
+  if (!clears) {
+    detach($, 'Compaction', withGuardUntilTaken(taken => actWithUpdate($, 'compact', async () => {
       try {
-        await clearForCompaction($, releaseId, await heldTargets($))
+        await $.command.run({ command: 'compact' })
+      } finally {
+        clearInProgress = false
+        taken()
+      }
+      return 'compact'
+    })))
+    return
+  }
+  detach($, 'Compaction clear', withGuardUntilTaken(taken => actWithUpdate($, 'clear', async hasRun => {
+    // whether nothing runs is judged again when the session has an update run (time may have passed): a turn can have begun, and a clear would end its work, so the agent's choice becomes a compaction, as when it was made
+    if (!hasRun || (await sessionIsIdleForClear($))) {
+      const holds = await heldTargets($)
+      // the guard is given back here once the clear has ended (clearForCompaction neither takes nor frees it)
+      taken()
+      try {
+        await clearForCompaction($, spent as string, holds)
       } finally {
         clearInProgress = false
       }
-    })(),
-  )
+      return 'clear'
+    }
+    try {
+      await $.command.run({ command: 'compact' })
+    } finally {
+      clearInProgress = false
+      taken()
+    }
+    return 'compact'
+  })))
+}
+
+// the guard of startReadyCompaction: `work` calls `taken()` once the act gives the guard back itself; a work that ends or throws before that gives it back here
+async function withGuardUntilTaken(work: (taken: () => void) => Promise<void>): Promise<void> {
+  let taken = false
+  try {
+    await work(() => void (taken = true))
+  } finally {
+    if (!taken) clearInProgress = false
+  }
 }
 
 // the turn ended after the model left its plan or card: clear the session when nothing runs (no sub-agent, no background command), as the ready loop's own clear needs. The break is spent here
@@ -6875,8 +6557,8 @@ function outcomeFacts(ran: any, outcome: { ok: boolean; status: number }): Recor
 
 const sessionIsIdleForClear = async ($: any): Promise<boolean> => (await readyIsIdle($)) && (await read($, readyShells)).length === 0
 
-// the plugin's own clear for a compaction. It runs under `clearInProgress`, which its caller took (startReadyCompaction, clearCommandOnce, a repo move) and frees in the caller's own finally once this has ended and whatever
-// the caller runs after it under the same hold (a failed repo move's move back) has ended; nothing here takes or frees it. The start of the conversation it opens must resume, so a mark is made first: in $.state
+// the plugin's own clear for a compaction. It runs under `clearInProgress`, which its caller took (startReadyCompaction, clearCommandOnce) and frees in the caller's own finally once this has ended;
+// nothing here takes or frees it. The start of the conversation it opens must resume, so a mark is made first: in $.state
 // (the clear's own start, in this process) and in $.store (a clear that ends the process: the new process's first start takes it, takeCompactionClearMark). A failure is one line to the person (detach), and the
 // dashboard re-asks once the release has expired.
 async function clearForCompaction($: any, releaseId: string, holds: string[]): Promise<void> {
@@ -7017,10 +6699,13 @@ async function settledCompaction($: any, agentId: string | null, next: any, e: a
     r = await next(e)
   } catch (err) {
     await settleCompacting($, agentId, false)
+    // what the main agent's compaction came back with, which the update's step `compact` judges
+    if (mainAgent) mainCompaction = { ok: false, reason: errMessage(err) }
     if (mainAgent) await reportCompactionEnd($)
     throw err
   }
   await settleCompacting($, agentId, r?.skip === undefined)
+  if (mainAgent) mainCompaction = r?.skip === undefined ? { ok: true, reason: null } : { ok: false, reason: `the compaction was skipped: ${String(r.skip).slice(0, 200)}` }
   if (mainAgent) await reportCompactionEnd($)
   return r
 }
@@ -7789,11 +7474,6 @@ const asItems = (texts: readonly string[]): Item[] => texts.map(text => ({ text,
 async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ told: boolean; notice: Item[] }> {
   if (e.tool !== toolName('session_connect') || e.disconnect === true) return { told: false, notice: [] }
   const answer = answerOf(r)
-  // a connect answered with a move into the card's repo: the card's role and parts belong to the conversation the move clears into, whose moment tells them, so none is read or told in this one (counted told, unreported)
-  if (answer.ok && typeof answer.body?.[REPO_MOVE_KEY] === 'string') {
-    await claimRole($, budget, { parts: true, besideMoment: true })
-    return { told: false, notice: [] }
-  }
   const carried = answer.ok ? roleOfConnectReply({ role: answer.role, card_policies_error: answer.cardPoliciesError }) : null
   if (carried === null) return { told: false, notice: [] }
   // the parts the reply carried whole are told with the role; left out (or cut), the next hook tells them alone
@@ -7913,6 +7593,8 @@ export const register: Register = (on, options) => {
   on('session.start', onSessionStart)
   on('session.attach', onSessionAttach)
   on('session.end', onSessionEnd)
+  // the engine's own conversation swapped (/resume, /clear, /branch, /btw, /rewind, a plan): the session's new id gets a root file
+  on('session.load', onSessionLoad)
   on('command.run', { command: COMMAND }, onCommand)
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
   on('tool.check', async ($, e, next) => {

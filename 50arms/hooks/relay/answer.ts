@@ -7,7 +7,7 @@ import type { AckRef } from '../../types'
 
 // What one `plan_events_wait` call came to. The tool answers:
 //   {events: [{cursor: string, text: string, urgent: boolean, idleOnly: boolean, acks: {eventId, attempt}[]}]}   (events empty when the wait timed out)
-//   {stopped: {reason, detail, fix}}             (the relay cannot go on: the server's own detail and fix; the reason is for the server's logs)
+//   {stopped: {reason, detail, fix}}             (the relay cannot go on: the server's own detail and fix; the reason is its key, `mcp_outdated` for a server below the event stream's floor)
 // as JSON text. Anything else is a failure shown as one, never an empty list (Core Principle 1).
 // A record's `cursor` is an opaque string the server minted: what to send back, and store, once that record is delivered. The plugin
 // never reads it, compares it or orders by it (ids can become visible out of order, so no rule over them is safe): it delivers the
@@ -19,7 +19,8 @@ import type { AckRef } from '../../types'
 export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[] }
 export type WaitAnswer =
   | { kind: 'events'; events: RelayEvent[] }
-  | { kind: 'stopped'; detail: string; fix: string }
+  // `reason` is the server's own key for why it stopped (the one its logs use): null when the answer names none or the plugin itself judged the server too old
+  | { kind: 'stopped'; detail: string; fix: string; reason: string | null }
   // the auto mode classifier refused the call: the relay keeps retrying (the refusal ends when the rule is allowed), telling the session once
   | { kind: 'refused'; detail: string; fix: string }
   // the session holds no dashboard key, or a person revoked it (the server's sign-in or revoked-key halt): the band already says
@@ -62,13 +63,13 @@ export function readWaitAnswer(r: any): WaitAnswer {
     if (s === null || typeof s !== 'object' || typeof s.detail !== 'string' || typeof s.fix !== 'string') {
       return { kind: 'failed', message: `${RELAY_TOOL} answered a stopped record that is not {detail, fix}: ${cut(text, SNIPPET_MAX)}` }
     }
-    return { kind: 'stopped', detail: s.detail, fix: s.fix }
+    return { kind: 'stopped', detail: s.detail, fix: s.fix, reason: typeof s.reason === 'string' ? s.reason : null }
   }
   const list: any[] | null = parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.events) ? parsed.events : null
   if (list !== null && list.every(isEvent)) return { kind: 'events', events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, idleOnly: x.idleOnly, acks: x.acks })) }
   if (list !== null && list.every(isRecord)) {
     const missing = REQUIRED_FIELDS.filter(field => list.some(x => x[field] === undefined))
-    if (missing.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`its events carry no ${missing.join(', ')}`), fix: OUTDATED_SERVER_FIX }
+    if (missing.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`its events carry no ${missing.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: null }
     return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent or idleOnly is not a boolean or whose acks is not a list of {eventId, attempt}: ${cut(text, SNIPPET_MAX)}` }
   }
   return { kind: 'failed', message: `${RELAY_TOOL} answered neither {events} nor {stopped}: ${cut(text, SNIPPET_MAX)}` }
@@ -81,7 +82,7 @@ export function readWaitAnswer(r: any): WaitAnswer {
 export function classifyText(text: string): WaitAnswer {
   if (keyRevokedBy(text) !== null || SIGNED_OUT_PATTERN.test(text)) return { kind: 'signed-out' }
   const unknownKeys = refusedKeys(text)
-  if (unknownKeys.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`it refused ${unknownKeys.join(', ')}`), fix: OUTDATED_SERVER_FIX }
+  if (unknownKeys.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`it refused ${unknownKeys.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: null }
   // the auto mode classifier refused the plugin's own call: the relay says why and keeps retrying, so it resumes by itself once the rule is added
   const refused = classifierRefusal(text)
   if (refused !== null) return { kind: 'refused', ...refused }

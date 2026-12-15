@@ -245,7 +245,7 @@ describe('the acknowledgement helpers', () => {
     for (const bad of [undefined, null, 'x', [null], [{ eventId: 1 }], [{ eventId: 0, attempt: 1 }], [{ eventId: 1, attempt: 0 }], [{ eventId: 1.5, attempt: 1 }]]) expect(isAckList(bad)).toBe(false)
     const read = (events: unknown[]) => readWaitAnswer({ content: [{ type: 'text', text: JSON.stringify({ events }) }], isError: false })
     expect(read([{ cursor: 'c1', text: 'x', urgent: false, idleOnly: false, acks: [{ eventId: 1, attempt: 2 }] }])).toMatchObject({ kind: 'events' })
-    expect(read([{ cursor: 'c1', text: 'x', urgent: false, idleOnly: false }])).toEqual({ kind: 'stopped', detail: outdatedServerDetail('its events carry no acks'), fix: OUTDATED_SERVER_FIX })
+    expect(read([{ cursor: 'c1', text: 'x', urgent: false, idleOnly: false }])).toEqual({ kind: 'stopped', detail: outdatedServerDetail('its events carry no acks'), fix: OUTDATED_SERVER_FIX, reason: null })
     expect(read([{ cursor: 'c1', text: 'x', urgent: false, idleOnly: false, acks: 'x' }])).toMatchObject({ kind: 'failed' })
     expect(read([{ cursor: 'c1', text: 'x', urgent: false, idleOnly: false, acks: [{ eventId: 'a', attempt: 1 }] }])).toMatchObject({ kind: 'failed' })
   })
