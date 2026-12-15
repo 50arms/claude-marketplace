@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
-import { NO_BEHAVIOR, UNREADABLE_START } from '../hooks/bundle/state'
+import { NO_BEHAVIOR, UNREADABLE_START, owedAt } from '../hooks/bundle/state'
 import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, momentText, roleEntry, startSession, said } from './plan-kit'
 
 const ROLE_TEXT = 'Your role: work the plan.'
@@ -44,7 +44,7 @@ for (const surface of SURFACES) {
         toldHeld(d, await tool($), 'held')
         // never read as a moment, and still owed
         expect(d.world.momentReads).toEqual([])
-        expect(lastBehavior(d).owed).toEqual({ main: [event] })
+        expect(lastBehavior(d).owed).toEqual({ main: [owedAt(event)] })
       })
     }
 
@@ -68,7 +68,7 @@ for (const surface of SURFACES) {
       await d.clock.advance(RETRY_WINDOW_MS + 1_000)
       toldHeld(d, await tool($), 'held')
       expect(d.world.momentReads).toEqual([])
-      expect(lastBehavior(d)).toMatchObject({ telling: [], owedMoments: [], pendingStart: null, owed: { main: [UNREADABLE_START] } })
+      expect(lastBehavior(d)).toMatchObject({ telling: [], owedMoments: [], pendingStart: null, owed: { main: [owedAt(UNREADABLE_START)] } })
     })
   })
 }

@@ -6,7 +6,7 @@ import { mainContext, rewindTold } from './bundle'
 import { fitDelivery, type Item } from './fit'
 import { NO_HOLDS } from './hold'
 import { EMPTY_QUEUE, enqueueDelivery, type Item as Report } from './reports'
-import type { Behavior, MomentAt, MomentTry, PendingStart, RoleClaim, Told } from '../../types'
+import type { Behavior, MomentAt, MomentTry, OwedEvent, PendingStart, RoleClaim, Told } from '../../types'
 
 export type { Behavior, MomentTry, RoleClaim }
 
@@ -153,19 +153,20 @@ const claimed = (cur: Behavior, claim: RoleClaim | null): Behavior => (claim ===
 const unclaimed = (cur: Behavior, claim: RoleClaim | null): Behavior =>
   claim === null ? cur : { ...cur, ...(claim.role && cur.roleTold === claim.key ? { roleTold: null } : {}), ...(claim.parts && cur.partsTold === claim.key ? { partsTold: null } : {}) }
 
-export const owe = (owed: Record<string, string[]>, key: string, event: string): Record<string, string[]> => {
+// A start event owed once per context, kept as its hook saw it.
+export const owe = (owed: Record<string, OwedEvent[]>, key: string, at: OwedEvent): Record<string, OwedEvent[]> => {
   const list = owed[key] ?? []
-  return list.includes(event) ? owed : { ...owed, [key]: [...list, event] }
+  return list.some(o => o.event === at.event) ? owed : { ...owed, [key]: [...list, at] }
 }
 
 // What a call that tells `event` does with the context's owed start events. `only`: it tells nothing but them (the refusal of the next tool call).
 // Any other call leaves them owed: it has no right to use them up. An owed event the call tells itself is told once, so it leaves the list either way.
 export type OwedTaking = 'none' | 'only'
 
-export const settleOwed = (owed: Record<string, string[]>, key: string, event: string, taking: OwedTaking): { events: string[]; owed: Record<string, string[]> } => {
+export const settleOwed = (owed: Record<string, OwedEvent[]>, key: string, event: string, taking: OwedTaking): { events: OwedEvent[]; owed: Record<string, OwedEvent[]> } => {
   const list = owed[key] ?? []
   const events = taking === 'none' ? [] : list
-  const left = list.filter(o => !events.includes(o) && o !== event)
+  const left = list.filter(o => !events.includes(o) && o.event !== event)
   if (left.length === list.length) return { events, owed }
   const { [key]: _taken, ...rest } = owed
   return { events, owed: left.length === 0 ? rest : { ...rest, [key]: left } }
@@ -176,4 +177,16 @@ export const settleOwed = (owed: Record<string, string[]>, key: string, event: s
 export const UNREADABLE_START = 'state.below_0_20_0'
 const MOMENT_FIELDS = ['pendingStart', 'owedMoments', 'telling', 'kept', 'conversation', 'emptied'] as const
 export const lacksMoments = (v: Behavior): boolean => MOMENT_FIELDS.some(f => (v as Partial<Behavior>)[f] === undefined)
-export const HELD_AS_UNREADABLE: Behavior = { ...NO_BEHAVIOR, owed: { [mainContext]: [UNREADABLE_START] } }
+export const HELD_AS_UNREADABLE: Behavior = { ...NO_BEHAVIOR, owed: { [mainContext]: [owedAt(UNREADABLE_START)] } }
+
+// An owed event with no matcher field and no slot: what a release that kept only the owed event's name knew of it.
+export function owedAt(event: string): OwedEvent {
+  return { event, matchers: {}, extra: {} }
+}
+
+// A value whose owed entries are bare event names was written by a release that kept no matcher field or slot of an owed start. Each is read as that event with none, as that release would have told it; any other value comes back as given.
+export function owedOfEarlierRelease(v: Behavior): Behavior {
+  const lists = Object.entries(v.owed as Record<string, (OwedEvent | string)[]>)
+  if (!lists.some(([, list]) => list.some(o => typeof o === 'string'))) return v
+  return { ...v, owed: Object.fromEntries(lists.map(([key, list]) => [key, list.map(o => (typeof o === 'string' ? owedAt(o) : o))])) }
+}
