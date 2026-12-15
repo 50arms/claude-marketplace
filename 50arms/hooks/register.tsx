@@ -1331,7 +1331,7 @@ async function resumeUpdate($: any): Promise<void> {
     return
   }
   await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
-  if (run.how !== null && (run.step === 'server' || (run.step === 'compact' && !run.acted))) await startOwedAct($, run.how)
+  if (run.how !== null && (run.step === 'server' || (run.step === 'compact' && run.acted === false))) await startOwedAct($, run.how)
 }
 
 // The compaction or clear the cut-off server step still owed.
