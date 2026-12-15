@@ -1257,7 +1257,7 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   }
   let ran: 'compact' | 'clear' | null = null
   let thrown: unknown = null
-  // CP-241: a reload after this write finds the compaction or clear started; one before it finds it owed and starts it
+  // a reload after this write finds the compaction or clear started; one before it finds it owed and starts it
   if (follows && release !== null) await updateOwned($, release, cur => ({ ...cur, acted: true }))
   try {
     ran = await act(true)
@@ -1324,7 +1324,7 @@ async function resumeUpdate($: any): Promise<void> {
     detach($, UPDATE_TASK, guardUpdate($, run.release, installUpdate($, run.release)))
     return
   }
-  // CP-241: the server step set busy and `how` while the run was still at `waiting` (it moves to `server` only after the reload check): nothing is reported, the agreed compaction or clear starts
+  // the server step set busy and `how` while the run was still at `waiting` (it moves to `server` only after the reload check): nothing is reported, the agreed compaction or clear starts
   if (run.step === 'waiting' && run.how !== null) {
     await updateOwned($, run.release, cur => ({ ...cur, busy: false }))
     await startOwedAct($, run.how)
