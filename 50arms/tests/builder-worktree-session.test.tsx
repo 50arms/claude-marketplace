@@ -24,6 +24,10 @@ const leaveCard = async ($: any, d: any) => {
   await d.clock.settle()
   return left
 }
+// the model's own transition of a card, and what the server beneath it answers
+const API = 'mcp__plugin_50arms_platform__50arms_api'
+const transition = ($: any, card: string, action: string) => $.tool.call({ tool: API, method: 'POST', path: `/api/issues/${card}/transition`, body: { action } } as any)
+const answersTransition = (app: any, card: string, status: number, body: unknown) => (app.answers[`POST /api/issues/${card}/transition`] = { status, body })
 // the model has read the answers and sends its next message
 const nextMessage = (d: any) => d.clock.advance(2000)
 const makeRuns = (d: any) => d.runFolders.filter((r: any) => r.argv[0] === 'make')
@@ -45,6 +49,8 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
     origin: 'git@github.com:Acme/App.git',
     branches: { [WORKTREE]: 'card/AB-7', [JOB_WORKTREE]: 'landing-fix', [OTHER_WORKTREE]: 'card/XY-9' } as Record<string, string>,
     claimsWhenMade: [] as number[],
+    // the server's answer to the model's own 50arms_api call, by `<method> <path>`
+    answers: {} as Record<string, { status: number; body: unknown }>,
   }
   const d = dashboard(on, { pacingLine: { body: PACING }, ...(over.stateSteps === true ? { stateSteps: true } : {}) })
   d.world.card = over.card === null ? null : { id: CARD, title: 'the card' }
@@ -87,6 +93,10 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
     return { result: {}, text: 'done' } as any
   })
   on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, () => ({ result: {}, text: 'done' }) as any)
+  on('tool.call', { tool: API }, (_$: any, e: any) => {
+    const { status, body } = app.answers[`${e.method} ${e.path}`]
+    return { result: {}, text: JSON.stringify({ ok: status < 400, status, body }) } as any
+  })
   on('tool.call', { tool: CONNECT }, (_$: any, e: any) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: e.disconnect === true ? { disconnected: true } : { session: { cardId: CARD }, ...(d.world.cardConnect[CARD] ?? {}) } }) }) as any)
   return { d, app, standsIn }
 }
@@ -412,6 +422,52 @@ describe('leaving the worktree', () => {
     expect(app.exited).toBe(1)
     await forceRefresh($, d)
     expect(app.exited).toBe(1)
+  })
+
+  test("a session whose card's worktree the repo's clean-up removed while it stood there is still taken out when it lets go of the card", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    // the clean-up removed the worktree but not its folder, which the session held: git there now answers the checkout around it
+    delete app.branches[WORKTREE]
+    await leaveCard($, d)
+    expect(app.exited).toBe(1)
+  })
+
+  test('a session that completes its card is taken out at once, before its next step, and nothing moves it back in', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    answersTransition(app, CARD, 200, { issue: { id: CARD, status: 'Done' } })
+    expect((await transition($, CARD, 'complete')).deny).toBeUndefined()
+    expect(app.exited).toBe(1)
+    expect((await edit($)).deny).toBeUndefined()
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(app.entered).toEqual([WORKTREE])
+    // the ready loop's clear lets go of the card later: the session already stands outside, so nothing is left again
+    await leaveCard($, d)
+    expect(app.exited).toBe(1)
+  })
+
+  test("a cancel takes it out too; a refused complete, a move that leaves the card open and another card's end do not, and a reopen moves it back in", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    answersTransition(app, CARD, 409, { error: 'refused', failed_gate: 'open_problems_block_completion' })
+    await transition($, CARD, 'complete')
+    answersTransition(app, CARD, 200, { issue: { id: CARD, status: 'Blocked' } })
+    await transition($, CARD, 'block')
+    answersTransition(app, 'XY-9', 200, { issue: { id: 'XY-9', status: 'Done' } })
+    await transition($, 'XY-9', 'complete')
+    expect(app.exited).toBe(0)
+    answersTransition(app, CARD, 200, { issue: { id: CARD, status: 'Cancelled' } })
+    await transition($, CARD, 'cancel')
+    expect(app.exited).toBe(1)
+    answersTransition(app, CARD, 200, { issue: { id: CARD, status: 'ToDo' } })
+    await transition($, CARD, 'reopen')
+    await nextMessage(d)
+    expect((await spawn($)).deny).toBeUndefined()
+    expect(app.entered).toEqual([WORKTREE, WORKTREE])
   })
 
   test("a session that entered its card's worktree by itself after a refusal is taken out too", async ($, on) => {

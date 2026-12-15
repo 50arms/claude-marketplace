@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv, type Step } from '../hooks/builder/guard'
-import { gitBashCandidates, worktreeProgram, cardArgv, cardFormOf, cardRowOf, heldCard, isCardsWorktree, isRightPlace, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
+import { gitBashCandidates, worktreeProgram, cardArgv, cardFormOf, cardRowOf, heldCard, isCardsWorktree, isRightPlace, movedCardOf, repoOfBoard, sameFolder, standingOf, unknownStanding, type CardWorktree, type Standing } from '../hooks/builder/worktree'
 import { test } from './plan-kit'
 
 // the test engine has the timer; the plugin typings do not name it
@@ -347,5 +347,15 @@ describe('the program a repo worktree command runs under', () => {
     expect(worktreeProgram(BASH, false, [], null)).toEqual({ argv: BASH })
     expect(worktreeProgram(['make', 'add-worktree'], true, [], null)).toEqual({ argv: ['make', 'add-worktree'] })
     expect(worktreeProgram(['bash.exe', 'x'], true, [], null)).toEqual({ argv: ['bash.exe', 'x'] })
+  })
+})
+
+describe("what a card's transition answers of it", () => {
+  test('Done and Cancelled end its work, any other state leaves it open, and an answer with no card row is a failure', () => {
+    expect(movedCardOf({ issue: { id: CARD, status: 'Done' } })).toEqual({ card: CARD, ended: true })
+    expect(movedCardOf({ issue: { id: CARD, status: 'Cancelled' } })).toEqual({ card: CARD, ended: true })
+    expect(movedCardOf({ issue: { id: CARD, status: 'In Progress' } })).toEqual({ card: CARD, ended: false })
+    expect(() => movedCardOf({ issue: { id: CARD } })).toThrow('bad_response')
+    expect(() => movedCardOf({})).toThrow('bad_response')
   })
 })

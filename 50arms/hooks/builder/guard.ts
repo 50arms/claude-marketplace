@@ -6,7 +6,7 @@ import { isBelowFolder, isCardsWorktree, isRefusable, isRightPlace, movedText, o
 // THE RULE: no fault leaves a session unable to edit or to start a sub-agent, and none lets it work in a shared checkout because it asked twice. A refusal names a way out the session takes by itself, without 50 Arms; it
 // stands until the session has taken that way out, or the app has shown it does not work. The first row that fits decides.
 // "Told": one line to the session. "Settled": the folder is remembered, so later steps there go on and nothing is tried again for this card, until a step finds the session in its card's worktree or it moves itself.
-//  1. no card is known to be held (a key 50 Arms ended holds none), or the plugin's own state cannot be read: goes on;
+//  1. no card is known to be held (a key 50 Arms ended holds none), the card's work is over (Done or Cancelled), or the plugin's own state cannot be read: goes on;
 //  2. the card's worktree (`isCardsWorktree`, the one question every row asks of a folder) or a settled folder: goes on, with no read of 50 Arms;
 //  3. git cannot say where the session is: goes on, told, settled;
 //  4. the app accepted the plugin's move at the last decision, the session has not moved itself since (`noteOwnMove`) and git does not show it there: goes on, told, settled;
@@ -122,7 +122,7 @@ export async function faultVerdict(env: CheckEnv, fault: string): Promise<Verdic
   let card: string | null = null
   try {
     const record = await env.record()
-    if (record === null) return { go: true }
+    if (record === null || record.ended) return { go: true }
     card = record.card
     const standing = await env.standing()
     return isRightPlace(standing, record) ? { go: true } : await failed(env, record, standing, fault)
@@ -158,7 +158,7 @@ const refusedByMove = (step: Step, moved: string): boolean => step !== 'start' &
 
 export async function worktreeCheck(env: CheckEnv, step: Step): Promise<Verdict> {
   const record = await env.record()
-  if (record === null) return { go: true }
+  if (record === null || record.ended) return { go: true }
   const now = await env.now()
   // nothing is awaited between this look and the new decision's place in `shared`
   const other = shared !== null && shared.card === record.card && (shared.endedAt === null || now - shared.endedAt < SAME_MESSAGE_MS) ? shared : null
