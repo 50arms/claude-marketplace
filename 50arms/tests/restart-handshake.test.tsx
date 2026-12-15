@@ -312,13 +312,15 @@ describe('the answers the steps read', () => {
 
 describe("the plugin's own calls to the desktop app's session tools", () => {
   const plugin = { plugin: '50arms' }
+  // the restart runs its calls from the main conversation's hooks: no sub-agent's loop
+  const MAIN_LOOP = {}
   test("the restart tools the plugin raises pass its permission check; the model's own and other tools do not", () => {
     for (const tool of ['mcp__ccd_session__start_session', 'mcp__ccd_session_mgmt__detach_session', 'mcp__ccd_session_mgmt__archive_session']) {
       expect(isRestartAppTool(tool)).toBe(true)
-      expect(isOwnServerCall(plugin, tool)).toBe(true)
-      expect(isOwnServerCall({ plugin: 'engine' }, tool)).toBe(false)
+      expect(isOwnServerCall(plugin, MAIN_LOOP, tool)).toBe(true)
+      expect(isOwnServerCall({ plugin: 'engine' }, MAIN_LOOP, tool)).toBe(false)
     }
-    expect(isOwnServerCall(plugin, 'mcp__ccd_session_mgmt__delete_session')).toBe(false)
+    expect(isOwnServerCall(plugin, MAIN_LOOP, 'mcp__ccd_session_mgmt__delete_session')).toBe(false)
   })
 })
 
