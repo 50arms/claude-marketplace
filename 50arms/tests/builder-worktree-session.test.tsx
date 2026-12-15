@@ -169,15 +169,15 @@ describe('a card session in its repo\'s main checkout', () => {
     expect(toldOf(d)).toEqual([])
   })
 
-  test("a shell that went into the card's worktree with cd: a write there moves the session, is refused once to be repeated there, and the repeat goes through", async ($, on) => {
+  // CP-334: an edit whose path already names the worktree cannot reach the shared copy, so the step of the move makes it; one naming the shared checkout in the same message is still refused
+  test("a shell that went into the card's worktree with cd: a write there moves the session and is made, while a write to the shared checkout in the same message is refused to be repeated there", async ($, on) => {
     const { d, app } = build(on)
     d.world.cwd = WORKTREE
     await startSession($, d, 'desktop')
-    const write = () => $.tool.call({ tool: 'Write', file_path: `${WORKTREE}/a.ts`, content: 'x' } as any)
-    expect((await write()).deny).toContain('Repeat the edit')
+    const write = (folder: string, tool = 'Write') => $.tool.call({ tool, file_path: `${folder}/a.ts`, content: 'x' } as any)
+    expect((await write(WORKTREE)).deny).toBeUndefined()
+    expect((await write(REPO, 'Edit')).deny).toContain('Repeat the edit')
     expect(app.entered).toEqual([WORKTREE])
-    await nextMessage(d)
-    expect((await write()).deny).toBeUndefined()
     expect(toldOf(d)).toEqual([])
   })
 

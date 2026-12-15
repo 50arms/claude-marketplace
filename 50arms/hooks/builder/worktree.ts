@@ -80,6 +80,12 @@ export function standingOf(run: { exitCode: number; stdout: string; stderr: stri
 const plain = (path: string) => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
 export const sameFolder = (a: string, b: string): boolean => plain(a) === plain(b)
 
+// A file path below `folder`, in the same spelling as `sameFolder`. A path with a `.` or `..` part is never below it: such a path can climb out of the folder it names first.
+export const isBelowFolder = (path: string, folder: string): boolean => {
+  const file = plain(path)
+  return !file.split('/').some(part => part === '.' || part === '..') && file.startsWith(`${plain(folder)}/`)
+}
+
 const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
 
 // the card whose branch the session stands on, when it is another card's

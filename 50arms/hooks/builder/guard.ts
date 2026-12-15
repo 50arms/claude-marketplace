@@ -1,4 +1,4 @@
-import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
+import { isBelowFolder, isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
 
 // The worktree check of a card session. It decides for the main conversation of a session that holds a card, just before it starts a sub-agent and just before it edits a file (Edit, Write, NotebookEdit). It reads
 // the card the session holds, never one named in a brief, and never a path a call names or a Bash command.
@@ -11,8 +11,8 @@ import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, ref
 //  3. git cannot say where the session is: goes on, told, settled;
 //  4. the app accepted the plugin's move at the last decision, the session has not moved itself since (`noteOwnMove`) and git does not show it there: goes on, told, settled;
 //  5. a Job card with no worktree, or a repo that declares no command: goes on, untouched;
-//  6. the worktree is made and the app accepts the move, asked from the session's own folder (a shell elsewhere is sent back there first): a start goes on, so the sub-agent begins there; an edit is refused once, to be
-//     repeated there;
+//  6. the worktree is made and the app accepts the move, asked from the session's own folder (a shell elsewhere is sent back there first): a start goes on, so the sub-agent begins there; an edit whose path is not below
+//     the worktree is refused once, to be repeated there, and one below it is made;
 //  7. the move failed in a worktree that is not on another card's branch: goes on, told, settled;
 //  8. the move failed because the folder is proven to be another repo's, and the app refuses a worktree of another repo: goes on, told, settled;
 //  9. the move failed in a main checkout or on another card's branch, and since the refusal the app has refused the session's OWN EnterWorktree into the card's worktree, asked from the session's own folder
@@ -150,7 +150,13 @@ async function share(env: CheckEnv, record: CardWorktree, mine: Shared): Promise
   }
 }
 
-export async function worktreeCheck(env: CheckEnv, step: 'start' | 'edit'): Promise<Verdict> {
+// A sub-agent start, or an edit with the file path it names (null: it names none)
+export type Step = 'start' | { edit: string | null }
+
+// On the step that moved the session an edit is refused once, since its path was chosen before the move and may name the shared copy; one whose path is below the worktree it was moved into cannot, so it is made.
+const refusedByMove = (step: Step, moved: string): boolean => step !== 'start' && (step.edit === null || !isBelowFolder(step.edit, moved))
+
+export async function worktreeCheck(env: CheckEnv, step: Step): Promise<Verdict> {
   const record = await env.record()
   if (record === null) return { go: true }
   const now = await env.now()
@@ -166,5 +172,5 @@ export async function worktreeCheck(env: CheckEnv, step: 'start' | 'edit'): Prom
     mine.run = share(env, record, mine)
     verdict = (await mine.run) ?? { go: true }
   }
-  return step === 'edit' && verdict.go && verdict.moved !== undefined ? { go: false, deny: movedText(record.card, verdict.moved) } : verdict
+  return verdict.go && verdict.moved !== undefined && refusedByMove(step, verdict.moved) ? { go: false, deny: movedText(record.card, verdict.moved) } : verdict
 }

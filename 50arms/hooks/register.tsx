@@ -7852,11 +7852,12 @@ export const register: Register = (on, options) => {
   // only a sub-agent's requests (an agentId): the main loop's every streamed chunk would otherwise cross into the plugin for nothing
   on('turn.step', { agentId: /.+/ }, noteAgentStep)
   on('session.measure', onMeasure)
-  // The card session's worktree check on an Edit, Write or NotebookEdit of the main conversation: the move is made and that one call is refused, naming where the session now stands (its check on a sub-agent start is the first step of the
-  // one agent.spawn hook below: the engine refuses a second agent.spawn registration without a matcher)
+  // The card session's worktree check on an Edit, Write or NotebookEdit of the main conversation: the move is made and that one call is refused, naming where the session now stands, unless its path is already below the worktree
+  // (its check on a sub-agent start is the first step of the one agent.spawn hook below: the engine refuses a second agent.spawn registration without a matcher)
   on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, async ($, e, next) => {
     if (e.agentId !== undefined || raisedByPlugin(next.origin, e)) return next(e)
-    const verdict = await worktreeCheck(checkEnv($, next.signal), 'edit')
+    const path = e.tool === 'NotebookEdit' ? (e as any).notebook_path : (e as any).file_path
+    const verdict = await worktreeCheck(checkEnv($, next.signal), { edit: typeof path === 'string' ? path : null })
     return verdict.go ? next(e) : { deny: verdict.deny }
   }).catch(async ($, e, next) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin, e)) return next(e)
