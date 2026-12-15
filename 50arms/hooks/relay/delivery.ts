@@ -29,6 +29,8 @@ export const idleOnlyStep = (s: { isTurnRunning: boolean; wasIdleForAWait: boole
 
 // the text of an event, as a note or as a prompt
 export const relayLine = (text: string) => `${RELAY_MARKER} ${text}`
+// whether a prompt is one the plugin submitted as a relay line: its own, whatever origin the engine stamps on it
+export const isRelayLine = (text: unknown): boolean => typeof text === 'string' && text.startsWith(`${RELAY_MARKER} `)
 
 // the prompt that wakes the session for the notes a turn ended without reading: it points at them and carries none of their text
 export const unreadNotesLine = (count: number) =>
