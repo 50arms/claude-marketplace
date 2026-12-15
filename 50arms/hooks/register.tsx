@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, OwedEvent, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
@@ -16,7 +16,7 @@ import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
+import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, stampedCall } from './context/conversation'
@@ -4111,6 +4111,8 @@ async function settleMoments($: any): Promise<Behavior> {
   let cur: Behavior = await read($, behavior)
   // a value this release did not write is replaced, unread, by one that holds the main conversation (state.ts `HELD_AS_UNREADABLE`)
   if (lacksMoments(cur)) cur = await update($, behavior, now => (lacksMoments(now) ? HELD_AS_UNREADABLE : now))
+  // owed entries an earlier release kept as bare event names are read as those events with no matcher field or slot (state.ts `owedOfEarlierRelease`)
+  if (owedOfEarlierRelease(cur) !== cur) cur = await update($, behavior, owedOfEarlierRelease)
   if (!cur.telling.some(hookEnded)) return cur
   const settled: Behavior = await update($, behavior, now => triesPutBack(now, hookEnded))
   return { ...settled, conversation: cur.conversation }
@@ -5146,7 +5148,9 @@ async function onSubagentStart($: any, e: any, next: any) {
   const r = await onSubagentChange($, e, next, true)
   // its activity row opens
   detach($, '50 Arms activity report', reportSubagentStart($, e))
-  const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($, next.signal), { owes: true, subAgentStart: true, extra: { sub_agent_id: String(e.agent_id), profile: String(e.agent_type ?? ''), ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
+  // the sub-agent's type is a matcher field as well as a slot, so an attachment can leave a type out (a fork, which carries its parent's conversation and all it was told)
+  const profile = String(e.agent_type ?? '')
+  const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($, next.signal), { owes: true, subAgentStart: true, matchers: { profile }, extra: { sub_agent_id: String(e.agent_id), profile, ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
   const pacing = await pacingLine(pacingEnv($, next.signal))
   return withLine(started.reduce((acc, text) => withLine(acc, text), r), pacing)
 }
@@ -7121,22 +7125,24 @@ const ownTexts = (read: RoleRead, claim: RoleClaim): OwnText[] => [...(claim.rol
 // The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then its loading or hold line, once per phase (`owes`: a start event, owed and told once a bundle arrives).
 async function tellEvent($: any, event: string, agentId: unknown, budget: Budget, moment: MomentIn = {}): Promise<EventOutcome> {
   const key = agentKeyOf(agentId)
+  // this event as its hook saw it, owed so when it cannot be told now: an owed start is told later with the matcher fields and slots of its own moment
+  const owedNow: OwedEvent = { event, matchers: moment.matchers ?? {}, extra: moment.extra ?? {} }
   const ensured = await ensureBundle($, key, moment.waitMs ?? BUNDLE_WAIT_MS, budget)
   if (ensured.kind === 'signed-out') return { kind: 'signed-out' }
   if (ensured.kind === 'held') {
-    if (moment.owes === true) await update($, behavior, cur => ({ ...cur, owed: owe(cur.owed, key, event) }))
+    if (moment.owes === true) await update($, behavior, cur => ({ ...cur, owed: owe(cur.owed, key, owedNow) }))
     return { kind: 'held', text: await holdNotice($, key, ensured.hold, await $.clock.now()) }
   }
   const bundle = ensured.bundle
   const card = await cardNow($)
   const taking = moment.owed ?? 'none'
-  let owed: string[] = []
+  let owed: OwedEvent[] = []
   await update($, behavior, cur => {
     const settled = settleOwed(cur.owed, key, event, taking)
     owed = settled.events
     return { ...cur, owed: settled.owed }
   })
-  const events = [...owed.map(o => ({ event: o, matchers: {} as Record<string, string>, mechanisms: null as readonly string[] | null })), ...(taking === 'only' ? [] : [{ event, matchers: moment.matchers ?? {}, mechanisms: moment.mechanisms ?? null }])]
+  const events = [...owed.map(o => ({ ...o, mechanisms: null as readonly string[] | null })), ...(taking === 'only' ? [] : [{ ...owedNow, mechanisms: moment.mechanisms ?? null }])]
   // The role is fetched when `session.bind` is told, and taken before the fetch (`claimRole`), so two hooks landing together (or a hook and a retell) fetch and tell it once.
   // A role or parts that are not delivered give their claim back with their try. A connect reply that left the parts out claims nothing of them, so the next hook tells the parts alone.
   const binds = event === BIND_EVENT && key === mainContext
@@ -7161,10 +7167,10 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     for (const m of roleLost ? events.filter(e => e.event !== event) : events) {
       // the main conversation owes no event of its own since 0.20.0 (its starts are moments), so one it owes that the bundle does not list is state a release below that left (a start, resume, compaction or clear event, or
       // UNREADABLE_START): it holds the context with the reason, and stays owed
-      if (key === mainContext && owed.includes(m.event) && !bundle.events.some(e => e.event === m.event)) {
+      if (key === mainContext && owed.some(o => o.event === m.event) && !bundle.events.some(e => e.event === m.event)) {
         throw new BundleShapeError(m.event === UNREADABLE_START ? "this session's state was written by a 50arms release below 0.20.0 and cannot be read: start a new session" : `the main conversation owes "${m.event}", an event the bundle does not list (state a 50arms release below 0.20.0 left): start a new session`)
       }
-      const slots = await slotsOf($, namedSlots(bundle, m.event), m.event === event ? moment.extra ?? {} : {}, budget.deadlineAt)
+      const slots = await slotsOf($, namedSlots(bundle, m.event), m.extra, budget.deadlineAt)
       // the reads the bundle names for this event, which only 50 Arms can build at this moment
       const fetched = await callTimeReads($, budget, bundle.events.find(e => e.event === m.event)?.reads ?? [], key === MAIN_KEY ? null : key)
       const own = claim !== null && m.event === BIND_EVENT ? ownTexts(moment.role === undefined ? await fetchRole($, budget) : { role: moment.role, parts: [...(moment.parts ?? [])] }, claim) : []
@@ -7186,7 +7192,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     await rewind()
     // a text that cannot be delivered (a bundle that cannot be evaluated, a sub-agent's open refs that could not be fetched, a file that could not be written) is no text: the context is held, as for a fetch that failed, and every sub-agent start event this call took or told is owed again
     // the events owed again are recorded before the hold is placed: a hold for an owed event survives bundle answers until that event is delivered (the bundle is current, so nothing else would end it, and a hold every answer dropped would never leave the loading line)
-    const owedAgain = moment.owes === true ? [...owed, event] : owed
+    const owedAgain = moment.owes === true ? [...owed, owedNow] : owed
     await update($, behavior, cur => ({ ...cur, owed: owedAgain.reduce((acc, o) => owe(acc, key, o), cur.owed) }))
     // an event no start owes (a tool or sub-agent stop text, a prompt's) is kept on the hold to be told again at the context's next tool call: no failed delivery is dropped
     const retell: Retell | null = taking === 'only' || moment.owes === true ? null : { event, matchers: moment.matchers ?? {}, extra: moment.extra ?? {}, mechanisms: moment.mechanisms === undefined ? null : [...moment.mechanisms] }
