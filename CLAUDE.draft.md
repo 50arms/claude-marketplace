@@ -51,3 +51,30 @@ Read `topic.plugin-own-texts`.
 - Release a plugin that reads `app_version` only after the MCP that sends it is the registry's `latest`.
 
 Read `topic.plugin-own-texts`.
+
+<!-- Slice B: CLAUDE.md lines 49-95 and 302-end -->
+## The session's team agent and the band
+- Never mix the band's two buttons: Disconnect only leaves the plan or card (`session_connect` with `disconnect: true`); Revoke only calls `POST /api/plan-sessions/me/person-disconnect`. Neither calls the other's route.
+- `session_connect` is the one connect tool: add no second tool and no alias for the old plan or card tools.
+- Never make a `session_connect` from a timer, except the registration watch's with `registration_only: true`.
+- Release the team agent (`DELETE /api/plan-sessions/me/agent`) only when the process really ends, never on a `/clear` or `/resume`.
+- Name no `@50arms/platform-mcp` version in the plugin; release the plugin right after the registry's `latest` moves to an MCP the change needs.
+- Run every write of the desktop app's session title under `underTitleLock`.
+- Add a toast only for an event nothing else on screen shows, and name the event and why in the toast's code; never toast a step that is only not up yet: report it to the one `startupControl` record.
+Read `topic.team-agent-and-band`.
+
+## A card session is in its card's worktree
+- Change what the worktree check does only in the one table at the top of `50arms/hooks/builder/guard.ts`, never as a case beside it.
+- No fault may leave a session unable to edit or to start a sub-agent, and none may let it work in a shared checkout because it repeated the step.
+- Never name a worktree command in the plugin: it is the repo's `worktree_card_command`, run through `runWorktreeCommand`.
+- Keep the worktree check the FIRST step of the one `agent.spawn` hook, before `spawnGuard`; never add a second `agent.spawn` registration without a matcher.
+- Make a hook wait on another hook through `waitForHook`, never a bare promise or `$.clock.sleep`.
+- Never refuse Bash or read a path a call names in this check.
+Read `topic.card-worktree-and-subagents`.
+
+## A sub-agent starts as its own agent type
+- A sub-agent brief is JSON naming `profile` and exactly one target; infer nothing from the held card, the agent type or the brief's wording.
+- Register one agent type per start and start it with `$.agent.spawn` from the Agent call's own hook; never leave the start to the engine (a type registered in that hook is not in its list) and never reuse a type for a later start.
+- Answer an Agent call's hook only in the Agent tool's own output shape (an object, never a string).
+- Refuse an Agent call that names no `model` or no `effort`; refuse a start whose instruction answer has no `tools`.
+Read `topic.card-worktree-and-subagents`.
