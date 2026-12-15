@@ -479,7 +479,7 @@ describe('a session whose server the event stream refused', () => {
   const READY_TEXT = `Your update is ready.${UPDATE_READY_SLOTS.notice_label} say ready on ${UPDATE_READY_SLOTS.ready_path} and compact now.`
   // the old server's own stop words, as it passes them on
   const OLD_SERVER_STOP = { reason: 'mcp_outdated', detail: "the dashboard's event stream needs 0.1.812 or newer", fix: 'restart this Claude Code session, or reconnect its platform server in /mcp, to install the current version' }
-  const READY_RELEASE = (releaseId: string, mode = 'compact') => ({ release_id: releaseId, release_mode: mode, release_expires_at: new Date(CLOCK_START + 60_000).toISOString() })
+  const READY_RELEASE = (releaseId: string, mode = 'compact', expiresAt = CLOCK_START + 60_000) => ({ release_id: releaseId, release_mode: mode, release_expires_at: new Date(expiresAt).toISOString() })
   const readyAnswer = (body: Record<string, unknown>) => JSON.stringify({ ok: true, status: 200, body })
 
   // `install` gates the install's answer: a promise the test settles when the install may finish
@@ -542,8 +542,8 @@ describe('a session whose server the event stream refused', () => {
     await d.clock.advance(120_000)
     expect(noticesTold(d)).toHaveLength(2)
     expect(everythingToldOf(d)).not.toContain('/mcp')
-    // the ready accepted: no turn tells it again, and the update runs to its end
-    reply = readyAnswer(READY_RELEASE('rel-9'))
+    // the ready accepted: no turn tells it again, and the update runs to its end (the release lasts ten minutes from the answer, as the dashboard's does)
+    reply = readyAnswer(READY_RELEASE('rel-9', 'compact', d.clock.now() + 600_000))
     await $.turn.start(START)
     await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
     await $.prompt.submit({ text: 'a person asks something meanwhile' })
