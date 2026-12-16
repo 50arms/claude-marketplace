@@ -566,6 +566,8 @@ export function dashboard(
     fsReads: [] as string[],
     // every file path the plugin checked for existence, in order
     fsExists: [] as string[],
+    // every file path the plugin removed, in order
+    fsRemoved: [] as string[],
     // CP-43: runs after each existence check is answered, so a test can land a write between two checks of one look
     afterExists: undefined as ((path: string) => void) | undefined,
     listener: (options.listener === undefined ? 'healthy' : options.listener) as string | null,
@@ -1921,7 +1923,15 @@ export function dashboard(
       const dirLike = rest.includes('/') || text === ''
       kinds.set(name, dirLike || kinds.get(name) === 'dir' ? 'dir' : 'file')
     }
-    return { value: [...kinds].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) } as any
+    return { value: [...kinds].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: world.fileTimes[`${dir}/${name}`] ?? 0, isLink: false })) } as any
+  })
+  // a file the plugin removes leaves `world.files` (and is listed in `world.fsRemoved`); a path with no file is ENOENT
+  on('fs.remove', (_$: any, e: any) => {
+    const path = fsKey(e.path)
+    if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
+    delete world.files[path]
+    world.fsRemoved.push(path)
+    return { value: undefined } as any
   })
   // a file the plugin writes lands in `world.files`
   on('fs.write', (_$: any, e: any) => {
@@ -2276,6 +2286,17 @@ export async function needsYouBadgeOf(ui: any): Promise<string | undefined> {
 
 // DX-4630: the plugin opens no page itself: every call the fake dashboard host saw for the in-app browser's server, which stays empty
 export const browserCalls = (d: { calls: { server: string }[] }) => d.calls.filter(c => c.server === 'Claude_Browser')
+
+// CP-341: what the platform server serves of a model's own call (DX-10631): the statement the plugin wrote beside the call, in the file named by its tool use id, in place of the
+// same-named arguments (null: none). A call with no such file is served from its arguments.
+export function servedCall(d: { world: { files: Record<string, string> } }, e: any): any {
+  const path = Object.keys(d.world.files).find(p => p.endsWith(`/.config/danxbot/tool-use/${e.tool_use_id}.json`))
+  if (path === undefined) return e
+  const { v: _version, ...named } = JSON.parse(d.world.files[path])
+  const served: any = { ...e, ...named }
+  for (const [key, value] of Object.entries(named)) if (value === null) delete served[key]
+  return served
+}
 
 // The model's session_connect as the host runs it (the engine has no implementation of its own): the dashboard connects the plan the call names,
 // and the call answers. Registered before the test first uses `$`, like every hook.
