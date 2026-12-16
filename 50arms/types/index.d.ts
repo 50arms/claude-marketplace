@@ -332,6 +332,8 @@ export type UpdateRun = {
   how: 'compact' | 'clear' | null
   // whether the compaction or clear of step `compact` was started: a reload that finds it not started starts it
   acted: boolean
+  // what that compaction came back with (null until it has): kept here, not in a module, so a reload while it runs still judges the step by it
+  compacted: { ok: boolean; reason: string | null } | null
 }
 
 // A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs (hooks/compaction/control.ts).

@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { AFTER_END_WAIT_MS, PROGRESS_PATH, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, PROGRESS_PATH, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
@@ -33,7 +33,7 @@ const HIGHER = { outdated: true, mcp: { version: '0.1.646', required: '0.1.660' 
 // a refusal below an endpoint's floor: the model's call to the dashboard answers it, and the plugin asks for the session's row, whose floors name the release
 const REFUSED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_outdated', endpoint: 'GET /api/plans/:id', behind: 'mcp', mcp: { have: '0.1.646', need: '0.1.577' }, plugin: null, message: 'update' } })
 // a run the module of an earlier plugin version left in $.state with a step still working
-const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, ...over })
+const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
 // The ready's compaction has started when the compact command ran; the update's last step then waits for the result `session.compact` settles. The engine raises that event itself, a kit fake's `$` cannot, so the test
 // raises it here, in time (`answer` false leaves the step waiting and the clock where it is).
 const compactionComes = async ($: any, d: any, answer = true) => {
@@ -349,6 +349,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   async function startedWith($: any, on: any, before: (d: any) => void) {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.PreCompact', () => ({}) as any)
+    on('session.compact', () => COMPACTED as any)
     on('classic.SessionStart', () => ({}) as any)
     const d = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
@@ -374,16 +375,54 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(0)
   })
 
-  test('a reload at `compact` whose compaction had started reports the step failed and starts nothing more', async ($, on) => {
-    const compact = await seeded($, on, RUN({ step: 'compact', acted: true }))
-    expect(progress(compact)).toEqual([{ step: 'compact', failed: 'the plugin reloaded during step "compact"' }])
-    expect(compact.compactRuns).toHaveLength(0)
+  // CP-354: a reload during step `compact` is no failure by itself: the step is judged by what the compaction or clear came back with, whichever module instance sees it
+  const compactionResult = async ($: any, d: any) => {
+    await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
+    await d.clock.advance(2000)
+    await d.clock.settle()
+  }
+
+  test('a reload at `compact` after its compaction started reports `done` once that compaction comes back, and starts nothing more', async ($, on) => {
+    const d = await seeded($, on, RUN({ step: 'compact', acted: true }))
+    expect(progress(d)).toEqual([])
+    await compactionResult($, d)
+    expect(progress(d)).toEqual([{ step: 'done' }])
+    expect(d.compactRuns).toHaveLength(0)
   })
 
-  test('a reload at `compact` before the compaction started reports the step failed and starts the compaction the agent agreed to', async ($, on) => {
+  test('a reload at `compact` after its compaction already came back reports `done` at once', async ($, on) => {
+    const d = await seeded($, on, RUN({ step: 'compact', acted: true, compacted: { ok: true, reason: null } }))
+    expect(progress(d)).toEqual([{ step: 'done' }])
+    expect(d.compactRuns).toHaveLength(0)
+  })
+
+  test('a reload at `compact` whose compaction never comes back reports the step failed once the wait for it is over', async ($, on) => {
+    const d = await seeded($, on, RUN({ step: 'compact', acted: true }))
+    await d.clock.advance(COMPACT_RESULT_WAIT_MS + 2000)
+    await d.clock.settle()
+    expect(progress(d)).toEqual([{ step: 'compact', failed: 'the compaction came back with no result' }])
+  })
+
+  test('a reload at `compact` whose compaction came back skipped reports the step failed with the skip', async ($, on) => {
+    const d = await seeded($, on, RUN({ step: 'compact', acted: true, compacted: { ok: false, reason: 'the compaction was skipped: held' } }))
+    expect(progress(d)).toEqual([{ step: 'compact', failed: 'the compaction was skipped: held' }])
+  })
+
+  test('a reload at `compact` during its clear reports `done` once the session id changed', async ($, on) => {
+    const d = await seeded($, on, RUN({ step: 'compact', acted: true, how: 'clear', idBefore: OWN_SESSION.session_id }))
+    expect(progress(d)).toEqual([])
+    d.world.sessionId = 'cleared-session'
+    await d.clock.advance(2000)
+    await d.clock.settle()
+    expect(progress(d)).toEqual([{ step: 'done' }])
+  })
+
+  test('a reload at `compact` before the compaction started starts the compaction the agent agreed to, and reports `done` once it comes back', async ($, on) => {
     const d = await seeded($, on, RUN({ step: 'compact', acted: false }))
-    expect(progress(d)).toEqual([{ step: 'compact', failed: 'the plugin reloaded during step "compact"' }])
     expect(d.compactRuns).toHaveLength(1)
+    expect(progress(d)).toEqual([])
+    await compactionResult($, d)
+    expect(progress(d)).toEqual([{ step: 'done' }])
   })
 
   test('a reload while the server step is still at `waiting` (reload check running) reports nothing and starts the compaction the agent agreed to', async ($, on) => {
