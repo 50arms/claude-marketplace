@@ -85,6 +85,13 @@ Read `topic.ready-loop`.
 - Count only what the session itself does as working a card, never a mark set by hand.
 Read `topic.dashboard-reports`.
 
+## An open permission prompt is reported, or refused with the bundle's text (CP-292)
+- Report a prompt only once it has stayed open 10 s, always with the time it opened, and report none open at every session start, forced.
+- Settle the OLDEST open prompt of the same agent context and tool on its end: the engine's permission request names no call id.
+- Refuse a prompt only with the text the current bundle gives `permission_prompt.refused` (`deny` with that message, no interrupt), and send no waiting report for it; no text, a held context or no bundle leaves the prompt to its person.
+- Keep the newest unsent report until 50 Arms takes it or a newer one replaces it; toast a refusal no retry changes, never swallow it.
+Read `topic.permission-prompts`.
+
 ## The hooks module, the relay and the plan tab (DX-4232)
 - Every hook is a function hook of the one module `50arms/hooks/register.tsx`: never add a `hooks` key to `hooks.json`, a script hook or a second module.
 - Keep every `$` call in `register.tsx` and every `$.state` atom in the file that reads it; `hooks/plan/*` stays pure.
