@@ -1,0 +1,308 @@
+---
+id: topic.update-in-place
+type: Topic
+title: "A desktop session updates in place onto a new version: the update steps, the server step, the root file and the platform server's start entry that never changes"
+summary: "How an open desktop session installs a new plugin and platform MCP server and swaps its own server without being replaced: the trigger, the step names and reports, the ready, the server step's five checks, the compaction step, a session the event stream refuses, reloads, the root file and the fixed start entry."
+schema_version: 3
+part_of: area.50arms-plugin
+audience: [developer, agent]
+look_in: ["50arms/hooks", "50arms/hooks/update", "50arms/scripts", "50arms/scripts/lib", "50arms/.claude-plugin", "50arms/tests"]
+why_it_matters: "An open session keeps the platform MCP server it started with, so after a release raises the floor the dashboard refuses that server's calls to a raised endpoint. The update path swaps the server under a running session, and the start entry is what makes that possible without restarting every session. Starting a second session, changing the start entry, or ending the wrong process loses work or leaves sessions signed out."
+rules:
+  - "Update a session where it stands: start, detach, pin or archive no session for an update, and wait for no running work."
+  - "The platform server's start entry (command, args and env of mcpServers.platform) names no version or folder and never changes, except in a release made with the operator present. Anything new goes into the launcher."
+  - "The start script is one line with no ${, no line break, no double quote and no command metacharacter."
+  - "End the session's own server and no other: proveOwnServer is the one proof, checked right before the end, and the end is SIGKILL on every system."
+  - "After a failed or skipped update the compaction or clear reports nothing, and whatever goes wrong the compaction or clear still runs."
+  - "Never take a second way after a failed check (PLAN-169 RULE-3)."
+watch_out_for:
+  - "The whole update in real desktop sessions is UNVERIFIED live (card items 101833 and 101834), and so is a failed start after the check passed (Claude Code may keep a failed start of a stdio server, EV-759)."
+  - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
+  - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
+provenance:
+  cards: [CP-241, CP-307, CP-343]
+  plans: [PLAN-169]
+---
+
+A Claude Code session that signs in to 50 Arms runs a **platform MCP server**: a
+process the plugin starts, which carries the session's calls to the 50 Arms
+dashboard. An open session keeps the server it started with. After a release
+raises the **floor** (the lowest platform MCP version the dashboard accepts), the
+dashboard lists the session as behind ("Upgrade required") and refuses that
+server's calls to a raised endpoint with a 426 `mcp_outdated`. This page explains
+how the plugin updates such a session where it stands (CP-241, PLAN-169): it
+installs the newest plugin and platform MCP server, ends the session's own old
+server, lets Claude Code start the new one, and compacts or clears the
+conversation, all without replacing the session by a copy of itself.
+
+No session is started, detached, pinned or archived for an update, and nothing
+waits for running work: sub-agents and background commands go on through it.
+`hooks/update/session-update.ts` is the pure part (the rules, the report bodies,
+the checks, and the names of the root file and the pointer file). Every `$` call
+is in `50arms/hooks/register.tsx` (`noteOutdated` through `onSessionLoad`). The run
+is the `sessionUpdate` atom (`$.state`, carried across a /clear like every atom).
+The scripts are in `50arms/scripts/`.
+
+## The trigger
+
+Every dashboard answer the session gets is checked by `outdatedSignalOf`: the
+plugin's own `api()` call, and the model's `50arms_api` or `session_connect`.
+
+- An ok `GET /api/plan-sessions/me` whose `clientVersions` is `outdated: true` names
+  the release (`releaseOfClientVersions`), keyed by the floors the session must
+  reach.
+- A 426 `mcp_outdated` names only one endpoint's floor, so it names no release and
+  instead asks for that row read (`askRowRead`).
+- An update starts once per release, on a desktop-hosted session only
+  (`desktopHosted`; a headless dispatch never updates), in every permission mode. A
+  higher floor while the session waits is a new release and starts again.
+- It never starts while any step of the run under way works (`busy`): there is one
+  owner per step, and the next row read after the step ends starts it.
+- Every write of a step lands only on the run of its own release (`updateOwned`), so
+  a step whose run was replaced writes and reports nothing.
+- The hooks never call the heartbeat.
+
+## The steps and their reports
+
+The steps are the progress route's names, reported with `POST
+/api/session-restart-progress` `{step, failed?, installed?}`, in order `update`,
+`waiting`, `server`, `compact`, `done`. The route takes the step after the last
+reported, or that step failed, or a failed step again.
+
+- `update` installs the newest plugin and platform MCP in the background
+  (`scripts/update-for-restart.mjs`, following the session folder's own release tag,
+  `distTagChoice`). A marketplace install rewrites `installed_plugins.json`, which
+  makes the desktop reload the plugin into every open local session about 7 s later.
+- `waiting` carries what the install got (`installed: {platform_mcp, plugin}`), which
+  makes 50 Arms tell the agent. The plugin sends the agent no text of its own, and
+  nobody is asked anything. A session that waits for its next compaction shows
+  `waiting`, however long that takes, never failed.
+
+## At a ready
+
+The one function `updateBeforeAct` (through `actWithUpdate`) replaces the server
+first, then the compaction or clear runs. It is used at the three places the plugin
+acts on a ready: `startReadyCompaction` for a `/compact` and for a clear the agent
+chose, and `runReset` for the ready list's clear.
+
+It acts only when the session's own row still lists it as behind (`readyAction`):
+
+- a failed `update` starts the install again (the compaction or clear runs alone and
+  reports nothing);
+- `waiting` or a failed `server` runs the whole server step;
+- a failed `compact` runs only the compaction (reported `compact` again);
+- an install still running means the compaction or clear runs alone.
+
+After a failed or skipped update the compaction or clear reports nothing (no
+`compact`, no `done`): the route would accept them after a failed `server` and the
+retry's `server` would be refused 409. Whatever goes wrong, the compaction or clear
+runs (`actWithUpdate` always calls it).
+
+`startReadyCompaction` takes `clearInProgress` before the release is spent on both
+branches (`withGuardUntilTaken` gives it back if the act throws before taking over),
+so the ready loop's clear and a second released compaction never act beside an
+update. The act gives it back once its `/compact` has been started or its clear has
+ended, never after the judgement, because a compaction queued behind a person's turn
+would hold the ready list's clear for minutes. A clear whose moment passed (a turn
+began) becomes a compaction; the act's `hasRun` says the session has an update run,
+so time may have passed and the idle check is made again.
+
+## Step `server`
+
+Each script is bounded and prints its own JSON outcome line. The step has five
+parts, in order.
+
+1. `check-reload.mjs`: on a marketplace install, the plugin version the session runs
+   (its own manifest) must be the installed version of the scopes covering its
+   folder. Otherwise the desktop's reload has not come and nothing is ended. That is
+   not a failure: no report is made, and the next ready tries. A plugin folder always
+   passes.
+2. `check-server-start.mjs`: the start entry itself (manifest command, args and env)
+   is started once as a check, so the start script, the launcher and the server are
+   all checked. It must print this session's plugin folder, answer `initialize` and
+   `tools/list`, announce a version at or above the row's floor, and stop cleanly
+   when its input closes (waited for until gone). Otherwise the whole tree is ended
+   (`taskkill /T /F` or the process group's SIGKILL, because the launcher runs the
+   server as its own child) and the step fails.
+3. The root file is written once more (see "The root file" below).
+4. `end-own-server.mjs` ends the session's own server and no other. The pointer file
+   `~/.config/danxbot/session-hosts/<CLAUDE_CODE_HOST_SESSION_ID>.json` names the
+   server's pid, and `proveOwnServer` (`scripts/lib/own-server.mjs`, the ONE function
+   of the proof, checked right before the end) walks that process's parents up,
+   however many steps (a shell prefix, a Windows node run through cmd.exe or a
+   version manager's shim may sit between), until one is this session's engine
+   (`CLAUDE_PID` of `$.process.hookEnv()`). A process with no or an unreadable
+   parent, a loop, or a chain that does not reach the engine ends nothing and fails
+   the step. The end is `SIGKILL` on every system, never SIGTERM or SIGINT: a clean
+   stop deletes the pointer file and a cleared session would come back signed out.
+   The launcher and any wrapper end by themselves.
+5. `checkNewServer`, tried until `AFTER_END_WAIT_MS`: the plugin's own call gets an
+   answer (Claude Code starts the server again by itself for a call made after the
+   old one is gone), the row names the same agent and hold, and `$.tool.list()` has
+   `restart_notice` whose description starts exactly `@50arms/platform-mcp <version>.
+   ` with the row's version. Only that marker counts as proof that the server
+   switched.
+
+## Step `compact`
+
+`compact` is reported before the compaction or clear starts, and the judgement
+follows it. A clear is judged by the session's id changing. A compaction is judged
+by the result `session.compact` settled for the main agent (`settledCompaction` sets
+`mainCompaction`); a skip or an error is a failed step, never a done one. Then
+`done` is reported.
+
+A clear can end the session's process and take `$.state` with it, so a clear's step
+keeps a mark in `$.store` under the desktop session's host id (`updateMarkKey`), and
+the new process's first start reports `done` from it (`finishMarkedUpdate`).
+
+## A session the event stream refuses (CP-307)
+
+The dashboard's event stream serves no platform MCP server below its own floor, and
+that floor can lie above the one that starts the update. So such a session's server
+stops listening: the relay's wait answers `{stopped: {reason: 'mcp_outdated', detail,
+fix}}`, read into the `stopped` answer's `reason` and never matched on the fix text.
+It then hears neither the request to compact for the update nor the compaction's
+release. The old server's own fix text sends the agent to restart the session or
+reconnect in /mcp, which PLAN-169 RULE-3 forbids, and cannot be changed in a running
+session. So the plugin carries both over channels a cut-off server still has.
+
+### The notice
+
+`stoppedForUpdate` (in `handleAnswer`) records the stop in the `outdatedStop` atom
+and, while the update is installing or waiting, holds that text back.
+
+- `noteUpdateReady` tells the agent the bundle's `session.update_ready`
+  (`plugin.prompt`; slots `ready_path` and `notice_label`, `UPDATE_READY_SLOTS`) once
+  when the update waits (right at the stop, or when `installUpdate` reaches `waiting`
+  later), and again once at each main-loop turn begun by anything but the plugin's
+  own prompt (`updateNoticeAtTurn`, from `onPromptStamp`), until a ready is accepted
+  (`heldRelease`).
+- The text says it comes again on every turn. A ready the dashboard refused before it
+  had asked (EV-1483: `409 compaction_not_enabled`) must not use it up.
+- The plugin's own prompt arms nothing, so the notice never starts a turn that tells
+  it again.
+- The relay stopped again (a connect or a load started it again) is the same stop and
+  claims no second notice.
+- A failed install tells the held stop in the server's own words (`tellHeldStop`).
+- A session under no compaction handshake (its control file says `control: null`) is
+  told the notice like any other (CP-343: its ready is answered with a release too).
+- A text the bundle cannot be read for is a toast and the claim is given back;
+  `syncCompaction` tries again at every turn and idle check.
+- A stop with no update run is told as before.
+
+### The release
+
+The dashboard adds `release_id`, `release_mode` and `release_expires_at` to the
+answer of the agent's own `POST /api/plan-sessions/me/compaction-ready` (null for a
+sub-agent's ready).
+
+- `onAckCall` (`noteReadyAnswer`) keeps it in the `heldRelease` atom whether or not
+  the relay streams (CP-343: a session with no handshake has no control on its
+  stream, so the answer is its only carrier), and arms the idle check.
+- `currentRelease` and `spendReadyRelease` act on it exactly as on the control file's
+  release (`waitingRelease`: the file's first, then the held one; one spent record
+  under `usedReleaseKey`, one `claimedRelease` claim). A later stream copy of the same
+  id is therefore never spent twice, and the server step and the compaction run as
+  for any session.
+- After a passed server step the relay starts again for the new server
+  (`resumeRelayAfterReplace`).
+
+## Reload
+
+The desktop reloads the plugin into every session about 7 s after any new version is
+installed, so the hooks module can change between two steps. A load that finds a run
+with `busy` set (its task died with the old module) does this:
+
+- at `update`, the install runs again (what is installed is skipped);
+- at `server`, the step fails, and the compaction or clear the ready chose, which was
+  never started, starts now (`startOwedAct`);
+- at `compact`, the step is reported failed;
+- at `waiting`, nothing.
+
+The run lives under the `sessionUpdate` key; a restart into a copy under the old key
+is never read.
+
+## The root file
+
+The root file, `<CLAUDE_PLUGIN_DATA>/session-roots/<session id>` (one line `{root,
+writer}`), is how the fixed start entry finds the plugin folder the session runs.
+
+- The hooks module writes it (`noteRootFile`, whole in one `$.fs.write`; `$.fs` has
+  no rename) at every load before its other start work, whenever the session's id
+  changes, and right before step `server` ends the server. The id changes at
+  `session.load` (pass-through, after `next(e)` resolves `{id}`): `/resume`,
+  `/clear`, `/branch`, `/btw`, `/rewind` and a plan swap. A failed write never vetoes
+  the swap.
+- `scripts/session-roots.mjs` deletes files (`$.fs` has no delete). Every load sweeps
+  the files whose writer no longer runs. A `session.end` whose reason ends the
+  process (`PROCESS_ENDS`) drops every file its own engine wrote, as the first step
+  of that branch, never at a `clear` or a `resume`.
+
+## Known limits
+
+- A resumed command-line session (`--continue`, `--resume <title or path>`) starts its
+  server under the process's first id before it switches to the resumed one, so its
+  start waits 15 s and fails and it has no 50 Arms tools until Claude Code retries
+  the server 15 minutes later.
+- A resumed session whose previous engine crashed (its file not yet swept) and whose
+  pid another process now holds reads that file as live.
+- Two engines running one session id share one root file.
+- A session whose hooks module does not load gets no root file, so its platform
+  server does not start.
+- The proof walk is best effort ("do your best to restart the MCP server for the
+  targeted session"): it never ends a server that is not a descendant of the
+  session's engine.
+- UNVERIFIED live (card item 101833 and 101834): the whole update in real desktop
+  sessions; a failed start after the check passed (Claude Code may keep a failed
+  start of a stdio server, EV-759). Never a second way after a failed check (PLAN-169
+  RULE-3).
+
+## The platform server's start entry never changes (CP-241, DEC-5395)
+
+`mcpServers.platform` in `50arms/.claude-plugin/plugin.json` names no version
+folder, so no new plugin version (this plugin's install, a person's or Claude Code's
+auto-update) restarts an open session's server: Claude Code restarts a server at a
+plugin reload only when its compared settings (command, args, env) differ.
+`command` is `node`, `args` are `--input-type=module --eval <the start script>`, and
+`env` sets `CLAUDE_PLUGIN_ROOT` to the fixed text `50arms-start-entry` (replacing
+Claude Code's own value, the version folder) and `DANXBOT_PLUGIN_DASHBOARD_URL` as
+before.
+
+**Nothing in it names a version or a folder: the entry, the start script, the root
+file's place and the launcher's path inside a version folder
+(`scripts/dashboard-mcp-server.mjs`) never change, except in a release made with the
+operator present.** That release restarts every open session's server once, at its
+next plugin reload, and Claude Code stops the old server cleanly, so a session
+cleared since it started comes back signed out and asks for access (DEC-5393).
+Anything new goes into the launcher.
+
+- **The start script** is ONE line with no `${` (Claude Code expands `${NAME}` in
+  args), no line break and no double quote or command metacharacter (a `node` that is
+  not an `.exe` runs through `cmd.exe`, which ends a command at a line break;
+  `CLAUDE_CODE_SHELL_PREFIX` runs a shell). It reads
+  `<CLAUDE_PLUGIN_DATA>/session-roots/<CLAUDE_CODE_SESSION_ID>` (the id Claude Code
+  puts in the server's environment at every start; an id that is absent or holds
+  anything but `A-Z a-z 0-9 _ -` fails the start at once with one stderr line), skips
+  a file whose writer no longer runs (`process.kill(writer, 0)`, `EPERM` counts as
+  running), waits for it up to 15 s, prints the folder as one stderr line, sets
+  `CLAUDE_PLUGIN_ROOT` back to it and `process.argv[1]` to
+  `<folder>/scripts/dashboard-mcp-server.mjs`, and imports that launcher in its own
+  process (through `pathToFileURL`), so the process tree stays engine, launcher,
+  server. The session id is the only key.
+- **The launcher keeps the whole start inside Claude Code's 30 s limit** (a failed
+  start is recorded and the server skipped for 15 minutes): its wait for the refresh
+  is `START_WAIT_MS` (22 s) minus the process's own run time (`process.uptime()`),
+  never below 0, so a start that waited for the root file runs the recorded version
+  at once.
+
+## Tests
+
+- `50arms/tests/session-update.test.tsx` (pure).
+- `50arms/tests/session-update-hooks.test.tsx` (the kit: `d.world.processes['node
+  <script file>']` answers each script, `noticeDescription`, `clientVersions`; a
+  session the stream refuses: `d.relay.server.stopped`,
+  `d.world.bundle.events['session.update_ready']`).
+- `compaction-control.test.tsx` (the release of the ready answer, pure),
+  `own-server.test.mjs`, `start-entry.test.mjs`, `check-server-start.test.mjs`,
+  `session-roots.test.mjs`, and the launcher's budget in
+  `dashboard-mcp-server.test.mjs`.

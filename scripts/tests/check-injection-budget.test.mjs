@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(REPO_ROOT, "scripts", "check-injection-budget.mjs");
 
-const { evaluateBudget } = await import(pathToFileURL(SCRIPT).href);
+const { evaluateBudget, CLAUDE_MD_CEILING_BYTES } = await import(pathToFileURL(SCRIPT).href);
 
 function fixturePath(totals) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "injection-budget-test-"));
@@ -32,7 +32,7 @@ function runCli(totals) {
 }
 
 test("evaluateBudget passes on today's real measured shape (a 23B stamp on each prompt, none on a tool call)", () => {
-  const result = evaluateBudget({ perTurnUnconditional: 23 });
+  const result = evaluateBudget({ perTurnUnconditional: 23, claudeMdBytes: 20_000 });
   assert.equal(result.ok, true);
   assert.deepEqual(result.failures, []);
 });
@@ -40,23 +40,39 @@ test("evaluateBudget passes on today's real measured shape (a 23B stamp on each 
 test("AC 32514: evaluateBudget FAILS on a deliberately over-budget per-turn fixture", () => {
   // The pre-DX-3347 per-turn shape (3,715B — DX-3278 comment 6976) is
   // exactly the regression this gate exists to catch.
-  const result = evaluateBudget({ perTurnUnconditional: 3715 });
+  const result = evaluateBudget({ perTurnUnconditional: 3715, claudeMdBytes: 20_000 });
   assert.equal(result.ok, false);
   assert.equal(result.failures.length, 1);
   assert.match(result.failures[0], /per-turn/);
 });
 
 test("AC 32514: the CLI itself exits non-zero on the over-budget fixture, not only the pure function", () => {
-  const result = runCli({ perTurnUnconditional: 5000 });
+  const result = runCli({ perTurnUnconditional: 5000, claudeMdBytes: 20_000 });
   assert.equal(result.code, 1);
   assert.match(result.stderr, /Injection budget check FAILED/);
   assert.match(result.stderr, /per-turn/);
 });
 
 test("the CLI exits 0 on an in-budget fixture", () => {
-  const result = runCli({ perTurnUnconditional: 23 });
+  const result = runCli({ perTurnUnconditional: 23, claudeMdBytes: 20_000 });
   assert.equal(result.code, 0);
   assert.match(result.stdout, /Injection budget OK/);
+});
+
+test("CP-338: evaluateBudget FAILS when CLAUDE.md is over its ceiling (the 176 kB file every session loaded)", () => {
+  const result = evaluateBudget({ perTurnUnconditional: 23, claudeMdBytes: 175_816 });
+  assert.equal(result.ok, false);
+  assert.equal(result.failures.length, 1);
+  assert.match(result.failures[0], /CLAUDE\.md \(175816B/);
+});
+
+test("CP-338: a CLAUDE.md exactly at its ceiling passes", () => {
+  const result = evaluateBudget({ perTurnUnconditional: 23, claudeMdBytes: CLAUDE_MD_CEILING_BYTES });
+  assert.equal(result.ok, true);
+});
+
+test("CP-338: totals with no CLAUDE.md size are refused, never read as zero", () => {
+  assert.throws(() => evaluateBudget({ perTurnUnconditional: 23 }), /claudeMdBytes/);
 });
 
 test("the CLI's default (no --totals-json) path measures the REAL current tree and passes today", () => {

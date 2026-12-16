@@ -33,6 +33,14 @@
 export const CEILING_DECISION_CARD = "DX-3347";
 export const PER_TURN_CEILING_BYTES = 200;
 
+// CP-338: the repo's root CLAUDE.md is loaded whole into every session and
+// every sub-agent opened in this repo, on every turn. It holds only must and
+// must-not rules naming their docs pages (docs/pages); explanation lives on the
+// pages. The ceiling is the top of the placement standard's budget for a repo's
+// instruction file (about 24 to 30 kB); the file had grown to 176 kB.
+export const CLAUDE_MD_CEILING_DECISION_CARD = "CP-338";
+export const CLAUDE_MD_CEILING_BYTES = 30_000;
+
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -44,15 +52,29 @@ const MEASURE_SCRIPT = path.join(REPO_ROOT, "scripts", "measure-injection.mjs");
 // Pure evaluator, exported so a test can feed a synthetic (deliberately
 // over-budget) totals fixture and prove the check FAILS (AC 32514) without
 // needing to build a real oversized hook script.
-export function evaluateBudget(totals, ceilings = { perTurn: PER_TURN_CEILING_BYTES }) {
+export function evaluateBudget(
+  totals,
+  ceilings = { perTurn: PER_TURN_CEILING_BYTES, claudeMd: CLAUDE_MD_CEILING_BYTES }
+) {
   const perTurn = totals.perTurnUnconditional;
+  const claudeMd = totals.claudeMdBytes;
+  if (!Number.isInteger(perTurn) || !Number.isInteger(claudeMd)) {
+    throw new Error(
+      `injection totals must carry integer perTurnUnconditional and claudeMdBytes, got ${JSON.stringify(totals)}`
+    );
+  }
   const failures = [];
   if (perTurn > ceilings.perTurn) {
     failures.push(
       `per-turn (the prompt stamp, ${perTurn}B) exceeds the ${ceilings.perTurn}B ceiling set by ${CEILING_DECISION_CARD}`
     );
   }
-  return { ok: failures.length === 0, perTurn, failures };
+  if (claudeMd > ceilings.claudeMd) {
+    failures.push(
+      `CLAUDE.md (${claudeMd}B, loaded into every session and sub-agent) exceeds the ${ceilings.claudeMd}B ceiling set by ${CLAUDE_MD_CEILING_DECISION_CARD}: move explanation to its docs page in docs/pages and keep only the rule`
+    );
+  }
+  return { ok: failures.length === 0, perTurn, claudeMd, failures };
 }
 
 function measureRealTotals() {
@@ -60,7 +82,8 @@ function measureRealTotals() {
     cwd: REPO_ROOT,
     maxBuffer: 10 * 1024 * 1024,
   });
-  return JSON.parse(out.toString("utf8")).totals;
+  const totals = JSON.parse(out.toString("utf8")).totals;
+  return { ...totals, claudeMdBytes: fs.statSync(path.join(REPO_ROOT, "CLAUDE.md")).size };
 }
 
 function main() {
@@ -78,7 +101,7 @@ function main() {
   const result = evaluateBudget(totals);
   if (result.ok) {
     console.log(
-      `Injection budget OK — per-turn ${result.perTurn}B (ceiling ${PER_TURN_CEILING_BYTES}B).`
+      `Injection budget OK — per-turn ${result.perTurn}B (ceiling ${PER_TURN_CEILING_BYTES}B), CLAUDE.md ${result.claudeMd}B (ceiling ${CLAUDE_MD_CEILING_BYTES}B).`
     );
     process.exit(0);
   }
