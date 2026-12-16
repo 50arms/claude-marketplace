@@ -355,6 +355,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     heldRelease: read($, heldRelease),
     cardWorktree: read($, cardWorktree),
     behavior: read($, behavior),
+    permissionPrompts: read($, permissionPrompts),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
 }
@@ -428,6 +429,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, heldRelease, () => carried.heldRelease),
     update($, cardWorktree, () => carried.cardWorktree),
     update($, behavior, () => carried.behavior),
+    update($, permissionPrompts, () => carried.permissionPrompts),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
@@ -5012,9 +5014,10 @@ async function takeAgentBriefing($: any, agentId: string, budget: Budget): Promi
 // desktop or headless startup, resume or fork, so no `$.mcp.call` or `$.tool.list` here (the next prompt or tool result tells the model, see noticeStartEntries).
 // The one exception: a compaction that ends with no turn running detaches the resume prompt, whose reads wait for the session to bind.
 async function onClassicSessionStart($: any, e: any, next: any) {
-  await endAllPrompts($)
   // first, so every read below (the ended session, the start's own `loopReset`) sees what the ended conversation held
   await restoreCarried($, e.source)
+  // after the restore, so a report the ended conversation still owed is kept and no prompt it had open is
+  await endAllPrompts($)
   const below = await onTitle($, e, next)
   const path = typeof e.transcript_path === 'string' ? e.transcript_path : null
   // the ended session is consumed by this start only: a later clear that saw no end must not be asked about this one's
@@ -5205,7 +5208,7 @@ async function bgWaitVerdictOf($: any, e: any): Promise<Verdict | null> {
 // ---- an open permission prompt is reported to 50 Arms (hooks/permission/prompts.ts) ---------------------------------------------------------------------------------
 // The engine's permission request event fires only for a tool call held for its person, never for one auto mode settled alone. While the session's person has the refusal setting on, the bundle's
 // `permission_prompt.refused` event has a text and the prompt is refused with it at once (no report: nothing waits). Otherwise the prompt is kept open and reported once it has stayed open 10 s.
-const promptState = atom({ plugin: '50arms', key: 'permissionPrompts' } as const, NO_PROMPTS as PromptState)
+const permissionPrompts = atom({ plugin: '50arms', key: 'permissionPrompts' } as const, NO_PROMPTS as PromptState)
 let promptWake: { cancel(): void } | null = null
 let promptRetry: { cancel(): void } | null = null
 let promptSending = false
@@ -5216,10 +5219,10 @@ const promptKey = (agentId: unknown): string => agentKeyOf(agentId)
 // Report what is true now (see `decided`), wake when the oldest open prompt becomes reportable, then send what is owed.
 async function syncPrompts($: any, force = false): Promise<void> {
   const now = await $.clock.now()
-  await update($, promptState, cur => decided(cur, now, force))
+  await update($, permissionPrompts, cur => decided(cur, now, force))
   promptWake?.cancel()
   promptWake = null
-  const due = dueIn(await read($, promptState), now)
+  const due = dueIn(await read($, permissionPrompts), now)
   if (due !== null) promptWake = $.clock.after(due, () => detach($, 'Reporting an open permission prompt', syncPrompts($)))
   await sendPrompt($)
 }
@@ -5230,8 +5233,8 @@ async function sendPrompt($: any): Promise<void> {
   if (promptSending) return
   promptSending = true
   try {
-    for (let owed = (await read($, promptState)).pending; owed !== null; owed = (await read($, promptState)).pending) {
-      const done = async (): Promise<void> => void (await update($, promptState, cur => delivered(cur, owed as PromptReport)))
+    for (let owed = (await read($, permissionPrompts)).pending; owed !== null; owed = (await read($, permissionPrompts)).pending) {
+      const done = async (): Promise<void> => void (await update($, permissionPrompts, cur => delivered(cur, owed as PromptReport)))
       if (!(await signedInWithAgent($))) {
         await done()
         continue
@@ -5246,8 +5249,8 @@ async function sendPrompt($: any): Promise<void> {
         $.ui.toast(`50 Arms did not take the report of an open permission prompt: ${errText(r)}`.slice(0, FAILURE_TOAST_MAX))
         continue
       }
-      await update($, promptState, cur => failedSend(cur, owed as PromptReport))
-      const tries = (await read($, promptState)).tries
+      await update($, permissionPrompts, cur => failedSend(cur, owed as PromptReport))
+      const tries = (await read($, permissionPrompts)).tries
       promptRetry?.cancel()
       promptRetry = $.clock.after(retryDelay(tries), () => detach($, 'Reporting an open permission prompt', sendPrompt($)))
       return
@@ -5257,8 +5260,8 @@ async function sendPrompt($: any): Promise<void> {
   }
 }
 
-const settlePrompt = ($: any, key: string, tool: string): Promise<void> => update($, promptState, cur => settled(cur, key, tool)).then(() => syncPrompts($))
-const endPrompts = ($: any, change: (s: PromptState) => PromptState): Promise<void> => update($, promptState, change).then(() => syncPrompts($))
+const settlePrompt = ($: any, key: string, tool: string): Promise<void> => update($, permissionPrompts, cur => settled(cur, key, tool)).then(() => syncPrompts($))
+const endPrompts = ($: any, change: (s: PromptState) => PromptState): Promise<void> => update($, permissionPrompts, change).then(() => syncPrompts($))
 
 // A prompt opens: refused at once when the held, current bundle gives the refusal a text (the agent reads it as the refusal's message and goes on), else left to its person and kept open for the report. A hook
 // before this one that already answered the request leaves nothing to ask. No bundle, a held context or a text that is not there leave the prompt to its person.
@@ -5270,20 +5273,20 @@ async function onPermissionRequest($: any, e: any, next: any) {
     if (told.length > 0) return { ...r, decision: { behavior: 'deny', message: told.join('\n\n') } }
   }
   const at = await $.clock.now()
-  await update($, promptState, cur => opened(cur, promptKey(e.agent_id), String(e.tool_name), at))
+  await update($, permissionPrompts, cur => opened(cur, promptKey(e.agent_id), String(e.tool_name), at))
   detach($, 'Reporting an open permission prompt', syncPrompts($))
   return r
 }
 
 // the call is about to run: an approved prompt is answered before the command runs
 async function onPromptRun($: any, e: any, next: any) {
-  if ((await read($, promptState)).open.length > 0) await settlePrompt($, promptKey(e.agentId), String(e.tool))
+  if ((await read($, permissionPrompts)).open.length > 0) await settlePrompt($, promptKey(e.agentId), String(e.tool))
   return next(e)
 }
 
 // a call's end, a refusal: the prompt it waited on is over
 async function onPromptCallEnd($: any, e: any, next: any) {
-  if ((await read($, promptState)).open.length > 0) await settlePrompt($, promptKey(e.agent_id), String(e.tool_name))
+  if ((await read($, permissionPrompts)).open.length > 0) await settlePrompt($, promptKey(e.agent_id), String(e.tool_name))
   return next(e)
 }
 
@@ -5298,7 +5301,7 @@ const endAgentPrompts = ($: any, agentId: unknown): Promise<void> => endPrompts(
 
 // a session start, resume or clear: no prompt is open, whatever 50 Arms holds from before
 async function endAllPrompts($: any): Promise<void> {
-  await update($, promptState, cur => allEnded(cur))
+  await update($, permissionPrompts, cur => allEnded(cur))
   detach($, 'Reporting that no permission prompt is open', syncPrompts($, true))
 }
 
