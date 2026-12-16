@@ -139,7 +139,8 @@ describe('the conversation every call to the platform server names', () => {
   test('every tool of the server is named, not only 50arms_api', async ($, on) => {
     const k = await started($, on)
     await $.tool.call({ tool: toolName('docs_read'), id: 'topic.index', agentId: 'a1' } as any)
-    expect(k.reached).toEqual([expect.not.objectContaining({ conversation: expect.anything() })])
+    expect(k.reached).toHaveLength(1)
+    expect(k.reached[0].conversation).toBeUndefined()
     expect(k.served).toEqual([expect.objectContaining({ id: 'topic.index', conversation: 'a1' })])
   })
 
