@@ -1046,7 +1046,7 @@ async function rowBehind($: any): Promise<boolean | null> {
   }
 }
 
-// The run's current step failed with `reason`, judged from the session's state now (failureOutcome, PLAN-169 RULE-4): only a behind session no automatic step can move on
+// The run's current step failed with `reason`, judged from the session's state now (failureOutcome): only a behind session no automatic step can move on
 // (`stuck`) is reported failed; one that runs the versions it must ends `done`; a behind one at `server` or `compact` goes back to `waiting` through the install, so the next
 // compaction tries again; any other keeps the failure for the next ready (readyAction) and reports nothing. `only`: the judgement lands only while the run is busy at that step,
 // so of two instances judging the same step (a reload) only the one that takes the busy flag writes and reports.
