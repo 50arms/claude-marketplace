@@ -91,8 +91,11 @@ no bundle at all (see the hold below).
 ## Evaluating an event
 
 `decide` evaluates each event. For every attachment, it checks two things: the
-attachment's matcher (`tool_name`, `tool_command` and `tool_path` globs) holds
-for the hook's payload, and its frequency applies. Frequency is counted per
+attachment's matcher holds for the hook's payload, and its frequency applies.
+At a tool call the matcher fields are the `tool_name`, `tool_command` and
+`tool_path` globs; at a sub-agent's start it is `profile`, the sub-agent's type
+as its SubagentStart hook reports it (CP-335). A glob with a leading `!` holds
+for every value the rest of the glob does not match. Frequency is counted per
 agent context: the main conversation, and each sub-agent by its agent id. A
 compaction or a clear of a context starts that context's count again. The
 event's computed sections come after the attachments that matched.
@@ -203,7 +206,9 @@ the agent to tell the person and keep working.
 A plugin never refuses, denies or delays a tool call because a fetch failed. A
 moment that fires meanwhile is owed. It is read once a bundle arrives, on the
 context's next prompt or beside the result of its next tool call, and on no
-other channel: a Stop never uses it up. A start whose reads run past the hook's
+other channel: a Stop never uses it up. An owed start keeps the matcher fields
+and slots its hook saw (`OwedEvent`), so it is told as it fired. A start whose
+reads run past the hook's
 8-second deadline is owed the same way. The read that goes on changes nothing;
 the moments' rules are in `topic.conversation-moments`. A failed retry goes back
 to the front of the owed moments.
