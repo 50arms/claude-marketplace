@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // and that the wording is the bundle's `subagent.stop` text (CP-146).
 import { describe, expect } from 'claude-code/testing'
 
-import { SPAWNED_KEPT, announcedBy, endedWithParent, finishedAgentLabel, spawnedAfter } from '../hooks/context/record'
+import { SPAWNED_KEPT, announcedBy, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter } from '../hooks/context/record'
 import { INTERIM_NOTE } from '../hooks/context/interim-notice'
 import { test, SURFACES, EVENT_TEXT, bundleEvent, finishedAgentsText, dashboard, deliveredReports, startSession } from './plan-kit'
 
@@ -15,7 +15,7 @@ The session "Shelfwise: search books" you started (local_61d5e678-7063-4899-be62
 </system-reminder>`
 
 describe('the sub-agent finish notice (pure)', () => {
-  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null }
+  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null, messageWaiting: false, runEnded: false }
   test('it names the agent by description and id and by the cards its brief named', () => {
     expect(finishedAgentLabel('a1', agent, [])).toBe('"Build the search box" (a1)')
     expect(finishedAgentLabel('a1', agent, ['CP-1', 'CP-2'])).toBe('"Build the search box" (a1) (its brief named CP-1, CP-2)')
@@ -31,6 +31,14 @@ describe('the sub-agent finish notice (pure)', () => {
     expect(announcedBy({ ...agent, direct: false })).toBeNull()
     expect(announcedBy({ ...agent, background: false, direct: false })).toBeNull()
     expect(announcedBy(undefined)).toBeNull()
+  })
+  test("CP-360: a run ends once, and not while a SendMessage waits for the agent: its next tool result or its resume takes the message, and a resume starts a run that can end", () => {
+    expect(endsRun(agent)).toBe(true)
+    expect(endsRun(messageQueued(agent))).toBe(false)
+    expect(endsRun(messageTaken(messageQueued(agent)))).toBe(true)
+    const ended = { ...agent, runEnded: true }
+    expect(endsRun(ended)).toBe(false)
+    expect(endsRun(runStarted(messageQueued(ended)))).toBe(true)
   })
   test('the spawn record keeps the newest SPAWNED_KEPT agents and names the ones it pushed out, and a respawn of an id replaces it', () => {
     let cur: Record<string, typeof agent> = {}
@@ -60,11 +68,17 @@ describe('the sub-agent finish notice (pure)', () => {
 for (const surface of SURFACES) {
   describe(`the sub-agent finish on ${surface}`, () => {
     let nextId = 'a1'
+    // the engine raises the sub-agent's start before its spawn answers (a background start begins at once)
+    let startsInside = false
     async function started($: any, on: any, signedOut?: 'signed-out' | 'lapsed' | 'revoked') {
+      startsInside = false
       on('classic.SessionStart', () => ({}) as any)
       on('classic.SubagentStop', () => ({}) as any)
       on('classic.SubagentStart', () => ({}) as any)
-      on('agent.spawn', () => ({ model: 'm', agentId: nextId }) as any)
+      on('agent.spawn', async () => {
+        if (startsInside) await $.classic.SubagentStart({ agent_id: nextId, agent_type: 'x' })
+        return { model: 'm', agentId: nextId } as any
+      })
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       const d = dashboard(on, signedOut === undefined ? undefined : { signedOut, connected: false })
       await startSession($, d, surface)
@@ -297,8 +311,36 @@ for (const surface of SURFACES) {
       const r = await notice($, FINAL('a1'))
       expect(r.drop).toBeUndefined()
       expect(finishesIn(r)).toEqual([toldFor('"Build the search box" (a1) (its brief named CP-15)')])
-      // the brief ended with the finish: a later notice for the same task (a resume that ends again) names no card
+      // the brief ended with the finish: a resume that ends again names no card
+      await startAgent($)
+      await stopAgent($)
       expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build the search box" (a1)')])
+    })
+
+    test("CP-360: a background agent a SendMessage reaches as it ends is told finished once, at its final notice, naming the cards of its brief and of the message and no other ref, though its start came before its spawn answered", async ($, on) => {
+      const d = await started($, on)
+      startsInside = true
+      await spawn($, 'a1', { prompt: 'Review CP-15 against DSGN-575 and CHK-99682', description: 'Review it' })
+      await $.session.send({ to: 'a1', text: 'Sign BP-17 rules BPR-439 and BPR-129, and check CP-16 too.' })
+      // the run ends with the message still queued: the engine resumes the agent with it
+      await stopAgent($)
+      await d.clock.settle()
+      expect(finishesIn(await tool($))).toEqual([])
+      await startAgent($)
+      await stopAgent($)
+      await d.clock.settle()
+      expect(finishesIn(await tool($))).toEqual([])
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Review it" (a1) (its brief named CP-15, CP-16)')])
+      expect(finishesIn(await tool($))).toEqual([])
+    })
+
+    test('CP-360: a final notice that comes again with no resume between tells no second finish', async ($, on) => {
+      await started($, on)
+      await spawn($, 'a1', { prompt: 'Build CP-15', description: 'Build it' })
+      await startAgent($)
+      await stopAgent($)
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build it" (a1) (its brief named CP-15)')])
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([])
     })
 
     test('an interim notice carries no finish, and neither does a notice for a task that is no sub-agent of this session', async ($, on) => {

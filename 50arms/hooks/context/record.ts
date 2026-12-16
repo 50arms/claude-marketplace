@@ -18,6 +18,13 @@ export type SpawnedAgent = {
   direct: boolean
   /** The agent that spawned it (`null` for the main loop): the engine's final notice of a background parent says it had no live background child left. */
   parent: string | null
+  /**
+   * A SendMessage to it that it has not taken yet. The engine hands a message to a running agent with its next tool result, and resumes an agent that ends first with it, so an end signal while one waits is no
+   * end: the run goes on, and its real end comes after.
+   */
+  messageWaiting: boolean
+  /** Its current run's end was handled (its context and brief ended, its finish named): another end signal of the same run (a report and a task notice, or a notice sent again) ends nothing more. */
+  runEnded: boolean
 }
 export type SpawnedAgents = Record<string, SpawnedAgent>
 
@@ -36,6 +43,18 @@ export function spawnedAfter(cur: SpawnedAgents, id: string, agent: SpawnedAgent
   const cut = ids.length - SPAWNED_KEPT
   return { agents: Object.fromEntries(ids.slice(cut).map(k => [k, next[k] as SpawnedAgent])), evicted: ids.slice(0, cut) }
 }
+
+/** A SendMessage to the agent: it waits for the agent's next tool result or its resume. */
+export const messageQueued = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: true })
+
+/** The agent's tool result after the message was sent carried it: the run goes on with it, and the run's next end is its end. */
+export const messageTaken = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false })
+
+/** The agent started a run (its first, or a resume, which takes any message that waited): the run has not ended. */
+export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: false })
+
+/** Whether an end signal ends the agent's run now: not while a message waits for it (the engine resumes it with that message), and once per run. */
+export const endsRun = (agent: SpawnedAgent): boolean => !agent.messageWaiting && !agent.runEnded
 
 /**
  * The agents under `id` that ended with it, for a background `id` whose final task notice arrived: the engine sends that notice only when the agent
