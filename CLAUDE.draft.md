@@ -154,3 +154,27 @@ Read `topic.plugin-store`.
 - Never serve an older relay, platform server, dashboard or stored state on a degraded path: refuse it loudly with its update step. Never default a field an older relay lacks or switch a feature quietly off, and never wait for older relays to age out.
 - When a running session cannot work with a change, set the release size above the smallest.
 Read `topic.platform-mcp-version`.
+
+<!-- Slice F: CLAUDE.md lines 204-232 and 266-301 -->
+## The compaction handshake (DX-5231, DX-5222)
+- Never run a second compaction for one release: one session spends one release once (a compare-and-set on `claimedRelease` before any other await), keyed by `usedReleaseKey(hostId, releaseId)`, never by the engine id, which a clear moves.
+- Never set `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, and never arm the main agent to compact: only sub-agents are armed (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`), only while `hostRunsSessionCompact` holds, and the variable is taken back when the handshake ends.
+- Never let a `/clear` run beside a working sub-agent or background command: a `clear` ready then compacts and spends its release. Take `clearInProgress` with no await between decision and flag, and free it only in the caller that took it.
+- Never read the control file on a degraded path: `mode`, `agents` and `valves` are all required, a file missing one is `bad`, and the gate fails open.
+- Never guess a sub-agent's size or valve: an unknown one is a `skip`, told once. A `manual` trigger always passes and spends a waiting release.
+- Never start a turn for a compaction that cannot be shown to be the main agent's, and never touch the main `turn` state from a sub-agent's `turn.start` or `turn.complete`.
+Read `topic.compaction-handshake`.
+
+## Landing a card and a release (CP-193, CP-194)
+- A card reaches `main` only through `npm run land`: never merge a card branch into `main`, never run the finalize script's push, never push to `main` by hand.
+- Never write a check's command anywhere but the root `Makefile`; the landing profile names only targets.
+- No builder runs `make bump`, `make deliver` or `scripts/update-plugins.sh` to ship a change: landing bumps, delivers and verifies.
+- Set the card's release size above `patch` when sessions already running cannot work with the change, and plan the quick revert on the card. No release size waits for the operator.
+- Never test, verify or file AC or problems about the delivered version reaching or loading in a new session.
+- Run `make live-check-end` as soon as a live check is done, a failed one included, and keep a live check short.
+Read `topic.landing-and-release`.
+
+## Shipped files carry no internal names (DX-5786)
+- Everything under `50arms/` except `tests/` names no card, plan or problem id, no path or module of the dashboard repo's source, no internal profile or script, and no internal person or repo; a comment that needs a reason states it in words.
+- Reword a line `scripts/check-general-audience.mjs` fails, never allow-list it; teach it a new file type before shipping one.
+Read `topic.landing-and-release`.
