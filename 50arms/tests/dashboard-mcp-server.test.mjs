@@ -474,18 +474,19 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
     layDown(A);
     const h = harness();
     const { child } = await launch(h.options);
+    await h.refreshed();
     registry.setVersion(B);
     assert.equal(await runRefresh(A, h.options), B);
     assert.equal(recordedVersionOrNull(env), B);
     assert.ok(existsSync(installedBin(dataDir, B)));
-    assert.deepEqual(h.timeline, [`refresh ${A}`, "registry request", `server ${A}`, "registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${B}`]);
+    assert.deepEqual(h.timeline, [`refresh ${A}`, `server ${A}`, "registry request", "registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${B}`]);
     assert.equal(h.servers.length, 1, "one server: the running one is never replaced");
     assert.equal(child.killed, false, "the running server is never restarted");
     assert.deepEqual(h.errLines, []);
 
     const next = harness();
     await launch(next.options);
-    assert.deepEqual(next.timeline, [`refresh ${B}`, "registry request", `server ${B}`], "the next session start runs B, with no install");
+    assert.deepEqual(next.timeline, [`refresh ${B}`, `server ${B}`], "the next session start runs B, with no install");
   });
 
   test("a refresh that cannot read the registry writes ONE stderr line naming the reason and keeps the record", async () => {
