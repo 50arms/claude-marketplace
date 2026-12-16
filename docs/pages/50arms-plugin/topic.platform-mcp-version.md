@@ -120,10 +120,30 @@ npm's CLI (the child is a real process).
 No plugin file carries a version literal of the package (a test scans for one).
 
 Every call to the plugin's own platform server names its conversation from the
-session's start (`conversation`: `main`, or a sub-agent's agent id; a delivery report
-its `agent_id`; `50arms/hooks/context/conversation.ts`, CP-298), with no version check
-(CP-299, PLAN-151 comment 31877: a path for an older platform server lives at most 24
-hours).
+session's start (`main`, or a sub-agent's agent id; a delivery report its `agent_id`;
+`50arms/hooks/context/conversation.ts`, CP-298), with no version check (CP-299,
+PLAN-151 comment 31877: a path for an older platform server lives at most 24 hours).
+
+**Where the name travels (CP-341, DEC-6147):**
+
+- The plugin's own call carries it as its `conversation` argument.
+- The model's own call is never changed. In auto permission mode a hook's change to
+  one call of a response voids auto mode's verdict for every other call of it, a Bash
+  call included (EV-1601).
+- Instead, just before the model's call goes out, the innermost `tool.call` hook
+  (`onConversationStamp`) writes `{v: 1, conversation, title?}` to
+  `~/.config/danxbot/tool-use/<tool use id>.json` and removes the file once the call
+  has answered. `title` is set only on a connect that names the thread: the real title
+  (`realTitleOf`), or null when none could be read.
+- The platform server reads that file by the `claudecode/toolUseId` Claude Code sends
+  with every call (the same id the hook sees, EV-1603) and takes its values in place
+  of the same-named arguments (DX-10631).
+- A file that cannot be written leaves the call unnamed and is toasted once; the call
+  still runs.
+- Each session start prunes files older than an hour, left behind by a process that
+  ended mid-call.
+- Answering the call from the plugin at `tool.run` was rejected: any answer over about
+  50,000 characters reaches the agent only as a pointer to a file (EV-1602).
 
 **Whose call it is (CP-330, EV-1448):** the host names a plugin as `next.origin.plugin`
 on its own `$` calls AND on every call made in the loop of a sub-agent it started
@@ -131,7 +151,7 @@ on its own `$` calls AND on every call made in the loop of a sub-agent it starte
 carries its load's id, `next.origin.pluginId`.
 
 - So `raisedByPlugin` (`hooks/relay/refusal.ts`), the one test every own-call check
-  uses (the conversation stamp, the sub-agent connect refusal, the pane guard, the
+  uses (whether a call is named beside it, the sub-agent connect refusal, the pane guard, the
   own-server permission, thread naming), reads a call with no load id inside a
   sub-agent's loop as that sub-agent's model's own call.
 - With no load id on the main loop it is still the plugin's (a replaced load's call

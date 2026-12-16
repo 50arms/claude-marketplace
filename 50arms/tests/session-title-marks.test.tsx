@@ -7,7 +7,7 @@ import { describe, expect } from 'claude-code/testing'
 import { EMPTY } from '../hooks/plan/config'
 import { RELAY_OFF } from '../hooks/relay/config'
 import { BUILDING_TITLE_MARK, CONNECTED_TITLE_MARK, DISCONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK, NEEDS_YOU_TITLE_MARK, PAUSED_TITLE_MARK, WAITING_TITLE_MARK, sessionTitle, titleConnection, unmarkedTitle, withAgentName, withoutAgentName } from '../hooks/plan/words'
-import { test, CLOCK_START, answerReportEvents, dashboard, forceRefresh, startSession } from './plan-kit'
+import { test, CLOCK_START, answerReportEvents, dashboard, forceRefresh, servedCall, startSession } from './plan-kit'
 
 const TITLE = '50 Arms I: PLAN-18 Card plugins'
 const AGENT = { id: 1, name: '50 Arms I', avatar_url: null }
@@ -296,30 +296,38 @@ describe('a connect answer whose naming is needed (CP-93)', () => {
     expect(unmarkedTitle(app.title)).toBe(NEEDED.title)
   })
 
-  test("the model's connect carries the thread's real title, so a thread still titled for an older card is renamed whatever title the model passed (CP-219)", async ($, on) => {
+  test("the model's connect is served with the thread's real title, so a thread still titled for an older card is renamed whatever title the model passed (CP-219); the call itself goes out as the model sent it (CP-341)", async ($, on) => {
     const STALE = 'Dunnock: DX-9163 Fix landing batch 182'
     const sent: unknown[] = []
+    const asSent: unknown[] = []
+    let world: any = null
     const d = await desktop($, on, 'Dunnock', STALE, () =>
       on('tool.call', { tool: CONNECT }, (_$: any, e: any) => {
-        sent.push(e.title)
-        return cardConnect(e.title === NEEDED.title ? { status: 'ok' } : NEEDED)
+        asSent.push(e.title)
+        const served = servedCall({ world }, e)
+        sent.push(served.title)
+        return cardConnect(served.title === NEEDED.title ? { status: 'ok' } : NEEDED)
       }),
     )
+    world = d.world
     const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061', title: NEEDED.title } as any)
     await d.clock.settle()
+    expect(asSent[0]).toBe(NEEDED.title)
     expect(sent[0]).toBe(STALE)
     expect(d.world.appSession.title).toBe(`${UP}${NEEDED.title}`)
     expect(JSON.stringify(ran)).toContain(NOT_RENAME)
   })
 
-  test('a desktop title that cannot be read sends no title on the model connect, tells the person once, and the connect goes ahead (CP-219)', async ($, on) => {
+  test('a desktop title that cannot be read serves no title on the model connect, tells the person once, and the connect goes ahead (CP-219)', async ($, on) => {
     const sent: any[] = []
+    let world: any = null
     const d = await desktop($, on, 'Dunnock', OLD_TITLE, () =>
       on('tool.call', { tool: CONNECT }, (_$: any, e: any) => {
-        sent.push(e)
+        sent.push(servedCall({ world }, e))
         return cardConnect({ status: 'ok' })
       }),
     )
+    world = d.world
     d.world.appSession.title = ''
     await $.tool.call({ tool: CONNECT, target: 'DX-7061', title: 'Wrong claim' } as any)
     await d.clock.settle()
