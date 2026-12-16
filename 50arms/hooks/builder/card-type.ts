@@ -57,7 +57,8 @@ export type CardTypeEnv = {
   now: () => Promise<number>
 }
 
-export type StartInput = { subagentType: string; prompt: string; description: string; model: string; parentAgentId?: string; name?: string }
+// `background` says how the engine runs it, as an ordinary start of this session runs (`isBackground`): the spawn hooks read it, so a start that left it out was recorded as a foreground one
+export type StartInput = { subagentType: string; prompt: string; description: string; model: string; background: boolean; parentAgentId?: string; name?: string }
 // the start's answer: nothing, or the refusal. The new sub-agent's id is read where the spawn hooks see the engine's answer (`CardTypes.onSpawn`), the one place it is known.
 export type Started = { deny?: string }
 
@@ -376,7 +377,7 @@ export class CardTypes {
     const began = await env.now()
     let started: Started
     try {
-      started = await env.start({ subagentType: type, prompt: e.prompt as string, description, model: e.model as string, ...(parent === undefined ? {} : { parentAgentId: parent }), ...(isText(e.name) ? { name: e.name } : {}) })
+      started = await env.start({ subagentType: type, prompt: e.prompt as string, description, model: e.model as string, background: start.background, ...(parent === undefined ? {} : { parentAgentId: parent }), ...(isText(e.name) ? { name: e.name } : {}) })
     } catch (err) {
       this.starts.delete(type)
       return { deny: startFailedReason(brief, messageOf(err)) }

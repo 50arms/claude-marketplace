@@ -39,6 +39,20 @@ The main session's next prompt or `tool.call` result takes the labels once. It
 carries one text: `Finished: <labels>.`, then the bundle's `subagent.stop` texts.
 A background agent's final task notice is that very prompt.
 
+A run is finished once (`endsRun`, in `context/record.ts`). A SendMessage to an
+agent waits until the agent's next tool result or its resume takes it, and an
+end signal while it waits ends nothing: the engine resumes the agent with that
+message, and the resumed run's end is the finish. A run's second end signal
+(the report of the plugin's own start and the engine's task notice) ends
+nothing more. The plugin's own start tells the engine whether it runs in the
+background, so it is never recorded as a foreground agent, whose every stop
+would be a finish.
+
+The brief is kept under the agent id the spawn answers, since the engine may
+start the agent before the spawn answers. Its list keeps card refs only: the
+refs of 50 Arms' other records (behavior policies and rules, checklist items,
+comments, designs and the rest) are never a card.
+
 The catalog's `subagent.stop` has only a `sub_agent_id` slot. The plugin fills
 that slot with the ids of the finished agents. So the `Finished:` head, which
 names their labels, stays the plugin's own text.

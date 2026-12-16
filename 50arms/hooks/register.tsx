@@ -22,7 +22,7 @@ import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
-import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter, type SpawnedAgent } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -124,7 +124,7 @@ import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
 import { READY_CARDS_DEADLINE_MS, cardListSlots, issuesQuery, planOf, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
 import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { NO_BRIEFS, NO_RECENT, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
+import { NO_BRIEFS, NO_RECENT, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
 import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
 import { PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
 import type { PauseRead } from './reports/pause'
@@ -4844,6 +4844,8 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   // a background shell's start, and a working sub-agent's liveness
   detach($, '50 Arms activity report', reportShellStart($, e, r))
   if (e.agentId !== undefined) detach($, '50 Arms activity report', reportSubagentAlive($, e.agentId))
+  // the engine hands a SendMessage to a running sub-agent with its next tool result: the message no longer waits
+  if (typeof e.agentId === 'string' && (await read($, spawnedAgents))[e.agentId]?.messageWaiting === true) await updateSpawned($, e.agentId, messageTaken)
   // a call another hook or the person denied still carries the notice
   if (r.deny !== undefined) return { items: notice }
   // a sub-agent's compaction briefs that sub-agent, in its own tool result
@@ -5298,10 +5300,8 @@ The clear left you unconnected and reconnecting failed (${reconnectFailures.join
 // and, first, the registry's sub_agent_start text when its parent session is on a plan
 async function onSubagentStart($: any, e: any, next: any) {
   await noteRunningAgent($, e.agent_id, true)
-  if (typeof e.agent_id === 'string' && e.agent_id !== '') {
-    const now = await $.clock.now()
-    await update($, agentBriefs, cur => briefClaimed(cur, e.agent_id, now))
-  }
+  // a run begins: its first, or a resume, which takes the message that waited for it
+  if (typeof e.agent_id === 'string' && e.agent_id !== '') await updateSpawned($, e.agent_id, runStarted)
   const r = await onSubagentChange($, e, next, true)
   // its activity row opens
   detach($, '50 Arms activity report', reportSubagentStart($, e))
@@ -5310,6 +5310,11 @@ async function onSubagentStart($: any, e: any, next: any) {
   const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($, next.signal), { owes: true, subAgentStart: true, matchers: { profile }, extra: { sub_agent_id: String(e.agent_id), profile, ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
   const pacing = await pacingLine(pacingEnv($, next.signal))
   return withLine(started.reduce((acc, text) => withLine(acc, text), r), pacing)
+}
+
+// the spawn record of agent `id` changed by `change`; an agent the session never recorded as spawned has none
+async function updateSpawned($: any, id: string, change: (agent: SpawnedAgent) => SpawnedAgent): Promise<void> {
+  await update($, spawnedAgents, cur => (cur[id] === undefined ? cur : { ...cur, [id]: change(cur[id] as SpawnedAgent) }))
 }
 
 // a sub-agent's brief ends; its cards stay worked for a few minutes (briefRecent)
@@ -5466,13 +5471,15 @@ async function onSubagentStop($: any, e: any, next: any) {
   await noteRunningAgent($, e.agent_id, false)
   const id = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null
   const agent = id === null ? undefined : (await read($, spawnedAgents))[id]
-  const by = announcedBy(agent)
+  // a message that waits for the agent resumes it with that message: this stop ends nothing, and the run's real end comes after
+  const by = agent?.messageWaiting === true ? null : announcedBy(agent)
+  const ends = agent?.messageWaiting !== true
   // read before the brief ends: it names the cards a foreground agent's finish carries
   const cards = id === null || by !== 'stop' ? [] : (cardsOf(await read($, agentBriefs), id))
   // a background agent's brief stays until its final notice ends it: a stop is no end for it (it fires at every turn's end, and the agent may only be waiting on background work)
-  if (id !== null && by !== 'notice') await endBrief($, id)
+  if (id !== null && ends && announcedBy(agent) !== 'notice') await endBrief($, id)
   // a foreground sub-agent's stop is its real end: a hold it still has is released and reported, its owed texts dropped. A background one's stop fires at every turn end while it lives; its real end is its final notice (finishNoticeLabel). An agent never recorded as spawned has no known end.
-  if (id !== null && agent !== undefined && !agent.background) await endAgentContext($, id, false)
+  if (id !== null && ends && agent !== undefined && !agent.background) await endAgentContext($, id, false)
   const r = await onSubagentChange($, e, next, false)
   // the shells' ends (its own row closes at its turn.complete)
   detach($, '50 Arms shell-end report', reportShellEnds($, 'SubagentStop', e))
@@ -5498,6 +5505,9 @@ async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<Fin
 // A background sub-agent's real end (its final task notice, or the first report of a start of the plugin's own, which has no task notice): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
 // The label of its finish is returned when the main loop spawned it (announcedBy), for the next prompt or tool result to name.
 async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<FinishedAgent[]> {
+  // a message that waits for it resumes it, and the resume's own end ends it; a run already ended (its report and its task notice, or a notice sent again) ends once
+  if (agent !== undefined && !endsRun(agent)) return []
+  if (agent !== undefined) await updateSpawned($, id, cur => ({ ...cur, runEnded: true }))
   await endAgentContext($, id, true)
   if (!(await signedInWithAgent($))) return []
   const cards = cardsOf(await read($, agentBriefs), id)
@@ -7821,15 +7831,15 @@ export const register: Register = (on, options) => {
           return own === null ? cur : ownStartRecorded(cur, agentId, own)
         })
       }
-      const now = await $.clock.now()
-      await update($, agentBriefs, cur => briefSpawned(cur, e.prompt, now))
-      // the spawn's answer is the one place the new agent's id is known before its start: what its finish notice needs is kept under it
+      // the spawn's answer is the one place the new agent's id is known: its brief and what its finish notice needs are kept under it
       if (typeof started.agentId === 'string' && started.agentId !== '') {
+        const agentId = started.agentId
+        await update($, agentBriefs, cur => briefSpawned(cur, agentId, e.prompt))
         const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
-        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent }
+        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false }
         let evicted: string[] = []
         await update($, spawnedAgents, cur => {
-          const after = spawnedAfter(cur, started.agentId, spawned)
+          const after = spawnedAfter(cur, agentId, spawned)
           evicted = after.evicted
           return after.agents
         })
@@ -7899,9 +7909,13 @@ export const register: Register = (on, options) => {
       if (!answered) detach($, 'Telling a sub-agent report', deliverOwnReports($))
     }
   })
-  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
+  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's, and the message waits for the agent's next tool result or its resume. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
-    if (typeof e.to === 'string' && e.to !== '') await update($, agentBriefs, cur => briefResumed(cur, e.to, e.text))
+    if (typeof e.to === 'string' && e.to !== '') {
+      const to = e.to
+      await update($, agentBriefs, cur => briefResumed(cur, to, e.text))
+      await updateSpawned($, to, messageQueued)
+    }
     return next(e)
   })
   on('classic.SubagentStart', onSubagentStart)
