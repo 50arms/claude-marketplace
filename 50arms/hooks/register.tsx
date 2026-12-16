@@ -5073,7 +5073,6 @@ async function takeAgentBriefing($: any, agentId: string, budget: Budget): Promi
 // desktop or headless startup, resume or fork, so no `$.mcp.call` or `$.tool.list` here (the next prompt or tool result tells the model, see noticeStartEntries).
 // The one exception: a compaction that ends with no turn running detaches the resume prompt, whose reads wait for the session to bind.
 async function onClassicSessionStart($: any, e: any, next: any) {
-  await endAllPrompts($)
   // first, so every read below (the ended session, the start's own `loopReset`) sees what the ended conversation held
   await restoreCarried($, e.source)
   // after the restore, so a report the ended conversation still owed is kept and no prompt it had open is
