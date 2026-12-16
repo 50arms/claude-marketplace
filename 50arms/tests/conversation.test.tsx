@@ -1,17 +1,16 @@
 import "./run-tests-with-npm-test.generated"
 // CP-298: every call to the platform server names the conversation that makes it (the main conversation, or a sub-agent by its agent id), so 50 Arms keeps what it told each
 // conversation apart. CP-299 (PLAN-151 comment 31877, no path for an older platform server past 24 hours): the argument is sent from the session's start with no version
-// check; a platform server too old to take it refuses it, and the plugin fails loudly with the restart line instead of sending the call without it.
+// check; a platform server too old to take it refuses it, and the plugin fails loudly with the restart line instead of sending the call without it. CP-341 (DEC-6147, EV-1601): the
+// model's own call is never changed (a change voids auto mode's verdict for the whole response); it is named beside it, in a file by its tool use id the server reads.
 import { describe, expect } from 'claude-code/testing'
 
-import { callConversation, conversationOf, reportAgentId, stampedCall, withConversation } from '../hooks/context/conversation'
+import { TOOL_USE_FILE_MAX_AGE_MS, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, reportAgentId, staleToolUseFiles, toolUseFilePath, withConversation } from '../hooks/context/conversation'
 import { dueRequests, enqueueDelivery, EMPTY_QUEUE } from '../hooks/bundle/reports'
 import { toolName } from '../hooks/plan/config'
 import { STALE_MCP_LINE } from '../hooks/relay/refusal'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
-import { SUB_BRIEFING, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, startSession, test } from './plan-kit'
-
-const rowNaming = (version: string | null) => ({ outdated: false, mcp: { version, required: '0.1.1' }, plugin: { version: '0.23.3', required: null } })
+import { CLOCK_START, HOME_DIR, SUB_BRIEFING, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, servedCall, startSession, test } from './plan-kit'
 
 describe('the conversation a call names (pure)', () => {
   test("the model's call names the loop it runs in, whatever it put in the argument; the plugin's own call names the conversation it was made for, else the main one", () => {
@@ -25,16 +24,47 @@ describe('the conversation a call names (pure)', () => {
 
   // CP-330 (EV-1448): the host names the plugin as the origin of every call made in the loop of a sub-agent the plugin started itself (a card brief's builder or gate
   // reviewer), and leaves the plugin load's id off it; the plugin's own `$` call carries that id. Measured on Claude Code 2.1.345.
-  test("a call in the loop of a sub-agent the plugin started names that sub-agent, as any sub-agent's call does; the plugin's own call names what it was made for", () => {
+  test("a call in the loop of a sub-agent the plugin started is that sub-agent's model's own, named beside it like any model call; the plugin's own call is named in its arguments", () => {
     const startedSubAgent = { plugin: '50arms', tier: 'user' }
     const pluginsOwn = { plugin: '50arms', tier: 'user', pluginId: '50arms@inline' }
-    expect(stampedCall({ method: 'GET', agentId: 'a1' }, startedSubAgent)).toEqual({ method: 'GET', agentId: 'a1', conversation: 'a1' })
-    expect(stampedCall({ agentId: 'a1', conversation: 'main' }, startedSubAgent).conversation).toBe('a1')
-    expect(stampedCall({ agentId: 'a1' }, { plugin: 'engine', tier: 'core' }).conversation).toBe('a1')
-    expect(stampedCall({ agentId: 'a1' }, pluginsOwn).conversation).toBe('main')
-    expect(stampedCall({ agentId: 'a1', conversation: 'a2' }, pluginsOwn).conversation).toBe('a2')
+    expect(namedBeside(startedSubAgent, { agentId: 'a1' })).toBe(true)
+    expect(namedBeside({ plugin: 'engine', tier: 'core' }, { agentId: 'a1' })).toBe(true)
+    expect(namedBeside({ plugin: 'engine', tier: 'core' }, {})).toBe(true)
+    expect(namedBeside(pluginsOwn, { agentId: 'a1' })).toBe(false)
     // a call of a replaced plugin load carries no load id either; on the main loop it is still the plugin's own
-    expect(stampedCall({ conversation: 'a2' }, startedSubAgent).conversation).toBe('a2')
+    expect(namedBeside(startedSubAgent, {})).toBe(false)
+  })
+
+  test("the plugin's own call names the conversation it was made for, else the main one", () => {
+    expect(ownCallStamped({ method: 'GET' })).toEqual({ method: 'GET', conversation: 'main' })
+    expect(ownCallStamped({ agentId: 'a1' }).conversation).toBe('main')
+    expect(ownCallStamped({ agentId: 'a1', conversation: 'a2' }).conversation).toBe('a2')
+    const right = { method: 'GET', conversation: 'main' }
+    expect(ownCallStamped(right)).toBe(right)
+  })
+
+  test("a model call's statement names the loop it runs in, and a connect's the thread's real title or none", () => {
+    expect(modelCallStatement(undefined)).toEqual({ v: 1, conversation: 'main' })
+    expect(modelCallStatement('a1')).toEqual({ v: 1, conversation: 'a1' })
+    expect(modelCallStatement('a/1')).toEqual({ v: 1, conversation: null })
+    expect(modelCallStatement(undefined, { title: 'Tendai: DX-9 A card' })).toEqual({ v: 1, conversation: 'main', title: 'Tendai: DX-9 A card' })
+    expect(modelCallStatement('a1', { title: null })).toEqual({ v: 1, conversation: 'a1', title: null })
+  })
+
+  test("a call's file is named by its plain tool use id under the tool-use folder; any other id names none", () => {
+    expect(toolUseFilePath('/home/u', 'toolu_01AbC-9')).toBe('/home/u/.config/danxbot/tool-use/toolu_01AbC-9.json')
+    for (const id of [undefined, '', '../x', 'a/b', 'a.b', 7, 'x'.repeat(257)]) expect(toolUseFilePath('/home/u', id)).toBeNull()
+  })
+
+  test('only call files older than any call runs are stale', () => {
+    const now = 10 * TOOL_USE_FILE_MAX_AGE_MS
+    const entries = [
+      { name: 'old.json', kind: 'file', mtimeMs: now - TOOL_USE_FILE_MAX_AGE_MS - 1 },
+      { name: 'fresh.json', kind: 'file', mtimeMs: now - 1000 },
+      { name: 'old.txt', kind: 'file', mtimeMs: 0 },
+      { name: 'dir.json', kind: 'dir', mtimeMs: 0 },
+    ]
+    expect(staleToolUseFiles(entries, now)).toEqual(['old.json'])
   })
 
   test('a name the server would not keep is never sent', () => {
@@ -66,42 +96,74 @@ const ANSWER = { result: {}, text: JSON.stringify({ ok: true, status: 200, body:
 const SUB = { agent_id: 'a1', agent_type: 'general-purpose' }
 
 describe('the conversation every call to the platform server names', () => {
-  // `version`: what the session's own row names as its running server (undefined: the row says nothing of it); `mcp`: the kit's platform server mode
-  async function started($: any, on: any, given: { version?: string | null; mcp?: 'beforeConversation' } = {}) {
+  // `mcp`: the kit's platform server mode
+  async function started($: any, on: any, given: { mcp?: 'beforeConversation' } = {}) {
     on('classic.SessionStart', () => ({}) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SubagentStop', () => ({}) as any)
     on('classic.PreCompact', () => ({}) as any)
     on('session.compact', async () => ({ messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }) as any)
-    // what reaches the server of the model's own calls: the engine's call, beneath every hook of the plugin
+    // what reaches the server of the model's own calls (the engine's call, beneath every hook of the plugin), and what the server serves of it (the call's file in place of its arguments)
     const reached: any[] = []
-    on('tool.call', { tool: toolName('50arms_api') }, (_$: any, e: any) => (reached.push(e), ANSWER as any))
-    on('tool.call', { tool: toolName('docs_read') }, (_$: any, e: any) => (reached.push(e), ANSWER as any))
+    const served: any[] = []
+    let world: any = null
+    const serve = (e: any) => (reached.push(e), served.push(servedCall({ world }, e)), ANSWER as any)
+    on('tool.call', { tool: toolName('50arms_api') }, (_$: any, e: any) => serve(e))
+    on('tool.call', { tool: toolName('docs_read') }, (_$: any, e: any) => serve(e))
     on('tool.call', () => ({ result: {}, text: 'done' }) as any)
     const d = dashboard(on, given.mcp === undefined ? {} : { mcp: given.mcp })
-    if (given.version !== undefined) d.world.clientVersions = rowNaming(given.version)
+    world = d.world
     await startSession($, d, 'terminal')
     const call = (extra: Record<string, unknown>) => $.tool.call({ tool: toolName('50arms_api'), method: 'GET', path: '/api/issues/DX-9', ...extra } as any)
     // the plugin's own 50arms_api calls, as the server received them
     const own = () => d.calls.filter((c: any) => c.tool === '50arms_api').map((c: any) => c.args)
-    return { d, reached, call, own }
+    // the call files on the fixture's disk now
+    const callFiles = () => Object.keys(d.world.files).filter(p => p.startsWith(`${HOME_DIR}/.config/danxbot/tool-use/`))
+    return { d, reached, served, call, own, callFiles }
   }
 
-  for (const [label, version] of [['a row that names no version', undefined], ['a row that names none', null], ['a row naming a release older than the argument', '0.1.808'], ['a current release', '0.1.813']] as const) {
-    test(`with ${label}, the main conversation's call names \`main\` and a sub-agent's its agent id, replacing what the model put there: no version is checked first`, async ($, on) => {
-      const k = await started($, on, { version })
-      await k.call({})
-      await k.call({ conversation: 'a9' })
-      await k.call({ agentId: 'a1' })
-      await k.call({ agentId: 'a1', conversation: 'main' })
-      expect(k.reached.map(e => e.conversation)).toEqual(['main', 'main', 'a1', 'a1'])
-    })
-  }
+  test("the model's call goes out exactly as the model sent it, and is served naming `main` for the main conversation and the agent id for a sub-agent, whatever the model put there", async ($, on) => {
+    const k = await started($, on)
+    await k.call({})
+    await k.call({ conversation: 'a9' })
+    await k.call({ agentId: 'a1' })
+    await k.call({ agentId: 'a1', conversation: 'main' })
+    expect(k.reached.map(e => e.conversation)).toEqual([undefined, 'a9', undefined, 'main'])
+    expect(k.served.map(e => e.conversation)).toEqual(['main', 'main', 'a1', 'a1'])
+    // each call's file is removed once the call has answered
+    await k.d.clock.settle()
+    expect(k.callFiles()).toEqual([])
+    expect(k.d.world.fsRemoved.filter((p: string) => p.includes('/tool-use/'))).toHaveLength(4)
+  })
 
-  test('every tool of the server names it, not only 50arms_api', async ($, on) => {
+  test('every tool of the server is named, not only 50arms_api', async ($, on) => {
     const k = await started($, on)
     await $.tool.call({ tool: toolName('docs_read'), id: 'topic.index', agentId: 'a1' } as any)
-    expect(k.reached).toEqual([expect.objectContaining({ id: 'topic.index', conversation: 'a1' })])
+    expect(k.reached).toEqual([expect.not.objectContaining({ conversation: expect.anything() })])
+    expect(k.served).toEqual([expect.objectContaining({ id: 'topic.index', conversation: 'a1' })])
+  })
+
+  test('a call whose file cannot be written still runs, unchanged and unnamed, and the person is told once', async ($, on) => {
+    const k = await started($, on)
+    k.d.world.fsWriteDeniedFor = '/tool-use/'
+    await k.call({})
+    await k.call({ agentId: 'a1' })
+    expect(k.reached).toHaveLength(2)
+    expect(k.served.map(e => e.conversation)).toEqual([undefined, undefined])
+    expect(k.d.toasts.filter((t: string) => t.startsWith('A 50 Arms call could not name its conversation'))).toHaveLength(1)
+  })
+
+  test("a session start prunes the call files a process left behind once they are older than any call runs, and keeps a fresh one", async ($, on) => {
+    const dir = `${HOME_DIR}/.config/danxbot/tool-use`
+    on('classic.SessionStart', () => ({}) as any)
+    const d = dashboard(on)
+    d.world.files[`${dir}/toolu_old.json`] = JSON.stringify({ v: 1, conversation: 'main' })
+    d.world.fileTimes[`${dir}/toolu_old.json`] = CLOCK_START - TOOL_USE_FILE_MAX_AGE_MS - 1
+    d.world.files[`${dir}/toolu_fresh.json`] = JSON.stringify({ v: 1, conversation: 'main' })
+    d.world.fileTimes[`${dir}/toolu_fresh.json`] = CLOCK_START - 1000
+    await startSession($, d, 'terminal')
+    await d.clock.settle()
+    expect(Object.keys(d.world.files).filter(p => p.startsWith(dir))).toEqual([`${dir}/toolu_fresh.json`])
   })
 
   test("the plugin's own calls name the main conversation from the session's start, before any row read names a version, and after a refresh", async ($, on) => {

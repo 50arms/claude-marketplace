@@ -21,7 +21,7 @@ import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } fr
 import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, opened, retryDelay, settled } from './permission/prompts'
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
-import { callConversation, stampedCall } from './context/conversation'
+import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
@@ -508,12 +508,50 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   return outcome
 }
 
-// Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts): the model's call the loop it runs in, replacing whatever the model put in the
-// argument (a sub-agent the plugin started included: its calls are its model's, `raisedByPlugin`); a call the plugin made the conversation it named, else the main conversation. Registered after every other tool.call hook, so it runs innermost and what it sets is what the server receives.
-const stampConversation = (e: any, next: any) => stampedCall(e, next.origin)
+// Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts). A call the plugin made names it in its arguments: the conversation it named,
+// else the main conversation. The model's own call (a sub-agent the plugin started included: its calls are its model's) goes out exactly as the model sent it, since auto permission mode reviewed
+// it so and a change voids its verdict for every other call of the response: its conversation, and on a connect that names the thread the thread's real title, are written beside it, to the file
+// the server reads for that call by its tool use id, and the file is removed once the call has answered. Registered after every other tool.call hook, so it runs innermost, just before the call goes out.
+async function onConversationStamp($: any, e: any, next: any) {
+  if (!namedBeside(next.origin, e)) return next(ownCallStamped(e))
+  const path = await writeCallStatement($, e, next.origin)
+  try {
+    return await next(e)
+  } finally {
+    if (path !== null) detach($, 'Removing a 50 Arms call\'s conversation file', $.fs.remove(path))
+  }
+}
 
-async function onConversationStamp(_$: any, e: any, next: any) {
-  return next(stampConversation(e, next))
+// The statement of the model's call `e`, written to its file before the call goes out; the file's path, or null when none could be written. A call that cannot be named still runs (the server
+// then counts it as the whole session's): the fault is told once per cause, never a reason to refuse the agent's call.
+const callNamingFaultsTold = new Set<string>()
+async function writeCallStatement($: any, e: any, origin: { plugin: string }): Promise<string | null> {
+  try {
+    const home = await homeDir($)
+    if (home === null) throw new Error('no home directory')
+    const path = toolUseFilePath(home, e.tool_use_id)
+    if (path === null) throw new Error(`the call's tool use id ${JSON.stringify(e.tool_use_id)} names no file`)
+    const title = e.tool === toolName('session_connect') ? await realTitleOf($, e, origin) : null
+    await $.fs.write(path, JSON.stringify(modelCallStatement(e.agentId, title ?? undefined)))
+    return path
+  } catch (err) {
+    const text = `A 50 Arms call could not name its conversation, so 50 Arms counts it as the whole session's: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX)
+    if (!callNamingFaultsTold.has(text)) {
+      callNamingFaultsTold.add(text)
+      $.ui.toast(text)
+    }
+    return null
+  }
+}
+
+// The files of calls whose hook never removed one (the process ended mid-call), once they are older than any call runs.
+async function pruneCallStatements($: any): Promise<void> {
+  const home = await homeDir($)
+  if (home === null) return
+  const dir = toolUseDir(home)
+  if (!(await $.fs.exists(dir))) return
+  const stale = staleToolUseFiles(await $.fs.list(dir), await $.clock.now())
+  for (const name of stale) await $.fs.remove(`${dir}/${name}`)
 }
 
 // The names of the server's own tools in the session's tool list; null when the list cannot be read (not bound).
@@ -3114,6 +3152,7 @@ async function onSessionStart($: any, e: any, next: any) {
   // the session's root file, before the module's other start work: the start script of the platform server reads it (item 101830); housekeeping of the files whose engine has ended follows
   await noteRootFile($)
   detach($, 'Session root files', tidyRootFiles($, 'sweep'))
+  detach($, 'Pruning 50 Arms calls\' conversation files', pruneCallStatements($))
   // only ever raised here, never cleared. A reload of this module (the app's reload_plugins, paced to when the session is hidden) fires
   // session.start with the desktop detached (surfaces() is []); a flag set from that would forget the desktop hosts the session. `desktopHosted` is
   // $.state, which a reload keeps and a new process starts without.
@@ -3755,33 +3794,39 @@ async function onConnectCall($: any, e: any, next: any) {
   return refused === null ? onSessionConnect($, e, next) : { deny: refused }
 }
 
-// On a desktop session the model's own connect carries the thread's real title (as the app holds it, without the plugin's marks), whatever title the model passed: the server judges
+// On a desktop session a connect that names the thread is judged by the thread's real title (as the app holds it, without the plugin's marks), whatever title the model passed: the server judges
 // naming from the title it is sent, so a claimed title would answer ok for a thread that still names an older card. A title that cannot be read sends none (never the model's
-// unverified one) and is told once; the connect goes ahead. A terminal session, a leave and the plugin's own connects pass as they are.
+// unverified one) and is told once; the connect goes ahead. Null where no title is judged: a terminal session, a leave and the plugin's own connects pass as they are.
 let realTitleReadTold = false
-async function withRealTitle($: any, e: any, origin: { plugin: string }): Promise<any> {
-  if (!namesThread(origin, e) || !(await read($, desktopHosted))) return e
-  const { title: _claimed, ...rest } = e
+async function realTitleOf($: any, e: any, origin: { plugin: string }): Promise<{ title: string | null } | null> {
+  if (!namesThread(origin, e) || !(await read($, desktopHosted))) return null
   try {
     const held = await underTitleLock($, () => readAppTitle($))
     const bare = held === null ? '' : unmarkedTitle(held)
-    if (bare) return { ...rest, title: bare }
+    if (bare) return { title: bare }
     throw new Error('the app holds no title for this session')
   } catch (err) {
     if (!(err instanceof StartupFailure) && !realTitleReadTold) {
       realTitleReadTold = true
       $.ui.toast(`Reading the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
     }
-    return rest
+    return { title: null }
   }
+}
+
+// The arguments of a connect the plugin makes itself in the name of the thread, with the thread's real title in place of the one given (realTitleOf).
+async function withRealTitle($: any, e: any, origin: { plugin: string }): Promise<any> {
+  const real = await realTitleOf($, e, origin)
+  if (real === null) return e
+  const { title: _given, ...rest } = e
+  return real.title === null ? rest : { ...rest, title: real.title }
 }
 
 // The model's `session_connect` (one tool for a plan, a card, or only a sign-in; `target` says which): show what it settled at once. A signed-out session's `approval_required`
 // answer draws the approval link and the code in the band, for any target; the plan page is not opened (there is no connection to show yet).
-async function onSessionConnect($: any, e0: any, next: any) {
+async function onSessionConnect($: any, e: any, next: any) {
   // the plugin's own read of the machine's registration (watchRegistration) is no connect of the model's
-  if (e0.registration_only === true) return next(e0)
-  const e = await withRealTitle($, e0, next.origin)
+  if (e.registration_only === true) return next(e)
   const target = connectTargetOf(e.target)
   // every connect's answer passes here first, the model's and the plugin's own (its title re-connect, Sign in, the band's), before the view refresh it starts: what it named is noted for the role key (`noteHeld`)
   const noting = Object.assign(async (x: any) => {
@@ -3828,7 +3873,9 @@ async function onSessionConnect($: any, e0: any, next: any) {
   if (waiting?.url !== approval.url) await showSignInRequest($, approval)
   // the model started this sign-in, so the plugin waits on it and tells the model how it ended
   if (waiting === null) {
-    const args = { ...(typeof e.target === 'string' && e.target !== '' ? { target: e.target } : {}), ...(typeof e.title === 'string' && e.title !== '' ? { title: e.title } : {}) }
+    // the watch's own connect, made in the thread's name, carries the thread's real title as the model's connect was judged by (realTitleOf)
+    const sent = await withRealTitle($, e, next.origin)
+    const args = { ...(typeof sent.target === 'string' && sent.target !== '' ? { target: sent.target } : {}), ...(typeof sent.title === 'string' && sent.title !== '' ? { title: sent.title } : {}) }
     void watchSignIn($, { args, byPress: false, known: approval }).catch(err => toastCallFailedAndReload($, 'Sign in failed', err))
   }
   return withSignInNote(ran, approval)
@@ -7765,8 +7812,9 @@ export const register: Register = (on, options) => {
   on('tool.call', onToolStamp)
   // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
   on('tool.call', { tool: toolName('session_connect') }, onConnectCall)
-  // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran still sends it naming its conversation.
-  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called ? next(e) : next(stampConversation(e, next))))
+  // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran still sends it: the plugin's own call naming its
+  // conversation, the model's own unchanged (never a change auto mode did not review)
+  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called || namedBeside(next.origin, e) ? next(e) : next(ownCallStamped(e))))
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
   on('ui.render', { component: 'SessionMode' }, drawSessionMode)
