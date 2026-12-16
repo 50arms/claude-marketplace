@@ -1,6 +1,7 @@
 import "../../50arms/tests/designated-test-container.mjs";
 // CP-194: the delivery command (scripts/deliver.mjs, `make deliver LANDED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
-// five steps fails the command with its own message and stops the rest, and a complete run leaves the marketplace clone, the records and the main worktree on the landed commit.
+// five steps fails the command with its own message; a failed step 1 or 2 stops everything, a failed records step (3, 4) still lets the main worktree (5) move, and the
+// command fails naming every failed step. A complete run leaves the marketplace clone, the records and the main worktree on the landed commit.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { carriedVersions, deliver, DeliveryFailure, gitBash, installedPlugins } from "../deliver.mjs";
+import { carriedVersions, deliver, DeliveryFailed, DeliveryFailure, gitBash, installedPlugins } from "../deliver.mjs";
 import { liveCheckLock, mainWorktreeOf } from "../lib/worktrees.mjs";
 
 function git(dir, ...args) {
@@ -120,6 +121,7 @@ test("step 2 fails naming the missing marketplace clone, and the records are nev
     (e) => e instanceof DeliveryFailure && /delivery step 2 \(marketplace\) failed: .*no marketplace clone/.test(e.message),
   );
   assert.equal(touched, false);
+  assert.notEqual(git(w.preview, "rev-parse", "HEAD"), w.landed);
 });
 
 test("step 2 fails when the clone does not hold the landed commit once fast-forwarded", async () => {
@@ -132,19 +134,29 @@ test("step 2 fails when the clone does not hold the landed commit once fast-forw
   );
 });
 
-test("step 3 fails with the update script's own output, and nothing after it runs", async () => {
+test("step 3 fails with the update script's own output, and the main worktree still moves to the landed commit", async () => {
   const w = world();
   await assert.rejects(
     quiet(() => deliver(w.work, w.env, { updateRecords: () => ({ ok: false, out: "no claude CLI" }) })),
     /delivery step 3 \(records\) failed: .*no claude CLI/,
   );
-  assert.notEqual(git(w.preview, "rev-parse", "HEAD"), w.landed);
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
 });
 
-test("step 4 fails when the records still name the old version", async () => {
+test("step 4 fails when the records still name the old version, and the main worktree still moves to the landed commit", async () => {
   const w = world();
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 4 \(verify\) failed: a is not running v1\.0\.1/);
-  assert.notEqual(git(w.preview, "rev-parse", "HEAD"), w.landed);
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
+});
+
+test("a delivery whose records part and main worktree both fail names both failed steps", async () => {
+  const w = world();
+  git(w.preview, "checkout", "-q", "--detach");
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), (e) => {
+    assert.match(e.message, /delivery step 4 \(verify\) failed: a is not running v1\.0\.1/);
+    assert.match(e.message, /delivery step 5 \(preview\) failed: no worktree .* has main checked out/);
+    return true;
+  });
 });
 
 test("step 5 fails when main's worktree cannot be fast-forwarded", async () => {

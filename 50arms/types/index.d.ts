@@ -434,7 +434,8 @@ declare module 'claude-code' {
       // the relay's undelivered events, in the order the server sent them (see PendingEvent).
       relayOutbox: PendingEvent[]
       // the newest record meant only for an idle session, taken from the stream and held until the session has stayed idle for a whole wait of the relay (null: none); a newer one replaces it.
-      heldNudge: { planId: number | null; text: string } | null
+      // `holds` is what the session held as it came (the role key: `card:<id>`, `plan:<id>` or `none`); it is submitted only while the session's row still holds the same.
+      heldNudge: { planId: number | null; text: string; holds: string } | null
       // the events issued to the session whose acknowledgement call has not succeeded yet (see AckInFlight): the relay drops a re-send of one the session already holds while its turn runs.
       ackInFlight: AckInFlight
       // the worktree failures of a connected fix job already told to the model, one entry per job and error (the newest few): an identical failure of the same job at its next connect adds no line to its answer.

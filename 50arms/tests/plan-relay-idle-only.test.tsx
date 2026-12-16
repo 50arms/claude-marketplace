@@ -7,7 +7,7 @@ import { describe, expect } from 'claude-code/testing'
 import { readWaitAnswer } from '../hooks/relay/answer'
 import { WAIT_MS } from '../hooks/relay/config'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
-import { test, dashboard, startSession } from './plan-kit'
+import { test, dashboard, startSession, answerEngineClear, engineClears } from './plan-kit'
 
 const KEY = 'relayCursor:sess-own'
 const START = { turnId: 't1' } as any
@@ -15,16 +15,25 @@ const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: fals
 const NUDGE = { cursor: 'c1', text: 'You still hold this queued job', idleOnly: true }
 const NUDGED = '[50 Arms plan event] You still hold this queued job'
 const SUB = { agent_id: 'a1', agent_type: 'general-purpose' } as any
+// the model's own connect that takes a queued card job, and its leave of that card
+const CONNECT_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7' } as any
+const LEAVE_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7', disconnect: true } as any
 // longer than the waits the plugin needs to see the session idle
 const LONG_IDLE_MS = 5 * WAIT_MS
 
 describe('a record meant only for an idle session', () => {
-  async function started($: any, on: any, seed: (d: any) => void = () => {}) {
+  async function started($: any, on: any, seed: (d: any) => void = () => {}, options: Record<string, unknown> = {}) {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SubagentStop', () => ({}) as any)
     on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
-    const d = dashboard(on)
+    // the model's own connect holds the card on the dashboard's row, and its leave ends that hold
+    on('tool.call', { tool: CONNECT_JOB.tool }, (_$: any, e: any) => {
+      d.world.card = e.disconnect ? null : { id: e.target, title: 'A queued job' }
+      const body = e.disconnect ? { session: { cardId: null }, leftCard: { id: e.target, title: 'A queued job' } } : { session: { cardId: e.target } }
+      return { result: {}, text: JSON.stringify({ ok: true, status: 200, body }), isError: false } as any
+    })
+    const d = dashboard(on, options as any)
     d.relay.server.holdMs = 'timeout_ms'
     seed(d)
     await startSession($, d, 'desktop')
@@ -103,8 +112,48 @@ describe('a record meant only for an idle session', () => {
     expect(d.stored.get(KEY)).toMatchObject({ planId: 23, cursor: 'c3' })
   })
 
+  // CP-342: the nudge names the job the session held when it came; the session's row, read as the nudge is submitted, decides whether it still holds it
+  test('a nudge for a card job the session gives back before it stays idle is never submitted', async ($, on) => {
+    const d = await started($, on)
+    await $.tool.call(CONNECT_JOB)
+    await $.turn.start(START)
+    await push(d, NUDGE)
+    await $.tool.call(LEAVE_JOB)
+    await $.turn.complete(TURN)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
+  })
+
+  test('a nudge held before a /clear is not submitted into the next conversation once the session no longer holds the job', async ($, on) => {
+    answerEngineClear(on)
+    // the /clear empties $.state, as the engine does
+    const d = await started($, on, () => {}, { stateSteps: true })
+    await $.tool.call(CONNECT_JOB)
+    await $.turn.start(START)
+    await push(d, NUDGE)
+    await $.turn.complete(TURN)
+    // the job ended and the clear's report left it: the dashboard's row holds no card
+    d.world.card = null
+    await engineClears($, d)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
+  })
+
+  test('a nudge held before a /clear is submitted into the next conversation while the session still holds the job', async ($, on) => {
+    answerEngineClear(on)
+    // the /clear empties $.state, as the engine does
+    const d = await started($, on, () => {}, { stateSteps: true })
+    await $.tool.call(CONNECT_JOB)
+    await $.turn.start(START)
+    await push(d, NUDGE)
+    await $.turn.complete(TURN)
+    await engineClears($, d)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+  })
+
   test('a nudge held when the hook module reloads is delivered once the session stays idle', async ($, on) => {
-    const d = await started($, on, d => d.seedState('heldNudge', { planId: 23, text: NUDGE.text }))
+    const d = await started($, on, d => d.seedState('heldNudge', { planId: 23, text: NUDGE.text, holds: 'plan:23' }))
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
   })

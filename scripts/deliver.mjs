@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // The delivery command (`make deliver LANDED_BRANCH=main`), a command step of the repo's landing profile that runs after the merge, from a checkout of the landed commit
-// (the landing runner's own, off the landing path). It brings THIS machine onto the commit the batch landed, in five steps; each one fails the command with its own message
-// and nothing after it runs. It bumps, commits, pushes and tests nothing: the version rode in the landed batch, and the landing checks judged it.
+// (the landing runner's own, off the landing path). It brings THIS machine onto the commit the batch landed, in five steps, each failing with its own message. A failed step 1 or 2
+// (the commit cannot be read, or origin's main does not carry it) stops everything. Steps 3 and 4 (the installed records) and step 5 (the live plugin folder) do not depend on each
+// other: a failed step 3 stops step 4, step 5 runs either way, and the command then fails naming every failed step. It bumps, commits, pushes and tests nothing: the version rode
+// in the landed batch, and the landing checks judged it.
 //   1. read      the landed commit (HEAD of this checkout) and the marketplace's plugins with the versions that commit carries
 //   2. marketplace  refresh this machine's marketplace clone (`<claude dir>/plugins/marketplaces/<name>`) to origin's main and prove it holds the landed commit
 //   3. records   update this machine's installed plugin records (scripts/update-plugins.sh: every project's row of every installed plugin)
@@ -28,6 +30,23 @@ export class DeliveryFailure extends Error {
 }
 
 const gitIn = (cwd, ...args) => capture(cwd, "git", args);
+
+/** A delivery that failed after step 2: its message names each failed step, one per line. */
+export class DeliveryFailed extends Error {
+  constructor(failures) {
+    super(failures.map((f) => f.message).join("\n"));
+  }
+}
+
+/** Runs one part of the delivery and keeps its step failure, so the other part still runs; any other error is a fault of the command and is thrown. */
+function attempt(failures, part) {
+  try {
+    part();
+  } catch (e) {
+    if (!(e instanceof DeliveryFailure)) throw e;
+    failures.push(e);
+  }
+}
 
 /** The marketplace's plugins with the version the checkout's manifests carry. */
 export function carriedVersions(root) {
@@ -141,9 +160,14 @@ export function deliver(root, env, steps = { updateRecords }) {
   const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
   const { landed, carried } = readLanded(root);
   refreshMarketplace(claudeDir, carried.marketplace, landed);
-  updateInstalledRecords(root, env, steps);
-  verifyInstalled(root, claudeDir, carried);
-  moveMainWorktree(root, landed);
+  // CP-353: every desktop session here loads the live plugin folder, so a stale install record failing verify must not leave them all on the old plugin.
+  const failures = [];
+  attempt(failures, () => {
+    updateInstalledRecords(root, env, steps);
+    verifyInstalled(root, claudeDir, carried);
+  });
+  attempt(failures, () => moveMainWorktree(root, landed));
+  if (failures.length > 0) throw new DeliveryFailed(failures);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
