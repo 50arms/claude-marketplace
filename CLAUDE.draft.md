@@ -96,3 +96,29 @@ Read `topic.ready-loop`.
 - Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `STALE_MCP_LINE`.
 - Count only what the session itself does as working a card, never a mark set by hand.
 Read `topic.dashboard-reports`.
+
+<!-- Slice D: CLAUDE.md lines 146-166 -->
+## The hooks module, the relay and the plan tab (DX-4232)
+- Every hook is a function hook of the one module `50arms/hooks/register.tsx`: never add a `hooks` key to `hooks.json`, a script hook or a second module.
+- Keep every `$` call in `register.tsx` and every `$.state` atom in the file that reads it; `hooks/plan/*` stays pure.
+- Open a page from the band only as a link inside a `Markdown` element (`mdLink`), never a `Link` element or a `Claude_Browser` call, and never on a press.
+- A suite built on the plan kit imports `test` from `./plan-kit`, never from `claude-code/testing`.
+- Run `claude plugin validate 50arms` on every module change; on a new desktop CLI re-run it and a whole suite, then update `.claude-code-version` and the validated CLI line in the page.
+Read `topic.hooks-module`.
+
+## The plan event relay (DX-5398, DX-5602, CP-301)
+- Never await a delivery in the relay loop: it only takes events, queues them in the outbox and polls on from the newest cursor it took.
+- Count an event delivered when `$.prompt.submit` or the note append is called for it, never when its promise settles; issue events strictly in the server's order and put a refused one back at its place.
+- Write every queued event to the `relayOutbox` atom before the poll that acknowledges it, and remove it only after its cursor is stored.
+- Bound every host call `issueOutbox` and `settleOutbox` await with `hostCall`; never leave the outbox head waiting unbounded.
+- Never submit an `idleOnly` record from `issueOutbox`: hold it in `heldNudge` for `lookAtHeldNudge`.
+- Refuse a server older than the plugin (a record without `urgent`, `idleOnly` or `acks`, or a stale outbox entry) loudly with the update step; never serve it on a degraded path, retry it or read a default.
+- Answer every plan load within `LOAD_DEADLINE_MS` or show it as an error.
+Read `topic.plan-event-relay`.
+
+## The plan tab, the Browser pane and auto permission mode (DX-5093, CP-65, DX-4805)
+- Keep the plan-tab keepalive free of model turns and prompts: look at the pane with `$.mcp.call`, never navigate away a page the person reads, and refuse a `tabs_create` answer with `reused: true`.
+- Let a sub-agent act only on Browser pane tabs it opened itself (`guardPaneCall`); a guard check that fails refuses.
+- Let `ownServerCheck` allow only calls this plugin raised; never allow the model's own call or override an engine `deny` or organization `ask`.
+- Never retry a classifier-refused plugin call quietly: tell it once as `events delayed`, retry on the backoff and never halt.
+Read `topic.plan-tab-and-permissions`.
