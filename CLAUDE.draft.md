@@ -122,3 +122,35 @@ Read `topic.plan-event-relay`.
 - Let `ownServerCheck` allow only calls this plugin raised; never allow the model's own call or override an engine `deny` or organization `ask`.
 - Never retry a classifier-refused plugin call quietly: tell it once as `events delayed`, retry on the backoff and never halt.
 Read `topic.plan-tab-and-permissions`.
+
+<!-- Slice E: CLAUDE.md lines 167-203 and 233-265 -->
+## A desktop session updates in place onto a new version (CP-241, PLAN-169)
+- Update a session where it stands: never start, detach, pin or archive a session for an update, and never wait for running work.
+- Never change the platform server's start entry (`mcpServers.platform`: command, args, env, the start script, the root file's place, the launcher's path) except in a release made with the operator present; put anything new in the launcher.
+- Keep the start script one line with no `${`, no line break, no double quote and no command metacharacter.
+- End the session's own server and no other, only after `proveOwnServer` (the one proof) passes, and with SIGKILL on every system, never SIGTERM or SIGINT.
+- After a failed or skipped update the compaction or clear reports nothing and still runs; take `clearInProgress` before a release is spent.
+- Never take a second way after a failed check (PLAN-169 RULE-3). Never tell the agent an older server's own "restart or /mcp" fix text.
+Read `topic.update-in-place`.
+
+## Tests run in ONE place: a Linux Docker container (DX-5648)
+- Run tests only with `npm test`, as `npm test -- <files>`: only the files a change affects and their direct dependents; a skill, agent or other prose edit needs none. Run the whole suite only for a broad change across the hooks module.
+- Never run a test file, `node --test` or `claude plugin test` on the Windows checkout, a bare WSL shell or CI, and never the same suite in two environments: a result from anywhere else is not a test result.
+- Start every `.mjs` test file with `import "./designated-test-container.mjs"` (from `scripts/tests`: `../../50arms/tests/designated-test-container.mjs`).
+- Never start a test container by hand or work around the test box: when no box runs or it refuses a run, `npm test` exits non-zero; add no fallback and no retry by another route.
+Read `topic.running-tests`.
+
+## The plugin's store file (DX-5577, CP-297)
+- Make every `$.store` call through `storeOp`, never a bare `$.store.x`.
+- Recover only the malformed-file error, matched from the start of the host's own message; never anchor the match to the test runner's `<plugin>: $.store.<op>: ` prefix.
+- Write a key only when its value changed, and detach housekeeping writes so they never delay what they follow.
+Read `topic.plugin-store`.
+
+## The platform MCP's version and older relays (DX-4321, DX-5314, CP-301)
+- Never fall back to `latest` for an invalid dist-tag or one the registry lacks: the start fails.
+- Keep the refresh a detached child with all stdio ignored, and never let it fail silently: it appends one line to `refresh.log`.
+- Lease every installed version a process runs, so no prune removes a version a live session runs.
+- Test whether a call is the plugin's own only with `raisedByPlugin`.
+- Never serve an older relay, platform server, dashboard or stored state on a degraded path: refuse it loudly with its update step. Never default a field an older relay lacks or switch a feature quietly off, and never wait for older relays to age out.
+- When a running session cannot work with a change, set the release size above the smallest.
+Read `topic.platform-mcp-version`.
