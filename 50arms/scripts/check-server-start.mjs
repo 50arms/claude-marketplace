@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The whole check's limit: the start script's wait (15 s), the launcher's start budget (22 s of Claude Code's 30 s), the two requests and the stop. */
+/** The whole check's limit: the start script's wait (15 s), the launcher's start (an install of the recorded version when it is not installed yet), the two requests and the stop. */
 export const CHECK_TIMEOUT_MS = 75_000;
 /** How long the server may take to end after its input is closed. */
 export const STOP_WAIT_MS = 10_000;

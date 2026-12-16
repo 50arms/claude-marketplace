@@ -1,6 +1,6 @@
 import "./designated-test-container.mjs";
 // dashboard-mcp-server.mjs (DX-4555, DX-4578, DX-4235): the MCP server the plugin ships, the one dashboard server of every
-// session. It refreshes the record before it starts the server (DX-5075), waiting a bounded time, and falls back to the recorded version. A fake
+// session. It starts the recorded version at once and refreshes the record beside it in a detached child it never waits for (CP-340). A fake
 // registry (fixtures/fake-registry.mjs) stands in for npm's registry and an injected spawn for npm and the server; the
 // end-to-end cases run the real launcher process (and, DX-5314, its real detached refresh child, with fixtures/fake-npm-cli.mjs
 // standing in for npm) against a pre-installed fake package. Nothing here touches the network.
@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DASHBOARD_MCP_PACKAGE_NAME, NPM_CLI_ENV, appendRefreshLog, drainRefreshLog, refreshLogFile, STALE_INSTALL_MS, installedBin, leaseVersion, recordedVersionOrNull, recordFile, writeRecordedVersion } from "../scripts/lib/dashboard-mcp-package.mjs";
-import { PLUGIN_VERSION_ENV, REFRESH_FLAG, START_WAIT_ENV, START_WAIT_MS, dashboardChoice, dashboardUrl, distTagChoice, launch, runRefresh, runRefreshProcess } from "../scripts/dashboard-mcp-server.mjs";
+import { PLUGIN_VERSION_ENV, REFRESH_FLAG, dashboardChoice, dashboardUrl, distTagChoice, launch, runRefresh, runRefreshProcess } from "../scripts/dashboard-mcp-server.mjs";
 import { REGISTRY_BASE_URL_ENV, startFakeRegistry } from "./fixtures/fake-registry.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -29,6 +29,8 @@ const NPM = { command: "npm", args: [] };
 let dataDir;
 let registry;
 let env;
+/** Every in-process refresh a test started: the launcher never waits for one, so each test's end waits for them before its folders go. */
+let refreshesRunning = [];
 const folders = [];
 /** A session folder; `settings` (when given) is written to its `.claude/settings.local.json`. */
 function sessionFolder(settings) {
@@ -46,6 +48,7 @@ beforeEach(async () => {
   env = { CLAUDE_PLUGIN_DATA: dataDir, CLAUDE_PROJECT_DIR: sessionFolder({ env: { DANXBOT_DASHBOARD_URL: "https://dash.example" } }), [REGISTRY_BASE_URL_ENV]: registry.url };
 });
 afterEach(async () => {
+  await Promise.all(refreshesRunning.splice(0));
   await registry.stop();
   // A launcher test leaves its detached refresh child installing into the data folder for a moment: the removal retries while that child writes.
   const gone = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
@@ -105,6 +108,7 @@ function harness({ npmMode = "ok" } = {}) {
         );
       });
       refreshes.push({ command, args, options, child, proc, done });
+      refreshesRunning.push(done);
     } else if (args.includes("install")) {
       const spec = args.at(-1);
       timeline.push(`npm install ${spec}`);
@@ -136,8 +140,9 @@ function harness({ npmMode = "ok" } = {}) {
     return fetch(url, init);
   };
   const stderr = { write: (text) => errLines.push(text) };
-  return { timeline, spawns, servers, npms, refreshes, errLines, // uptimeMs 0: the test process has run for longer than the start's budget, which a start's own run time is taken off (CP-241)
-    options: { env, spawnFn, fetchFn, stderr, npm: NPM, uptimeMs: () => 0 } };
+  /** Waits for every refresh this harness's starts began: the launcher itself never does. */
+  const refreshed = () => Promise.all(refreshes.map((r) => r.done));
+  return { timeline, spawns, servers, npms, refreshes, errLines, refreshed, options: { env, spawnFn, fetchFn, stderr, npm: NPM } };
 }
 
 describe("dashboardUrl: chosen per session folder, never machine-wide", () => {
@@ -239,21 +244,23 @@ describe("dashboardChoice: a local-dashboard folder (DEC-77) is refused rather t
 });
 
 describe("launch: the version the server starts from (DX-4235)", () => {
-  test("DX-5075: the refresh settles before the server starts; an installed latest that is already recorded starts at once", async () => {
+  test("CP-340: an installed recorded version starts at once, beside its refresh, which asks the registry only after", async () => {
     recordAt(A);
     layDown(A);
     const h = harness();
     const { child, version } = await launch(h.options);
     assert.equal(version, A);
-    assert.deepEqual(h.timeline, [`refresh ${A}`, "registry request", `server ${A}`], "the refresh settles before the server starts");
+    assert.deepEqual(h.timeline, [`refresh ${A}`, `server ${A}`], "the server starts with no registry request");
+    await h.refreshed();
+    assert.deepEqual(h.timeline, [`refresh ${A}`, `server ${A}`, "registry request"]);
     assert.equal(child.killed, false);
   });
 
-  test("a recorded version that is not installed is installed first, then the refresh settles, then the server starts", async () => {
+  test("a recorded version that is not installed is installed first, then the refresh and the server start", async () => {
     recordAt(A);
     const h = harness();
     await launch(h.options);
-    assert.deepEqual(h.timeline, [`npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${A}`, `refresh ${A}`, "registry request", `server ${A}`]);
+    assert.deepEqual(h.timeline, [`npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${A}`, `refresh ${A}`, `server ${A}`]);
   });
 
   test("the server process is started with the installed plugin's plugin.json version (CP-150)", async () => {
@@ -270,7 +277,7 @@ describe("launch: the version the server starts from (DX-4235)", () => {
     const { version } = await launch(h.options);
     assert.equal(version, A);
     assert.equal(recordedVersionOrNull(env), A);
-    assert.deepEqual(h.timeline, ["registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${A}`, `refresh ${A}`, "registry request", `server ${A}`]);
+    assert.deepEqual(h.timeline, ["registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${A}`, `refresh ${A}`, `server ${A}`]);
   });
 
   test("DX-5314: the refresh is a DETACHED node child that outlives the launcher, started before the server, with no shell", async () => {
@@ -289,40 +296,41 @@ describe("launch: the version the server starts from (DX-4235)", () => {
     assert.equal(child.unrefed, true, "the launcher does not wait for it");
   });
 
-  test("DX-5075: a session started after a publish runs the publish: the latest is installed and recorded BEFORE the server starts", async () => {
+  test("CP-340: a release published before a start runs from the next start: this start runs the recorded version, its refresh installs and records the release", async () => {
     recordAt(A);
     layDown(A);
     registry.setVersion(B);
     const h = harness();
-    const { child, version } = await launch(h.options);
-    assert.equal(version, B, "the release, not the version the previous refresh recorded");
+    const { child, version, release } = await launch(h.options);
+    assert.equal(version, A, "the recorded version, not the release still to install");
+    assert.deepEqual(readdirSync(path.join(dataDir, "dashboard-mcp", A, ".leases")), [String(process.pid)], "the lease is on the version it runs");
+    await h.refreshed();
     assert.equal(recordedVersionOrNull(env), B);
     assert.ok(existsSync(installedBin(dataDir, B)));
-    assert.deepEqual(h.timeline, [`refresh ${A}`, "registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${B}`, `server ${B}`]);
-    assert.equal(h.servers.length, 1);
+    assert.deepEqual(h.timeline, [`refresh ${A}`, `server ${A}`, "registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${B}`]);
+    assert.equal(h.servers.length, 1, "the running server is never restarted");
     assert.equal(child.killed, false);
     assert.deepEqual(h.errLines, []);
-    assert.deepEqual(readdirSync(path.join(dataDir, "dashboard-mcp", B, ".leases")), [String(process.pid)], "the lease is on the version it runs");
+    release();
 
     const next = harness();
-    await launch(next.options);
-    assert.deepEqual(next.timeline, [`refresh ${B}`, "registry request", `server ${B}`], "the next start installs nothing");
+    const nextRun = await launch(next.options);
+    assert.equal(nextRun.version, B);
+    assert.deepEqual(next.timeline, [`refresh ${B}`, `server ${B}`], "the next start runs the release and installs nothing");
   });
 
-  test("DX-5075: an install not done within the start's wait starts the recorded version, and the install goes on in the background", async () => {
+  test("CP-340: a start while a new release installs runs the recorded version at once, never waiting on the install, which goes on in the background", async () => {
     recordAt(A);
     layDown(A);
     registry.setVersion(B);
     const h = harness({ npmMode: "hang" });
-    // the wait's timer is the test's: it fires only once the hanging install has been spawned, never by the clock
-    let expire;
-    const timers = { setTimeout: (fn) => (expire = fn), clearTimeout: () => {} };
-    const launching = launch({ ...h.options, timers });
-    while (h.npms.length === 0 || expire === undefined) await new Promise((resolve) => setImmediate(resolve));
-    expire();
-    const run = await launching;
+    // a hang guard, not a timing claim: the install never finishes, so a start that waits on it has not answered when this fires
+    const waiting = new Promise((resolve) => setTimeout(() => resolve("the start is still waiting on the install"), 5_000).unref());
+    const run = await Promise.race([launch(h.options), waiting]);
+    assert.notEqual(run, "the start is still waiting on the install", "the server must start without waiting on the refresh");
     assert.equal(run.version, A);
-    assert.deepEqual(h.timeline, [`refresh ${A}`, "registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${B}`, `server ${A}`]);
+    while (h.npms.length === 0) await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(h.timeline, [`refresh ${A}`, `server ${A}`, "registry request", `npm install ${DASHBOARD_MCP_PACKAGE_NAME}@${B}`]);
     assert.equal(h.npms[0].killed, false, "the install is not abandoned");
     assert.equal(h.refreshes[0].child.killed, false, "the refresh child the launcher could kill is left running");
     assert.equal(run.refreshChild.unrefed, true, "the launcher does not wait for the refresh");
@@ -332,46 +340,20 @@ describe("launch: the version the server starts from (DX-4235)", () => {
     run.release();
   });
 
-  test("DX-5075: a start with no override waits START_WAIT_MS", async () => {
-    recordAt(A);
-    layDown(A);
-    const waits = [];
-    const timers = { setTimeout: (fn, ms) => waits.push(ms), clearTimeout: () => {} };
-    const h = harness();
-    await launch({ ...h.options, timers });
-    assert.deepEqual(waits, [START_WAIT_MS], "neither startWaitMs nor the env seam: the constant");
-    assert.equal(START_WAIT_ENV in h.options.env, false);
-
-    const seam = harness();
-    seam.options.env = { ...env, [START_WAIT_ENV]: "1234" };
-    await launch({ ...seam.options, timers });
-    assert.equal(waits[1], 1234, "the env seam overrides it");
-    await launch({ ...seam.options, timers, startWaitMs: 77 });
-    assert.equal(waits[2], 77, "the option beats the env seam");
-  });
-
-  test("CP-241: the start's wait is what is left of START_WAIT_MS after the process's own run time, never below 0", async () => {
-    recordAt(A);
-    layDown(A);
-    const waits = [];
-    const timers = { setTimeout: (fn, ms) => waits.push(ms), clearTimeout: () => {} };
-    const h = harness();
-    await launch({ ...h.options, timers, uptimeMs: () => 15_000 });
-    assert.deepEqual(waits, [START_WAIT_MS - 15_000], "a start that waited for its root file 15 s has 7 s left");
-    await launch({ ...h.options, timers, uptimeMs: () => START_WAIT_MS + 5_000 });
-    assert.equal(waits[1], 0, "a start that ran past the budget waits no time and runs the recorded version at once");
-  });
-
-  test("DX-5075: a refresh whose install fails starts the recorded version, and its one line is printed at this start", async () => {
+  test("a refresh whose install fails keeps the record, and its one line is printed at the next start", async () => {
     recordAt(A);
     layDown(A);
     registry.setVersion(B);
     const h = harness({ npmMode: "fail" });
     const { version } = await launch(h.options);
     assert.equal(version, A, "the recorded version runs");
-    assert.equal(h.errLines.length, 1);
-    assert.match(h.errLines[0], /could not refresh .*install_failed: npm install @50arms\/platform-mcp@0\.1\.8 exited 1: npm error 404 Not Found\); this session keeps running 0\.1\.7\n$/);
+    await h.refreshed();
+    assert.deepEqual(h.errLines, [], "this start did not wait for its refresh, so the line is not in its stderr");
     assert.equal(recordedVersionOrNull(env), A);
+    const next = harness({ npmMode: "fail" });
+    await launch(next.options);
+    assert.equal(next.errLines.length, 1);
+    assert.match(next.errLines[0], /could not refresh .*install_failed: npm install @50arms\/platform-mcp@0\.1\.8 exited 1: npm error 404 Not Found\); this session keeps running 0\.1\.7\n$/);
   });
 
   test("DX-5314: a refresh child that cannot start is ONE stderr line, never a failed launch", async () => {
@@ -676,7 +658,7 @@ describe("the launcher process", () => {
     return spawnSync(process.execPath, [LAUNCHER], {
       input: "",
       encoding: "utf8",
-      env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: dataDir, CLAUDE_PROJECT_DIR: env.CLAUDE_PROJECT_DIR, [REGISTRY_BASE_URL_ENV]: "http://127.0.0.1:9", [START_WAIT_ENV]: "1", ...extraEnv },
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: dataDir, CLAUDE_PROJECT_DIR: env.CLAUDE_PROJECT_DIR, [REGISTRY_BASE_URL_ENV]: "http://127.0.0.1:9", ...extraEnv },
     });
   }
 
@@ -706,7 +688,7 @@ describe("the launcher process", () => {
   function runAsync(extraEnv = {}) {
     const child = spawn(process.execPath, [LAUNCHER], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: dataDir, CLAUDE_PROJECT_DIR: env.CLAUDE_PROJECT_DIR, [REGISTRY_BASE_URL_ENV]: registry.url, [NPM_CLI_ENV]: FAKE_NPM, [START_WAIT_ENV]: "1", ...extraEnv },
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: dataDir, CLAUDE_PROJECT_DIR: env.CLAUDE_PROJECT_DIR, [REGISTRY_BASE_URL_ENV]: registry.url, [NPM_CLI_ENV]: FAKE_NPM, ...extraEnv },
     });
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += chunk));
@@ -753,19 +735,23 @@ describe("the launcher process", () => {
     await until(() => stages().length === 0 && readdirSync(path.join(dataDir, "dashboard-mcp", A, ".leases")).length === 0, "the stage and the lease are gone");
   });
 
-  test("DX-5075: a session started after a publish runs it: the real detached refresh child records the new version before the wait ends, and the launcher runs that version", async () => {
+  test("CP-340: a publish runs from the next start: the real launcher runs the recorded version at once, its detached refresh records the publish, and the next launcher runs it", async () => {
     recordAt(A);
     layExiting(A, 4);
     registry.setVersion(B);
-    // a generous wait: the launcher stops waiting the moment the refresh child exits 0, so this bounds only a hang
-    const launcher = runAsync({ [START_WAIT_ENV]: "120000" });
+    const first = runAsync();
+    assert.equal(await first.exited, 4, `the recorded version's server ran: ${first.stderr()}`);
+    await first.closed;
+    await until(() => recordedVersionOrNull(env) === B, "the refresh recorded the publish");
+    await until(() => stages().length === 0 && readdirSync(path.join(dataDir, "dashboard-mcp", A, ".leases")).length === 0, "the refresh child is done");
+    const next = runAsync();
     let stdout = "";
-    launcher.child.stdout.on("data", (chunk) => (stdout += chunk));
-    assert.equal(await launcher.exited, 3, `the stub server of ${B} exited with its own code: ${launcher.stderr()}`);
-    await launcher.closed;
-    assert.equal(stdout, `ran ${B}`, "the server that ran is the newly published version, not the recorded one");
-    assert.equal(recordedVersionOrNull(env), B);
-    assert.equal(launcher.stderr(), "");
+    next.child.stdout.on("data", (chunk) => (stdout += chunk));
+    assert.equal(await next.exited, 3, `the stub server of ${B} exited with its own code: ${next.stderr()}`);
+    await next.closed;
+    assert.equal(stdout, `ran ${B}`, "the next start runs the newly published version");
+    assert.equal(next.stderr(), "");
+    await until(() => readdirSync(path.join(dataDir, "dashboard-mcp", B, ".leases")).length === 0, "the next start's refresh is done");
   });
 
   test("DX-5314: a refresh that fails after the launcher exited writes ONE line to refresh.log, and the NEXT launcher prints it to its stderr", async () => {
@@ -819,23 +805,34 @@ describe("launch: a session folder's MCP dist-tag (CP-221)", () => {
     const canaryFolder = folderNaming("canary");
     const plainFolder = folderNaming();
 
-    const canary = await startIn(canaryFolder, harness());
+    // each start's refresh is waited for, so none records behind a later step's back
+    const canaryStart = harness();
+    const canary = await startIn(canaryFolder, canaryStart);
+    await canaryStart.refreshed();
     assert.equal(canary.version, C);
     assert.equal(recordedVersionOrNull(env, "canary"), C);
     assert.equal(recordedVersionOrNull(env), null, "a canary session never writes the latest record");
 
-    const latest = await startIn(plainFolder, harness());
+    const latestStart = harness();
+    const latest = await startIn(plainFolder, latestStart);
+    await latestStart.refreshed();
     assert.equal(latest.version, A);
     assert.equal(recordedVersionOrNull(env), A);
     assert.equal(recordedVersionOrNull(env, "canary"), C, "a latest session's refresh leaves the canary record alone");
 
     registry.setVersion(B);
+    const findsB = harness();
+    assert.equal((await startIn(plainFolder, findsB)).version, A, "the start that finds the publish runs the recorded version");
+    await findsB.refreshed();
     const refreshedLatest = await startIn(plainFolder, harness());
     assert.equal(refreshedLatest.version, B);
     assert.equal(recordedVersionOrNull(env, "canary"), C, "refreshing latest never moves canary");
     assert.notEqual(recordFile(env, "canary"), recordFile(env));
 
     registry.setTag("canary", "0.1.10");
+    const findsCanary = harness();
+    await startIn(canaryFolder, findsCanary);
+    await findsCanary.refreshed();
     const refreshedCanary = await startIn(canaryFolder, harness());
     assert.equal(refreshedCanary.version, "0.1.10");
     assert.equal(recordedVersionOrNull(env), B, "refreshing canary never moves latest");
