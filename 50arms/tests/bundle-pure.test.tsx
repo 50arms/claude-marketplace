@@ -10,7 +10,8 @@ import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
-import { settleOwed } from '../hooks/bundle/state'
+import { NO_BEHAVIOR, owe, owedAt, owedOfEarlierRelease, settleOwed } from '../hooks/bundle/state'
+import type { Behavior } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
@@ -190,15 +191,31 @@ describe('when a held bundle may be used', () => {
 })
 
 describe('owed start events', () => {
-  const owed = { main: ['session.start', 'session.after_compaction'], a1: ['subagent.start'] }
+  const START = owedAt('session.start')
+  const COMPACTED = owedAt('session.after_compaction')
+  const SUB_START = { event: 'subagent.start', matchers: { profile: 'general-purpose' }, extra: { sub_agent_id: 'a1' } }
+  const owed = { main: [START, COMPACTED], a1: [SUB_START] }
 
   test('the refusal of a tool call tells only them, any other call leaves them owed', () => {
-    expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
+    expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: [START, COMPACTED], owed: { a1: [SUB_START] } })
     expect(settleOwed(owed, 'main', 'turn.stop', 'none')).toEqual({ events: [], owed })
   })
 
   test('an owed event a call tells itself is told once: it leaves the list and is not told again with the owed ones', () => {
-    expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: ['session.after_compaction'], a1: ['subagent.start'] } })
+    expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: [COMPACTED], a1: [SUB_START] } })
+  })
+
+  // CP-335: an owed start keeps the moment its hook saw, so it is told later as it fired
+  test('an event is owed once per context, as its first hook saw it', () => {
+    expect(owe(owed, 'a1', { ...SUB_START, matchers: { profile: 'fork' } })).toBe(owed)
+    expect(owe({}, 'a1', SUB_START)).toEqual({ a1: [SUB_START] })
+  })
+
+  test('owed entries an earlier release kept as bare event names are read as those events with no matcher field or slot; a value of this release comes back as given', () => {
+    const earlier = { ...NO_BEHAVIOR, owed: { a1: ['subagent.start'] } } as unknown as Behavior
+    expect(owedOfEarlierRelease(earlier).owed).toEqual({ a1: [owedAt('subagent.start')] })
+    const current = { ...NO_BEHAVIOR, owed }
+    expect(owedOfEarlierRelease(current)).toBe(current)
   })
 })
 
@@ -208,6 +225,15 @@ describe('matching and slots', () => {
     expect(globMatches('mcp__*__50arms_api', 'mcp__plugin_50arms_platform__50arms_api')).toBe(true)
     expect(globMatches('git p?sh*', 'git push origin')).toBe(true)
     expect(globMatches('a.b', 'axb')).toBe(false)
+  })
+
+  // CP-335: a leading `!` negates the glob after it, so a matcher can name every value but one
+  test('globs: a leading ! holds for every value the rest does not match', () => {
+    expect(globMatches('!fork', 'fork')).toBe(false)
+    expect(globMatches('!fork', 'general-purpose')).toBe(true)
+    expect(globMatches('!fork', '')).toBe(true)
+    expect(globMatches('!f*', 'fork')).toBe(false)
+    expect(globMatches('a!b', 'a!b')).toBe(true)
   })
 
   test('a matcher holds when every field it names matches; none matches every call', () => {
