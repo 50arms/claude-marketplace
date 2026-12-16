@@ -78,3 +78,21 @@ Read `topic.card-worktree-and-subagents`.
 - Answer an Agent call's hook only in the Agent tool's own output shape (an object, never a string).
 - Refuse an Agent call that names no `model` or no `effort`; refuse a start whose instruction answer has no `tools`.
 Read `topic.card-worktree-and-subagents`.
+
+<!-- Slice C: CLAUDE.md lines 96-145 -->
+## The ready-agent loop (CP-43)
+- Never write the ready mark or call `PUT`/`DELETE /api/plan-sessions/me/ready`: the dashboard marks a session at sign-in; add no `ready` word and no rule of your own for when a job has ended (`ended` is the dashboard's verdict).
+- Run the clear as `/clear` alone, once per `releaseId`, and spend the release in `$.store` only after `$.session.id()` changed; never start it while a turn, sub-agent or background shell runs, and never report it from a session that left the loop.
+- `leaveReady` ends only the plugin's loop and sends nothing; never leave the list from the loop.
+- Never take or hand back a queued job in the plugin: the model's own `session_connect` takes it; a fix job's worktree is made by `withJobWorktree` from the repo's main checkout, never inside a card's worktree.
+- Never move a session between repos: every `plan_events_wait` names `session_root`, and a server that refuses it stops the relay with the update step, never waits without it.
+- Free `clearInProgress` in the `finally` of whoever took it; `clearForCompaction` never takes or frees it.
+Read `topic.ready-loop`.
+
+## The reports are function hooks (DX-4235)
+- Make every `50arms_api` call a hook makes through `api()` (it passes `background: true`); never pass `background` on the agent's own calls, and keep `d.unmarked` in the test kit empty.
+- Never swallow a report the dashboard refuses: toast it.
+- Post every owed close before a leave or move to another plan, in one call bounded by `LEAVE_CLOSE_DEADLINE_MS`.
+- Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `STALE_MCP_LINE`.
+- Count only what the session itself does as working a card, never a mark set by hand.
+Read `topic.dashboard-reports`.
