@@ -1,0 +1,348 @@
+---
+id: topic.card-worktree-and-subagents
+type: Topic
+title: "A card session works in its card's worktree, and a sub-agent starts as its start's own agent type, started by the Agent call's own hook"
+summary: "The worktree check for sessions holding a card, and how the plugin registers a hidden agent type per sub-agent start, starts it itself, and tells the orchestrator when it ends."
+schema_version: 3
+part_of: area.50arms-plugin
+audience: [developer, agent]
+look_in: ["50arms/hooks/builder", "50arms/hooks/plan", "50arms/hooks", "50arms/tests"]
+why_it_matters: "The worktree check keeps a card's edits out of the shared checkout, and the per-start agent type puts a sub-agent's role and behavior policies where its own compaction cannot remove them. A change that breaks either lets work leak into the shared checkout or starts sub-agents with no role."
+rules:
+  - "What the worktree check does in each situation is ONE table at the top of guard.ts. Change behaviour there first, never as a case beside it."
+  - "No fault, in 50 Arms, git, the app or the check, leaves a session unable to edit or to start a sub-agent, and none lets it work in a shared checkout because it repeated the step."
+  - "The worktree check is the FIRST step of the one agent.spawn hook, before spawnGuard claims a slot. The engine refuses a second agent.spawn registration without a matcher."
+  - "The plugin names no worktree command. It comes from the repo's row, worktree_card_command."
+  - "A sub-agent's brief is a JSON object naming its profile and exactly one target. Nothing is inferred from the session's held card, the agent type or the brief's wording."
+  - "A sub-agent type is one start's own: never reuse one for a later start."
+  - "Never answer an Agent call's hook with a string: the engine accepts only the Agent tool's own output shape."
+watch_out_for:
+  - "A hook has 10 s of its own, which stand still only while a $ call of that same hook runs, and $.clock.sleep is the one $ call that does not stop them. A hook that waits on another hook waits through waitForHook, never a bare promise or a sleep."
+  - "A type registered inside an Agent call's hook is never in the list of types that call may start, so a start left to the engine is denied (EV-946, EV-950)."
+  - "A rules file written into a worktree does not reach a sub-agent: a sub-agent takes its instruction files from the parent's project."
+  - "Several things are not shown yet: see the lists at the end of each section."
+provenance:
+  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, DX-10304]
+  plans: [PLAN-151]
+---
+
+A 50 Arms card is built in its own **git worktree** (a separate checked-out folder on the
+card's branch), never in the shared checkout, so several cards can be worked at once. A
+**sub-agent** is a helper agent a session starts with the Agent tool to do part of the
+work. This page explains the two hook-based checks the 50arms plugin makes around them: a
+session holding a card must be in that card's worktree before it edits or starts a
+sub-agent, and each sub-agent start gets an agent type of its own that carries its role
+and behavior policies. The code is `50arms/hooks/builder/*` and `50arms/hooks/register.tsx`.
+
+## A card session is in its card's worktree before it edits or starts a sub-agent
+
+The check (`50arms/hooks/builder/guard.ts` is its order, `worktree.ts` its pure parts,
+`register.tsx` its `$` calls) acts on the main conversation of a session that holds a
+card, never on a card read from a brief, at two steps:
+
+- a sub-agent start that is not a fork, a resume, a teammate or a workflow agent
+  (`agent.spawn`);
+- an Edit, Write or NotebookEdit call (`tool.call`, no `agentId`).
+
+It never reads a path a call names (the container is the sandbox, so no hook limits what
+an agent reads or writes) and never refuses Bash or anything else.
+
+### One table, and its rule
+
+What it does in each situation is ONE table, at the top of `guard.ts`. Change behaviour
+there first, never as a case beside it. Its rule: no fault, in 50 Arms, git, the app or
+the check, leaves a session unable to edit or to start a sub-agent, and none lets it work
+in a shared checkout because it repeated the step. A refusal names a way out that needs
+nothing from 50 Arms (make the card's worktree, `cd` back to the session's own folder,
+enter the worktree) and stands until the session has entered, or the app has shown that
+the way out does not work. Every row asks a folder one question, `isCardsWorktree`: the
+card's branch, the card's name, a fix job's folder, or the path the repo's command gave.
+
+### The session's own EnterWorktree and ExitWorktree are read, never changed
+
+This is `onOwnMove`.
+
+- An accepted one ends what the check remembered of its last decision (`noteOwnMove`),
+  and so does a `/clear`.
+- A refused `EnterWorktree` into the card's worktree is the proof that ends a refusal
+  (`noteRefusedEntry`), but only when the session could do no more: the app judges the
+  call from the SHELL's folder, so it refuses the worktree a shell went into with `cd`
+  (`is the current working directory`).
+- **The check's own move is therefore asked from the session's own folder (CP-323,
+  EV-1375):** when the shell does not stand in the project root (`$.session.cwd()` as the
+  hook began, which the plugin's own `cd` does not change within the hook), the check
+  first runs the shell's `cd "<project root>"` through the engine's Bash, then its
+  EnterWorktree. A `cd` the engine refuses is a failed move like any other, and its
+  refusal names the `cd` for the session to make itself.
+
+### What the session holds
+
+What the session holds is `cardWorktree` in `$.state`, changed only by an answer of
+50 Arms that says it (`noteCard`):
+
+- a connect, a leave, a load that read the session's row, and any answer that the
+  session's key has ended (a person's Revoke or a lapsed key; read in `api`, whichever
+  call hears it first);
+- a failed load and the agent gate's answer change nothing, so a session in the shared
+  checkout is still checked through an outage.
+
+### The command is the repo's
+
+The card names its board (`GET /api/issues/<card>`, `board_id`), the board its repo
+(`GET /api/boards/<board_id>`, `repo_name`: two reads that need only the permission to
+view cards), and the repo's row (`GET /api/repos/<repo>`, `worktree_card_command`) is an
+argument list with a `{card}` token that prints the worktree's absolute path last. The
+plugin names no command. A repo that declares none leaves every session as it is.
+
+- The answer is kept for a minute per card, so clearing the command turns the check off
+  in running sessions within a minute. While 50 Arms cannot be read, only the answer that
+  none is declared stands, and a command is never run from an old one.
+- The command runs through `$.process.run`, in the checkout git names and never in the
+  folder a shell `cd` went to, through the one function a fix job's connect also uses
+  (`runWorktreeCommand`).
+- On a Windows host (not WSL) an argument list whose first word is exactly `bash` runs
+  under Git for Windows' own bash, found from the Program Files folders the environment
+  names and then a per-user install under the local app data folder (a bare `bash` there
+  can be WSL's, with another home folder). None found is a failed command naming where it
+  looked, never the bare `bash`.
+- On every host the command runs with the session's own environment
+  (`$.process.hookEnv()`), which the engine does not give a child. A `hookEnv` that
+  rejects is a failed command with no run.
+
+### Order against usage pacing
+
+The check is the FIRST step of the one `agent.spawn` hook, before `spawnGuard` claims a
+slot: the move, which can run for minutes, is over before the claim (a claim lapses in
+50 Arms after a minute), and a start the check refuses holds none. The engine refuses a
+second `agent.spawn` registration without a matcher (the module does not load), so the
+order cannot be two registrations. The hook's `.catch` leaves a start the check already
+passed on alone (`passedStarts`), whatever pacing then does.
+
+### The calls of one message share one decision
+
+This is `shared` in `guard.ts`. A hook has 10 s of its own, which stand still only while
+a `$` call of that same hook runs, and `$.clock.sleep` is the one `$` call that does not
+stop them. So a hook that waits on another hook waits through a small process
+(`waitForHook`), never through a bare promise or a sleep.
+
+### A fault in the check itself
+
+A fault in the check itself is decided by each registration's `.catch` with git and the
+record alone (`faultVerdict`), never for a step already passed on. The undo of a fault in
+the check is a publish or a git revert on the preview branch; clearing the repo's command
+does not turn the `.catch` off.
+
+### Leaving is the plugin's job
+
+Leaving is done by `noteCard`, with the engine's `ExitWorktree` and `keep`, whoever
+entered the worktree: when 50 Arms answers that the session no longer holds the card, and
+just before the ready loop's `/clear` after a finished job (`resetCleared`).
+
+- A compaction or a clear while the card is still held is not letting go (the record is
+  carried across a clear).
+- A leave that fails is told with the one call to make and nothing waits on it.
+- `ExitWorktree` in a session that entered no worktree answers an error that says
+  `No-op`: nothing to leave, and nothing is told.
+
+### Nothing here removes a worktree
+
+The card's gates, a fix round and the landing still use the worktree, and the repo's own
+cleanup removes it. Once the session is in a worktree the app itself refuses a Bash
+command whose folder is the shared checkout, `git -C <shared checkout>` included; the
+plugin refuses no Bash. A rules file written into a worktree does not reach a sub-agent:
+a sub-agent takes its instruction files from the parent's project.
+
+Tests: `50arms/tests/builder-worktree.test.tsx` (the table),
+`builder-worktree-session.test.tsx` (the same in a session, and the leave).
+
+## A sub-agent starts as its start's own agent type, started by the Agent call's own hook (CP-200, CP-269, CP-304, EV-603, EV-946, EV-950, DEC-4621 v5)
+
+A sub-agent holds its agent role and its job's behavior policies in its system prompt,
+where its own compaction cannot remove them (EV-603) and nothing fetches them.
+
+### The brief
+
+The brief of an Agent call is a JSON object naming its profile and exactly one target
+(CP-304, DX-10304):
+
+```
+{"profile": "<agent profile>", <target>,
+ "gate": "<a gate reviewer's quality gate, with a card only, optional>",
+ "system_message": "<kept in its system prompt, optional>",
+ "message": "<its first message, optional>"}
+```
+
+The target is one of `"card": "<card id>"`, `"plan": "PLAN-<n>"`,
+`"behavior_policy": "BP-<n>"` or `"BPC-<n>"`, `"behavior_group": "BPG-<n>"` or
+`"BPGC-<n>"`, and `"behavior_library": true`. Nothing is inferred from the session's held
+card, the agent type or the brief's wording.
+
+- A brief that is plain text, or JSON with no `profile`, starts an ordinary sub-agent,
+  untouched.
+- A brief that names a `profile` but cannot be read (YAML, invalid JSON, a field it does
+  not have, no target or several, a target that is no ref of its kind, a gate that is no
+  gate name or comes without a card) is refused with the reason.
+- The retired plain-text brief, whose sub-agent fetched its own instruction (its first
+  line exactly `<profile> <card id> [<gate>]`, `<profile> PLAN-<n>`, a BP, BPC, BPG or
+  BPGC ref, or `<profile> library`), is refused (`retiredBriefReason`), saying the
+  sub-agent never fetches its instruction any more and giving the JSON brief that says
+  the same.
+- A fork is untouched either way.
+
+### The four hooks and the registration
+
+`50arms/hooks/builder/card-type.ts` (`CardTypes`, pure; `cardTypeEnv` in `register.tsx`
+holds its `$` calls) does it on four hooks: the `tool.call` hook of the `Agent` tool,
+`agent.offer`, `agent.report`, and the `agent.spawn` chain (beneath the pacing claim,
+which judges the call's own model).
+
+At the call it:
+
+1. refuses a start that names no `model` or no `effort` (the start's own type takes both
+   from the call);
+2. reads `GET /api/agent-profiles/<profile>/instruction` with the target's query
+   (`instructionQuery`: `card=<id>` and `&gate=<gate>` when the brief names one, which a
+   gate reviewer's instruction needs; `plan=<n>`, the number alone;
+   `behavior_policy=<ref>`; `behavior_group=<ref>`; `behavior_library=true`) with the
+   session's own key (`reply_to_file`; the route is one text for every caller, DEC-4615;
+   an unknown profile, target or gate is the route's refusal, which refuses the start with
+   its reason);
+3. takes the answer's `tools`, `{builtin: [...], platform: [...]}`, as the role's
+   (`toolsOf`):
+   - the built-in names by this session's names (`Task` is `Agent`; `Bash` brings
+     `PowerShell`, a Windows build's shell tool);
+   - each platform tool named for the dashboard server the session runs (`liveServer`:
+     `mcp__plugin_50arms_platform__<name>` in an operator session,
+     `mcp__platform__<name>` in a dispatched one);
+   - and `mcp__Claude_Browser__*`, the browser pane every role may use;
+4. refuses the start with the cause when the answer has no `tools` (a dashboard older than
+   this plugin) or a malformed one (`toolsFailedReason`): a role never runs with every
+   tool in their place;
+5. removes the types of Done or Cancelled cards (only a card's types: a type of another
+   target stays until the session ends);
+6. registers a type of the start's own with `$.agent.register`, named
+   `50arms:<profile>-<target>[-<gate>]-<load>-<n>` (the target its lowercase ref,
+   `library` for the library; `n` the start's number in this load of the plugin, `load` a
+   tag of the load, so a start after a hot reload never takes the name of an earlier
+   start's type). Its prompt is the floor's `CARD_TYPE_BASE`, the instruction, then
+   `system_message`; its tools are the role's; its effort is the call's;
+7. starts the sub-agent itself with `$.agent.spawn` (a type, a model and a description:
+   the spawn input carries no effort, which is why the type holds it), then answers the
+   model's call itself.
+
+A type is one start's own because its prompt carries that start's `system_message` and the
+engine resumes a finished sub-agent under its type: a later start of the same profile and
+target never changes the prompt an earlier sub-agent runs or is resumed under, and starts
+never wait on one another.
+
+### Why the hook starts it (EV-946, EV-950)
+
+The engine fixes the list of types an Agent call may start before the call's own hook
+runs, and a type registered inside that hook is never in it (a type registered in an
+earlier turn is).
+
+- A start left to the engine, that is a spawn rewritten to the registered type, is
+  therefore denied as naming no agent the call can dispatch, whether the type's offer is
+  open or not. `$.agent.call` of the Agent tool naming the type is refused the same way.
+- The plugin's own `$.agent.spawn` of a type is checked against no list.
+- The spawn carries the brief itself as its prompt, so the usage-pacing claim (which never
+  moves a designer down) and the brief records read it as they read any start. The type's
+  own spawn hook (`CardTypes.onSpawn`) then replaces the prompt with `message` (a fixed
+  first message when the brief has none) beneath the pacing claim, which judges the
+  call's own model. A resume (`resume` set) is left as it is.
+- A designer start keeps the floor through the same brief reader (`designerStartOf` in
+  `hooks/plan/pacing-guard.ts`: a structured brief whose `profile` is `gate-designer`, its
+  card the target; a target that is no card is refused there, since no board grade can be
+  read for it). The floor is judged on the Agent call's own `model` and `effort` in the
+  `tool.check` hook (`designerCallCheck`), the one hook that sees the call's effort,
+  before the call's own hook starts anything.
+- **An ordinary Agent call names its model and effort too (CP-327, EV-1391):** in a
+  session signed in to 50 Arms (its dashboard server lists `50arms_api`, or a sign-in is
+  due), the Agent call's own `tool.call` hook (`CardTypes.onAgentCall`) refuses a
+  plain-brief call naming no `model` or no `effort` with `gradeUnsetReason` (plugin code:
+  no catalog event carries it), since the start hook never sees the call's effort. A fork
+  (`subagent_type: "fork"`) runs on its parent's model and effort and is never refused, a
+  call naming both goes on with no read, and a signed-out session is left alone.
+
+### What the plugin owes such a start (EV-950)
+
+The engine accepts a hook's answer to an Agent call only in the Agent tool's own output
+shape (`async_launched`, `completed` or `remote_launched`: objects; a string is refused),
+and gives a plugin's own start no task, so the orchestrator is never told when a
+background sub-agent ends.
+
+- The hook therefore answers a start of this session's default (background tasks on,
+  `$.agent.limits()`) at once with an `async_launched` object (no output file: the
+  plugin's start has none).
+- The sub-agent's first report is its end. `agent.report` records it in `$.state`
+  (`ownStartReports`, written at the start by the `agent.spawn` hook, so a reload of the
+  plugin loses none of it), ends the sub-agent's brief and agent context and records its
+  finish through the same `finishedAgents` record every sub-agent's finish uses
+  (`endBackgroundAgent`, shared with a final task notice; the `Finished:` line names it
+  and the cards its brief named).
+- Then `deliverOwnReports` tells the report to the loop that made the call as a prompt
+  (`$.prompt.submit` for the main conversation, `$.session.send` to a calling sub-agent),
+  under a one-line heading naming the sub-agent.
+- The owed record is written by the `agent.spawn` hook first thing after the engine
+  answers, and never over an entry that exists nor for a start that has already reported
+  (asked inside the same write). A sub-agent that ends at once can report before that, and
+  `agent.report` then writes the entry itself, matching the report by its start's own type
+  (each type belongs to one start), so the early report is kept and the spawn hook writes
+  nothing for it. None is ever evicted.
+- The pump reads the next owed report inside an `update` (current state), and a report is
+  delivered when its engine call is made (`submitEvent`, as the relay's events are): it
+  leaves `$.state` then, so a reload neither strands nor repeats it, and the pump does not
+  wait for a prompt that settles only when the turn ends.
+- A report the session then refuses is put back (at the end of the owed ones) and held out
+  of every pass until the retry, shown once as a failure, whatever report and however many
+  times it is tried again every 15 s, and a failed put-back names the lost report.
+- A send to a calling sub-agent that fails is shown the same way and tried again, and never
+  holds the reports owed to other callers or to the main conversation.
+- A report to the main conversation says it is a sub-agent's report, not a plan event.
+- A calling sub-agent that has ended (`$.agent.list()`) is sent nothing, since a message
+  would resume it: its report comes whole to the main conversation. A later report of that
+  sub-agent, which is a resume's and has a task of its own, is the engine's to deliver.
+- The call's `name` is carried to the start; its `isolation` cannot be (a start of the
+  plugin takes none), so a call that names one is refused.
+- Both answers are typed against the engine's `BuiltinToolResults['Agent']`.
+- Where the engine runs sub-agents in the foreground (background tasks off), the hook
+  waits for the report without spending its own budget (`waitForHook`; a reload of the
+  plugin drops that wait with the hook, and what the engine then answers that call is not
+  measured) and answers with a `completed` object holding the final text. The counts the
+  plugin cannot see (tool uses, tokens) are 0.
+
+### Hidden, resumable
+
+The registered type never joins the orchestrator's list: `agent.offer` answers false for
+it, except for the resume of an agent of it (`SendMessage`, which the engine gives a task
+of its own; shown to work and to deliver its completion, EV-950).
+
+- A read or registration that fails, a start the engine cannot make or a spawn hook
+  refuses (the pacing guard's or the worktree check's own words), and a hook that throws or
+  overruns (the `.catch` of the `tool.call` hook names the cause, as the `agent.spawn`
+  hook's names its own) each refuse the start; none starts it on the brief as its first
+  message.
+- A finished card's type that the engine fails to drop is a toast, never a refusal of this
+  start: it stays registered and hidden and the next registration drops it again.
+- Every type ends at `session.end`. A reload drops them on both sides, so after a hot
+  reload of the plugin a `SendMessage` resume of a sub-agent started before it finds no
+  type: the plugin's offer answers null for the name and the engine no longer holds the
+  type, so the resume is the engine's to answer (what it answers is not shown yet), and the
+  work goes on in a new start, which registers a type of its own.
+- The Mantra is in the instruction answer. `subagent.start` is told for this sub-agent as
+  for every other (`profile` is its type's name); what the dashboard attaches there is the
+  dashboard's: that the Mantra never arrives twice is not shown.
+
+### Not shown yet
+
+- The compaction of such a sub-agent at a typical size (EV-603 shows it near 920k tokens on
+  haiku only).
+- The session opened inside a card's worktree (AC 96081).
+- The engine's answer to a resume after a reload.
+- A foreground start on the plugin's own start (the engine of the live checks ran every
+  call in the background).
+
+Tests: `50arms/tests/builder-card-type.test.tsx` (its fake engine holds the rule above: a
+type registered by a call's own hook is not in that call's list; the end of a start runs
+through the kit with its owed record seeded, since the test engine answers a plugin's own
+`$.agent.spawn` with no agent id), `50arms/tests/pacing-guard.test.tsx`.

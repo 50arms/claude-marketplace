@@ -1,0 +1,167 @@
+---
+id: topic.platform-mcp-version
+type: Topic
+title: "The plugin carries no platform MCP version: the registry's tag decides, the launcher refreshes and installs it, and the plugin never serves an older relay"
+summary: "How the 50arms plugin chooses, refreshes, installs, leases and prunes the @50arms/platform-mcp server it launches, how own calls are told from a sub-agent model's, and why an older relay, server or dashboard is refused loudly rather than served."
+schema_version: 3
+part_of: area.50arms-plugin
+audience: [developer, agent]
+look_in: ["50arms/scripts", "50arms/scripts/lib", "50arms/hooks", "50arms/hooks/relay", "50arms/hooks/context", "50arms/tests"]
+why_it_matters: "Claude Code hot-loads every new plugin version into every live session, but a session's platform MCP relay keeps its version until its server restarts, so a new plugin often runs beside an older relay. A plugin that required a field the old relay lacked once disabled the compaction handshake in every live session for hours. Knowing how the version is chosen and how an older one is refused is what keeps a release from stranding sessions."
+rules:
+  - "The plugin names no @50arms/platform-mcp version. No plugin file carries a version literal of the package (a test scans for one)."
+  - "An invalid dist-tag name or a tag the registry lacks fails the start, never falling back to latest."
+  - "The launcher is the one thing that refreshes and installs the server. The refresh is a detached child with all stdio ignored, and a refresh is never silent: its failure is one line in refresh.log that the next launcher prints."
+  - "Every process that runs an installed version leases it, so another session's prune never removes a version a live session runs."
+  - "An older relay, platform MCP server, dashboard or stored state is refused loudly with its update step, never served on a degraded path. The plugin keeps no path for an older relay and never waits for older relays to age out."
+  - "A field the plugin requires and an older relay lacks, and a key it sends and an older server refuses, are each a refusal naming the fix, never a default and never a feature quietly switched off."
+  - "Use raisedByPlugin (hooks/relay/refusal.ts) as the one test every own-call check uses."
+  - "When a running session cannot work with a change, set the release size above the smallest."
+watch_out_for:
+  - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as STALE_MCP_LINE (isStaleMcpRefusal), which holds the session with the line telling the person to restart it."
+  - "On Windows a detached refresh child gets a hard terminate, so its npm and stage are left to the next prune."
+provenance:
+  cards: [CP-221, CP-298, CP-299, CP-301, CP-330, DX-4321, DX-5075, DX-5314]
+  plans: [PLAN-151]
+---
+
+The 50arms plugin launches a **platform MCP server** (the npm package
+`@50arms/platform-mcp`), which carries a session's calls to the 50 Arms dashboard.
+This page explains which version of that package a session runs, how the launcher
+refreshes and installs it, how the plugin tells its own calls from a sub-agent
+model's, and the rule for a plugin that meets an older relay (the part of the server
+that streams events to the session).
+
+## The plugin carries no `@50arms/platform-mcp` version (DX-4321)
+
+The version is the npm registry's version for the session's dist-tag (CP-221):
+
+- `latest`, or the tag the session folder's `.claude/settings.local.json` /
+  `.claude/settings.json` names in `env.DANXBOT_MCP_DIST_TAG` (a canary install's
+  folder names `canary`).
+- A tag that reaches the environment from the shell or a user setting is refused, as
+  for `DANXBOT_DASHBOARD_URL`.
+- An invalid tag name or a tag the registry lacks fails the start, never falling back
+  to `latest`.
+
+It is recorded per tag: `latest` in `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/current`, any
+other in `current-<tag>`; the per-version install directories are shared. The refresh
+child is started with the tag as its last argument.
+
+The MCP server launcher (`50arms/scripts/dashboard-mcp-server.mjs`, through
+`50arms/scripts/lib/dashboard-mcp-package.mjs`) is the one thing that refreshes and
+installs it.
+
+## The refresh and the install
+
+- Before it starts the server it refreshes the record in a detached child, and waits
+  for that child up to `START_WAIT_MS` (22 s, under Claude Code's 30 s MCP start
+  limit; `DASHBOARD_MCP_START_WAIT_MS` is the tests' seam). The child asks the
+  registry for `latest`, installs it (node, no bash, no shell, into
+  `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/<version>/`; an install already there is
+  skipped) and records it.
+- A session started after a 50 Arms publish therefore runs that publish, with no
+  plugin release (DX-5075: the refresh used to start only after the server, so the
+  first session after a publish ran the version the previous refresh had recorded,
+  one release behind; 0.1.300 predates the advisory dedupe by id and repeated a
+  stored pacing message).
+- The recorded version is installed first if it is not, and with no record the
+  registry's answer is needed to start at all. The registry request is one added
+  round trip on every start, plus the install on the first start after a publish.
+- A refresh that settles in time with a new version starts that version. A refresh
+  that fails, or is not done in `START_WAIT_MS`, starts the RECORDED version
+  (installed first if it is not); an unfinished refresh goes on in the background,
+  never restarting the running server, and the next start runs what it recorded.
+- A refresh that fails keeps the recorded version and appends one line to
+  `dashboard-mcp/refresh.log`; the next launcher prints that line to its stderr at its
+  start.
+
+## Pruning and leases
+
+- Old installs are pruned after the refresh, as a separate step with its own failure
+  line (a prune that fails is never reported as a failed refresh): every staging
+  directory and every version directory over an hour old, except the version this
+  session runs, the recorded one, and any version a live process leases.
+- Every process that runs an installed version (the server launcher, and the detached
+  refresh child, which leases the version its launcher ran) writes
+  `<version>/.leases/<pid>` while it runs and removes it at exit, so another session's
+  prune never removes a version a live session runs.
+- A lease whose process is gone (a crash) holds nothing: every prune reads the leases
+  of every version directory, kept and young ones included, and deletes the dead
+  ones.
+
+## The refresh is a detached child (DX-5314, waited for by DX-5075)
+
+The launcher starts the child before the server (`node dashboard-mcp-server.mjs
+--run-refresh <recorded version>`, node only, no shell, `detached`, `unref`ed after
+the wait, ALL stdio ignored: it holds none of the launcher's pipes, because the MCP
+transport may wait for stderr to close) and exits when the server does, without
+waiting for it or stopping it.
+
+A refresh needs about 7 s, and the old in-launcher refresh was aborted silently by
+every launcher shorter than that (a 2 s probe), so `current` sat three versions behind
+while only short launchers ran.
+
+The child installs into its own staging directory (a fresh `.stage-*` per install),
+leases the version the launcher ran (`<version>/.leases/<child pid>`) while it works,
+prunes after it, and appends ONE line to
+`${CLAUDE_PLUGIN_DATA}/dashboard-mcp/refresh.log` when it fails, times out or is
+stopped. SIGINT / SIGTERM kill its npm and remove its stage; that clean stop is
+POSIX-only: on Windows a detached child gets a hard terminate, so its npm and stage
+are left to the next prune.
+
+The NEXT launcher prints the lines in that file to its stderr at start (the file is
+renamed away first, so none is lost or printed twice): a refresh is never silent, its
+failure surfaces at the next start. `DASHBOARD_MCP_NPM_CLI` is the tests' seam for
+npm's CLI (the child is a real process).
+
+## No version literal, and whose call it is
+
+No plugin file carries a version literal of the package (a test scans for one).
+
+Every call to the plugin's own platform server names its conversation from the
+session's start (`conversation`: `main`, or a sub-agent's agent id; a delivery report
+its `agent_id`; `50arms/hooks/context/conversation.ts`, CP-298), with no version check
+(CP-299, PLAN-151 comment 31877: a path for an older platform server lives at most 24
+hours).
+
+**Whose call it is (CP-330, EV-1448):** the host names a plugin as `next.origin.plugin`
+on its own `$` calls AND on every call made in the loop of a sub-agent it started
+(`$.agent.spawn`: a card brief's builder or gate reviewer). Only the plugin's own call
+carries its load's id, `next.origin.pluginId`.
+
+- So `raisedByPlugin` (`hooks/relay/refusal.ts`), the one test every own-call check
+  uses (the conversation stamp, the sub-agent connect refusal, the pane guard, the
+  own-server permission, thread naming), reads a call with no load id inside a
+  sub-agent's loop as that sub-agent's model's own call.
+- With no load id on the main loop it is still the plugin's (a replaced load's call
+  carries none either).
+- A platform server from before 0.1.809 refuses the argument as an unknown key: the
+  plugin's own call fails as `STALE_MCP_LINE` (`isStaleMcpRefusal`), which holds the
+  session with the line telling the person to restart it onto the current platform
+  server.
+
+## A plugin never serves an older relay (DX-5314, CP-301, BPRC-130)
+
+Claude Code hot-loads every new plugin version into every live session (it writes the
+session's pid into `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/.in_use/`
+within the same second for each live session, with no `/reload-plugins`), but a
+session's MCP relay keeps its version until its MCP server restarts (`/mcp`
+reconnect, or a new session), so a live session can run a new plugin beside an older
+relay.
+
+The rule (the operator, PLAN-151 comment 31877; BPRC-130): **an older relay, platform
+MCP server, dashboard or stored state is refused loudly with its update step, never
+served on a degraded path.**
+
+- A field the plugin requires and an older relay lacks is a refusal naming the fix
+  (restart the session to load the current platform MCP), never a default and never a
+  feature quietly switched off.
+- A key it sends and an older server refuses is the same refusal.
+- The plugin keeps no path for an older relay and never waits for older relays to age
+  out (the No legacy, fail loud behavior policy).
+- Only the 50 Arms side may keep a path for older plugins, for at most 24 hours while
+  people's plugins update themselves, after which an out-of-date plugin breaks loudly
+  with its update step.
+- When a running session cannot work with a change, set the release size (see the
+  `topic.landing-and-release`).
