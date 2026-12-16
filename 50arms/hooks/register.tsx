@@ -447,7 +447,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
 // the plan event relay's loop, at most one (a handle, so a module variable: a reload cancels the old environment's
 // waits, ends its loop, and session.start starts the new one). `dead` ends a loop at its next step and makes whatever its pending
 // call answers late be ignored.
-// `told`: the last failure line told to the session by this run (the same text is told once until a wait succeeds): per run, so an ended run
+// `told`: the last failure line of its waits told to the session by this run (the same text is told once until a wait succeeds): per run, so an ended run
 // can never clear or set what the new run has told.
 // `toolGone`: the run's failed waits in a row whose evidence is "the plugin server lists tools but not plan_events_wait" (count, and when the first came).
 // `planId: null` is the relay of a signed-in session on no plan (session records only: pacing, auto-resume).
@@ -1153,7 +1153,7 @@ async function noteUpdateReady($: any): Promise<void> {
   if (!claimed) return
   const outcome = await tellEvent($, UPDATE_READY_EVENT, null, await hookBudget($, null), { extra: UPDATE_READY_SLOTS, mechanisms: ['plugin.prompt'] })
   if (outcome.kind === 'texts' && outcome.entries.length > 0) {
-    for (const text of outcome.entries) tellModelAwake(text)
+    for (const text of outcome.entries) tellModelAwake($, text)
     return
   }
   await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
@@ -1616,7 +1616,7 @@ async function settlePermissionRequests($: any): Promise<void> {
   for (const r of taken) {
     const telling = tellings.get(r.publicId)
     if (telling === null || telling === undefined || !(await markToldOnce($, r.publicId))) continue
-    if (telling.kind === 'note') tellModelAwake(telling.text)
+    if (telling.kind === 'note') tellModelAwake($, telling.text)
     else await tellEventToModel($, telling.event, telling.extra, 'plugin.prompt')
   }
   await syncPermissionPoll($)
@@ -1675,30 +1675,13 @@ async function tellModel($: any, text: string): Promise<void> {
 // tell the model something it must ACT on while the person types nothing (a permission decision, a sign-in's outcome): by a prompt
 // of its own (submitEvent), which wakes an idle session and queues behind a running turn.
 // `tellModel`'s append is only read on the session's next turn, which an idle agent waiting on the person never starts.
-// The engine refuses such a prompt from anything a still running hook started (prompt.submit, tool.call and the classic hooks), a detached task and a timer
-// included, so the text is handed to the courier, which no hook started, and the caller never waits for it: the prompt enters only when the running turn ends,
-// and a hook waiting for that would hold the very turn. A text that did not enter is the courier's toast.
-function tellModelAwake(text: string): void {
-  courierTexts.push(text)
-  wakeCourier()
-}
-
-const courierTexts: string[] = []
-let wakeCourier = (): void => {}
-let courierRuns = false
-
-// The one loop that submits what `tellModelAwake` was handed, in order, for as long as this instance of the module lives. `onSessionStart` starts it as that hook ends.
-async function runCourier($: any): Promise<void> {
-  if (courierRuns) return
-  courierRuns = true
-  for (;;) {
-    for (const text of courierTexts.splice(0)) detach($, 'Telling the session', tellAwakeNow($, text))
-    await new Promise<void>(resolve => (wakeCourier = resolve))
-  }
+// The caller never waits for it: the prompt enters only when the running turn ends, and a hook waiting for that would hold the very turn. A text that did not enter is a toast.
+function tellModelAwake($: any, text: string): void {
+  detach($, 'Telling the session', tellAwakeNow($, text))
 }
 
 async function tellAwakeNow($: any, text: string): Promise<void> {
-  const failure = await submitEvent($, relayLine(text))
+  const failure = await submitEvent(relayLine(text))
   if (failure !== null) notToldToast($, failure, text)
 }
 
@@ -1721,7 +1704,7 @@ async function tellEventToModel($: any, event: string, extra: Record<string, str
     return false
   }
   for (const text of outcome.entries) {
-    if (mechanism === 'plugin.prompt') tellModelAwake(text)
+    if (mechanism === 'plugin.prompt') tellModelAwake($, text)
     else await tellModel($, text)
   }
   return outcome.entries.length > 0
@@ -1785,7 +1768,7 @@ async function onMachineRegistered($: any): Promise<void> {
   })
   if (shown === null) return
   const { code, noted } = shown
-  if (noted) tellModelAwake(machineRegisteredNote(code))
+  if (noted) tellModelAwake($, machineRegisteredNote(code))
   await refresh($, true)
 }
 
@@ -2052,7 +2035,7 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
     // appended row is read only on a turn nobody starts, so the person had to type "approved" for the model to go on.
     const tell = async (request: ApprovalRequest | null, text: string) => {
       const key = request === null ? undefined : publicIdOf(request.url)
-      if (key === undefined ? watch.byPress : await markToldOnce($, key)) tellModelAwake(text)
+      if (key === undefined ? watch.byPress : await markToldOnce($, key)) tellModelAwake($, text)
     }
     const shownRequest = (): ApprovalRequest => {
       if (shown === null) throw new Error('sign-in watch: the model path has no shown request')
@@ -2701,14 +2684,46 @@ async function pruneCursors($: any): Promise<void> {
   for (const key of staleCursorKeys(entries)) await storeOp($, { op: 'delete', key })
 }
 
-// A prompt that wakes an idle session (or queues behind the running turn). Null when it entered, else why it did not.
-async function submitEvent($: any, line: string): Promise<string | null> {
+// The courier: the one loop that submits the plugin's prompts. The engine refuses a prompt from anything a still running hook started (prompt.submit, tool.call and the classic hooks), a detached
+// task and a timer included, and much of what submits one is started so (the relay itself, by the hook around the model's session_connect). So every prompt is handed to this loop, which no hook started.
+// `called` hears that the engine call was made, with `done` settling as the call does: null when the prompt entered, else why it did not.
+type SubmitCall = { done: Promise<string | null> }
+const courierPrompts: { line: string; called: (call: SubmitCall) => void }[] = []
+let wakeCourier = (): void => {}
+let courierRuns = false
+
+// Submits what it was handed, in order, for as long as this instance of the module lives. `onSessionStart` starts it as that hook ends, and the relay's events wait for it (issueOutbox).
+async function runCourier($: any): Promise<void> {
+  if (courierRuns) return
+  courierRuns = true
+  detach($, 'Plan event delivery', issueOutbox($))
+  for (;;) {
+    for (const { line, called } of courierPrompts.splice(0)) called({ done: enterPrompt($, line) })
+    await new Promise<void>(resolve => (wakeCourier = resolve))
+  }
+}
+
+// Called by the courier alone.
+async function enterPrompt($: any, line: string): Promise<string | null> {
   try {
     const r = await $.prompt.submit({ text: line })
     return typeof r?.drop === 'string' ? notTakenLine(r.drop) : null
   } catch (err: any) {
     return notTakenLine(errMessage(err))
   }
+}
+
+// Resolves once the courier has made the engine call.
+function handToCourier(line: string): Promise<SubmitCall> {
+  return new Promise(resolve => {
+    courierPrompts.push({ line, called: resolve })
+    wakeCourier()
+  })
+}
+
+// A prompt that wakes an idle session (or queues behind the running turn). Null when it entered, else why it did not.
+async function submitEvent(line: string): Promise<string | null> {
+  return (await handToCourier(line)).done
 }
 
 // A note the model reads in the turn that is running. A refused or throwing append is a failure like any other (no silent fallback to
@@ -2727,8 +2742,8 @@ async function appendNote($: any, line: string): Promise<string | null> {
 // resolves as soon as the engine call has been MADE; `done` settles with the outcome, null when delivered, else the cause. A plugin's
 // `$.prompt.submit` settles only when the queued prompt enters the session (after the running turn), so a caller that must not wait for that (the
 // relay's pump, relay/outbox.ts) issues the next event while `done` is still out.
-async function issueEvent($: any, text: string, urgent: boolean): Promise<{ done: Promise<string | null> }> {
-  if (deliveryMode(urgent, (await read($, turn)).isRunning) === 'prompt') return { done: submitEvent($, relayLine(text)) }
+async function issueEvent($: any, text: string, urgent: boolean): Promise<SubmitCall> {
+  if (deliveryMode(urgent, (await read($, turn)).isRunning) === 'prompt') return handToCourier(relayLine(text))
   return { done: appendTrackedNote($, text) }
 }
 
@@ -2757,7 +2772,7 @@ async function appendTrackedNote($: any, text: string): Promise<string | null> {
 // one prompt (`line`, unreadNotesLine) wakes the session and points at them, never repeating their text. Detached from the hook or delivery that
 // found them: a prompt the session did not take is a toast (the notes are still in the conversation, read with the next prompt).
 async function pointAtNotes($: any, line: string): Promise<void> {
-  const failure = await submitEvent($, line)
+  const failure = await submitEvent(line)
   if (failure !== null) $.ui.toast(`Unread plan events: the session was not woken to read them: ${failure}`.slice(0, TOAST_ERROR_MAX))
 }
 
@@ -2778,6 +2793,9 @@ async function pointAtNotes($: any, line: string): Promise<void> {
 let outboxIssuing = false
 // the cause of the delivery failure being retried, null when none: the poll's own success must not draw over it (handleAnswer)
 let outboxFailure: string | null = null
+// the delivery failure last told to the session, forgotten only when a delivery works: an event issued again is called for, not delivered, and told afresh at each retry it repeated one sentence.
+// Apart from the run's own `told`, which a wait that answers clears.
+let deliveryTold: { planId: number | null; failure: string } | null = null
 // refusals seen in a row, one per refused event (a delivery that works resets it): the backoff of the next re-issue steps once per refusal, so a burst of
 // refused events backs off faster than a lone one
 let outboxRefusals = 0
@@ -2871,8 +2889,9 @@ async function issueOutbox($: any): Promise<void> {
     for (;;) {
       // strictly in order: only the head goes, and a head that waits out its backoff holds everything behind it
       const next = outbox[0]
-      // no live run on that plan: the events wait for a run that serves it (startRelay starts this again)
-      if (next === undefined || next.held || relayRun === null || relayRun.planId !== next.planId) return
+      // no live run on that plan: the events wait for a run that serves it (startRelay starts this again); so they do for the courier while it has not started (runCourier starts this again),
+      // since an event handed to it before then would time out here, be issued again and enter twice
+      if (next === undefined || !courierRuns || next.held || relayRun === null || relayRun.planId !== next.planId) return
       // the engine call of this event is made (the event is delivered): a host call that fails to answer after it is a toast, never a second issue of the event
       let called = false
       let outcome: Promise<string | null> | null = null
@@ -2970,7 +2989,7 @@ async function submitHeldNudge($: any, nudge: HeldNudge): Promise<void> {
     return
   }
   if (!('roleKey' in now) || now.roleKey === 'none' || now.roleKey !== nudge.holds) return
-  const failure = await submitEvent($, relayLine(nudge.text))
+  const failure = await submitEvent(relayLine(nudge.text))
   if (failure === null) return
   await update($, heldNudge, cur => cur ?? nudge)
   // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
@@ -2986,10 +3005,14 @@ async function clearRetrying($: any, planId: number | null): Promise<void> {
   if ((await read($, relay)).phase === 'held') return
   outboxFailure = null
   const live = relayRun !== null && relayRun.planId === planId ? relayRun : null
-  if (live !== null) {
-    live.told = null
-    await setRelay($, live, 'streaming', null)
-  }
+  if (live !== null) await setRelay($, live, 'streaming', null)
+}
+
+async function deliveryFailed($: any, run: RelayRun, failure: string): Promise<void> {
+  if (!(await setRelay($, run, 'retrying', failure))) return
+  if (deliveryTold?.planId === run.planId && deliveryTold.failure === failure) return
+  deliveryTold = { planId: run.planId, failure }
+  await tellModel($, delayedLine(failure))
 }
 
 // How a delivery that was called for ended, seen by the module instance that made the call (a reload loses this watch, and the engine's queue keeps
@@ -3005,10 +3028,8 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
     if (outbox.some(q => q.again === true)) return
     outboxRefusals = 0
     outboxFailure = null
-    if (live !== null) {
-      live.told = null
-      await setRelay($, live, 'streaming', null)
-    }
+    deliveryTold = null
+    if (live !== null) await setRelay($, live, 'streaming', null)
     await settleStep($, 'reporting the relay hold cleared', () => clearRelayHold($))
     return
   }
@@ -3028,7 +3049,7 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
   // a Stop holds every plugin prompt until the person sends a message: shown to the person once (toast and band), never told to the model, which
   // reads nothing until then and would get each repeat at once when it resumes
   if (live !== null && heldForInput(failure)) await settleStep($, 'showing the held events', () => setRelay($, live, 'held', HELD_FOR_INPUT_NOTICE))
-  else if (live !== null) await settleStep($, 'telling the session the events are delayed', () => relayFailed($, live, 'retrying', failure, delayedLine(failure)))
+  else if (live !== null) await settleStep($, 'telling the session the events are delayed', () => deliveryFailed($, live, failure))
   // the dashboard is told the session waits for its person (every refusal renews the count and reason; the log of each refused retry is these reports)
   // detached: a refused or hung report must never delay the backoff that lifts the hold (the event's re-delivery)
   if (heldForInput(failure)) detach($, 'Relay hold report', reportRelayHold($, failure))
@@ -3167,11 +3188,9 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     const last = got.events[got.events.length - 1]
     // the refresh is detached: the environment going away under it is not a failure
     if (last !== undefined) detach($, 'Plan refresh', refresh($, true))
+    run.told = null
     // a delivery being retried keeps the band's retrying state: a poll that works says nothing about it
-    if (outboxFailure === null) {
-      run.told = null
-      await setRelay($, run, 'streaming', null)
-    }
+    if (outboxFailure === null) await setRelay($, run, 'streaming', null)
     // a server that answers an empty list at once is not a wait: sleep the rest of the round
     const took = (await $.clock.now()) - startedAt
     if (last === undefined && took < MIN_ROUND_MS) await $.clock.sleep(MIN_ROUND_MS - took)
@@ -3491,7 +3510,7 @@ async function tellAgentRefusal($: any, refusal: Record<string, unknown>): Promi
     first = cur.agentBlockTold !== state
     return first ? { ...cur, agentBlockTold: state } : cur
   })
-  if (first) tellModelAwake(readyAgentRefusalNote({ ...refusal, instruction }))
+  if (first) tellModelAwake($, readyAgentRefusalNote({ ...refusal, instruction }))
 }
 
 // what a call says about the session's access: true when it ended the sync
@@ -3779,7 +3798,7 @@ async function tellTasksHoldClear($: any, releaseId: string): Promise<void> {
     first = cur !== null && cur.tasksHoldTold !== releaseId
     return cur !== null && first ? { ...cur, tasksHoldTold: releaseId } : cur
   })
-  if (first) tellModelAwake(readyTasksHoldClear(shells.map(id => runningTask(id, starts[id])).join('; ')))
+  if (first) tellModelAwake($, readyTasksHoldClear(shells.map(id => runningTask(id, starts[id])).join('; ')))
 }
 
 async function resetCleared($: any, sessionId: string, releaseId: string): Promise<boolean> {
@@ -4782,7 +4801,7 @@ async function releaseDueNotices($: any): Promise<void> {
   await armNoticeRelease($)
   for (const h of due) {
     const text = releasedText(h, now)
-    const failure = await submitEvent($, text)
+    const failure = await submitEvent(text)
     if (failure !== null) notToldToast($, failure, text)
   }
 }
@@ -5273,7 +5292,7 @@ async function resumeAfterCompaction($: any): Promise<void> {
     if ((await appendTrackedNote($, resume.text)) !== null) await refused()
     return
   }
-  const failure = await submitEvent($, relayLine(resume.text))
+  const failure = await submitEvent(relayLine(resume.text))
   if (failure === null) return
   await refused()
   $.ui.toast(`The resume prompt was not taken by the session: ${failure}`.slice(0, TOAST_ERROR_MAX))
@@ -5570,7 +5589,7 @@ function deliverOwnReports($: any): Promise<void> {
           }
           // the call is made here (the prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
           // tells it again and its refusal goes unwatched: the one repeat, as the relay's after a reload between its call and its cursor write.
-          const done = submitEvent($, to === null ? owed.notice : endedCallerNotice(to, owed.notice))
+          const { done } = await handToCourier(to === null ? owed.notice : endedCallerNotice(to, owed.notice))
           await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
           void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, owed, failure))).catch(err => lostOwnReport($, owed, err))
         } catch (err: any) {
@@ -7184,7 +7203,7 @@ async function settleSendFailure($: any, ids: number[], sent: Api, version: stri
 
 // a line for an agent context outside its own hook: the main conversation by the relay's delivery, a sub-agent by a message to it
 async function tellContext($: any, key: string, text: string): Promise<void> {
-  if (key === MAIN_KEY) return tellModelAwake(text)
+  if (key === MAIN_KEY) return tellModelAwake($, text)
   try {
     await $.session.send({ to: { agentId: key }, text })
   } catch (err: any) {

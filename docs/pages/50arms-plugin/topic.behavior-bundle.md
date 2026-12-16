@@ -19,7 +19,7 @@ watch_out_for:
   - "A sub-agent's call-time reads are fetched before anything of its event is counted as told or reported."
   - "The Stop reasons and the spawn refusals are the bundle's policy texts. Never reword them in this repository; change the policy."
 provenance:
-  cards: [CP-146, CP-171, CP-182, CP-197, CP-230, CP-273, CP-312, CP-110, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
+  cards: [CP-146, CP-171, CP-182, CP-197, CP-230, CP-273, CP-312, CP-362, CP-110, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
   plans: [PLAN-151]
 ---
 
@@ -329,12 +329,17 @@ Claude Code refuses a plugin's `$.prompt.submit` when a still-running
 and its message reads `called from a <hook> hook, it would wait on the turn this
 hook is holding`. The test engine refuses it the same way (CP-273).
 
-So `tellModelAwake(text)` only hands the text over and returns. It is used for a
-failed report, a permission decision, a sign-in's outcome, the machine's
-registration and an agent refusal. `runCourier` is the one loop that
-`onSessionStart` starts once that hook has ended. It submits the handed-over texts,
-and it toasts any text that did not enter. Never wait for such a prompt: it enters
-only when the running turn ends. The test is `50arms/tests/report-failure-told.test.tsx`.
+So every prompt the plugin submits goes through one loop, the **courier**
+(`runCourier`), which `onSessionStart` starts once that hook has ended. It alone calls
+`$.prompt.submit`, the relay's events included (CP-362). `handToCourier(line)` answers
+once the engine call is made, with `done` for how it ends; `submitEvent(line)` answers
+how it ended. Never wait for that inside a hook: the prompt enters only when the
+running turn ends.
+
+`tellModelAwake($, text)` is the telling no caller waits for, and it toasts a text that
+did not enter. It is used for a failed report, a permission decision, a sign-in's
+outcome, the machine's registration and an agent refusal. The tests are
+`50arms/tests/report-failure-told.test.tsx` and `plan-relay-hook-refusal.test.tsx`.
 
 ## Every dashboard call goes through the session's server
 
