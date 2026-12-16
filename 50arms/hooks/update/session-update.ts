@@ -9,6 +9,10 @@
 // Every step is reported to the dashboard's progress route (the "Upgrade required" toast shows it). A session that waits for its next compaction shows as `waiting`, however
 // long that takes, never as failed.
 //
+// A step that fails is judged from the session's state now, never from the failure alone (failureOutcome): a session whose own row says it runs the versions it must has no
+// error and its update ends `done`; a behind session that an automatic step can still move on has no error either (it goes back to `waiting` for its next compaction, or the
+// next ready tries the step again); only a behind session that no automatic step can move on is reported failed, with why.
+//
 // The server step: the new version is started once as a check (scripts/check-server-start.mjs); then the session's OWN server alone is ended with SIGKILL after the proof that it
 // descends from this session's engine (scripts/lib/own-server.mjs); Claude Code starts the server again by itself for the next call, through the fixed start entry
 // (plugin.json), whose start script runs the launcher of the plugin version the session runs (it finds that folder in the session's root file, below).
@@ -87,17 +91,24 @@ export type BehindClient = { have: string | null; need: string }
 // the same floors again start nothing, a higher floor is a new release.
 export type OutdatedRelease = { key: string; mcp: BehindClient | null; plugin: BehindClient | null }
 
-// What a dashboard answer says about the session's versions: its own row read names the release (`release`), or a call was refused below an endpoint's floor
-// (`refused`). A refusal names only that one endpoint's floor, never the floors the session must reach, so it never names a release: it asks for a row read,
-// whose answer does. Null for any other answer.
-export type OutdatedSignal = { kind: 'release'; release: OutdatedRelease } | { kind: 'refused' }
+// What a dashboard answer says about the session's versions: its own row read names the release (`release`) or says the session runs the versions it must
+// (`current`), or a call was refused below an endpoint's floor (`refused`). A refusal names only that one endpoint's floor, never the floors the session must
+// reach, so it never names a release: it asks for a row read, whose answer does. Null for any other answer.
+export type OutdatedSignal = { kind: 'release'; release: OutdatedRelease } | { kind: 'current' } | { kind: 'refused' }
 
 export function outdatedSignalOf(method: string, path: string, status: number, body: unknown): OutdatedSignal | null {
   if (isOutdatedRefusal(status, body)) return { kind: 'refused' }
   if (method.toUpperCase() !== 'GET' || path !== SESSION_SELF_PATH || status < 200 || status >= 300) return null
   const release = releaseOfClientVersions(body)
-  return release === null ? null : { kind: 'release', release }
+  if (release !== null) return { kind: 'release', release }
+  return runsCurrent(body) ? { kind: 'current' } : null
 }
+
+// Whether the session's own row says it runs the versions it must: `clientVersions.outdated` is false (the check the "Upgrade required" toast lists a session by).
+export const runsCurrent = (body: unknown): boolean => isObject(body) && isObject(body.clientVersions) && body.clientVersions.outdated === false
+
+// Whether the session's own row lists it behind (true), says it runs the versions it must (false), or says neither (null: no verdict, as for a row that could not be read).
+export const behindOf = (body: unknown): boolean | null => (releaseOfClientVersions(body) !== null ? true : runsCurrent(body) ? false : null)
 
 // The dashboard's "client below the floor" refusal of one call (426 `mcp_outdated`).
 export const isOutdatedRefusal = (status: number, body: unknown): boolean => status === 426 && isObject(body) && body.error === 'mcp_outdated'
@@ -168,6 +179,40 @@ export function readyAction(run: UpdateRun | null, outdated: boolean): ReadyActi
   // waiting, or server (failed): only a session still listed as behind has a server to replace
   if (!outdated) return 'none'
   return run.step === 'waiting' || run.failed !== null ? 'server' : 'none'
+}
+
+// What a step's failure means, judged from the session's state now (`behind`: its own row read, `behindOf`) and whether the failure is one no automatic step can get past
+// (`stuck`: the plugin knows the next try would meet the same blocker). Only a behind session that cannot go on has an error; nothing else is reported failed:
+//   'current' the row says the session runs the versions it must: no error, the update ends `done`, reporting `report` (the steps the route takes to get there honestly, below).
+//   'error'   behind (or no row verdict) and stuck: the failure is reported as the step's, naming why nothing automatic can move the session on.
+//   'retry'   behind, at `server` or `compact`: the session goes back to `waiting` through the install (what is installed is skipped), so 50 Arms asks the agent to compact
+//             again, mandatory, and that compaction tries the update again.
+//   'wait'    behind at `update` or `waiting` (the next ready tries the step again, readyAction), or no row verdict: the failure is kept for the next ready and not reported.
+export type FailureOutcome = { kind: 'current'; report: UpdateStep[] } | { kind: 'error' } | { kind: 'retry' } | { kind: 'wait' }
+
+export function failureOutcome(step: UpdateStep, behind: boolean | null, stuck: boolean): FailureOutcome {
+  if (behind === false) return { kind: 'current', report: stepsToDone(step) }
+  if (stuck) return { kind: 'error' }
+  if (behind === true && (step === 'server' || step === 'compact')) return { kind: 'retry' }
+  return { kind: 'wait' }
+}
+
+// The reports that end, at a session running the versions it must, an update whose run stands at `step` (failed, or failing now): `done` follows `compact`; at `server` the
+// compaction or clear of the ready runs alone after the step (it always runs), so `compact` and `done` follow; at `update` the same step with no reason is the route's retry,
+// which clears a failure stored before (the toast does not list a session at `update` that runs current versions). `waiting` is left as it stands: a report after it would name
+// a server step that never ran, and `waiting` again would ask for a compaction the session does not need.
+function stepsToDone(step: UpdateStep): UpdateStep[] {
+  if (step === 'compact') return ['done']
+  if (step === 'server') return ['compact', 'done']
+  if (step === 'update') return ['update']
+  return []
+}
+
+// The update of a session whose own row says it runs the versions it must, judged at any row read: a run that is not working (busy) and holds a failure has no error any more,
+// and ends `done` with the reports that clear it (stepsToDone). Null when there is nothing to end.
+export function currentEnd(run: UpdateRun | null): UpdateStep[] | null {
+  if (run === null || run.busy || run.step === 'done' || run.failed === null) return null
+  return stepsToDone(run.step)
 }
 
 // What the session's own row (`GET /api/plan-sessions/me`) says it holds: its team agent and its plan or card.

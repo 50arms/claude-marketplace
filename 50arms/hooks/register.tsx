@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateReplacing, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, enginePidOf, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateReplacing, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -968,6 +968,7 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
     if (desktop) askRowRead($)
     return
   }
+  if (signal.kind === 'current') return endCurrentUpdate($)
   const release = signal.release
   let started = false
   await update($, sessionUpdate, cur => {
@@ -1022,16 +1023,62 @@ function reportProgress($: any, step: UpdateStep, failed: string | null = null, 
   return sent
 }
 
-// The run's current step failed with `reason`: kept on the run and reported. The next ready tries it again (readyAction).
-async function failStep($: any, release: string, reason: string): Promise<void> {
-  let step: UpdateStep | null = null
-  const run = await updateOwned($, release, cur => {
-    step = cur.step
-    return cur.step === 'done' ? cur : { ...cur, failed: reason.slice(0, PROGRESS_FAILED_MAX), busy: false }
+// The session's own row says it runs the versions it must (any row read, the plugin's or the model's): an update that holds a failure has no error any more, and ends `done`
+// with the reports that clear the failure on the dashboard (currentEnd). A run a step is working on is left to that step, which judges its own end.
+async function endCurrentUpdate($: any): Promise<void> {
+  let reports: UpdateStep[] | null = null
+  await update($, sessionUpdate, cur => {
+    reports = currentEnd(cur)
+    return reports === null ? cur : { ...cur!, step: 'done', failed: null, busy: false }
   })
-  const failedStep = step as UpdateStep | null
-  if (run !== null && failedStep !== null && failedStep !== 'done') await reportProgress($, failedStep, reason)
-  if (run !== null && failedStep === 'update') await tellHeldStop($)
+  for (const step of (reports as UpdateStep[] | null) ?? []) await reportProgress($, step)
+}
+
+// The session's own row read for judging a failure: behind (true), running the versions it must (false), or no verdict (null: the read failed or the row said neither).
+async function rowBehind($: any): Promise<boolean | null> {
+  try {
+    const row = await api($, 'GET', SESSION_SELF_PATH)
+    return row.ok ? behindOf(row.body) : null
+  } catch {
+    return null
+  }
+}
+
+// The run's current step failed with `reason`, judged from the session's state now (failureOutcome, PLAN-169 RULE-4): only a behind session no automatic step can move on
+// (`stuck`) is reported failed; one that runs the versions it must ends `done`; a behind one at `server` or `compact` goes back to `waiting` through the install, so the next
+// compaction tries again; any other keeps the failure for the next ready (readyAction) and reports nothing. `only`: the judgement lands only while the run is busy at that step,
+// so of two instances judging the same step (a reload) only the one that takes the busy flag writes and reports.
+async function failStep($: any, release: string, reason: string, stuck = false, only: UpdateStep | null = null): Promise<void> {
+  const behind = await rowBehind($)
+  let step: UpdateStep | null = null
+  let outcome: ReturnType<typeof failureOutcome> | null = null
+  const failed = reason.slice(0, PROGRESS_FAILED_MAX)
+  await updateOwned($, release, cur => {
+    step = null
+    outcome = null
+    if (cur.step === 'done' || (only !== null && (cur.step !== only || !cur.busy))) return cur
+    step = cur.step
+    const judged = failureOutcome(cur.step, behind, stuck)
+    outcome = judged
+    if (judged.kind === 'current') return { ...cur, step: 'done', failed: null, busy: false }
+    // the install runs again, busy from this very write, so no ready or row read takes the run in between
+    if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, busy: true }
+    return { ...cur, failed, busy: false }
+  })
+  const at = step as UpdateStep | null
+  const judged = outcome as ReturnType<typeof failureOutcome> | null
+  if (at === null || judged === null) return
+  if (judged.kind === 'current') {
+    for (const s of judged.report) await reportProgress($, s)
+    return
+  }
+  if (judged.kind === 'retry') {
+    updateDriven = true
+    detach($, UPDATE_TASK, guardUpdate($, release, installUpdate($, release)))
+    return
+  }
+  if (judged.kind === 'error') await reportProgress($, at, failed)
+  if (at === 'update') await tellHeldStop($)
 }
 
 // The run moves on to `step` (not failed), reported.
@@ -1203,7 +1250,8 @@ async function replaceServer($: any, release: string, rowBody: any, how: 'compac
     const home = await homeDir($)
     const pointer = host === null || home === null ? null : pointerPath(home, host)
     const engine = enginePidOf(env)
-    if (pointer === null || engine === null) return await serverFailed($, release, 'the session has no desktop session id, home folder or engine pid to name its own server by')
+    // none of the three changes while this process runs, so no later try can name the server either: the one failure that stops the update
+    if (pointer === null || engine === null) return await serverFailed($, release, 'the session has no desktop session id, home folder or engine pid to name its own server by, so no update step can replace its server', true)
     const ended = await runUpdateScript($, [`${root}/scripts/end-own-server.mjs`, pointer, String(engine)], env, END_TIMEOUT_MS, 'the end of the server')
     if (!ended.ok) return await serverFailed($, release, ended.reason)
     // at once, before the checks: a new platform MCP server sends no heartbeat and opens no event stream until the relay's first wait, and the dashboard keeps the session's
@@ -1217,8 +1265,8 @@ async function replaceServer($: any, release: string, rowBody: any, how: 'compac
   }
 }
 
-async function serverFailed($: any, release: string, reason: string): Promise<false> {
-  await failStep($, release, reason)
+async function serverFailed($: any, release: string, reason: string, stuck = false): Promise<false> {
+  await failStep($, release, reason, stuck)
   return false
 }
 
@@ -1344,17 +1392,16 @@ async function actOutcome($: any, release: string, how: 'compact' | 'clear', idB
   }
 }
 
-// The end of step `compact`, `done` or failed with `failure`, written and reported only by the one that takes the step's busy flag: the instance that started the act and the one a reload
-// loaded may both judge it, and the step is reported once.
+// The end of step `compact`, `done` or judged as a failure (failStep), written and reported only by the one that takes the step's busy flag: the instance that started the act and the
+// one a reload loaded may both judge it, and the step is reported once.
 async function endCompactStep($: any, release: string, failure: string | null): Promise<void> {
+  if (failure !== null) return failStep($, release, failure, false, 'compact')
   let owned = false
   await updateOwned($, release, cur => {
     owned = cur.step === 'compact' && cur.busy
-    if (!owned) return cur
-    return failure === null ? { ...cur, step: 'done', failed: null, busy: false } : { ...cur, failed: failure.slice(0, PROGRESS_FAILED_MAX), busy: false }
+    return owned ? { ...cur, step: 'done', failed: null, busy: false } : cur
   })
-  if (!owned) return
-  await reportProgress($, failure === null ? 'done' : 'compact', failure)
+  if (owned) await reportProgress($, 'done')
 }
 
 async function finishCompact($: any, release: string, judge: () => Promise<string | null>): Promise<void> {
@@ -1384,8 +1431,8 @@ async function finishMarkedUpdate($: any): Promise<void> {
 }
 
 // After a reload of the module (the desktop reloads the plugin into every open session whenever a new plugin version is installed): the run's busy step belonged to the earlier
-// instance. At `update` the install runs again (what is installed is skipped). At `server` the step fails and the compaction or clear the ready chose, which that instance never
-// started, starts now. At `compact` the reload is no failure: the compaction or clear starts if that instance had not started it, and the step is judged by what it comes back with
+// instance. At `update` the install runs again (what is installed is skipped). At `server` the step's failure is judged (failStep) and the compaction or clear the ready chose,
+// which that instance never started, starts now. At `compact` the reload is no failure: the compaction or clear starts if that instance had not started it, and the step is judged by what it comes back with
 // (resumeCompactStep). At `waiting` there is nothing to do.
 async function resumeUpdate($: any): Promise<void> {
   if (updateDriven) return
