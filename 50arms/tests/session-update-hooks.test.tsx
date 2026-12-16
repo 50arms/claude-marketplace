@@ -168,6 +168,8 @@ describe('the update of a session in place', () => {
 
   test('a server that cannot be proven to be the session\'s own is not ended: no error is reported, the compaction runs, and the session waits for its next compaction', async ($, on) => {
     const d = await started($, on, 'desktop', { 'node end-own-server.mjs': line({ ok: false, reason: 'the server (process 321) is not proven to be this session\'s own, so none is ended' }, 1) })
+    // nothing was ended, so the old server runs on and the row still lists the session behind
+    Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
     expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
