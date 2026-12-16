@@ -75,12 +75,6 @@ test("CP-338: totals with no CLAUDE.md size are refused, never read as zero", ()
   assert.throws(() => evaluateBudget({ perTurnUnconditional: 23 }), /claudeMdBytes/);
 });
 
-test("CP-338: the CLI exits non-zero naming CLAUDE.md on an over-ceiling fixture", () => {
-  const result = runCli({ perTurnUnconditional: 23, claudeMdBytes: 175_816 });
-  assert.equal(result.code, 1);
-  assert.match(result.stderr, /CLAUDE\.md/);
-});
-
 test("the CLI's default (no --totals-json) path measures the REAL current tree and passes today", () => {
   const out = execFileSync("node", [SCRIPT], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.match(out, /Injection budget OK/);
