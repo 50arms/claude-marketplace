@@ -7,8 +7,11 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import {
   PROGRESS_FAILED_MAX,
+  behindOf,
   compareVersions,
+  currentEnd,
   enginePidOf,
+  failureOutcome,
   holdOf,
   installOutcomeOf,
   isFileSegment,
@@ -51,6 +54,17 @@ describe('which answer starts an update', () => {
     expect(outdatedSignalOf('GET', '/api/plans/23', 426, { error: 'mcp_outdated' })).toEqual({ kind: 'refused' })
   })
 
+  // CP-357: the same read says when the session runs the versions it must, which ends an update that holds a failure
+  test('the session\'s own row read saying it is not outdated is the `current` signal; a row with no readable versions says nothing', () => {
+    expect(outdatedSignalOf('GET', '/api/plan-sessions/me', 200, { clientVersions: CURRENT })).toEqual({ kind: 'current' })
+    expect(outdatedSignalOf('GET', '/api/plan-sessions/me', 200, {})).toBeNull()
+    expect(outdatedSignalOf('GET', '/api/plans/23', 200, { clientVersions: CURRENT })).toBeNull()
+    expect(behindOf({ clientVersions: BEHIND })).toBe(true)
+    expect(behindOf({ clientVersions: CURRENT })).toBe(false)
+    expect(behindOf({ clientVersions: { outdated: true } })).toBeNull()
+    expect(behindOf(null)).toBeNull()
+  })
+
   test('an update starts on a desktop session, once per release; a higher floor while it waits is a new release; never while an install runs', () => {
     expect(startsUpdate(null, release, true)).toBe(true)
     expect(startsUpdate(null, release, false)).toBe(false)
@@ -88,6 +102,44 @@ describe('what a ready does with the run', () => {
   test('a failed compaction step is tried again alone, whether or not the session is still listed behind (its server was replaced)', () => {
     expect(readyAction(run({ step: 'compact', failed: 'the compaction was skipped' }), false)).toBe('compact')
     expect(readyAction(run({ step: 'compact' }), true)).toBe('none')
+  })
+})
+
+// CP-357 (PLAN-169 RULE-4): a failure is judged from the session's state now; only a behind session no automatic step can move on has an error
+describe('what a step\'s failure means', () => {
+  test('a session that runs the versions it must has no error: the update ends `done` by the reports the route takes from the step', () => {
+    expect(failureOutcome('compact', false, false)).toEqual({ kind: 'current', report: ['done'] })
+    expect(failureOutcome('server', false, false)).toEqual({ kind: 'current', report: ['compact', 'done'] })
+    expect(failureOutcome('update', false, false)).toEqual({ kind: 'current', report: ['update'] })
+    expect(failureOutcome('waiting', false, false)).toEqual({ kind: 'current', report: [] })
+    // a blocker for the next try means nothing once the session runs the versions it must
+    expect(failureOutcome('server', false, true)).toEqual({ kind: 'current', report: ['compact', 'done'] })
+  })
+
+  test('a behind session whose server or compaction step failed goes back to `waiting` for its next compaction, with no error', () => {
+    expect(failureOutcome('server', true, false)).toEqual({ kind: 'retry' })
+    expect(failureOutcome('compact', true, false)).toEqual({ kind: 'retry' })
+  })
+
+  test('a failed install, a failure at `waiting`, or a failure judged with no row verdict waits for the next ready, with no error', () => {
+    expect(failureOutcome('update', true, false)).toEqual({ kind: 'wait' })
+    expect(failureOutcome('waiting', true, false)).toEqual({ kind: 'wait' })
+    expect(failureOutcome('compact', null, false)).toEqual({ kind: 'wait' })
+  })
+
+  test('only a session that is behind (or not known to be current) and that no automatic step can move on is an error', () => {
+    expect(failureOutcome('server', true, true)).toEqual({ kind: 'error' })
+    expect(failureOutcome('server', null, true)).toEqual({ kind: 'error' })
+  })
+
+  test('a row read saying the session runs current versions ends an update holding a failure, never one a step is working on or one with no failure', () => {
+    expect(currentEnd(run({ step: 'compact', failed: 'x' }))).toEqual(['done'])
+    expect(currentEnd(run({ step: 'server', failed: 'x' }))).toEqual(['compact', 'done'])
+    expect(currentEnd(run({ step: 'update', failed: 'x' }))).toEqual(['update'])
+    expect(currentEnd(run({ step: 'compact', failed: 'x', busy: true }))).toBeNull()
+    expect(currentEnd(run({ step: 'waiting' }))).toBeNull()
+    expect(currentEnd(run({ step: 'done' }))).toBeNull()
+    expect(currentEnd(null)).toBeNull()
   })
 })
 
