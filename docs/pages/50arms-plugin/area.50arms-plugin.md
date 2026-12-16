@@ -37,8 +37,8 @@ main conversation. The plugin keeps only the text that keeps itself working
 - **The ready-agent loop** — the list of ready sessions, the clear handshake
   and the repo a ready session works.
 - **Reports, the relay and the hooks module** — the reports to the
-  dashboard, the plan event relay, the plan-tab keepalive and the plugin's
-  own permission check.
+  dashboard, the open permission prompt report, the plan event relay, the
+  plan-tab keepalive and the plugin's own permission check.
 - **Compaction** — the per-agent compaction handshake.
 - **Updates, the store and the platform MCP** — restarting onto a new
   version, the store file, and how the platform MCP's version is chosen.

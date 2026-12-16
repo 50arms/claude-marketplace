@@ -18,6 +18,8 @@ import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, 
 import type { Loud } from './bundle/reports'
 import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
+import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, opened, retryDelay, settled } from './permission/prompts'
+import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, stampedCall } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, finishedAgentLabel, spawnedAfter, type SpawnedAgent } from './context/record'
@@ -5010,6 +5012,7 @@ async function takeAgentBriefing($: any, agentId: string, budget: Budget): Promi
 // desktop or headless startup, resume or fork, so no `$.mcp.call` or `$.tool.list` here (the next prompt or tool result tells the model, see noticeStartEntries).
 // The one exception: a compaction that ends with no turn running detaches the resume prompt, whose reads wait for the session to bind.
 async function onClassicSessionStart($: any, e: any, next: any) {
+  await endAllPrompts($)
   // first, so every read below (the ended session, the start's own `loopReset`) sees what the ended conversation held
   await restoreCarried($, e.source)
   const below = await onTitle($, e, next)
@@ -5199,7 +5202,108 @@ async function bgWaitVerdictOf($: any, e: any): Promise<Verdict | null> {
   }
 }
 
+// ---- an open permission prompt is reported to 50 Arms (hooks/permission/prompts.ts) ---------------------------------------------------------------------------------
+// The engine's permission request event fires only for a tool call held for its person, never for one auto mode settled alone. While the session's person has the refusal setting on, the bundle's
+// `permission_prompt.refused` event has a text and the prompt is refused with it at once (no report: nothing waits). Otherwise the prompt is kept open and reported once it has stayed open 10 s.
+const promptState = atom({ plugin: '50arms', key: 'permissionPrompts' } as const, NO_PROMPTS as PromptState)
+let promptWake: { cancel(): void } | null = null
+let promptRetry: { cancel(): void } | null = null
+let promptSending = false
+
+// the agent context a prompt belongs to: the main conversation or a sub-agent by its id
+const promptKey = (agentId: unknown): string => agentKeyOf(agentId)
+
+// Report what is true now (see `decided`), wake when the oldest open prompt becomes reportable, then send what is owed.
+async function syncPrompts($: any, force = false): Promise<void> {
+  const now = await $.clock.now()
+  await update($, promptState, cur => decided(cur, now, force))
+  promptWake?.cancel()
+  promptWake = null
+  const due = dueIn(await read($, promptState), now)
+  if (due !== null) promptWake = $.clock.after(due, () => detach($, 'Reporting an open permission prompt', syncPrompts($)))
+  await sendPrompt($)
+}
+
+// The newest unsent report goes out, single-flight, until 50 Arms takes it. A failure that may pass (the dashboard unreachable, a 5xx) keeps it and tries again; a session with no key, a revoked one or a refusal that
+// no retry changes ends it, the last with a toast, since a report 50 Arms does not take is never swallowed.
+async function sendPrompt($: any): Promise<void> {
+  if (promptSending) return
+  promptSending = true
+  try {
+    for (let owed = (await read($, promptState)).pending; owed !== null; owed = (await read($, promptState)).pending) {
+      const done = async (): Promise<void> => void (await update($, promptState, cur => delivered(cur, owed as PromptReport)))
+      if (!(await signedInWithAgent($))) {
+        await done()
+        continue
+      }
+      const r = await api($, 'PUT', PERMISSION_PROMPT_PATH, { body: bodyOf(owed) })
+      if (r.ok || isSignedOut(r) || outcomeRevokedBy(r) !== null) {
+        await done()
+        continue
+      }
+      if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) {
+        await done()
+        $.ui.toast(`50 Arms did not take the report of an open permission prompt: ${errText(r)}`.slice(0, FAILURE_TOAST_MAX))
+        continue
+      }
+      await update($, promptState, cur => failedSend(cur, owed as PromptReport))
+      const tries = (await read($, promptState)).tries
+      promptRetry?.cancel()
+      promptRetry = $.clock.after(retryDelay(tries), () => detach($, 'Reporting an open permission prompt', sendPrompt($)))
+      return
+    }
+  } finally {
+    promptSending = false
+  }
+}
+
+const settlePrompt = ($: any, key: string, tool: string): Promise<void> => update($, promptState, cur => settled(cur, key, tool)).then(() => syncPrompts($))
+const endPrompts = ($: any, change: (s: PromptState) => PromptState): Promise<void> => update($, promptState, change).then(() => syncPrompts($))
+
+// A prompt opens: refused at once when the held, current bundle gives the refusal a text (the agent reads it as the refusal's message and goes on), else left to its person and kept open for the report. A hook
+// before this one that already answered the request leaves nothing to ask. No bundle, a held context or a text that is not there leave the prompt to its person.
+async function onPermissionRequest($: any, e: any, next: any) {
+  const r = await next(e)
+  if (r?.decision !== undefined) return r
+  if (await signedInWithAgent($)) {
+    const told = textsOf(await tellEvent($, REFUSED_EVENT, e.agent_id, await hookBudget($, next.signal), {}))
+    if (told.length > 0) return { ...r, decision: { behavior: 'deny', message: told.join('\n\n') } }
+  }
+  const at = await $.clock.now()
+  await update($, promptState, cur => opened(cur, promptKey(e.agent_id), String(e.tool_name), at))
+  detach($, 'Reporting an open permission prompt', syncPrompts($))
+  return r
+}
+
+// the call is about to run: an approved prompt is answered before the command runs
+async function onPromptRun($: any, e: any, next: any) {
+  if ((await read($, promptState)).open.length > 0) await settlePrompt($, promptKey(e.agentId), String(e.tool))
+  return next(e)
+}
+
+// a call's end, a refusal: the prompt it waited on is over
+async function onPromptCallEnd($: any, e: any, next: any) {
+  if ((await read($, promptState)).open.length > 0) await settlePrompt($, promptKey(e.agent_id), String(e.tool_name))
+  return next(e)
+}
+
+// an interrupt ends the whole turn; a turn's end ends its own context's prompts
+async function onPromptInterrupt($: any, e: any, next: any) {
+  await endPrompts($, allEnded)
+  return next(e)
+}
+
+// a context's turn end or sub-agent stop ends its prompts (called from those events' hooks: the engine takes one unmatched registration of an event)
+const endAgentPrompts = ($: any, agentId: unknown): Promise<void> => endPrompts($, cur => agentEnded(cur, promptKey(agentId)))
+
+// a session start, resume or clear: no prompt is open, whatever 50 Arms holds from before
+async function endAllPrompts($: any): Promise<void> {
+  await update($, promptState, cur => allEnded(cur))
+  detach($, 'Reporting that no permission prompt is open', syncPrompts($, true))
+}
+
 async function onSubagentStop($: any, e: any, next: any) {
+  await endAgentPrompts($, e.agent_id)
   // a refused stop is no stop: the sub-agent goes on, so none of the bookkeeping below happens. The refusal follows the other Stop blocks (the chain runs, then the block is merged in)
   const verdict = typeof e.agent_id === 'string' && e.agent_id !== '' ? await bgWaitVerdictOf($, e) : null
   if (verdict?.kind === 'refuse') return { ...(await next(e)), block: verdict.reason }
@@ -5343,6 +5447,7 @@ async function callerRuns($: any, agentId: string): Promise<boolean> {
 // the main loop's turn ended (a sub-agent's `turn.complete` carries its agentId and is not this).
 async function onTurnComplete($: any, e: any, next: any) {
   const r = await next(e)
+  await endAgentPrompts($, e.agentId)
   if (e.agentId === undefined) {
     // a break is waiting for this turn end: the record shows the host raised the event (a missing turn-complete after a flag-set means it did not, or a step below threw before the decision)
     if (clearAtBreak) await noteBreak($, 'turn-complete', { isAborted: e.isAborted === true, reason: e.reason })
@@ -7646,6 +7751,12 @@ export const register: Register = (on, options) => {
     return next(e)
   })
   on('classic.SubagentStart', onSubagentStart)
+  on('classic.PermissionRequest', onPermissionRequest)
+  on('tool.run', onPromptRun)
+  on('classic.PostToolUse', onPromptCallEnd)
+  on('classic.PostToolUseFailure', onPromptCallEnd)
+  on('classic.PermissionDenied', onPromptCallEnd)
+  on('classic.Interrupt', onPromptInterrupt)
   on('classic.SubagentStop', onSubagentStop)
   on('classic.SessionStart', onClassicSessionStart)
   // the shells' ends and the ready-cards check
