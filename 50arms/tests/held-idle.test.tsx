@@ -47,7 +47,7 @@ describe('held idle (pure)', () => {
   })
 
   test("CP-360: a brief's refs to 50 Arms' other records (behavior policies and rules, checklist items, comments, designs and the rest) are no cards", () => {
-    expect(cardIdsIn('Sign BP-17 rules BPR-439 and BPRC-2 of BPC-3 and BPG-4 / BPGC-5; see CHK-99682, CMNT-32485, PBLM-2757, SLN-2210, DSGN-575, DEC-9, EV-455, BRD-10, PLAN-151 and DLVR-BTCH-233 for CP-15 and JOB-DX-5')).toEqual(['CP-15', 'JOB-DX-5'])
+    expect(cardIdsIn('Sign BP-17 rules BPR-439 and BPRC-2 of BPC-3 and BPG-4 / BPGC-5; see CHK-99682, CMNT-32485, PBLM-2757, SLN-2210, DSGN-575, DEC-9, EV-455, FB-30, BRD-10, PLAN-151 GOAL-2 RULE-1 CAV-3 and DLVR-BTCH-233 for CP-15 and JOB-DX-5')).toEqual(['CP-15', 'JOB-DX-5'])
   })
 
   test("CP-360: a spawn's brief is kept under the agent its answer names, whenever that agent's start comes, and a resume's spawn adds its cards", () => {
@@ -119,7 +119,7 @@ for (const surface of SURFACES) {
     })
 
     test('a card a sub-agent was briefed on does not block the stop while it runs or for five minutes after; then it does (CP-49, DX-7388)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       d.world.heldRows = [held('DX-1', null), held('DX-2', null)]
       await $.agent.spawn({ prompt: 'Build DX-1 on its branch', subagentType: 'general-purpose' })
@@ -132,7 +132,7 @@ for (const surface of SURFACES) {
     })
 
     test('the ready-cards report leaves out a card a running sub-agent was briefed on, and says nothing when none is left; once none runs it names it (CP-49)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       const row = (id: string) => ({ id, type: 'Story', title: `Ready ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, queued_build: false })
       d.world.readyRows[BOARD] = [row('DX-9'), row('DX-8')]
@@ -146,7 +146,7 @@ for (const surface of SURFACES) {
     })
 
     test('a gate reviewer running a card whose review can start keeps the ready-cards check quiet; a card nobody works still fires (CP-191)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       const row = (id: string) => ({ id, type: 'Story', title: `Card ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: true, conflict_on_active_count: 0, review_runnable: true, next_pre_gate: 'plan-architecture', queued_build: false })
       d.world.readyRows[BOARD] = [row('DX-9'), row('DX-8')]
@@ -158,7 +158,7 @@ for (const surface of SURFACES) {
     })
 
     test('a sub-agent resumed by SendMessage works the card its message names, whether it was running or had ended (CP-191)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       d.world.heldRows = [held('DX-1', null), held('DX-2', null)]
       await $.agent.spawn({ prompt: 'Build DX-1', subagentType: 'general-purpose' })

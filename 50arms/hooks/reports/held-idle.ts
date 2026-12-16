@@ -22,9 +22,10 @@ export type Briefs = { byAgent: Record<string, string[]>; resumed?: Record<strin
 export const NO_BRIEFS: Briefs = { byAgent: {}, resumed: {} }
 
 const CARD_ID = new RegExp(String.raw`\b${CARD_REF.source}`, 'gu')
-// The refs 50 Arms gives its other records, which a brief names beside its cards and which are never a card: a behavior policy, rule or group (catalog or custom), a checklist item,
-// a comment, a problem, a solution, a design, a decision record, an Evidence record, a board, a plan and a delivery batch (`DLVR-BTCH-<n>`, read as its `BTCH-<n>`).
-const RECORD_REF = /^(?:BP|BPC|BPR|BPRC|BPG|BPGC|CHK|CMNT|PBLM|SLN|DSGN|DEC|EV|BRD|PLAN|BTCH)-\d+$/u
+// The refs 50 Arms gives its other records, which a brief names beside its cards and which are never a card: 50 Arms reserves each of these prefixes, so no board's cards take one.
+// A plan, a plan record (goal, rule, caveat), a problem, a solution, a decision record, a design, an Evidence record, a behavior policy, rule or group (catalog or custom), feedback, a comment,
+// a board, a checklist item and a delivery batch (`DLVR-BTCH-<n>`, read as its `BTCH-<n>`). A prefix 50 Arms reserves later and this list lacks reads as a card here.
+const RECORD_REF = /^(?:PLAN|GOAL|RULE|CAV|PBLM|SLN|DEC|DSGN|EV|BP|BPC|BPR|BPRC|BPG|BPGC|FB|CMNT|BRD|CHK|DLVR|BTCH)-\d+$/u
 
 // The card ids a brief names, each once.
 export function cardIdsIn(text: unknown): string[] {

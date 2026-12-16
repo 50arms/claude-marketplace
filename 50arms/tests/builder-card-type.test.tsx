@@ -975,9 +975,11 @@ for (const surface of SURFACES) {
       await $.classic.SubagentStart(agent)
       await $.classic.SubagentStop({ ...agent, background_tasks: [] } as any)
       await reportOf($, { subagentType: types[0], text: 'Signed.' })
-      await $.prompt.submit({ text: `<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent "build" finished</summary>\n<result>Signed.</result>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
+      // the engine's one task notice, after the resumed run: it carries the finish, and nothing before it did
+      const r = await $.prompt.submit({ text: `<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent "build" finished</summary>\n<result>Signed.</result>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
       await d.clock.settle()
-      expect(finishRecords(d).filter((r: { id: string }) => r.id === 'a1')).toEqual([{ id: 'a1', label: '"build" (a1) (its brief named CP-200, CP-201)' }])
+      expect(finishRecords(d).filter((x: { id: string }) => x.id === 'a1')).toEqual([])
+      expect(((r as any).context ?? []).filter((t: string) => t.startsWith('Finished: '))).toEqual([expect.stringContaining('Finished: "build" (a1) (its brief named CP-200, CP-201).')])
       await d.clock.advance(60_000)
       await running
     })
