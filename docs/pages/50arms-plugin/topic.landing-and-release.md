@@ -168,7 +168,11 @@ of the landed commit that the runner makes off the landing path.
   CLI under `%LOCALAPPDATA%/Claude-Data`.
 - It bumps, commits, pushes and tests nothing.
 
-It has five steps, each failing the command with its own message and stopping the rest:
+It has five steps, each failing the command with its own message. A failed step 1 or 2 stops
+everything. Steps 3 and 4 (the installed records) and step 5 (the live plugin folder) do not
+depend on each other: a failed step 3 stops step 4, step 5 runs either way, and the command
+then fails naming every failed step, so a stale install record never leaves every session on
+the old plugin:
 
 1. Read the landed commit and the versions its manifests carry.
 2. Fast-forward this machine's marketplace clone
