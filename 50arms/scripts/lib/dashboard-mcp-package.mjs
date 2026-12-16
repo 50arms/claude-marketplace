@@ -7,12 +7,11 @@
 // `env.DANXBOT_MCP_DIST_TAG`, e.g. `canary`), recorded per tag: `latest` in `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/current`, any other tag in
 // `current-<tag>` beside it, so refreshing one tag's sessions never changes the version another tag's sessions start. The per-version
 // install directories are shared by every tag.
-// (temp file + rename, so a reader never sees a partial one). The launcher starts the server from the recorded version at
-// first (`startVersion`: the recorded one, or, with none recorded, the registry's answer, installed and recorded). Before the
-// server starts, the launcher runs the refresh from the registry (`refreshInstall`) in a detached child and waits for it a
-// bounded time (a session started after a publish runs that publish); a refresh still running then goes on in the
-// background, outliving the launcher, and the recorded version runs instead. A 50 Arms publish therefore reaches the
-// first session start after it, with no plugin release.
+// (temp file + rename, so a reader never sees a partial one). The launcher starts the server at once from the recorded version
+// (`startVersion`: the recorded one, or, with none recorded, the registry's answer, installed and recorded), and beside it runs the
+// refresh from the registry (`refreshInstall`) in a detached child it never waits for: a start that waited on a network install could
+// overrun Claude Code's 30 s server start limit. The refresh records what it installed, outliving the launcher, so a 50 Arms publish
+// reaches the session start after the one that found it, with no plugin release.
 //
 // WHY EXACT, NOT `latest` AT RUN TIME: `npx -y` never re-checks the registry once a version is cached, so an
 // unpinned spec would keep serving whatever this machine cached first. The plugin runs an exact version; it reads which

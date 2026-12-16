@@ -290,10 +290,9 @@ Anything new goes into the launcher.
   process (through `pathToFileURL`), so the process tree stays engine, launcher,
   server. The session id is the only key.
 - **The launcher keeps the whole start inside Claude Code's 30 s limit** (a failed
-  start is recorded and the server skipped for 15 minutes): its wait for the refresh
-  is `START_WAIT_MS` (22 s) minus the process's own run time (`process.uptime()`),
-  never below 0, so a start that waited for the root file runs the recorded version
-  at once.
+  start is recorded and the server skipped for 15 minutes): it never waits for the
+  refresh and runs the recorded version at once, so a start that waited for the root
+  file still has the rest of the limit for the server itself.
 
 ## Tests
 
