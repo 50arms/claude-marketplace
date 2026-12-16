@@ -919,8 +919,6 @@ let updateDriven = false
 let updateKnown = false
 // a row read a refusal asked for is under way: another refusal asks for none
 let rowReadAsked = false
-// what the main agent's last compaction came back with (set by settledCompaction); step `compact` judges a compaction by it
-let mainCompaction: { ok: boolean; reason: string | null } | null = null
 
 // What a dashboard answer the session got says about its versions (the plugin's own call or the model's; `outdatedSignalOf`). Its own row read naming a
 // release starts the update. A refusal below one endpoint's floor names only that endpoint's floor, so it asks for the row read, which names the floors the
@@ -1222,7 +1220,7 @@ async function checkNewServer($: any, before: UpdateHold | null, minimum: string
 async function takeCompactStep($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
   const idBefore = String(await $.session.id())
   updateDriven = true
-  if ((await updateOwned($, release, cur => ({ ...cur, step: 'compact', failed: null, busy: true, idBefore, how, acted: false }))) === null) return false
+  if ((await updateOwned($, release, cur => ({ ...cur, step: 'compact', failed: null, busy: true, idBefore, how, acted: false, compacted: null }))) === null) return false
   await reportProgress($, 'compact')
   const host = how === 'clear' ? await hostSessionId($) : null
   if (host !== null) {
@@ -1251,8 +1249,6 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
       await failStep($, release, errMessage(err)).catch(() => {})
     }
   }
-  // only the act that reports its result resets it: another ready acting while this one's compaction is judged must not clear what it waits for
-  if (follows) mainCompaction = null
   // a session id that cannot be read must not keep the compaction or clear from running, nor leave the step busy: the step fails with it, and finishCompact ends it
   let idBefore = ''
   let idFault: string | null = null
@@ -1263,39 +1259,72 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   }
   let ran: 'compact' | 'clear' | null = null
   let thrown: unknown = null
-  // a reload after this write finds the compaction or clear started; one before it finds it owed and starts it
-  if (follows && release !== null) await updateOwned($, release, cur => ({ ...cur, acted: true }))
+  // a reload after this write finds the compaction or clear started and judges it by what comes back; one before it finds it owed and starts it
+  if (follows && release !== null) await markActed($, release)
   try {
     ran = await act(true)
   } catch (err) {
     thrown = err
   }
-  if (follows && release !== null) await finishCompact($, release, ran, idBefore, thrown === null ? idFault : errMessage(thrown))
+  if (follows && release !== null) await finishCompact($, release, () => compactionFailure($, release, ran, idBefore, thrown === null ? idFault : errMessage(thrown)))
   if (thrown !== null) throw thrown
 }
 
-// What came back, judged: a clear by the session's id changing, a compaction by the result `session.compact` settled (a skip or an error is a failed step, never a done one).
-async function compactionFailure($: any, ran: 'compact' | 'clear' | null, idBefore: string, actError: string | null): Promise<string | null> {
+// The step's compaction or clear is about to start: what an earlier one came back with no longer counts.
+async function markActed($: any, release: string): Promise<void> {
+  await updateOwned($, release, cur => ({ ...cur, acted: true, compacted: null }))
+}
+
+// What the main agent's compaction came back with, kept on the run whose step `compact` started it. $.state, never the module: the desktop reloads the module into every open session
+// whenever a new plugin version is installed, and a reload while the compaction runs must still find what it came back with, whichever instance's hook saw it.
+async function noteStepCompaction($: any, compacted: { ok: boolean; reason: string | null }): Promise<void> {
+  await update($, sessionUpdate, cur => (cur !== null && cur.step === 'compact' && cur.busy && cur.acted ? { ...cur, compacted } : cur))
+}
+
+// What came back from the act this instance ran, judged: a clear by the session's id changing (the clear has settled), a compaction by the result `session.compact` settled (a skip or an
+// error is a failed step, never a done one).
+async function compactionFailure($: any, release: string, ran: 'compact' | 'clear' | null, idBefore: string, actError: string | null): Promise<string | null> {
   if (actError !== null) return `the ${ran ?? 'compaction'} failed: ${actError}`
   if (ran === null) return 'the compaction or clear did not run: the session had work again'
   if (ran === 'clear') return String(await $.session.id()) !== idBefore ? null : 'the clear did not change the session id'
+  return actOutcome($, release, 'compact', null)
+}
+
+// What the step's compaction or clear came back with, waited for up to COMPACT_RESULT_WAIT_MS: a compaction by the result kept on the run (noteStepCompaction), a clear by the
+// session's id moving off `idBefore` (a clear the session was not idle for runs as a compaction, so that result counts too). The run is asked inside an `update`: the result is
+// written by another hook, which a `read` of this one never sees.
+async function actOutcome($: any, release: string, how: 'compact' | 'clear', idBefore: string | null): Promise<string | null> {
   const until = (await $.clock.now()) + COMPACT_RESULT_WAIT_MS
   for (;;) {
-    const result = mainCompaction
+    if (how === 'clear' && idBefore !== null && String(await $.session.id()) !== idBefore) return null
+    const run: UpdateRun | null = await update($, sessionUpdate, cur => cur)
+    // a run an earlier plugin version wrote before its module was reloaded has no `compacted` yet: nothing has come back
+    const result = run !== null && run.release === release ? (run.compacted ?? null) : null
     if (result !== null) return result.ok ? null : (result.reason ?? 'the compaction was skipped')
-    if ((await $.clock.now()) >= until) return 'the compaction came back with no result'
+    if ((await $.clock.now()) >= until) return how === 'clear' ? 'the clear did not change the session id' : 'the compaction came back with no result'
     await $.clock.sleep(COMPACT_RESULT_POLL_MS)
   }
 }
 
-async function finishCompact($: any, release: string, ran: 'compact' | 'clear' | null, idBefore: string, actError: string | null): Promise<void> {
+// The end of step `compact`, `done` or failed with `failure`, written and reported only by the one that takes the step's busy flag: the instance that started the act and the one a reload
+// loaded may both judge it, and the step is reported once.
+async function endCompactStep($: any, release: string, failure: string | null): Promise<void> {
+  let owned = false
+  await updateOwned($, release, cur => {
+    owned = cur.step === 'compact' && cur.busy
+    if (!owned) return cur
+    return failure === null ? { ...cur, step: 'done', failed: null, busy: false } : { ...cur, failed: failure.slice(0, PROGRESS_FAILED_MAX), busy: false }
+  })
+  if (!owned) return
+  await reportProgress($, failure === null ? 'done' : 'compact', failure)
+}
+
+async function finishCompact($: any, release: string, judge: () => Promise<string | null>): Promise<void> {
   try {
-    const failure = await compactionFailure($, ran, idBefore, actError)
+    const failure = await judge()
     const host = await hostSessionId($)
     if (host !== null) await storeOp($, { op: 'delete', key: updateMarkKey(host) })
-    if (failure !== null) return await failStep($, release, failure)
-    if ((await updateOwned($, release, cur => ({ ...cur, step: 'done', failed: null, busy: false }))) === null) return
-    await reportProgress($, 'done')
+    await endCompactStep($, release, failure)
   } catch (err) {
     // the step ends failed on its own release, whatever threw: a step left busy would hold every later release
     $.ui.toast(`50 Arms could not finish the update's last step: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
@@ -1318,7 +1347,8 @@ async function finishMarkedUpdate($: any): Promise<void> {
 
 // After a reload of the module (the desktop reloads the plugin into every open session whenever a new plugin version is installed): the run's busy step belonged to the earlier
 // instance. At `update` the install runs again (what is installed is skipped). At `server` the step fails and the compaction or clear the ready chose, which that instance never
-// started, starts now. At `compact` the step is reported failed (the compaction either ran or the next ready tries it). At `waiting` there is nothing to do.
+// started, starts now. At `compact` the reload is no failure: the compaction or clear starts if that instance had not started it, and the step is judged by what it comes back with
+// (resumeCompactStep). At `waiting` there is nothing to do.
 async function resumeUpdate($: any): Promise<void> {
   if (updateDriven) return
   const run = await read($, sessionUpdate)
@@ -1336,8 +1366,21 @@ async function resumeUpdate($: any): Promise<void> {
     await startOwedAct($, run.how)
     return
   }
+  if (run.step === 'compact' && run.how !== null) {
+    detach($, UPDATE_TASK, resumeCompactStep($, run.release, run.how, run.acted, run.idBefore))
+    return
+  }
   await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
-  if (run.how !== null && (run.step === 'server' || (run.step === 'compact' && run.acted === false))) await startOwedAct($, run.how)
+  if (run.how !== null && run.step === 'server') await startOwedAct($, run.how)
+}
+
+// A reload during step `compact`: the compaction or clear the agent agreed to starts if the earlier instance had not started it, and the step ends by what it comes back with.
+async function resumeCompactStep($: any, release: string, how: 'compact' | 'clear', acted: boolean, idBefore: string | null): Promise<void> {
+  if (!acted) {
+    await markActed($, release)
+    await startOwedAct($, how)
+  }
+  await finishCompact($, release, () => actOutcome($, release, how, idBefore))
 }
 
 // The compaction or clear the cut-off server step still owed.
@@ -6719,12 +6762,12 @@ async function settledCompaction($: any, agentId: string | null, next: any, e: a
   } catch (err) {
     await settleCompacting($, agentId, false)
     // what the main agent's compaction came back with, which the update's step `compact` judges
-    if (mainAgent) mainCompaction = { ok: false, reason: errMessage(err) }
+    if (mainAgent) await noteStepCompaction($, { ok: false, reason: errMessage(err) })
     if (mainAgent) await reportCompactionEnd($)
     throw err
   }
   await settleCompacting($, agentId, r?.skip === undefined)
-  if (mainAgent) mainCompaction = r?.skip === undefined ? { ok: true, reason: null } : { ok: false, reason: `the compaction was skipped: ${String(r.skip).slice(0, 200)}` }
+  if (mainAgent) await noteStepCompaction($, r?.skip === undefined ? { ok: true, reason: null } : { ok: false, reason: `the compaction was skipped: ${String(r.skip).slice(0, 200)}` })
   if (mainAgent) await reportCompactionEnd($)
   return r
 }
