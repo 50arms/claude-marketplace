@@ -95,6 +95,15 @@ for (const surface of SURFACES) {
       expect(again.additionalContext).toBeUndefined()
     })
 
+    // CP-335: a fork carries its parent's conversation, Mantra included, so the Mantra's start attachment leaves forks out by the sub-agent's type
+    test("a sub-agent start attachment whose matcher names `profile` is tested against the sub-agent's type: `!fork` reaches every type but a fork", async ($, on) => {
+      const d = await started($, on)
+      d.world.bundle.events['subagent.start'] = bundleEvent('subagent.start', ['Mantra.'], { id: 310, matcher: { profile: '!fork' } })
+      await firstPrompt($, 'startup')
+      expect((await $.classic.SubagentStart({ agent_id: 'f1', agent_type: 'fork' })).additionalContext).toBeUndefined()
+      expect((await $.classic.SubagentStart(SUB)).additionalContext).toEqual(['Mantra.'])
+    })
+
     test('a stop that a Stop hook already blocked is never blocked by an attached text', async ($, on) => {
       const d = await started($, on)
       d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['Keep going.'], { id: 400, mechanism: 'plugin.stop_block' })
@@ -167,6 +176,20 @@ for (const surface of SURFACES) {
         expect(arrived.deny).toBeUndefined()
         expect(said(arrived)).toContain(EVENT_TEXT('sub_agent_start'))
         expect((await tool($, 'a1')).deny).toBeUndefined()
+      })
+
+      // CP-335: an owed start is told as the sub-agent's start was seen: its type and its own slots, never a blank moment
+      test("an owed sub-agent start is told with the sub-agent's type and slots: a `!fork` attachment reaches the sub-agent and never the fork", async ($, on) => {
+        const d = await started($, on)
+        d.world.bundle.events['subagent.start'] = bundleEvent('subagent.start', ['Mantra for {{slot:sub_agent_id}}.'], { id: 320, matcher: { profile: '!fork' }, slots: ['sub_agent_id'] })
+        d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
+        await firstPrompt($, 'startup')
+        await $.classic.SubagentStart(SUB)
+        await $.classic.SubagentStart({ agent_id: 'f1', agent_type: 'fork' })
+        d.world.bundle.override = undefined
+        await d.clock.advance(MIN)
+        expect(said(await tool($, 'a1'))).toContain('Mantra for a1.')
+        expect(said(await tool($, 'f1'))).not.toContain('Mantra')
       })
 
       test('a plugin below the floor is held with the version to update to, and the open hold is reported, then ended', async ($, on) => {

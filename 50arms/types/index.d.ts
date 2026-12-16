@@ -225,6 +225,9 @@ export type HoldReason = Exclude<FloorReason, 'signed_out' | 'loading'>
 // a plugin event whose delivery failed and that no start event owes: told again, with the same matchers and slots, at the context's next tool call
 export type Retell = { event: string; matchers: Record<string, string>; extra: Record<string, string>; mechanisms: string[] | null }
 
+// a start event that fired while its context had no bundle, with the matcher fields and slots its hook saw (a sub-agent's type and id): told as that start was seen once a bundle arrives
+export type OwedEvent = { event: string; matchers: Record<string, string>; extra: Record<string, string> }
+
 export type Hold = {
   reason: HoldReason
   detail: string
@@ -279,8 +282,8 @@ export type Behavior = {
   told: Record<string, Told>
   // by agent context: the contexts that have no current bundle
   holds: Holds
-  // by agent context: the start events that fired while it had no bundle, in the order they fired; delivered once a bundle arrives
-  owed: Record<string, string[]>
+  // by agent context: the start events that fired while it had no bundle, in the order they fired, each as its hook saw it; delivered once a bundle arrives
+  owed: Record<string, OwedEvent[]>
   // the main conversation's moments whose texts could not be read yet, in the order they came, each with its occurrence's id: read again (with that id) and told once a read answers
   owedMoments: MomentAt[]
   // the session start waiting for the next prompt or main-loop tool result, which takes it (see PendingStart); null when none waits

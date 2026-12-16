@@ -300,12 +300,13 @@ export const contextKey = (agentId: string | null): string => agentId ?? mainCon
 export const CONTEXT_STARTS = ['subagent.compacted'] as const
 export const startsNewContext = (event: string): boolean => (CONTEXT_STARTS as readonly string[]).includes(event)
 
-// The moment as the hook saw it: the matcher fields (`tool_name`, `tool_command`, `tool_path`), the slots the plugin fills, the session's current card (for `once_per_card_per_session`) and the mechanisms the hook can carry (`null`: every one).
+// The moment as the hook saw it: the matcher fields (`tool_name`, `tool_command`, `tool_path` at a tool call; `profile`, the sub-agent's type, at a sub-agent's start), the slots the plugin fills, the session's current card (for `once_per_card_per_session`) and the mechanisms the hook can carry (`null`: every one).
 // A text of a mechanism the hook does not carry is never decided: deciding it would count it told and report it delivered.
 export type Moment = { event: string; matchers: Record<string, string>; slots: Record<string, string>; card: string | null; mechanisms: readonly string[] | null }
 
-// `*` any run of characters, `?` one character; everything else literal.
+// `*` any run of characters, `?` one character; everything else literal. A leading `!` negates the glob after it, so a matcher can name every value but one (a sub-agent start for every type but a fork).
 export function globMatches(glob: string, value: string): boolean {
+  if (glob.startsWith('!')) return !globMatches(glob.slice(1), value)
   const re = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
   return new RegExp(`^${re}$`, 's').test(value)
 }
