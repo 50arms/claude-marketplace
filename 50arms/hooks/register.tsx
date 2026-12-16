@@ -264,7 +264,9 @@ const behavior = atom({ plugin: '50arms', key: 'behavior' } as const, NO_BEHAVIO
 // told on when the stored view said otherwise (it has not loaded yet, or is older: `sessionContext`), until the first `ready` load that began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
 const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
-const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as { planId: number | null; text: string } | null)
+// the held idle-only record, with what the session held as it came (`holds`, the role key): it names that job, so it is submitted only while the session's row still holds the same (submitHeldNudge)
+const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as HeldNudge | null)
+type HeldNudge = { planId: number | null; text: string; holds: string }
 // the worktree failures of a connected fix job already told to the model (ready/connect-job.ts): a repeat of the same job's identical failure adds no line to its connect answer
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
@@ -2801,7 +2803,8 @@ let idleSinceLastWait = false
 
 async function holdNudge($: any, next: Queued): Promise<void> {
   idleSinceLastWait = false
-  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text }))
+  const holds = await roleKeyNow($)
+  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text, holds }))
 }
 
 // Anything of the session at work besides its main turn: a sub-agent, a background command, or a sub-agent that stopped with a command of its own still running (its finish is still to come).
@@ -2827,7 +2830,16 @@ async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
   if (step === 'deliver' && held.planId === run.planId) detach($, 'Plan event delivery', submitHeldNudge($, held))
 }
 
-async function submitHeldNudge($: any, nudge: { planId: number | null; text: string }): Promise<void> {
+async function submitHeldNudge($: any, nudge: HeldNudge): Promise<void> {
+  // the record names the job the session held as it came, and the session can have let go of it since (a give-back, a leave, the clear that ended it), the record carried across a /clear with the
+  // rest of the state: the dashboard's row, read now, decides. A read that does not answer keeps it for the next idle wait; a session that no longer holds what it held drops it
+  const now = await sessionPlan($)
+  if (now.kind === 'unreachable' || now.kind === 'failed') {
+    await update($, heldNudge, cur => cur ?? nudge)
+    if (now.kind === 'failed') $.ui.toast(`Nudge not delivered, tried again: ${now.reason}`.slice(0, TOAST_ERROR_MAX))
+    return
+  }
+  if (!('roleKey' in now) || now.roleKey === 'none' || now.roleKey !== nudge.holds) return
   const failure = await submitEvent($, relayLine(nudge.text))
   if (failure === null) return
   await update($, heldNudge, cur => cur ?? nudge)
