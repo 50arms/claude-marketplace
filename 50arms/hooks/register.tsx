@@ -1034,12 +1034,14 @@ async function endCurrentUpdate($: any): Promise<void> {
   for (const step of (reports as UpdateStep[] | null) ?? []) await reportProgress($, step)
 }
 
-// The session's own row read for judging a failure: behind (true), running the versions it must (false), or no verdict (null: the read failed or the row said neither).
+// The session's own row read for judging a failure: behind (true), running the versions it must (false), or no verdict (null: the read failed or the row said neither). A throw is
+// told, and is no verdict: the step being judged must still end, or the run would stay busy and hold every later release.
 async function rowBehind($: any): Promise<boolean | null> {
   try {
     const row = await api($, 'GET', SESSION_SELF_PATH)
     return row.ok ? behindOf(row.body) : null
-  } catch {
+  } catch (err) {
+    $.ui.toast(`50 Arms could not read this session's row to judge a failed update step: ${errMessage(err)}`.slice(0, FAILURE_TOAST_MAX))
     return null
   }
 }
