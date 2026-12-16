@@ -11,7 +11,7 @@ This file holds only the rules for working here. How each part works is on this 
 - Never refuse, deny or delay a tool call because a bundle fetch failed: hold the context, tell it, and let every tool call run.
 - Never let a text that cannot be delivered disappear: it holds its context and is owed again.
 - Never write a `plugin.context` text to a file: split it into consecutive entries within the 99,000-character entry limit, and keep one delivery at or under 132,000 characters.
-- Never submit a prompt from inside a hook that a running hook started: hand the text to `tellModelAwake`, which the courier submits.
+- Never call `$.prompt.submit` outside the courier (`runCourier`), since Claude Code refuses it from anything a running hook started: submit through `submitEvent`, or `handToCourier` where only the call must be made (CP-273, CP-362).
 - Never reword a Stop reason or a spawn refusal in this repo: change its policy.
 - Never call the dashboard except through the session's own server (`$.mcp.call`), never by spawning the platform-mcp CLI.
 Read `topic.behavior-bundle`.

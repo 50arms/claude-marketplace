@@ -290,7 +290,7 @@ background sub-agent ends.
   (each type belongs to one start), so the early report is kept and the spawn hook writes
   nothing for it. None is ever evicted.
 - The pump reads the next owed report inside an `update` (current state), and a report is
-  delivered when its engine call is made (`submitEvent`, as the relay's events are): it
+  delivered when its engine call is made (`handToCourier`, as the relay's events are): it
   leaves `$.state` then, so a reload neither strands nor repeats it, and the pump does not
   wait for a prompt that settles only when the turn ends.
 - A report the session then refuses is put back (at the end of the owed ones) and held out
