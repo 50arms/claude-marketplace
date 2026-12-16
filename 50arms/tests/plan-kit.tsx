@@ -717,6 +717,9 @@ export function dashboard(
     // DX-5692: what GET /api/plan-sessions/me/owed-comments answers as `owedComments` (the comments the session still owes an answer)
     owedComments: [] as unknown[],
     reportReplies: {} as Record<string, { status?: number; body?: unknown; deny?: string; delayMs?: number }>,
+    // CP-292: the open-permission-prompt reports (PUT /api/plan-sessions/me/permission-prompt) the stand-in took, in order, as the route stores them: a report at or before the stored `reported_at` answers `stale` and changes nothing
+    permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
+    permissionPromptStored: null as { open_since: string | null; reported_at: string } | null,
     // DX-4993: the context `$.session.usage()` answers (tokens now, the model's window): none by default, a session before its first response
     context: {} as { tokens?: number; window?: number },
     // DX-4993: files on the fixture's disk by path (the compaction control the relay writes), as `$.fs.exists` / `$.fs.read` see them
@@ -1450,6 +1453,17 @@ export function dashboard(
       if (relayHoldAnswer.holdMs > 0) await clock.sleep(relayHoldAnswer.holdMs)
       if (relayHoldAnswer.status !== undefined) return { value: reply({ error: 'relay hold refused' }, relayHoldAnswer.status) }
       return { value: reply({ outcome: e.args.body.held === true ? 'held' : 'cleared' }) }
+    }
+    // CP-292: the permission prompt report; a `reportReplies` entry for the route answers an error, and every send is recorded, taken or not
+    if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/permission-prompt') {
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      world.permissionPrompts.push(e.args.body)
+      const over = world.reportReplies['PUT /api/plan-sessions/me/permission-prompt']
+      if (over?.deny !== undefined) return { deny: over.deny }
+      if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'permission prompt boom' }, over.status) }
+      if (world.permissionPromptStored !== null && Date.parse(e.args.body.reported_at) <= Date.parse(world.permissionPromptStored.reported_at)) return { value: reply({ outcome: 'stale' }) }
+      world.permissionPromptStored = e.args.body
+      return { value: reply({ outcome: e.args.body.open_since === null ? 'cleared' : 'recorded' }) }
     }
     // DX-5694: the turn activity sends (PUT /api/plan-sessions/me/turn-activity), kept in their own list so every suite that asserts on `reports` stays about its own subject
     if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/turn-activity') {
