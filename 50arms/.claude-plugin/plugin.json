@@ -1,7 +1,7 @@
 {
   "name": "50arms",
   "description": "50 Arms' way of working: the plan event hooks and the 50 Arms dashboard server.",
-  "version": "0.27.2",
+  "version": "0.27.3",
   "author": {
     "name": "Dan Newman",
     "email": "dan@sagesweeper.com"
