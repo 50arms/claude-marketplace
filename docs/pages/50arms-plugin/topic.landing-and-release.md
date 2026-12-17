@@ -198,8 +198,7 @@ record never leaves every session on the old plugin:
    instructions. A branch checked out there moves with it. The step fails and leaves the
    folder untouched, saying why, when it has changed tracked files, stands on a commit that
    is not on `main`, or holds an untracked or ignored file the landed commit would
-   overwrite; the runner delivers again at its next start, so the folder catches up once it
-   is clear.
+   overwrite. The first delivery after that is cleared moves it.
 
 So a delivery moves two folders: the live plugin folder, which sessions run the plugin from
 (step 5), and the main folder, which they read this repo's instructions from (step 6). A
