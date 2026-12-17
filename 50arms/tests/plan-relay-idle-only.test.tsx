@@ -5,7 +5,8 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { readWaitAnswer } from '../hooks/relay/answer'
-import { WAIT_MS } from '../hooks/relay/config'
+import { COUNTED_AGAIN_MS, WAIT_MS } from '../hooks/relay/config'
+import { isCountedCall } from '../hooks/relay/counted-call'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
 import { test, dashboard, startSession, answerEngineClear, engineClears } from './plan-kit'
 
@@ -20,6 +21,11 @@ const CONNECT_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', targ
 const LEAVE_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7', disconnect: true } as any
 // longer than the waits the plugin needs to see the session idle
 const LONG_IDLE_MS = 5 * WAIT_MS
+const API = 'mcp__plugin_50arms_platform__50arms_api'
+// the model's own call that the dashboard counts as the session at work
+const CARD_READ = { tool: API, method: 'GET', path: '/api/issues/CP-7' } as any
+// longer than the dashboard goes without counting a session's calls again
+const QUIET_MS = 2 * COUNTED_AGAIN_MS
 
 describe('a record meant only for an idle session', () => {
   async function started($: any, on: any, seed: (d: any) => void = () => {}, options: Record<string, unknown> = {}) {
@@ -33,6 +39,7 @@ describe('a record meant only for an idle session', () => {
       const body = e.disconnect ? { session: { cardId: null }, leftCard: { id: e.target, title: 'A queued job' } } : { session: { cardId: e.target } }
       return { result: {}, text: JSON.stringify({ ok: true, status: 200, body }), isError: false } as any
     })
+    on('tool.call', { tool: API }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: {} }), isError: false }) as any)
     const d = dashboard(on, options as any)
     d.relay.server.holdMs = 'timeout_ms'
     seed(d)
@@ -68,7 +75,7 @@ describe('a record meant only for an idle session', () => {
     expect(texts(d)).toEqual([])
   })
 
-  test('a nudge that arrives in a turn is delivered once, after the turn, when nothing of the session runs', async ($, on) => {
+  test('a nudge that arrives in a turn which makes no 50 Arms call is delivered once, after the turn, when nothing of the session runs', async ($, on) => {
     const d = await started($, on)
     await $.turn.start(START)
     await push(d, NUDGE)
@@ -77,6 +84,88 @@ describe('a record meant only for an idle session', () => {
     await $.turn.complete(TURN)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
+  })
+
+  test('a nudge that reaches a session which stays idle is delivered once', async ($, on) => {
+    const d = await started($, on)
+    await push(d, NUDGE)
+    await d.clock.advance(2 * LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+  })
+
+  // CP-377: the dashboard decides a new nudge by itself once the session has worked and stopped again, so one held while the session worked is outdated
+  for (const [who, call] of [['the session', CARD_READ], ['a sub-agent of it', { ...CARD_READ, agentId: 'a1' }]] as const) {
+    test(`a nudge held while a turn runs in which ${who} calls 50 Arms is never shown`, async ($, on) => {
+      const d = await started($, on)
+      await $.tool.call(CARD_READ)
+      await d.clock.advance(QUIET_MS)
+      await $.turn.start(START)
+      await push(d, NUDGE)
+      await $.tool.call(call)
+      await $.turn.complete(TURN)
+      await d.clock.advance(LONG_IDLE_MS)
+      expect(texts(d)).toEqual([])
+    })
+  }
+
+  test('the next nudge is delivered after one was dropped for a working turn', async ($, on) => {
+    const d = await started($, on)
+    await $.tool.call(CARD_READ)
+    await d.clock.advance(QUIET_MS)
+    await $.turn.start(START)
+    await push(d, NUDGE)
+    await $.tool.call(CARD_READ)
+    await $.turn.complete(TURN)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
+    await push(d, { ...NUDGE, cursor: 'c2' })
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+  })
+
+  // the dashboard counts a session's calls at most once a minute, and sends the queued-job nudge again only after a call it counted: dropped here, the nudge would never come again
+  test('a nudge is kept when the only call made since is too close to the one before it to be counted', async ($, on) => {
+    const d = await started($, on)
+    await $.tool.call(CARD_READ)
+    await $.turn.start(START)
+    await push(d, NUDGE)
+    await $.tool.call(CARD_READ)
+    await $.turn.complete(TURN)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+  })
+
+  test('a nudge is dropped by a long turn whose calls never pause for a minute', async ($, on) => {
+    const d = await started($, on)
+    await $.tool.call(CARD_READ)
+    await $.turn.start(START)
+    await push(d, NUDGE)
+    for (let waited = 0; waited <= COUNTED_AGAIN_MS; waited += WAIT_MS) {
+      await d.clock.advance(WAIT_MS)
+      await $.tool.call(CARD_READ)
+    }
+    await $.turn.complete(TURN)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
+  })
+
+  test('a nudge is not submitted behind a turn that starts while the plugin checks what the session holds, and is dropped when that turn calls 50 Arms', async ($, on) => {
+    const d = await started($, on)
+    await $.tool.call(CARD_READ)
+    await d.clock.advance(QUIET_MS)
+    await push(d, NUDGE)
+    let answer = () => {}
+    d.world.apiHolds.push({ method: 'GET', path: '/api/plan-sessions/me', hold: new Promise<void>(resolve => (answer = resolve)) })
+    await d.clock.advance(2 * WAIT_MS)
+    expect(d.world.apiHolds).toEqual([])
+    await $.turn.start(START)
+    answer()
+    await d.clock.settle()
+    expect(texts(d)).toEqual([])
+    await $.tool.call(CARD_READ)
+    await $.turn.complete(TURN)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
   })
 
   test('a nudge behind another prompt just sent to an idle session waits for the turn that prompt starts, and is dropped when that turn leaves a sub-agent running', async ($, on) => {
@@ -153,7 +242,7 @@ describe('a record meant only for an idle session', () => {
   })
 
   test('a nudge held when the hook module reloads is delivered once the session stays idle', async ($, on) => {
-    const d = await started($, on, d => d.seedState('heldNudge', { planId: 23, text: NUDGE.text, holds: 'plan:23' }))
+    const d = await started($, on, d => d.seedState('heldNudge', { planId: 23, text: NUDGE.text, holds: 'plan:23', countsFrom: 0 }))
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
   })
@@ -176,6 +265,21 @@ describe('a record meant only for an idle session', () => {
     expect(texts(d)).toEqual([])
     expect(d.relay.told).toEqual([`[50 Arms plan event] events stopped: events are NOT reaching this session: ${outdatedServerDetail('its events carry no idleOnly')}. Fix: ${OUTDATED_SERVER_FIX}.`])
     expect(d.relay.told[0]).toContain('restart the session to load the current platform MCP')
+  })
+
+  test('only an accepted call on a card, a plan or a connect is one the dashboard is sure to count', () => {
+    const counted = (call: object, isOk = true) => isCountedCall({ tool: API, ...call }, isOk)
+    expect(counted({ method: 'GET', path: '/api/issues' })).toBe(true)
+    expect(counted({ method: 'GET', path: '/api/issues/CP-7' })).toBe(true)
+    expect(counted({ method: 'PATCH', path: '/api/issues/CP-7/edit' })).toBe(true)
+    expect(counted({ method: 'POST', path: '/api/issues/CP-7/comments/12/reply' })).toBe(true)
+    expect(counted({ method: 'GET', path: '/api/plans/25' })).toBe(true)
+    expect(counted(CONNECT_JOB)).toBe(true)
+    expect(counted({ method: 'GET', path: '/api/issues/CP-7' }, false)).toBe(false)
+    expect(counted({ method: 'GET', path: '/api/issues/CP-7/usage-series' })).toBe(false)
+    expect(counted({ method: 'GET', path: '/api/plan-sessions/me/pause' })).toBe(false)
+    expect(counted({ method: 'GET', path: '/api/behavior-policies' })).toBe(false)
+    expect(counted({ tool: 'mcp__plugin_50arms_platform__docs_search' })).toBe(false)
   })
 
   test('a mark that is no boolean is a malformed answer', () => {

@@ -107,6 +107,7 @@ Read `topic.hooks-module`.
 - Write every queued event to the `relayOutbox` atom before the poll that acknowledges it, and remove it only after its cursor is stored.
 - Bound every host call `issueOutbox` and `settleOutbox` await with `hostCall`; never leave the outbox head waiting unbounded.
 - Never submit an `idleOnly` record from `issueOutbox`: hold it in `heldNudge` for `lookAtHeldNudge`.
+- Drop a held nudge for the session's own call only when the dashboard is sure to have counted that call (`dropOutdatedNudge`); dropped for any other, a queued-job nudge never comes again.
 - Refuse a server older than the plugin (a record without `urgent`, `idleOnly` or `acks`, or a stale outbox entry) loudly with the update step; never serve it on a degraded path, retry it or read a default.
 - Answer every plan load within `LOAD_DEADLINE_MS` or show it as an error.
 Read `topic.plan-event-relay`.
