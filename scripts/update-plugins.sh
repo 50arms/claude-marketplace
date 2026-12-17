@@ -30,9 +30,6 @@
 #   2. Runs `claude plugin update <plugin> --scope <scope>` once per installed
 #      row, from that row's project directory, so project-scoped installs
 #      resolve to the right project.
-#   2b. Brings a row the CLI did not reach (inside a git worktree it judges
-#      the main checkout's row instead) to the version the CLI reported, from
-#      the record the CLI itself wrote for that version (CP-352).
 #
 # Version comparison is deliberately NOT reimplemented here — the CLI already
 # owns that logic and skips a plugin that is current. Running it per row is
@@ -300,8 +297,6 @@ declare -a CURRENT=()
 declare -a FAILED=()
 declare -a SKIPPED=()
 declare -a DEAD_PROJECTS=()
-# Each row the CLI answered, with the version it reported current for it: Step 2b checks the row holds it.
-declare -a REPORTED=()
 
 for row in "${ROWS[@]}"; do
   IFS=$'\t' read -r plugin scope project version <<<"$row"
@@ -347,116 +342,15 @@ for row in "${ROWS[@]}"; do
   if output="$(cd "$target_dir" && "$CLAUDE_BIN" plugin update "$plugin" --scope "$scope" 2>&1)"; then
     log "  ok: ${label} :: ${output//$'\n'/ }"
     if grep -qiE 'updated from' <<<"$output"; then
-      change="$(grep -oiE 'from [^ ]+ to [^ ]+' <<<"$output" | head -1)"
-      UPDATED+=("${plugin} [${where}] ${change}")
-      reported="${change##* }"
+      UPDATED+=("${plugin} [${where}] $(grep -oiE 'from [^ ]+ to [^ ]+' <<<"$output" | head -1)")
     else
       CURRENT+=("${plugin} [${where}]")
-      reported="$(sed -nE 's/.*already at the latest version \(([^)]+)\).*/\1/p' <<<"$output" | head -1)"
     fi
-    [ -z "$reported" ] || REPORTED+=("${plugin}"$'\t'"${scope}"$'\t'"${project}"$'\t'"${plugin} [${where}]"$'\t'"${reported}")
   else
     log "  FAILED: ${label} :: ${output//$'\n'/ }"
     FAILED+=("${plugin} [${where}] — ${output//$'\n'/ }")
   fi
 done
-
-# --- Step 2b: rows the CLI did not reach ---------------------------------
-#
-# CP-352 / DEC-6171 — from inside a git worktree, `claude plugin update
-# --scope project` judges and rewrites the MAIN checkout's row, not the
-# worktree's own, and answers "already at the latest version". The worktree's
-# row then stays on the version it was installed at for good, and the
-# delivery's verify step fails on every release (EV-1627). No folder to run the
-# command from reaches that row, so each row the CLI answered must hold the
-# version the CLI reported for it; one that does not takes the record the CLI
-# itself wrote for that version of the same plugin (its cached copy, version
-# and commit). The CLI still decides which version is current: this step only
-# copies its record to the rows it skipped. No such record whose cached copy
-# exists fails the row, by name.
-#
-# Input lines: plugin, scope, project ("-" for none), the row's label,
-# reported version (tab-separated). Output lines: "synced<TAB>label<TAB>from<TAB>to"
-# or "missing<TAB>label<TAB>to". The file is written once, after every row.
-if [ ${#REPORTED[@]} -gt 0 ]; then
-  read -r -d '' SYNC_JS <<'SYNC_JS_EOF' || true
-const fs = require("fs");
-const file = process.argv[1];
-const data = JSON.parse(fs.readFileSync(file, "utf8"));
-const lines = fs.readFileSync(0, "utf8").split("\n").filter(Boolean);
-let changed = false;
-for (const line of lines) {
-  const [plugin, scope, project, where, reported] = line.split("\t");
-  const entries = (data.plugins || {})[plugin] || [];
-  const row = entries.find((e) => (e.scope || "user") === scope && (e.projectPath || "-") === project);
-  if (!row || row.version === reported) continue;
-  const source = entries.find((e) => e.version === reported && e.installPath && fs.existsSync(e.installPath));
-  if (!source) {
-    process.stdout.write(["missing", where, reported].join("\t") + "\n");
-    continue;
-  }
-  process.stdout.write(["synced", where, row.version, reported].join("\t") + "\n");
-  row.installPath = source.installPath;
-  row.version = source.version;
-  row.gitCommitSha = source.gitCommitSha;
-  row.lastUpdated = new Date().toISOString();
-  changed = true;
-}
-if (changed) fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
-SYNC_JS_EOF
-
-  read -r -d '' SYNC_PY <<'SYNC_PY_EOF' || true
-import datetime, json, os, sys
-
-file = sys.argv[1]
-with open(file) as fh:
-    data = json.load(fh)
-
-changed = False
-for line in sys.stdin.read().split("\n"):
-    if not line:
-        continue
-    plugin, scope, project, where, reported = line.split("\t")
-    entries = data.get("plugins", {}).get(plugin, [])
-    row = next((e for e in entries if e.get("scope", "user") == scope and (e.get("projectPath") or "-") == project), None)
-    if row is None or row.get("version") == reported:
-        continue
-    source = next((e for e in entries if e.get("version") == reported and e.get("installPath") and os.path.exists(e["installPath"])), None)
-    if source is None:
-        print("\t".join(["missing", where, reported]))
-        continue
-    print("\t".join(["synced", where, row.get("version", "?"), reported]))
-    row["installPath"] = source["installPath"]
-    row["version"] = source["version"]
-    row["gitCommitSha"] = source.get("gitCommitSha")
-    row["lastUpdated"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    changed = True
-
-if changed:
-    with open(file, "w") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
-SYNC_PY_EOF
-
-  if node -e '' >/dev/null 2>&1; then
-    synced="$(printf '%s\n' "${REPORTED[@]}" | node -e "$SYNC_JS" "$INSTALLED_FILE")"
-  else
-    synced="$(printf '%s\n' "${REPORTED[@]}" | python3 -c "$SYNC_PY" "$INSTALLED_FILE")"
-  fi
-
-  while IFS=$'\t' read -r outcome where from to; do
-    case "$outcome" in
-      synced)
-        log "  synced: ${where} ${from} -> ${to} (the CLI judged another row)"
-        UPDATED+=("${where} from ${from} to ${to} (record copied: the CLI judged another row)")
-        ;;
-      missing)
-        log "  FAILED: ${where} :: the CLI reported ${from} current, but no installed record of that version has its cached copy"
-        FAILED+=("${where} — the CLI reported ${from} current but did not update this row, and no installed record of ${from} has its cached copy to copy from")
-        ;;
-    esac
-  done <<<"$synced"
-fi
 
 # --- Step 3: prune dead project-scope rows -------------------------------
 #
