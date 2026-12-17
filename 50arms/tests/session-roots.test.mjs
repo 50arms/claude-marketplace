@@ -8,6 +8,7 @@ import path from "node:path";
 import { removeRoots } from "../scripts/session-roots.mjs";
 import { reloadCame } from "../scripts/check-reload.mjs";
 import { askReload } from "../scripts/ask-reload.mjs";
+import { layRepo } from "./fixtures/git-folders.mjs";
 
 let dir;
 beforeEach(() => {
@@ -44,11 +45,12 @@ describe("removeRoots", () => {
 });
 
 describe("reloadCame", () => {
-  const install = (installedVersion, scope = "user", projectPath) => {
+  const install = (installedVersion, scope = "user", projectPath) => installRows([{ scope, projectPath, version: installedVersion }]);
+  const installRows = (rows) => {
     const root = path.join(dir, "plugins", "cache", "50arms", "50arms", "0.18.0");
     mkdirSync(path.join(root, ".claude-plugin"), { recursive: true });
     writeFileSync(path.join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version: "0.18.0" }));
-    writeFileSync(path.join(dir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "50arms@50arms": [{ scope, projectPath, version: installedVersion }] } }));
+    writeFileSync(path.join(dir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "50arms@50arms": rows } }));
     return root;
   };
 
@@ -67,6 +69,25 @@ describe("reloadCame", () => {
     const outcome = reloadCame(install("0.18.2", "local", "/elsewhere"), "/work");
     assert.deepEqual([outcome.ok, outcome.final], [false, true], "no scope covers this folder");
     assert.equal(reloadCame(install("0.18.0", "local", "/work"), "/work").ok, true);
+  });
+
+  // CP-385: Claude Code loads the first row of the record that is the person's or belongs to the session's git repository (EV-1960)
+  test("a worktree's own older row behind the person's is never loaded, so it holds nothing back", () => {
+    const { main, worktree } = layRepo(dir);
+    const root = installRows([{ scope: "user", version: "0.18.0" }, { scope: "project", projectPath: main, version: "0.18.0" }, { scope: "project", projectPath: worktree, version: "0.16.0" }]);
+    assert.deepEqual(reloadCame(root, worktree), { ok: true, version: "0.18.0" });
+  });
+
+  test("a plugin installed for a project only covers a subfolder and a worktree of it", () => {
+    const { main, worktree } = layRepo(dir);
+    const root = install("0.18.2", "project", main);
+    for (const folder of [path.join(main, "src"), worktree]) assert.equal(reloadCame(root, folder).pending, "0.18.2", folder);
+  });
+
+  test("the first row of the repository is the one loaded, also when it is a worktree's", () => {
+    const { main, worktree } = layRepo(dir);
+    const root = installRows([{ scope: "project", projectPath: worktree, version: "0.18.2" }, { scope: "project", projectPath: main, version: "0.18.0" }]);
+    assert.equal(reloadCame(root, main).pending, "0.18.2");
   });
 
   test("a record that cannot be read now may be read later; one that lists no install of the plugin is a reason no later check changes", () => {
