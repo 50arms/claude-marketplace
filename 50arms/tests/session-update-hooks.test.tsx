@@ -1259,6 +1259,36 @@ describe('a session whose server the event stream refused', () => {
     expect(noticesTold(d)).toHaveLength(2)
   })
 
+  test('a notice Claude Code refuses stays owed and is sent again after a growing wait, until it enters', async ($, on) => {
+    const d = await refusedSession($, on)
+    const sent = () => d.relay.attempts.filter((a: any) => a.text.includes(READY_TEXT)).length
+    d.relay.dropPrompts('not now')
+    await streamStops(d)
+    await d.clock.advance(50_000)
+    expect(sent()).toBe(1)
+    for (let i = 0; i < 4; i++) await d.clock.advance(10_000)
+    expect(sent()).toBe(2)
+    d.relay.dropPrompts(undefined)
+    for (let i = 0; i < 18; i++) await d.clock.advance(10_000)
+    expect(noticesTold(d)).toHaveLength(1)
+    expect(sent()).toBe(3)
+  })
+
+  test('a dashboard slow to take the `waiting` report brings no second notice: the idle check may tell it meanwhile', async ($, on) => {
+    let finish = () => {}
+    const d = await refusedSession($, on, { stopped: true, install: new Promise<void>(resolve => void (finish = resolve)) })
+    d.world.files[CONTROL_FILE] = control(null)
+    // a turn's end arms the idle check
+    await $.turn.start(START)
+    await $.turn.complete(TURN)
+    d.world.apiHolds.push({ method: 'POST', path: PROGRESS_PATH, hold: new Promise(() => {}) })
+    finish()
+    for (let i = 0; i < 10; i++) await d.clock.advance(5_000)
+    await d.clock.settle()
+    expect(progress(d).some((b: any) => b.step === 'waiting')).toBe(true)
+    expect(noticesTold(d)).toHaveLength(1)
+  })
+
   test('an idle session whose install had failed for good is told its update is ready once a later install succeeds', async ($, on) => {
     const ready = { answer: '' }
     const d = await refusedSession($, on, { stopped: true, installFails: true, versions: () => BEHIND, readyReply: () => ready.answer })

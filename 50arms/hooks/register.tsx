@@ -1238,12 +1238,14 @@ async function installUpdate($: any, release: string): Promise<void> {
 async function finishInstall($: any, release: string): Promise<void> {
   const loaded = await untilLoaded($, release)
   if (!loaded.ok) return failStep($, release, loaded.reason, true)
+  // whatever the agent was told before, of an earlier install or of one that failed, is not the notice of this one. Before the write that makes a notice due: after it, the idle check may
+  // have told this one already, and it would be told twice
+  await owesNoticeAgain($)
   const at = await $.clock.now()
   if ((await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, busy: false, retry: null, unreported: at }))) === null) return
   const taken = await reportOwed($, release, at)
-  // whatever the agent was told before, of an earlier install or of one that failed, is not the notice of this one
-  await owesNoticeAgain($)
   await noteUpdateReady($)
+  await watchOwedNotice($)
   if (!taken) await untilReported($, release, at, 1)
 }
 
@@ -1345,10 +1347,13 @@ async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fi
 // read or the call was refused, is owed again, and the next compaction sync (every turn end and idle check) tells it (the check runs while a notice is owed, owesNotice). No toast: the
 // idle check runs every few seconds, so a toast per failed try would repeat for as long as the cause lasts.
 let noticeOnItsWay = false
+// how often in a row Claude Code refused the notice's prompt, and until when (epoch ms) it is not sent again: each wait is twice the one before
+let noticeRefusals = 0
+let noticeHeldUntil = 0
 async function noteUpdateReady($: any): Promise<void> {
   if (!updateOrderDue(await read($, sessionUpdate), await $.clock.now()) || (await read($, heldRelease)) !== null) return
   const stop = await update($, outdatedStop, cur => cur)
-  if (stop === null || stop.told || noticeOnItsWay) return
+  if (stop === null || stop.told || noticeOnItsWay || (await $.clock.now()) < noticeHeldUntil) return
   noticeOnItsWay = true
   detach($, 'Telling the session its update is ready', tellUpdateReady($).finally(() => void (noticeOnItsWay = false)))
 }
@@ -1360,12 +1365,24 @@ async function tellUpdateReady($: any): Promise<void> {
   // into the running turn: the agent must not go on for the rest of a long one before it hears that it has to compact
   const calls = await Promise.all(texts.map(text => handToCourier(relayLine(text), { entersTurn: true })))
   await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: true }))
-  for (const call of calls) detach($, 'Telling the session its update is ready', call.done.then(refused => (refused === null ? undefined : owesNoticeAgain($))))
+  detach($, 'Telling the session its update is ready', Promise.all(calls.map(call => call.done)).then(ends => noteNoticeEnd($, ends.some(refused => refused !== null))))
 }
 
-// The notice told before no longer counts, so the next compaction sync tells it when an order is due (updateOrderDue). The check is started here: an idle session under no handshake has none running.
+// The notice's prompt entered the session, or was refused: a refused one is owed again, after a wait.
+async function noteNoticeEnd($: any, refused: boolean): Promise<void> {
+  noticeRefusals = refused ? noticeRefusals + 1 : 0
+  noticeHeldUntil = refused ? (await $.clock.now()) + Math.min(serverWaitMs(noticeRefusals), OWED_REPORT_WAIT_MAX_MS) : 0
+  if (refused) await owesNoticeAgain($)
+}
+
+// The notice told before no longer counts, so the next compaction sync tells it when an order is due (updateOrderDue).
 async function owesNoticeAgain($: any): Promise<void> {
   await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
+  await watchOwedNotice($)
+}
+
+// Starts the idle check for a notice still owed: an idle session under no handshake has none running.
+async function watchOwedNotice($: any): Promise<void> {
   if (owesNotice(await update($, sessionUpdate, cur => cur), await update($, outdatedStop, cur => cur))) syncCompactionTicker($, true)
 }
 

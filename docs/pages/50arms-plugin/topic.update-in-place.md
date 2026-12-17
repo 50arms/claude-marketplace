@@ -349,7 +349,7 @@ tells the agent only that its events are delayed, and the relay asks again on it
   after a reload. Until then the notice on its way is held in the module's memory, so a
   reload before the call finds it still owed. A text the bundle cannot be read for, or a
   refused call, leaves it owed with no toast, and `syncCompaction` tries again at every turn
-  and idle check.
+  and idle check, after a refused call only once a growing wait of 1 to 15 minutes has passed.
 - Each install that reaches `waiting` owes a notice of its own, whatever the agent was told
   before (an earlier version's notice, or the server's own words after a failed install).
 - A stop with no update to start (a session that is not the desktop's, one whose row says it
