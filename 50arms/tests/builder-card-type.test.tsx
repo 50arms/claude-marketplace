@@ -1021,6 +1021,7 @@ for (const surface of SURFACES) {
     // CP-364: the engine keeps a submitted prompt until the running turn ends, so a report sent as one came up to 22 minutes late and started a turn of its own
     test('a report that arrives in a running turn is read in that turn, whole, and starts no turn after it', async ($, on) => {
       on('tool.call', { tool: 'Bash' }, () => ({ result: 'ok' }) as any)
+      on('turn.complete', () => ({ text: 'done' }) as any)
       const d = await started($, on)
       await $.turn.start({ turnId: 't1' } as any)
       await reportOf($)
