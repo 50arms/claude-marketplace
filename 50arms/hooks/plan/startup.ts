@@ -33,7 +33,7 @@ export const STEP_WORDS: Record<StartupStep, string> = {
 // What a step still down at the deadline says, on the band's second line and in the one toast: what failed and the next step.
 export const STARTUP_FAILURE_LINE: Record<FailableStep, string> = {
   mcp: `The 50 Arms MCP tools did not connect within ${STARTUP_DEADLINE_MS / 1000}s. Open /mcp and reconnect the 50 Arms server there.`,
-  session: `Claude desktop did not report this session within ${STARTUP_DEADLINE_MS / 1000}s, so the thread title is not set yet. It is set once the app reports the session.`,
+  session: `Claude desktop did not report this session within ${STARTUP_DEADLINE_MS / 1000}s. The thread title is set once it does.`,
   dashboard: `The 50 Arms dashboard did not answer within ${STARTUP_DEADLINE_MS / 1000}s. Check your connection and the dashboard, then run /50arms-plan to load it again.`,
 }
 
