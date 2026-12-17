@@ -48,6 +48,10 @@ const compactionComes = async ($: any, d: any, answer = true) => {
 }
 const scriptRuns = (d: any, name: string) => d.runCalls.filter((argv: string[]) => argv[0] === 'node' && String(argv[1]).endsWith(`/scripts/${name}`))
 
+// the record of installed plugins, which every session on the computer shares, locked for a moment
+const LOCKED = line({ ok: false, reason: 'cannot read installed_plugins.json (EBUSY), so the installed plugin\'s scopes are unknown' }, 1)
+// what no later try changes
+const NO_INSTALL = line({ ok: false, final: true, reason: 'installed_plugins.json lists no install of 50arms@50arms' }, 1)
 const NOT_LOADED = line({ ok: false, pending: '0.18.2', reason: 'the session runs plugin 0.18.0, but 0.18.2 is installed at user scope' }, 1)
 // the time in which an idle session counts the app's reload as missed, and the next look after it
 const missed = async (d: any) => {
@@ -284,6 +288,57 @@ describe('the update of a session in place', () => {
     expect(reports[1].step).toBe('update')
     expect(reports[1].failed).toContain('runs plugin 0.18.0, but 0.18.2 is installed')
   })
+
+  // CP-383: the check reads, and the ask rewrites, one file every session on the computer shares
+  test('a check that fails for a passing reason is made again, and the session is reported `waiting` as soon as one answers that the plugin is loaded', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-reload.mjs': LOCKED })
+    expect(progress(d)).toEqual([{ step: 'update' }])
+    d.world.processes['node check-reload.mjs'] = LOADED
+    await d.clock.advance(LOAD_TICK_MS)
+    await d.clock.settle()
+    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
+    expect(scriptRuns(d, 'ask-reload.mjs')).toHaveLength(0)
+  })
+
+  test('an ask that fails for a passing reason is one of the tries: the app is asked again after the wait, with no error', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-reload.mjs': NOT_LOADED, 'node ask-reload.mjs': LOCKED })
+    await missed(d)
+    expect(scriptRuns(d, 'ask-reload.mjs')).toHaveLength(1)
+    d.world.processes['node ask-reload.mjs'] = line({ ok: true })
+    await askWaited(d)
+    expect(scriptRuns(d, 'ask-reload.mjs')).toHaveLength(2)
+    d.world.processes['node check-reload.mjs'] = LOADED
+    await askWaited(d)
+    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
+  })
+
+  test('checks and asks that fail every time are the update\'s error only once every try is used', async ($, on) => {
+    const timesOut = () => {
+      throw new Error('the script timed out')
+    }
+    const d = await started($, on, 'desktop', { 'node check-reload.mjs': timesOut, 'node ask-reload.mjs': LOCKED })
+    while (scriptRuns(d, 'ask-reload.mjs').length < LOAD_ASKS_MAX) {
+      expect(progress(d)).toEqual([{ step: 'update' }])
+      await askWaited(d)
+    }
+    for (let i = 0; i < 3; i++) await askWaited(d)
+    expect(scriptRuns(d, 'ask-reload.mjs')).toHaveLength(LOAD_ASKS_MAX)
+    const reports = progress(d)
+    expect(reports).toHaveLength(2)
+    expect(reports[1].failed).toContain('the reload check could not run')
+    expect(reports[1].failed).toContain('EBUSY')
+  })
+
+  for (const [what, answers] of [
+    ['check', { 'node check-reload.mjs': NO_INSTALL }],
+    ['ask', { 'node check-reload.mjs': NOT_LOADED, 'node ask-reload.mjs': NO_INSTALL }],
+  ] as const) {
+    test(`a reason no later try can change, met by the ${what}, is reported at once`, async ($, on) => {
+      const d = await started($, on, 'desktop', answers)
+      await missed(d)
+      expect(progress(d).at(-1).failed).toContain('lists no install')
+    })
+  }
 
   test('a session that is not behind updates nothing at its ready', async ($, on) => {
     const d = await started($, on)

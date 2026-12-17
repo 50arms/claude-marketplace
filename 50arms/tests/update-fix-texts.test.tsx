@@ -23,8 +23,15 @@ const heldLine = async ($: any, d: any, source = 'startup') => {
 }
 
 // `before`: what stands as the session starts; `then`: what happens once its update waits, answering what a hook's result told the agent
-type Case = { message: string; mcp?: string; before?: (d: any) => void; then?: ($: any, d: any) => Promise<unknown> }
+type Case = { message: string; mcp?: string; connected?: false; before?: (d: any) => void; then?: ($: any, d: any) => Promise<unknown> }
 const CASES: Case[] = [
+  {
+    // the server asks for each earlier session with that session's own key, and puts the fix of each that failed in its detail
+    message: 'the lookup of the session a resumed one replaced met another sign-in key than the one recorded',
+    connected: false,
+    before: d => void (d.world.restart.json = { stopped: { reason: 'lookup_failed', detail: "no candidate answered (1 of 1 failed): credential_mismatch: the key file now yields credential ab, but this session's platform MCP server is using cd. Fix: restart this Claude Code session so its MCP server resolves its credential afresh, then call session_connect again.", fix: 'continue without it; call session_connect to connect this session to a plan or a card' } }),
+    then: async $ => (await firstPrompt($, 'resume')).startLines?.join('\n'),
+  },
   { message: 'the plugin is too old to read its instructions', before: d => void (d.world.bundle.override = { status: 426, body: { error: 'mcp_outdated', plugin: { have: null, need: '99.0.0' } } }), then: heldLine },
   { message: 'the server is too old for the fetch of the instructions', mcp: 'beforeReplyToFile', then: heldLine },
   { message: 'the relay is down and the check for changed instructions failed', before: d => void (d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }), then: ($, d) => heldLine($, d, 'compact') },
@@ -74,7 +81,7 @@ describe('a message met while the session\'s update in place waits', () => {
       on('classic.SessionStart', () => ({}) as any)
       answerReportEvents(on)
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
-      const d: any = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' }, stateSteps: true, ...(c.mcp === undefined ? {} : { mcp: c.mcp }) } as any)
+      const d: any = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' }, stateSteps: true, ...(c.mcp === undefined ? {} : { mcp: c.mcp }), ...(c.connected === undefined ? {} : { connected: c.connected }) } as any)
       d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
       d.world.clientVersions = BEHIND
       d.world.bundle.events[UPDATE_READY_EVENT] = bundleEvent(UPDATE_READY_EVENT, ['Your update is ready.'], { mechanism: 'plugin.prompt' })

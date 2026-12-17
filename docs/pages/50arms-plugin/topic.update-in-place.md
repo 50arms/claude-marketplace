@@ -109,6 +109,13 @@ its folder. A plugin folder always passes.
   this wait (`startsUpdate`), which no other busy step allows. A hook has no
   other way: `/reload-plugins` is refused in the app's sessions, and a changed plugin
   option reloads the old folder.
+- **A check or an ask fails** (CP-383): the record is one file every session on the
+  computer shares, so a script can meet it locked or cut off, or time out. Such a
+  failure ends nothing. `pluginLoaded` makes the check up to `LOAD_CHECKS_MAX` (3)
+  times, `LOAD_TICK_MS` apart; after that it counts as not loaded, and the tries go
+  on. An ask that failed is one of the 5. Only a reason no later try changes ends
+  the wait at once: the script marks it `final: true` (the record lists no install
+  of the plugin, or none that covers the session's folder).
 - **It still does not load** after `LOAD_ASKS_MAX` (5) asks: `update` is reported failed,
   naming both versions, and the toast shows it. The session is never ordered to
   compact. The next ready installs again, which asks again only for a newer version,
@@ -211,7 +218,8 @@ and, while the update is installing or waiting, holds that text back.
 - `noteUpdateReady` tells the agent the bundle's `session.update_ready`
   (`plugin.prompt`; slots `ready_path` and `notice_label`, `UPDATE_READY_SLOTS`) once
   when the update waits (right at the stop, or when `installUpdate` reaches `waiting`
-  later), and again once at each main-loop turn begun by anything but the plugin's
+  later), inside the running turn when there is one (`entersTurn`, CP-383) and
+  waking an idle session, and again once at each main-loop turn begun by anything but the plugin's
   own prompt (`updateNoticeAtTurn`, from `onPromptStamp`), until a ready is accepted
   (`heldRelease`).
 - The text says it comes again on every turn. A ready the dashboard refused before it
@@ -265,6 +273,10 @@ one or revert the plugin release.
   (`HOLD_FIXES`), `staleMcpLine`, the unreadable compaction file of an older server, a
   queued event the plugin cannot read, the server's stops `credential_mismatch` and
   `relay_failed` (`SERVER_RESTART_REASONS`), and a state a release below 0.20.0 left.
+- **The restart notice of a session start** (CP-383): the server puts the fix of each
+  earlier session it could not ask about inside the stop's `detail`. While an update
+  is under way `detailFor` replaces the fix of a `SERVER_RESTART_REASONS` reason
+  there, found by the reason and never by the fix's words.
 - An event relay stopped for an outdated server, by the server or by the plugin's own
   check (`relay/answer.ts`), is `MCP_OUTDATED_REASON`: the agent gets the notice above,
   and the band names `UPDATE_FIX`.

@@ -63,9 +63,19 @@ describe("reloadCame", () => {
     assert.match(outcome.reason, /runs plugin 0.18.0, but 0.18.2 is installed at user scope/);
   });
 
-  test("only the scopes that cover the session's folder count", () => {
-    assert.equal(reloadCame(install("0.18.2", "local", "/elsewhere"), "/work").ok, false, "no scope covers this folder");
+  test("only the scopes that cover the session's folder count, and an install in none of them is a reason no later check changes", () => {
+    const outcome = reloadCame(install("0.18.2", "local", "/elsewhere"), "/work");
+    assert.deepEqual([outcome.ok, outcome.final], [false, true], "no scope covers this folder");
     assert.equal(reloadCame(install("0.18.0", "local", "/work"), "/work").ok, true);
+  });
+
+  test("a record that cannot be read now may be read later; one that lists no install of the plugin is a reason no later check changes", () => {
+    const root = install("0.18.0");
+    const record = path.join(dir, "plugins", "installed_plugins.json");
+    writeFileSync(record, "{ cut off");
+    assert.deepEqual([reloadCame(root, "/work").ok, reloadCame(root, "/work").final], [false, undefined]);
+    writeFileSync(record, JSON.stringify({ version: 2, plugins: {} }));
+    assert.deepEqual([reloadCame(root, "/work").ok, reloadCame(root, "/work").final], [false, true]);
   });
 
   test("a plugin folder named to Claude Code always passes: its version is its folder's", () => {
@@ -99,11 +109,12 @@ describe("askReload", () => {
   });
 
   test("a record that lists no install of the plugin, or cannot be read as one, is left as it is, with the reason", () => {
-    for (const text of [JSON.stringify({ version: 2, plugins: { "other@50arms": [entry("1.0.0")] } }), "{ cut off"]) {
+    for (const [text, final] of [[JSON.stringify({ version: 2, plugins: { "other@50arms": [entry("1.0.0")] } }), true], ["{ cut off", undefined]]) {
       lay(text);
       const outcome = askReload(root(), NOW);
       assert.equal(outcome.ok, false);
       assert.match(outcome.reason, /installed_plugins\.json/);
+      assert.equal(outcome.final, final, "only a later try of a record that could not be read can end otherwise");
       assert.equal(readFileSync(registry(), "utf8"), text);
     }
   });

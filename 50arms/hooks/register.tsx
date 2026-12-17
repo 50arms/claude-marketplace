@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1157,22 +1157,30 @@ async function finishInstall($: any, release: string): Promise<void> {
   await noteUpdateReady($)
 }
 
-// Whether this session runs the installed plugin now (`pending`: not yet).
+// Whether this session runs the installed plugin now (`pending`: not yet). A check that failed for a reason that may pass is made again (LOAD_CHECKS_MAX).
 async function pluginLoaded($: any): Promise<ScriptOutcome> {
   const root = String($.plugin.root)
-  return runUpdateScript($, [`${root}/scripts/check-reload.mjs`, root, await $.session.cwd()], await $.process.hookEnv(), RELOAD_CHECK_TIMEOUT_MS, 'the reload check')
+  for (let checks = 1; ; checks++) {
+    const loaded = await runUpdateScript($, [`${root}/scripts/check-reload.mjs`, root, await $.session.cwd()], await $.process.hookEnv(), RELOAD_CHECK_TIMEOUT_MS, 'the reload check')
+    if (loaded.ok || loaded.pending !== undefined || loaded.final || checks >= LOAD_CHECKS_MAX) return loaded
+    await $.clock.sleep(LOAD_TICK_MS)
+  }
 }
 
 // Waits until this session runs the installed plugin, the app asked again each time its reload was missed, up to LOAD_ASKS_MAX times: it sends the reload once for an install, so a
-// session that missed it would never get it. A version installed meanwhile has a reload of its own, so its wait and its asks start over. Not ok when the plugin cannot be loaded, with why.
+// session that missed it would never get it. A version installed meanwhile has a reload of its own, so its wait and its asks start over. A check or an ask that fails ends nothing unless no later one can end otherwise (`final`): a check that says nothing counts as
+// "not loaded", and a failed ask as one of the tries. Not ok when the plugin cannot be loaded, with why.
 async function untilLoaded($: any, release: string): Promise<ScriptOutcome> {
   let missed: string | null = null
+  // why the last ask failed, when it did
+  let askFault = ''
   for (;;) {
     const loaded = await pluginLoaded($)
-    if (loaded.ok || loaded.pending === undefined) return loaded
-    const version = loaded.pending
+    if (loaded.ok || loaded.final) return loaded
     const run = await updateOwned($, release, cur => cur)
     if (run === null) return { ok: false, reason: 'another release took the update over' }
+    // a check that failed names no version: the tries go on for the one they were made for, else for the one the install got
+    const version = loaded.pending ?? run.load?.version ?? run.installed?.plugin ?? ''
     const load = loadAsksFor(run, version)
     if (missed !== version) {
       await untilLoadMissed($, loadWaitEnds(load))
@@ -1180,12 +1188,16 @@ async function untilLoaded($: any, release: string): Promise<ScriptOutcome> {
       continue
     }
     const asks = load?.asks ?? 0
-    if (asks >= LOAD_ASKS_MAX) return { ok: false, reason: `The Claude app did not load the installed plugin, asked ${asks} more times: ${loaded.reason}` }
+    if (asks >= LOAD_ASKS_MAX) {
+      const what = loaded.pending === undefined ? 'It cannot be told whether the Claude app loaded the installed plugin' : 'The Claude app did not load the installed plugin'
+      return { ok: false, reason: `${what}, asked ${asks} more times: ${loaded.reason}${askFault}` }
+    }
     const askedAt = await $.clock.now()
     if ((await updateOwned($, release, cur => ({ ...cur, load: { version, asks: asks + 1, askedAt } }))) === null) continue
     const root = String($.plugin.root)
     const asked = await runUpdateScript($, [`${root}/scripts/ask-reload.mjs`, root], await $.process.hookEnv(), RELOAD_CHECK_TIMEOUT_MS, 'the ask for a reload')
-    if (!asked.ok) return asked
+    if (!asked.ok && asked.final) return asked
+    askFault = asked.ok ? '' : `; the last ask failed: ${asked.reason}`
     missed = null
   }
 }
@@ -1243,7 +1255,8 @@ async function noteUpdateReady($: any): Promise<void> {
   if (!claimed) return
   const outcome = await tellEvent($, UPDATE_READY_EVENT, null, await hookBudget($, null), { extra: UPDATE_READY_SLOTS, mechanisms: ['plugin.prompt'] })
   if (outcome.kind === 'texts' && outcome.entries.length > 0) {
-    for (const text of outcome.entries) tellModelAwake($, text)
+    // into the running turn: the agent must not go on for the rest of a long one before it hears that it has to compact
+    for (const text of outcome.entries) tellModelAwake($, text, { entersTurn: true })
     return
   }
   await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
@@ -1780,15 +1793,15 @@ async function tellModel($: any, text: string): Promise<void> {
 }
 
 // tell the model something it must ACT on while the person types nothing (a permission decision, a sign-in's outcome): by a prompt
-// of its own (submitEvent), which wakes an idle session and queues behind a running turn.
+// of its own (submitEvent), which wakes an idle session and queues behind a running turn, or enters it (`entersTurn`).
 // `tellModel`'s append is only read on the session's next turn, which an idle agent waiting on the person never starts.
-// The caller never waits for it: the prompt enters only when the running turn ends, and a hook waiting for that would hold the very turn. A text that did not enter is a toast.
-function tellModelAwake($: any, text: string): void {
-  detach($, 'Telling the session', tellAwakeNow($, text))
+// The caller never waits for it: the prompt enters during the running turn or when it ends, and a hook waiting for that would hold the very turn. A text that did not enter is a toast.
+function tellModelAwake($: any, text: string, options: SubmitOptions = {}): void {
+  detach($, 'Telling the session', tellAwakeNow($, text, options))
 }
 
-async function tellAwakeNow($: any, text: string): Promise<void> {
-  const failure = await submitEvent(relayLine(text))
+async function tellAwakeNow($: any, text: string, options: SubmitOptions): Promise<void> {
+  const failure = await submitEvent(relayLine(text), options)
   if (failure !== null) notToldToast($, failure, text)
 }
 
@@ -5168,7 +5181,8 @@ async function restartNotice($: any, asked: RestartAsk): Promise<string | null> 
     told = asked
   } else {
     try {
-      told = restartNoticeText(await $.mcp.call(SERVER, RESTART_NOTICE_TOOL, asked.args))
+      const answer = await $.mcp.call(SERVER, RESTART_NOTICE_TOOL, asked.args)
+      told = restartNoticeText(answer, await isUpdating($))
     } catch (err: any) {
       const message = String(err?.message ?? err)
       const refusal = classifierRefusal(message)

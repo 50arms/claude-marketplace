@@ -46,6 +46,9 @@ export function pluginInstallOf(root) {
 /** Claude Code's record of installed plugins, for a marketplace install. */
 export const registryFile = (install) => path.join(install.pluginsDir, "installed_plugins.json");
 
+/** The record lists no install of the plugin: unlike a record that cannot be read now, no later read changes that. */
+export class NotInstalledError extends Error {}
+
 /** The scopes the plugin is installed in, from the plugins dir's `installed_plugins.json`: `[{scope, projectPath?, version}]`. */
 export function installedScopes(install) {
   const file = registryFile(install);
@@ -56,7 +59,7 @@ export function installedScopes(install) {
     throw new Error(`cannot read ${file} (${err.code ?? err.message}), so the installed plugin's scopes are unknown`);
   }
   const entries = record?.plugins?.[install.key];
-  if (!Array.isArray(entries) || entries.length === 0) throw new Error(`${file} lists no install of ${install.key}`);
+  if (!Array.isArray(entries) || entries.length === 0) throw new NotInstalledError(`${file} lists no install of ${install.key}`);
   return entries.map((e) => ({ scope: e.scope, projectPath: e.projectPath, version: e.version }));
 }
 
