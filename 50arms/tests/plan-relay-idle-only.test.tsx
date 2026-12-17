@@ -19,8 +19,8 @@ const SUB = { agent_id: 'a1', agent_type: 'general-purpose' } as any
 // the model's own connect that takes a queued card job, and its leave of that card
 const CONNECT_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7' } as any
 const LEAVE_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7', disconnect: true } as any
-// longer than the waits the plugin needs to see the session idle
-const LONG_IDLE_MS = 5 * WAIT_MS
+// longer than the two waits the plugin needs to see the session idle
+const LONG_IDLE_MS = 3 * WAIT_MS
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 // the model's own call that the dashboard counts as the session at work
 const CARD_READ = { tool: API, method: 'GET', path: '/api/issues/CP-7' } as any
