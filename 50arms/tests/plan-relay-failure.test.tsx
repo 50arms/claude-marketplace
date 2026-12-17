@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
-import { test, bandSilent, eventsWarned, relayPhase, SURFACES, SIGN_IN_HALT, answerPlanConnect, forceRefresh, dashboard, startSession } from './plan-kit'
+import { test, bandSilent, eventsWarned, relayPhase, REQUIRED_VERSIONS_RUN, SURFACES, SIGN_IN_HALT, answerPlanConnect, forceRefresh, dashboard, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
 const answer = (body: unknown) => ({ value: { content: [{ type: 'text', text: JSON.stringify(body) }], isError: false } })
@@ -85,6 +85,7 @@ for (const surface of SURFACES) {
     for (const field of ['urgent', 'idleOnly', 'acks'] as const) {
       test(`a record with no ${field} stops the relay with the restart to load the current platform MCP, told once, never retried, nothing delivered`, async ($, on) => {
         const d = dashboard(on)
+        d.world.clientVersions = REQUIRED_VERSIONS_RUN
         const full: Record<string, unknown> = { cursor: 'c4', text: 'y', urgent: false, idleOnly: false, acks: [] }
         delete full[field]
         d.relay.server.script.push(() => answer({ events: [{ cursor: 'c3', text: 'x', urgent: false, idleOnly: false, acks: [] }, full] }))

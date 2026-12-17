@@ -10,7 +10,7 @@ import { BACKOFF_MS } from '../hooks/relay/config'
 import { ACK_IN_FLIGHT_MAX, ackedEventId, clearInFlight, fromPending, markInFlight, shouldDropResend, StalePendingError, toPending } from '../hooks/relay/outbox'
 import { OUTDATED_SERVER_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, outdatedServerDetail } from '../hooks/relay/text'
 import { MCP_OUTDATED_REASON } from '../hooks/update/session-update'
-import { test, bandSilent, relayPhase, SURFACES, dashboard, startSession } from './plan-kit'
+import { test, bandSilent, relayPhase, REQUIRED_VERSIONS_RUN, SURFACES, dashboard, startSession } from './plan-kit'
 
 const KEY = 'relayCursor:sess-own'
 const START = { turnId: 't1' } as any
@@ -168,6 +168,7 @@ for (const surface of SURFACES) {
 
     test('records from a server that sends no acks list stop the relay with the restart to load the current platform MCP, told once, never retried', async ($, on) => {
       const d = dashboard(on)
+      d.world.clientVersions = REQUIRED_VERSIONS_RUN
       d.relay.server.script.push(() => answer({ events: [{ cursor: 'c3', text: 'x', urgent: false, idleOnly: false }] }))
       await startSession($, d, surface)
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })

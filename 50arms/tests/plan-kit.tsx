@@ -74,6 +74,9 @@ export const EVENT_TEXT = (event: string) => `The ${event} text.`
 // DX-9 in flight, no running sub-agent and a clean checkout of main. `TOLD(event)` is everything a start of that event is told on a connected session.
 export const COMPACTED_MARK = 'Your conversation was just compacted'
 export const CLEARED_MARK = 'Your conversation was just cleared'
+// `clientVersions` of the session's own row, as the dashboard always sends it, for a session that runs the versions it must: no update is coming to it
+export const REQUIRED_VERSIONS_RUN = { outdated: false, mcp: { version: '0.1.648', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
+
 export const BRIEFING_SLOTS = ['owed_list', 'plan_id', 'plan_name', 'card_list', 'agent_list', 'git_status']
 export const BRIEFING_TEMPLATE = `[50 ARMS] ${COMPACTED_MARK}. Resume now, without asking the person. Comments you still owe an answer: {{slot:owed_list}}. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Open cards on your plan: {{slot:card_list}}. Start a sub-agent on every card nothing holds, and read each card before you act on it. Sub-agents running: {{slot:agent_list}}. Work not pushed, {{slot:git_status}}.`
 export const CLEARED_TEMPLATE = `[50 ARMS] ${CLEARED_MARK}. Read each card before you act on it. Your plan is {{slot:plan_id}} {{slot:plan_name}}. Open cards on your plan: {{slot:card_list}}.`

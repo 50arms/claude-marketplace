@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { BACKOFF_MS } from '../hooks/relay/config'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
-import { test, dashboard, startSession } from './plan-kit'
+import { test, dashboard, REQUIRED_VERSIONS_RUN, startSession } from './plan-kit'
 
 const FIRST = '/work/app'
 const SECOND = '/work/plugins'
@@ -35,7 +35,10 @@ describe('the folder the session stands in, on every wait of the relay', () => {
   // CP-301: a server that refuses the folder is older than the plugin: the relay stops with the update step, delivers nothing and never waits without the folder
   for (const refusesRoot of ['rejection', 'error result'] as const) {
     test(`a server that refuses the folder (its refusal a ${refusesRoot}) stops the relay with the restart to load the current platform MCP, and never waits without it`, async ($, on) => {
-      const d = await started($, on, d => (d.relay.server.refusesRoot = refusesRoot))
+      const d = await started($, on, d => {
+        d.world.clientVersions = REQUIRED_VERSIONS_RUN
+        d.relay.server.refusesRoot = refusesRoot
+      })
       d.relay.push({ cursor: 'c1', text: 'c1' })
       await d.clock.advance(BACKOFF_MS[0] + 60_000)
       expect(texts(d)).toEqual([])

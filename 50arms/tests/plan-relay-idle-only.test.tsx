@@ -8,7 +8,7 @@ import { readWaitAnswer } from '../hooks/relay/answer'
 import { COUNTED_AGAIN_MS, WAIT_MS } from '../hooks/relay/config'
 import { isCountedCall } from '../hooks/relay/counted-call'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
-import { test, dashboard, startSession, answerEngineClear, engineClears } from './plan-kit'
+import { test, dashboard, REQUIRED_VERSIONS_RUN, startSession, answerEngineClear, engineClears } from './plan-kit'
 
 const KEY = 'relayCursor:sess-own'
 const START = { turnId: 't1' } as any
@@ -260,7 +260,7 @@ describe('a record meant only for an idle session', () => {
 
   // CP-301: a server too old to mark the records is refused loudly, never served on a degraded path that delivers unmarked nudges
   test('a server too old to mark the records stops the relay with the restart to load the current platform MCP, and delivers none of them', async ($, on) => {
-    const d = await started($, on)
+    const d = await started($, on, d => (d.world.clientVersions = REQUIRED_VERSIONS_RUN))
     await push(d, { cursor: 'c1', text: 'one', idleOnly: undefined })
     expect(texts(d)).toEqual([])
     expect(d.relay.told).toEqual([`[50 Arms plan event] events stopped: events are NOT reaching this session: ${outdatedServerDetail('its events carry no idleOnly')}. Fix: ${OUTDATED_SERVER_FIX}.`])
