@@ -163,6 +163,20 @@ describe('a card session in its repo\'s main checkout', () => {
     expect(app.entered).toEqual([])
   })
 
+  test('a command that fails with a long message is refused with the reason it opens with, the way out it ends with and a mark for the part left out', async ($, on) => {
+    const { d } = build(on)
+    const reason = `add-adhoc-worktree: refusing to make card/${CARD}: the registered commit 18eccfa459f55650291935385db9249281172cfc of AB-3, which this card depends on, does not merge cleanly onto the base built from the landing queue`
+    const files = Array.from({ length: 50 }, (_, i) => `src/system-analytics/host-series-${i}.test.ts`)
+    const wayOut = `To start it from the target branch alone, run make add-worktree ID=${CARD} BASE=origin/main`
+    d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: `${reason}, in ${files.join(', ')}. ${wayOut}\n` }
+    await startSession($, d, 'desktop')
+    const refused = (await edit($)).deny
+    expect(refused).toContain(reason)
+    expect(refused).toContain(wayOut)
+    expect(refused).toMatch(/\[… \d+ characters left out …\]/)
+    expect(refused).not.toContain(files[25])
+  })
+
   test('a first edit moves the session and is refused once, with the folder; the repeat goes through and reads nothing of 50 Arms', async ($, on) => {
     const { d, app } = build(on)
     await startSession($, d, 'desktop')
