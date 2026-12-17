@@ -219,10 +219,10 @@ export type Held = { bundle: Bundle; confirmedAt: number }
 // What an agent context (the main conversation, or a sub-agent by its id) was already told: `told[key]` lists the cards a once-only text was told under (`''` for no card). A compaction or clear of the context empties it.
 export type Told = Record<string, string[]>
 
-export type FloorReason = 'signed_out' | 'loading' | 'dashboard_unreachable' | 'fetch_failed' | 'plugin_outdated' | 'key_revoked' | 'relay_broken' | 'classifier_refused' | 'stale_mcp'
+export type FloorReason = 'signed_out' | 'unconfirmed' | 'loading' | 'dashboard_unreachable' | 'fetch_failed' | 'plugin_outdated' | 'key_revoked' | 'relay_broken' | 'classifier_refused' | 'stale_mcp'
 
-// Why an agent context has no current bundle (a hold's reason): every floor reason but signed out, which holds nothing, and loading, which is the first phase of every hold.
-export type HoldReason = Exclude<FloorReason, 'signed_out' | 'loading'>
+// Why an agent context has no current bundle (a hold's reason): every floor reason but signed out, which holds nothing, and unconfirmed and loading, which are told in the first phase of every hold.
+export type HoldReason = Exclude<FloorReason, 'signed_out' | 'unconfirmed' | 'loading'>
 
 // A hold: since when (epoch ms, the first failure of this context's run of failures), why, and what its report needs.
 // a plugin event whose delivery failed and that no start event owes: told again, with the same matchers and slots, at the context's next tool call
@@ -243,8 +243,8 @@ export type Hold = {
   undelivered?: true
   // the events of this context that failed to be delivered and are not owed (a tool or sub-agent stop text): told again at its next tool call, and the hold ends only when none is left
   retell?: Retell[]
-  // the phase this context was last told (the loading line, then the hold line): each is told once, beside a tool result, never as a refusal
-  noticed?: 'loading' | 'held'
+  // the line this context was last told (the unconfirmed line while it is owed nothing, the loading line while it is owed texts, then the hold line): each is told once, beside a tool result, never as a refusal
+  noticed?: 'unconfirmed' | 'loading' | 'held'
 }
 
 export type Holds = Record<string, Hold>

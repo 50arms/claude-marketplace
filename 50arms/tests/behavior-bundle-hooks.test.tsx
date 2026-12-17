@@ -114,18 +114,41 @@ for (const surface of SURFACES) {
     })
 
     describe('a bundle that cannot be had', () => {
-      test('a session holding a bundle is held once it is no longer current: the loading line for 2 minutes (a deploy), then the hold line, each told once, and every tool call runs', async ($, on) => {
+      // CP-392: a deploy restart outlasts the hook deadline, and an agent that has its instructions was told they were still to come
+      for (const agent of ['main conversation', 'sub-agent'] as const) {
+        test(`a ${agent} that was told its start and is owed nothing is never told its instructions are missing or on their way when the bundle fetch passes the hook deadline`, async ($, on) => {
+          const d = await started($, on)
+          await firstPrompt($, 'startup')
+          const agentId = agent === 'sub-agent' ? SUB.agent_id : undefined
+          if (agentId !== undefined) expect((await $.classic.SubagentStart(SUB)).additionalContext).toEqual([EVENT_TEXT('sub_agent_start')])
+          d.world.contextHangs = true
+          await d.clock.advance(2 * MIN)
+          const pending = tool($, agentId)
+          await d.clock.settle()
+          await d.clock.advance(CONTEXT_DEADLINE_MS)
+          const ran = await pending
+          expect(ran.deny).toBeUndefined()
+          expect(said(ran)).toMatch(/had not answered within the hook deadline.*still apply/)
+          expect(said(ran)).not.toMatch(/loading|could not be delivered|arrive/)
+          const again = tool($, agentId)
+          await d.clock.settle()
+          await d.clock.advance(CONTEXT_DEADLINE_MS)
+          expect(said(await again)).not.toContain('had not answered within the hook deadline')
+        })
+      }
+
+      test('a session holding a bundle and owed nothing is held once the bundle is no longer current: told once that its instructions still apply, then, after 2 minutes, the hold line once, and every tool call runs', async ($, on) => {
         const d = await started($, on)
         await firstPrompt($, 'startup')
         expect((await tool($)).deny).toBeUndefined()
         d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable', unreachable_since: '2026-10-03T08:00:00.000Z' } }
         await d.clock.advance(2 * MIN)
-        const loading = await tool($)
-        expect(loading.deny).toBeUndefined()
-        expect(said(loading)).toMatch(/loading/)
-        expect(said(loading)).not.toMatch(/critical/i)
-        // the loading line is told once, not on every call
-        expect(said(await tool($))).not.toMatch(/loading/)
+        const first = await tool($)
+        expect(first.deny).toBeUndefined()
+        expect(said(first)).toMatch(/still apply/)
+        expect(said(first)).not.toMatch(/critical/i)
+        // told once, not on every call
+        expect(said(await tool($))).not.toMatch(/still apply/)
         await d.clock.advance(RETRY_WINDOW_MS)
         const held = await tool($)
         expect(held.deny).toBeUndefined()
@@ -139,6 +162,23 @@ for (const surface of SURFACES) {
         d.world.bundle.override = undefined
         expect((await $.prompt.submit({ text: 'back' })).context).toBeDefined()
         expect((await tool($)).deny).toBeUndefined()
+      })
+
+      test('a session told that its instructions still apply, then compacted while the bundle is still out, reads once that its texts are loading, and then receives them', async ($, on) => {
+        const d = await started($, on)
+        await firstPrompt($, 'startup')
+        d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
+        await d.clock.advance(2 * MIN)
+        expect(said(await tool($))).toMatch(/still apply/)
+        d.world.momentTexts.compaction = [momentText('Compacted.')]
+        const compacted = await firstPrompt($, 'compact')
+        expect(compacted.context.filter((c: string) => /are loading/.test(c))).toHaveLength(1)
+        expect(said(await tool($))).not.toMatch(/are loading|still apply/)
+        d.world.bundle.override = undefined
+        await d.clock.advance(MIN)
+        const arrived = said(await tool($))
+        expect(arrived).toMatch(/have arrived/)
+        expect(arrived).toContain('Compacted.')
       })
 
       // CP-169: an MCP server older than the plugin refuses the bundle fetch's `reply_to_file`; the hold has its own reason and ends once the server is current. Every call runs (dan, 2026-11-28)
@@ -512,7 +552,7 @@ for (const surface of SURFACES) {
       await firstPrompt($, 'startup')
       d.world.bundle.override = { status: 500, body: { error: 'boom' } }
       await d.clock.advance(2 * MIN)
-      expect(said(await tool($))).toMatch(/loading/)
+      expect(said(await tool($))).toMatch(/still apply/)
       await d.clock.advance(RETRY_WINDOW_MS + MIN)
       expect(said(await tool($))).toMatch(/relay that tells this session when its instructions change is broken/)
     })
@@ -527,7 +567,7 @@ for (const surface of SURFACES) {
       const pending = $.prompt.submit({ text: 'next' })
       await d.clock.settle()
       await d.clock.advance(4_000)
-      expect(((await pending).context ?? []).join('\n')).toMatch(/loading/)
+      expect(((await pending).context ?? []).join('\n')).toMatch(/still apply/)
       // a sub-agent has no hold of its own: its call waits its own first wait, and its refusal names the fetch not answering, not the main context's reason
       const sub = tool($, 'a1')
       await d.clock.settle()

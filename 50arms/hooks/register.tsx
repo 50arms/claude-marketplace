@@ -12,11 +12,11 @@ import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, RoleRead, Told } from './bundle/bundle'
 import { CARD_TYPE_BASE, SIGN_IN_INVITATION, floorBody, workflowText } from './bundle/floor'
 import type { WorkflowPart } from './bundle/floor'
-import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn, holdReport, leavesQueue, leavesReadyList, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
-import type { Failure, Hold, Retell } from './bundle/hold'
+import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdOn, holdReport, isNoticeDue, leavesQueue, leavesReadyList, noticeLine, noticeOf, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
+import type { Failure, Hold, Notice, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
+import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, hookTold, isHeard, isRoleTold, keepItems, lacksMoments, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, textsWait, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, opened, retryDelay, settled } from './permission/prompts'
 import type { PromptReport, PromptState } from './permission/prompts'
@@ -4732,11 +4732,11 @@ async function takeFinishedAgents($: any): Promise<FinishedAgent[]> {
 
 // the finish of sub-agents, handed with the main session's next action (a prompt or a tool result): who finished (`extra`: one whose final task notice is this very prompt), then the
 // bundle's `subagent.stop` texts once; none when nothing finished since the last action
-async function subagentStopEntries($: any, budget: Budget, extra: FinishedAgent[] = []): Promise<string[]> {
-  const finished = [...(await takeFinishedAgents($)), ...extra]
+async function subagentStopEntries($: any, budget: Budget): Promise<string[]> {
+  const finished = await takeFinishedAgents($)
   if (finished.length === 0) return []
   // who finished is the `subagent.finished` text, then the `subagent.stop` texts
-  const named = await tellEvent($, 'subagent.finished', null, budget, { extra: { sub_agent_labels: finished.map(f => f.label).join('; ') } })
+  const named = await tellEvent($, 'subagent.finished', null, budget, { toldAgain: true, extra: { sub_agent_labels: finished.map(f => f.label).join('; ') } })
   // a held context is told the hold line (once); the finish goes back to be told with the next action once a bundle arrives, never dropped (the call it rode on runs, dan 2026-11-28)
   if (named.kind === 'held') {
     await update($, finishedAgents, cur => [...finished, ...cur])
@@ -4874,7 +4874,7 @@ async function roleEntries($: any, budget: Budget): Promise<Item[]> {
   if (!(await signedInWithAgent($))) return []
   const key = await roleKeyNow($)
   const now = await read($, behavior)
-  if (now.roleTold === key && now.partsTold === key) return []
+  if (isRoleTold(now, key)) return []
   // a role that failed is told again by the hold's retell, the one retry (the next tool call): this hook starts no fetch of its own
   if ((now.holds[mainContext]?.retell ?? []).some(r => r.event === BIND_EVENT)) return []
   const outcome = await tellEvent($, BIND_EVENT, null, budget)
@@ -5126,14 +5126,16 @@ async function onPromptStamp($: any, e: any, next: any) {
 async function promptItems($: any, e: any, budget: Budget): Promise<Item[]> {
   const pending = await takeTry($, budget, takeStart)
   const signedIn = await signedInWithAgent($)
+  // the finish this prompt announces waits with the others before anything is told, so a held context's line counts it as owed
+  const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
+  if (finished.length > 0) await update($, finishedAgents, cur => [...cur, ...finished])
   const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
   // the moments the conversation still owes ride with the prompt, as the start events it was owed did
   const owed = await owedMomentEntries($, budget)
   const owedItems = [...owed.items, ...(owed.held === null || owed.held.text === null ? [] : asItems([owed.held.text]))]
   const entries = await noticeStartEntries($, pending, 'prompt', MAIN_AGENT, budget)
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
-  const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
-  const stopped = await subagentStopEntries($, budget, finished)
+  const stopped = await subagentStopEntries($, budget)
   return [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped)]
 }
 
@@ -5246,14 +5248,15 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   if (typeof e.agentId === 'string' && (await read($, spawnedAgents))[e.agentId]?.messageWaiting === true) await updateSpawned($, e.agentId, messageTaken)
   // a call another hook or the person denied still carries the notice
   if (r.deny !== undefined) return { items: notice }
+  // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told.
+  // It is counted before anything else of this result is told, so a held context's line never calls that role owed
+  const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
   // a sub-agent's compaction briefs that sub-agent, in its own tool result
   const briefing = e.agentId === undefined ? null : await takeAgentBriefing($, e.agentId, budget)
   // what the bundle tells at this call: the tool events (matched by the tool, its command and its path) and, for a skill, the skill's own
   const bundled = await toolBundleTexts($, e, budget)
   // a finished sub-agent's reminder to record its result is the MAIN session's, handed with its next action
   const stopped = e.agentId === undefined ? await subagentStopEntries($, budget) : []
-  // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told
-  const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
   const start = e.agentId === undefined ? await noticeStartEntries($, await takeTry($, budget, takeStart), 'tool', MAIN_AGENT, budget) : await noticeStartEntries($, null, 'tool', e.agentId, budget)
   // a connect's result whose role is whole is already large, and how much one result and the plugin's entries may carry together is unmeasured: all of these ride the next hook
   return { items: [...notice, ...connected.notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped)], defers: connected.told }
@@ -6597,7 +6600,7 @@ function pacingEnv($: any, signal: AbortSignal | null) {
   }
 }
 
-// The reason of a refused sub-agent start, told to the loop that asked for it (`agentId`, undefined for the main conversation): its parts in order, each worded by `workflowWords`, all within one hook deadline. A loading or hold line
+// The reason of a refused sub-agent start, told to the loop that asked for it (`agentId`, undefined for the main conversation): its parts in order, each worded by `workflowWords`, all within one hook deadline. A held context's line
 // met on the way ends the reason, so it is never lost. Never rejects: the start is refused whatever the bundle does, so a fault is shown to the person and the reason is the floor lines.
 // A session not signed in with an agent (a dispatched orchestrator, which has the server `platform` only) reads no bundle: its reason is the floor lines at once, as the Stop's is.
 async function refusalWords($: any, parts: readonly WorkflowPart[], agentId: string | undefined, signal: AbortSignal | null): Promise<string> {
@@ -6948,7 +6951,7 @@ async function onReportStop($: any, e: any, next: any) {
   const reasons: string[] = []
   for (const part of parts) {
     const worded = await workflowWords($, part, null, 'plugin.stop_block', budget)
-    // a context that turned out held at this stop gets no block for it, and the loading line this read marked told is dropped, not told beside its next tool result (the hold line, after two minutes, still is). What was worded before it was counted told, so the block still carries that
+    // a context that turned out held at this stop gets no block for it, and the line before the hold line that this read marked told is dropped, not told beside its next tool result (the hold line, after two minutes, still is). What was worded before it was counted told, so the block still carries that
     if (worded.outcome.kind === 'held') break
     reasons.push(worded.words)
   }
@@ -7936,7 +7939,7 @@ async function openHoldReport($: any, key: string, hold: Hold, now: number): Pro
 
 // ---- telling an event ----
 
-// `held`: the context has no current bundle; `text` is its loading or hold line, null once that phase was already told (holdNotice)
+// `held`: the context has no current bundle; `text` is the line it is due, null when none is (holdNotice)
 // `groups`: the number of the text each entry was cut from (the entries of one group are pieces of one text)
 // `tryId`: the try that told the role (`session.bind` only)
 type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[]; tryId?: string } | { kind: 'signed-out' } | { kind: 'held'; text: string | null }
@@ -7946,7 +7949,8 @@ type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[]; tryId?
 // `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (`entriesOf`).
 // `role`: the role a model's connect reply carried whole (`session.bind` only): it is counted told and reported, never fetched, and no entry is rendered for it (the reply already carried it).
 // `parts`: the card's policy parts the same reply carried whole, `[]` when the dashboard serves none; absent when the reply left them out, so this call claims neither them nor a fetch of them and the next hook tells them alone.
-type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; role?: BundleComputed; parts?: readonly BundleComputed[]; subAgentStart?: boolean }
+// `toldAgain`: the caller keeps what this event tells and tells it again when the context is held.
+type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; toldAgain?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; role?: BundleComputed; parts?: readonly BundleComputed[]; subAgentStart?: boolean }
 
 // the slots the plugin owns, filled for the ones an event's texts name
 // Each source a slot needs is read only when a named slot needs it, and ends by `deadlineAt` (the hook's one deadline), a source cut off by it being a stated failure.
@@ -8025,16 +8029,21 @@ async function callTimeReads($: any, budget: Budget, reads: readonly BundleReadS
 type OwnText = { computed: BundleComputed; place: number }
 const ownTexts = (read: RoleRead, claim: RoleClaim): OwnText[] => [...(claim.role && read.role !== null ? [{ computed: read.role, place: 0 }] : []), ...(claim.parts ? read.parts.map((computed, i) => ({ computed, place: i + 1 })) : [])]
 
-// The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then its loading or hold line, once per phase (`owes`: a start event, owed and told once a bundle arrives).
+// The one way an event is told. The main conversation or a sub-agent (by its id) is held when no current bundle can be had: the answer is then the line it is due (holdNotice) (`owes`: a start event, owed and told once a bundle arrives).
 async function tellEvent($: any, event: string, agentId: unknown, budget: Budget, moment: MomentIn = {}): Promise<EventOutcome> {
   const key = agentKeyOf(agentId)
   // this event as its hook saw it, owed so when it cannot be told now: an owed start is told later with the matcher fields and slots of its own moment
   const owedNow: OwedEvent = { event, matchers: moment.matchers ?? {}, extra: moment.extra ?? {} }
+  // a role the reply carried is told whatever the bundle does: with none to report it against it is counted told, unreported, before the context's line is chosen, so that line never calls it owed
+  const claimCarried = async (): Promise<void> => {
+    if (moment.role !== undefined) await claimRole($, budget, { parts: moment.parts !== undefined, besideMoment: true })
+  }
   const ensured = await ensureBundle($, key, moment.waitMs ?? BUNDLE_WAIT_MS, budget)
+  if (ensured.kind !== 'ready') await claimCarried()
   if (ensured.kind === 'signed-out') return { kind: 'signed-out' }
   if (ensured.kind === 'held') {
     if (moment.owes === true) await update($, behavior, cur => ({ ...cur, owed: owe(cur.owed, key, owedNow) }))
-    return { kind: 'held', text: await holdNotice($, key, ensured.hold, await $.clock.now()) }
+    return { kind: 'held', text: await holdNotice($, key, ensured.hold, await $.clock.now(), moment.toldAgain === true) }
   }
   const bundle = ensured.bundle
   const card = await cardNow($)
@@ -8094,6 +8103,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
     if (role !== null) await oweTry($, budget, role)
     if (!(err instanceof BundleShapeError)) throw err
     await rewind()
+    await claimCarried()
     // a text that cannot be delivered (a bundle that cannot be evaluated, a sub-agent's open refs that could not be fetched, a file that could not be written) is no text: the context is held, as for a fetch that failed, and every sub-agent start event this call took or told is owed again
     // the events owed again are recorded before the hold is placed: a hold for an owed event survives bundle answers until that event is delivered (the bundle is current, so nothing else would end it, and a hold every answer dropped would never leave the loading line)
     const owedAgain = moment.owes === true ? [...owed, owedNow] : owed
@@ -8125,8 +8135,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
 // A hold placed for a text that could not be delivered ends once the context owes nothing more: no start event, no moment (one a hook is telling now may still fail) and no text to tell again.
 async function releaseWhenDelivered($: any, key: string): Promise<void> {
   const after = await read($, behavior)
-  const owesMoment = key === MAIN_KEY && momentOpen(after)
-  if (after.holds[key]?.undelivered === true && after.owed[key] === undefined && !owesMoment && after.holds[key]?.retell === undefined) await releaseHolds($, [key], await $.clock.now(), await pluginVersion($), cur => cur, true)
+  if (after.holds[key]?.undelivered === true && !textsWait(after, key)) await releaseHolds($, [key], await $.clock.now(), await pluginVersion($), cur => cur, true)
 }
 
 // The try of a call that tells the role outside a moment (state.ts `takeRole`), or null when both the role and the parts are told already, or are another hook's or a moment's to tell.
@@ -8189,7 +8198,7 @@ async function tellMoment($: any, taken: MomentTry, at: MomentAt, budget: Budget
 
 // The main conversation's owed moments, told with its next prompt or beside its next tool result: each is taken off the list before it is read (`takeTry`: two hooks landing together read it once) and read
 // again with its own id; a read that fails owes it again and stops there, so the moments not yet tried stay owed in their order. A session that is not signed in leaves them owed.
-// `held`: a read failed and the context is held (with its loading or hold line, null once that phase was told).
+// `held`: a read failed and the context is held (with the line it is due, null when none is).
 async function owedMomentEntries($: any, budget: Budget): Promise<{ items: Item[]; held: { text: string | null } | null }> {
   const items: Item[] = []
   if (!(await signedInWithAgent($))) return { items, held: null }
@@ -8213,24 +8222,32 @@ async function workflowWords($: any, part: WorkflowPart, agentId: unknown, mecha
 // the texts an event told a hook that carries them as context
 const textsOf = (outcome: EventOutcome): string[] => (outcome.kind === 'texts' ? outcome.entries : [])
 
-// ... or, for a hook that is also where a held context is told it is held (`TOLD_ON`, hooks/bundle/floor.ts lists them all), its loading or hold line when not yet told
+// ... or, for a hook that is also where a held context is told it is held (`TOLD_ON`, hooks/bundle/floor.ts lists them all), the line it is due
 const textsOrNotice = (outcome: EventOutcome): string[] => (outcome.kind === 'held' ? (outcome.text === null ? [] : [outcome.text]) : textsOf(outcome))
 
-// dan, 2026-11-28: a held context is told it is held, never refused: "a dashboard bug must never take away an agent's ability to work". Each phase (the loading line,
-// then the hold line) is told once, beside the result of a call that runs; a later call of the same phase is told nothing.
-async function holdNotice($: any, key: string, hold: Hold, now: number): Promise<string | null> {
-  const phase = phaseOf(hold, now)
-  let tell = false
+// dan, 2026-11-28: a held context is told it is held, never refused: "a dashboard bug must never take away an agent's ability to work". Each line (the unconfirmed or the loading line,
+// then the hold line) is told once, beside the result of a call that runs; a later call is told nothing until another line is due. `toldAgain`: the caller holds a text it tells again, which no state names yet.
+async function holdNotice($: any, key: string, hold: Hold, now: number, toldAgain = false): Promise<string | null> {
+  const waits = toldAgain || (await waitsOutsideBehavior($, key, now))
+  const roleKey = key === MAIN_KEY ? await roleKeyNewest($) : null
+  let due: Notice | null = null
   await update($, behavior, cur => {
     const held = cur.holds[key]
-    tell = held?.noticed !== phase
-    if (!tell) return cur
-    return held === undefined ? cur : { ...cur, holds: { ...cur.holds, [key]: { ...held, noticed: phase } } }
+    const notice = noticeOf(hold, now, waits || hold.undelivered === true || textsWait(cur, key) || (roleKey !== null && !isRoleTold(cur, roleKey)))
+    due = isNoticeDue(held?.noticed, notice) ? notice : null
+    if (due === null || held === undefined) return cur
+    return { ...cur, holds: { ...cur.holds, [key]: { ...held, noticed: due } } }
   })
-  return tell ? holdLine(hold, now, await isUpdating($)) : null
+  return due === null ? null : noticeLine(hold, due, await isUpdating($))
 }
 
-// What a context reads beside the result of its next tool call, which always runs: the loading or hold line when it is held (once per phase), and a context whose owed start texts
+// Whether a text waits for this context that the behavior state does not name: a finished sub-agent's reminder (the main conversation's), or the texts of a sub-agent's own compaction.
+async function waitsOutsideBehavior($: any, key: string, now: number): Promise<boolean> {
+  if (key !== MAIN_KEY) return liveCompacting(await read($, compacting), now).agents[key]?.done === true
+  return (await read($, finishedAgents)).length > 0
+}
+
+// What a context reads beside the result of its next tool call, which always runs: the line it is due when it is held (holdNotice), and a context whose owed start texts
 // just arrived reads them there. It tells the owed events, and the events whose delivery failed and that no start owes (the hold's `retell`), one at a time with the moment they failed on;
 // the tool event's own texts are told with the call's result too.
 async function noticeBeforeTool($: any, agentId: unknown, budget: Budget): Promise<Item[]> {
@@ -8284,9 +8301,7 @@ async function noteConnect($: any, e: any, r: any, budget: Budget): Promise<{ to
   // the parts the reply carried whole are told with the role; left out (or cut), the next hook tells them alone
   const parts = carried.parts.kind === 'whole' ? carried.parts.parts : undefined
   const outcome = await tellEvent($, BIND_EVENT, null, budget, { role: carried.role, ...(parts === undefined ? {} : { parts }) })
-  // no bundle to report it against (signed out, or the bundle is held): the model still has the role, so it is counted told, unreported
-  if (outcome.kind !== 'texts') await claimRole($, budget, { parts: parts !== undefined, besideMoment: true })
-  // a held bundle's loading or hold line leads the result, as the other hooks' notice does
+  // a held bundle's line leads the result, as the other hooks' notice does
   return { told: true, notice: textsOrNotice(outcome).map(text => ({ text, role: false, lead: true })) }
 }
 
