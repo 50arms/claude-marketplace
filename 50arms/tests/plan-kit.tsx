@@ -724,6 +724,14 @@ export function dashboard(
     // CP-292: the open-permission-prompt reports (PUT /api/plan-sessions/me/permission-prompt) the stand-in took, in order, as the route stores them: a report at or before the stored `reported_at` answers `stale` and changes nothing
     permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
     permissionPromptStored: null as { open_since: string | null; reported_at: string } | null,
+    // CP-366: each report of what the session's person typed (POST /api/plan-sessions/me/person-message) that reached the stand-in, taken or refused, in order
+    personMessages: [] as string[],
+    // whether the dashboard reads the session as talking with its person: `other` sets it, `ready` ends it, and a sign-in that carries the platform server's noted report (`personNoted`) sets it
+    personTalking: false,
+    // the report the platform server holds in its memory for the session's next sign-in (`person_wrote` on any session_connect); a test that restarts the server sets it to false
+    personNoted: false,
+    // a platform server from before the report refuses `person_wrote` as an unknown key
+    personWroteRefused: false,
     // DX-4993: the context `$.session.usage()` answers (tokens now, the model's window): none by default, a session before its first response
     context: {} as { tokens?: number; window?: number },
     // DX-4993: files on the fixture's disk by path (the compaction control the relay writes), as `$.fs.exists` / `$.fs.read` see them
@@ -1474,6 +1482,18 @@ export function dashboard(
       world.permissionPromptStored = e.args.body
       return { value: reply({ outcome: e.args.body.open_since === null ? 'cleared' : 'recorded' }) }
     }
+    // CP-366: the report of what the person typed; a `reportReplies` entry for the route answers an error or a delay, and a session with no key is answered its sign-in halt, which reaches no dashboard
+    if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/person-message') {
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
+      world.personMessages.push(e.args.body.message)
+      sequence.push(`person ${e.args.body.message}`)
+      const over = world.reportReplies['POST /api/plan-sessions/me/person-message']
+      if (over?.delayMs !== undefined) await clock.sleep(over.delayMs)
+      if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'person message boom' }, over.status) }
+      world.personTalking = e.args.body.message === 'other'
+      return { value: reply({ talking_since: world.personTalking ? new Date(clock.now()).toISOString() : null, ready: null }) }
+    }
     // DX-5694: the turn activity sends (PUT /api/plan-sessions/me/turn-activity), kept in their own list so every suite that asserts on `reports` stays about its own subject
     if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/turn-activity') {
       const over = world.reportReplies[`PUT ${e.args.path}`]
@@ -1551,6 +1571,10 @@ export function dashboard(
     if (e.server === SERVER && e.tool === 'session_connect' && e.args.registration_only === true) {
       const machine = world.machine
       machine.calls.push(e.args)
+      if (e.args.person_wrote === true) {
+        if (world.personWroteRefused) return { deny: 'MCP error -32602: Invalid arguments for tool session_connect: [{"code":"unrecognized_keys","keys":["person_wrote"],"path":[],"message":"Unrecognized key: \\"person_wrote\\""}]' }
+        world.personNoted = true
+      }
       // an MCP older than the flag refuses it: every tool's input schema is strict
       if (machine.refuse === 'deny') return { deny: 'session_connect: unrecognized key registration_only' }
       if (machine.refuse === 'error') return { value: { content: [{ type: 'text', text: 'MCP error -32602: Invalid arguments: unrecognized key registration_only' }], isError: true } }
@@ -1603,6 +1627,9 @@ export function dashboard(
         const approvedAnswer = () => {
           world.signedOut = null
           world.keyStoredAt = clock.now()
+          // the sign-in carries the report the platform server holds, and the server then holds none
+          if (world.personNoted) world.personTalking = true
+          world.personNoted = false
           if (e.args.target === undefined) return { value: text({ state: 'signed_in', instruction: 'This session is signed in. Call `session_connect` with `target` to connect it to a plan or a card.' }) }
           world.titleSeen = e.args.title
           if (planNumberOf(e.args.target) === undefined) return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target } } }) }

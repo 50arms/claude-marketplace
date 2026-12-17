@@ -120,6 +120,9 @@ export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string
 // the permission prompts open now (an agent context, the tool, the epoch ms it opened), what the last report said, the newest report time, the report 50 Arms is still owed and its failed sends (hooks/permission/prompts.ts).
 export type PromptState = { open: { key: string; tool: string; at: number }[]; wanted: { since: number | null } | null; lastAt: number; pending: { openSince: number | null; reportedAt: number } | null; tries: number }
 
+// what the session's person typed last, as 50 Arms is still owed it (null: it has it), which message that is, whether the person was told it has not arrived, its failed sends, and the copy kept in $.store for the session's next process (hooks/reports/person-message.ts).
+export type PersonReport = { owed: 'ready' | 'other' | null; seq: number; told: boolean; tries: number; saved: 'ready' | 'other' | null }
+
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null }
 
 // what a background task's start leaves for the line that names it while it holds the ready loop's clear: its call's redacted description (null: it gave none) and when it started (epoch ms)
@@ -465,6 +468,8 @@ declare module 'claude-code' {
       heldNotices: { taskId: string; text: string; heldAt: number }[]
       // the permission prompts open now and the report of them 50 Arms is still owed (see hooks/permission/prompts.ts); a module reload keeps an unsent report.
       permissionPrompts: PromptState
+      // the report of what the person typed last that 50 Arms is still owed (see hooks/reports/person-message.ts); a module reload keeps it.
+      personReport: PersonReport
       // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/held-idle.ts).
       agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
       // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled), by agent id, the newest 200 (see hooks/context/record.ts).

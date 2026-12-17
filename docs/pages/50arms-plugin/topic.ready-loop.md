@@ -24,7 +24,7 @@ watch_out_for:
   - "The test runner cannot carry a host's rejection text through $.command.run, so stoppedByPerson is tested as a pure function and its wiring is not."
   - "Release order: the dashboard that serves a change to the job take must run first. A dashboard that still offers a take and expects the plugin to take it would strand the job, and a session on an older plugin cannot serve a dashboard without the take routes."
 provenance:
-  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
+  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -180,7 +180,11 @@ silent, or the dashboard's own rules.
 
 ### A person's `ready` is no word of the plugin's (CP-220, replaces CP-202 and CP-54)
 
-The prompt `ready` or `ready off` is an ordinary prompt to the plugin (only a
+The plugin joins and leaves nothing on the word `ready`: it only tells 50 Arms that the
+person typed it, or typed anything else, and 50 Arms puts the session back on the list
+or keeps it off (CP-366, `topic.dashboard-reports`, "What the person typed").
+
+Beyond that report, the prompt `ready` or `ready off` is an ordinary prompt to the plugin (only a
 signed-out session's model is told to sign in on it, by the invitation above,
 CP-314), and `READY_JOINING`, `READY_OFF` and `READY_REJOIN_PROMPT` are gone. No
 restart judgement prompt exists: a resumed session that is signed in is in the loop
