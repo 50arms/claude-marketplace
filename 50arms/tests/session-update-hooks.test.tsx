@@ -33,7 +33,7 @@ const HIGHER = { outdated: true, mcp: { version: '0.1.646', required: '0.1.660' 
 // a refusal below an endpoint's floor: the model's call to the dashboard answers it, and the plugin asks for the session's row, whose floors name the release
 const REFUSED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_outdated', endpoint: 'GET /api/plans/:id', behind: 'mcp', mcp: { have: '0.1.646', need: '0.1.577' }, plugin: null, message: 'update' } })
 // a run the module of an earlier plugin version left in $.state with a step still working
-const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, load: null, retry: null, tried: null, unreported: false, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
+const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, load: null, retry: null, tried: null, unreported: null, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
 // The ready's compaction has started when the compact command ran; the update's last step then waits for the result `session.compact` settles. The engine raises that event itself, a kit fake's `$` cannot, so the test
 // raises it here, in time (`answer` false leaves the step waiting and the clock where it is).
 const compactionComes = async ($: any, d: any, answer = true) => {
@@ -45,6 +45,15 @@ const compactionComes = async ($: any, d: any, answer = true) => {
     await d.clock.advance(2000)
     await d.clock.settle()
   }
+}
+// The session's tool list names the server it runs: the old one until the end script has run, then `0.1.648`, unless a test sets it
+const newServerListed = (d: any) => {
+  let set: string | null = null
+  Object.defineProperty(d.world, 'noticeDescription', {
+    get: () => set ?? `@50arms/platform-mcp ${scriptRuns(d, 'end-own-server.mjs').length > 0 ? '0.1.648' : '0.1.646'}. Tells the agent about an update.`,
+    set: (text: string) => void (set = text),
+    configurable: true,
+  })
 }
 const scriptRuns = (d: any, name: string) => d.runCalls.filter((argv: string[]) => argv[0] === 'node' && String(argv[1]).endsWith(`/scripts/${name}`))
 
@@ -87,7 +96,7 @@ describe('the update of a session in place', () => {
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
     // the row lists the session behind until the server's end script ran, as the new server's own reads make it current
     Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
-    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    newServerListed(d)
     d.world.processes['node update-for-restart.mjs'] = UPDATED
     d.world.processes['node check-reload.mjs'] = line({ ok: true, version: '0.18.0' })
     d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
@@ -357,6 +366,49 @@ describe('the update of a session in place', () => {
     expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'waiting'])
   })
 
+  // the progress route does not take the reports `refuses` names, for a reason that passes: the session's team agent lapsed for a while
+  const reportsRefused = (d: any, refuses: (body: any) => boolean) => {
+    const key = `POST ${PROGRESS_PATH}`
+    d.world.routeAnswers[key] = (body: any) => (refuses(body) ? { status: 403, body: { error: 'agent_not_held' } } : null)
+    return () => void delete d.world.routeAnswers[key]
+  }
+
+  test('a `waiting` report the dashboard refuses for a while is sent again until it is taken', async ($, on) => {
+    let taken = () => {}
+    const d = await started($, on, 'desktop', {}, d => void (taken = reportsRefused(d, body => body.step === 'waiting')))
+    await minutesPass(d, 2)
+    taken()
+    const before = progress(d).length
+    await minutesPass(d, 10)
+    expect(progress(d).slice(before)).toEqual([{ step: 'waiting', installed: INSTALLED }])
+  })
+
+  test('the error of a step with no try left is reported again until the dashboard takes it', async ($, on) => {
+    let taken = () => {}
+    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': NO_INSTALL }, d => void (taken = reportsRefused(d, body => body.failed !== undefined)))
+    await minutesPass(d, 2)
+    taken()
+    const before = progress(d).length
+    await minutesPass(d, 10)
+    expect(progress(d).slice(before)).toEqual([{ step: 'update', failed: expect.stringContaining('lists no install') }])
+  })
+
+  test('a session that gave up on a silent server starts its update over, in an idle session too, once the server answers again', async ($, on) => {
+    const d = await silentServer($, on)
+    Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
+    await minutesPass(d, 80)
+    const installs = scriptRuns(d, 'update-for-restart.mjs').length
+    // the relay's waits met the same silence
+    d.relay.server.script.push(() => ({ deny: 'the server did not answer' }))
+    d.relay.server.wake?.()
+    await d.clock.settle()
+    d.world.apiHangs = false
+    d.relay.server.wake?.()
+    await minutesPass(d, 3)
+    expect(scriptRuns(d, 'update-for-restart.mjs').length).toBeGreaterThan(installs)
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+  })
+
   test('a behind session no update step can move on is reported failed, naming why it cannot go on', async ($, on) => {
     // a desktop session the engine gave no desktop session id: its own server can never be named, so no try can replace it
     const d = await started($, on, 'desktop', {}, () => {}, COMPACTED, null)
@@ -513,7 +565,7 @@ describe('one owner per step (a higher floor read while a step works)', () => {
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
     let floors: unknown = BEHIND
     Object.defineProperty(d.world, 'clientVersions', { get: () => (floors === HIGHER ? HIGHER : scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : floors), configurable: true })
-    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    newServerListed(d)
     for (const [key, value] of Object.entries({
       'node update-for-restart.mjs': UPDATED,
       'node check-reload.mjs': loaded,
@@ -626,7 +678,7 @@ describe('a fault in the last step never leaves the run busy', () => {
 
   test('a throw while the last step is judged still ends the step on its own release (judged from the session\'s state: it runs the versions it must, so `done`), and the next release starts', async ($, on) => {
     const { d, raise } = await ready($, on)
-    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    newServerListed(d)
     // the compaction comes back, and the step's own bookkeeping (the delete of its mark in the store) fails
     d.world.storeDeleteFails = 'the store refused the delete'
     await agentSaysReady($, d)
@@ -851,6 +903,16 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     expect(d.compactRuns).toHaveLength(1)
   })
 
+  for (const [what, over, report] of [
+    ['that the update waits', { step: 'waiting' }, { step: 'waiting', installed: INSTALLED }],
+    ['of a failed server step with no try left', { step: 'server', failed: 'no new server', retry: { tries: SERVER_TRIES_MAX, at: null } }, { step: 'server', failed: 'no new server' }],
+  ] as const) {
+    test(`a reload while the report ${what} was on its way sends it again`, async ($, on) => {
+      const d = await seeded($, on, RUN({ ...over, busy: false, how: null, unreported: CLOCK_START }))
+      expect(progress(d)[0]).toEqual(report)
+    })
+  }
+
   test('a reload at `waiting` does nothing', async ($, on) => {
     const d = await seeded($, on, RUN({ step: 'waiting', busy: false }))
     expect(progress(d)).toEqual([])
@@ -863,7 +925,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     const reloaded = ($: any, on: any, run: Record<string, unknown> | null, claim: unknown) =>
       startedWith($, on, d => {
         Object.defineProperty(d.world, 'clientVersions', { get: () => (run === null || scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
-        d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+        newServerListed(d)
         d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
         d.world.processes['node end-own-server.mjs'] = line({ ok: true, pid: 321 })
         if (run !== null) d.seedState('sessionUpdate', run)
@@ -941,7 +1003,7 @@ describe('the update before a clear the agent chose', () => {
     const d = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
     Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
-    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    newServerListed(d)
     for (const [key, value] of Object.entries({
       'node update-for-restart.mjs': UPDATED,
       'node check-reload.mjs': line({ ok: true, version: '0.18.0' }),
@@ -1020,7 +1082,7 @@ describe('a session whose server the event stream refused', () => {
     const d = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
     Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
-    d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+    newServerListed(d)
     if (options.versions !== undefined) Object.defineProperty(d.world, 'clientVersions', { get: options.versions, configurable: true })
     d.world.bundle.events[UPDATE_READY_EVENT] = bundleEvent(UPDATE_READY_EVENT, [READY_TEMPLATE], { id: 9100, slots: ['notice_label', 'ready_path'], hookSlots: ['notice_label', 'ready_path'], mechanism: 'plugin.prompt' })
     d.world.processes['node update-for-restart.mjs'] = options.installFails === true ? INSTALL_FAILED : options.install === undefined ? UPDATED : () => options.install!.then(() => UPDATED)
@@ -1094,6 +1156,7 @@ describe('a session whose server the event stream refused', () => {
       const d = await refusedSession($, on, { versions: () => versions })
       expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
       versions = CURRENT
+      d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
       d.world.apiHangs = hangs
       await streamStops(d, FAULT)
       for (let i = 0; i < 3; i++) await d.clock.advance(STEP_READ_TIMEOUT_MS)
@@ -1164,6 +1227,15 @@ describe('a session whose server the event stream refused', () => {
     d.suspend(UPDATE_ORDER_PAUSE_MS)
     await nextTurn($, d)
     expect(noticesTold(d)).toHaveLength(2)
+  })
+
+  // CP-389: a reload ends the module that carries the notice, and nothing else tells an idle session whose stream is stopped
+  test('the notice counts as told only once its prompt has entered the session', async ($, on) => {
+    const d = await refusedSession($, on)
+    let enteredByThen = -1
+    d.beforeWriteWhere('outdatedStop', (stop: any) => stop?.told === true, async () => void (enteredByThen = noticesTold(d).length))
+    await streamStops(d)
+    expect(enteredByThen).toBe(1)
   })
 
   // CP-389: an idle session begins no turn, so nothing told it once the pause had passed

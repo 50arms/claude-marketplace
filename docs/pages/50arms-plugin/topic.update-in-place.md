@@ -66,8 +66,8 @@ plugin's own `api()` call, and the model's `50arms_api` or `session_connect`.
   (`endCurrentUpdate`, CP-389): one that holds a failure, and one that still waits for a
   compaction, since the server may have been started again on the new version some other
   way. The run is dropped, so a later row that lists the session behind starts an update
-  again, at the same floors too. The relay reads that row as soon as a server that had
-  stopped answering answers again.
+  again, at the same floors too. The relay reads that row at a server's first answer, and at
+  its first after a silence, for an update that waits or gave up.
 
 ## Every stop has a next try or an error (CP-389)
 
@@ -80,8 +80,8 @@ itself, or an error.
 | the event stream refuses the server before any row read named a release | the row is read at once, and again on the relay's backoff until it answers (`stoppedForUpdate`) |
 | an install failed | 7 tries ("The install"), then an error |
 | the app did not load the plugin | 5 asks ("Loading the installed plugin"), then an error |
-| the dashboard did not answer the `waiting` report, which makes it order the compaction | the report is sent again after growing waits until it is taken (`untilWaitingReported`; `unreported` on the run, so a reload goes on); one refused because the `update` report was lost is sent after that one again |
-| the notice of a refused session could not be told, or its 4 hour pause runs | the idle check runs while a notice is owed (`owesNotice`) |
+| the dashboard did not take a report the session depends on, whatever the reason: `waiting`, which makes it order the compaction, or the failure of a step with no try left | the report is owed from the write that moves the run there (`unreported`), and is sent again after growing waits, at most 15 minutes, until it is taken (`untilReported`), also after a reload; a `waiting` refused because the `update` report was lost is sent after that one again |
+| the notice of a refused session was not told (no bundle, a prompt not taken, a reload on the way), or its 4 hour pause runs | the notice counts as told only once its prompt has entered, and the idle check runs while one is owed (`owesNotice`) |
 | the server step or the compaction failed, and the row lists the session behind | back to `waiting` through the install; 50 Arms orders the compaction |
 | the server step or the compaction failed, and the row could not be read | 6 tries of the session's own ("A server that never answers"), then an error |
 | the plugin reloads | "Reload" below |
@@ -382,8 +382,10 @@ one or revert the plugin release.
   run inside an `update`, so an update another hook started since is seen.
 - **Never a promise with no update left** (CP-389): for an update that waits, `fixNow`
   first reads the session's row, which ends the update of a session that runs the required
-  versions already. When the server does not answer, the version its tool list names
-  decides (`updateIsComing`).
+  versions already (`updateIsComing`). Every message, the hold lines and the stale server
+  line too, also asks the session's tool list (`isUpdating`): one that names a server at
+  the version to reach proves that nothing is left to apply, and needs no answer of the
+  server.
 - These are the hold lines `plugin_outdated`, `stale_mcp` and `relay_broken`
   (`HOLD_FIXES`), `staleMcpLine`, the unreadable compaction file of an older server, a
   queued event the plugin cannot read, the server's stops `credential_mismatch` and
@@ -416,7 +418,7 @@ with the run a load finds (its task died with the old module), by its step:
   never started, starts now (`startOwedAct`);
 - at `compact`, the step is continued, not failed: the compaction or clear starts if it had
   not, and the step is judged by what it comes back with;
-- at `waiting`, nothing, unless the report of `waiting` is still owed;
+- at `waiting`, nothing, unless its report is still owed;
 - a step that failed waits on for the session's own next try.
 
 **The ready's compaction is owed from the claim on (CP-389).** The release is spent

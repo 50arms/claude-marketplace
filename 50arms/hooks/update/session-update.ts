@@ -61,6 +61,9 @@ export const owesNotice = (run: UpdateRun | null, stop: OutdatedStop | null): bo
 // install or a replacement that failed and has no try left is not: no update is coming.
 export const updateUnderWay = (run: UpdateRun | null): boolean => run !== null && (run.step === 'waiting' || ((run.step === 'update' || run.step === 'server') && (run.failed === null || retryDue(run) !== null)))
 
+// Whether an update not done yet has no step working on it: it waits, or its last step failed.
+export const standsStill = (run: UpdateRun | null): boolean => run !== null && run.step !== 'done' && !run.busy
+
 // What a message names as the fix while the update is under way, in place of a restart, a new session or a reverted release: a running session updates in place and in no other way.
 export const UPDATE_FIX = "this session's update is applied at its next compaction"
 
@@ -230,7 +233,7 @@ export function startsUpdate(run: UpdateRun | null, release: OutdatedRelease, de
 
 // The run of `release`. One that starts the release of the run before it over keeps when that one's compaction was tried, so the pause after it still holds (updateOrderDue).
 export function newRun(release: OutdatedRelease, before: UpdateRun | null = null): UpdateRun {
-  return { release: release.key, step: 'update', failed: null, installed: null, load: null, retry: null, tried: before?.release === release.key ? before.tried : null, unreported: false, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
+  return { release: release.key, step: 'update', failed: null, installed: null, load: null, retry: null, tried: before?.release === release.key ? before.tried : null, unreported: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
 }
 
 // The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.
@@ -240,16 +243,23 @@ export function progressBody(step: UpdateStep, failed: string | null, installed:
 }
 
 // How the route took one report: recorded; already the step the session's row holds (a 409 `restart_out_of_order` naming that very step as the last one, as a report
-// sent again after a reload is); `waiting` not taken because the dashboard never got the `update` before it (that report was lost); not answered, or by a dashboard that could not serve it now, which a
-// later report can change; or refused.
-export type ProgressOutcome = { kind: 'recorded' } | { kind: 'already' } | { kind: 'update_missing' } | { kind: 'unanswered' } | { kind: 'refused' }
+// sent again after a reload is); `waiting` not taken because the dashboard never got the `update` before it (that report was lost); or not taken, whatever the reason: a dashboard that does
+// not answer, a key or a team agent that lapsed for a while.
+export type ProgressOutcome = { kind: 'recorded' } | { kind: 'already' } | { kind: 'update_missing' } | { kind: 'refused' }
 
 export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: boolean, status: number, body: unknown): ProgressOutcome {
   if (ok) return { kind: 'recorded' }
   const last = status === 409 && isObject(body) && body.error === 'restart_out_of_order' && isObject(body.message_values) ? body.message_values.last : undefined
   if (failed === null && last === step) return { kind: 'already' }
   if (failed === null && step === 'waiting' && last !== undefined) return { kind: 'update_missing' }
-  return { kind: status === 0 || status >= 500 ? 'unanswered' : 'refused' }
+  return { kind: 'refused' }
+}
+
+// The report the run still owes the dashboard, of where it stands (UpdateRun.unreported); null when none is, or when a step works on the run, whose own end is what is reported then.
+export function owedReport(run: UpdateRun): { step: UpdateStep; failed: string | null; installed: UpdateRun['installed'] } | null {
+  if (!run.unreported || run.busy) return null
+  if (run.step === 'waiting') return { step: 'waiting', failed: null, installed: run.installed }
+  return run.failed === null ? null : { step: run.step, failed: run.failed, installed: null }
 }
 
 // What a ready does with the update, from the run and what the session's own row says (`behind`, by behindOf: null is no verdict, as for a row that could not be read).

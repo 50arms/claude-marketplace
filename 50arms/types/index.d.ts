@@ -336,8 +336,9 @@ export type UpdateRun = {
   retry: { tries: number; at: number | null } | null
   // the last compaction or clear a ready started while the update waited or its server step had failed: what was installed then, and when (epoch ms); null before
   tried: { installed: UpdateRun['installed']; at: number } | null
-  // the dashboard has not taken the report that the update waits, which is what makes it order the compaction: it is sent again until it is taken
-  unreported: boolean
+  // since when (epoch ms) the report of where the run stands is owed, written with the state itself: that it waits, which makes the dashboard order the compaction, or that its step failed
+  // with no try left. Null once the dashboard took it; until then it is sent again, also after a reload
+  unreported: number | null
   minimum: string | null
   busy: boolean
   before: UpdateHold | null

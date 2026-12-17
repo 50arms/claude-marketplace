@@ -215,9 +215,8 @@ describe('the progress reports', () => {
     expect(progressOutcomeOf('waiting', null, true, 200, {}).kind).toBe('recorded')
     expect(progressOutcomeOf('waiting', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'waiting' } }).kind).toBe('already')
     expect(progressOutcomeOf('waiting', 'why', false, 409, { error: 'restart_out_of_order', message_values: { last: 'waiting' } }).kind).toBe('refused')
-    // CP-389: `waiting` after a lost `update` report, and an answer that never came or that a restarting dashboard gave, are not final
+    // CP-389: `waiting` after a lost `update` report
     expect(progressOutcomeOf('waiting', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'none' } }).kind).toBe('update_missing')
-    for (const status of [0, 502, 503]) expect(progressOutcomeOf('waiting', null, false, status, {}).kind).toBe('unanswered')
     expect(progressOutcomeOf('server', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'update' } }).kind).toBe('refused')
   })
 })
