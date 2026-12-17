@@ -159,7 +159,16 @@ const connectCalls = (d: any) => d.calls.filter((c: any) => c.server === 'plugin
 const cardConnect = (naming: unknown) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { session: { cardId: 'DX-7061' }, naming } }), isError: false }) as any
 const pickupAnswer = (naming: unknown) => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { connectedByPickup: true, naming } }), isError: false }) as any
 const PICKUP = { tool: API, method: 'POST', path: '/api/issues/DX-7061/transition', body: { action: 'pickup', manual: true } } as any
+const isPickupCall = (e: any): boolean => e.path === PICKUP.path
 const NOT_RENAME = 'do not rename the thread'
+// the note of a rename the plugin could not make: why, the exact title, and both steps left to the model
+const expectToldToRename = (ran: any, why: string): void => {
+  const told = (ran.context as string[]).find(c => c.includes(why))
+  expect(told).toContain(`"${NEEDED.title}"`)
+  expect(told).toContain('set_session_title')
+  expect(told).toContain('session_connect')
+  expect(told).not.toContain(NOT_RENAME)
+}
 
 // the desktop session of agent `name`, every card settled so the connection mark is green
 // (`mocks` registers the tool mocks, which must come before the session first uses $)
@@ -385,13 +394,54 @@ describe('a connect answer whose naming is needed (CP-93)', () => {
     expect(connectCalls(d).filter((c: any) => c.args.title !== undefined)).toEqual([])
   })
 
-  test("a failing rename is toasted, not thrown out of the model's connect, and the note is not sent", async ($, on) => {
+  // CP-390: 50 Arms orders the model no rename once DX-11073 is out, so only the plugin can tell it what is left
+  test("a failing rename is toasted, not thrown out of the model's connect, and the model is told to rename the thread and connect again", async ($, on) => {
     const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(NEEDED)))
     d.world.appSession.failSet = 'the desktop refused'
     const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
     await d.clock.settle()
     expect(d.toasts.some((t: string) => t.includes('Setting the thread title failed'))).toBe(true)
-    expect(JSON.stringify(ran)).not.toContain(NOT_RENAME)
+    expectToldToRename(ran, 'the desktop refused')
+  })
+
+  test('a failing rename after a pickup tells the model the same', async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: API }, () => pickupAnswer(NEEDED)))
+    d.world.cardConnect['DX-7061'] = { naming: NEEDED }
+    d.world.appSession.failSet = 'the desktop refused'
+    expectToldToRename(await $.tool.call(PICKUP), 'the desktop refused')
+  })
+
+  test("a pickup whose own connect by the plugin fails tells the model to take the title the pickup's answer gave", async ($, on) => {
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: API }, () => pickupAnswer(NEEDED)))
+    d.world.cardConnectRefused['DX-7061'] = 'card_held'
+    expectToldToRename(await $.tool.call(PICKUP), 'card_held')
+  })
+
+  test("the file beside a desktop session's pickup carries the thread's real title (DX-11073 reads it as: the plugin names this thread)", async ($, on) => {
+    let served: any = null
+    let world: any = null
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () =>
+      on('tool.call', { tool: API }, (_$: any, e: any) => {
+        if (isPickupCall(e)) served = servedCall({ world }, e)
+        return pickupAnswer({ status: 'ok' })
+      }),
+    )
+    world = d.world
+    await $.tool.call(PICKUP)
+    expect(served.title).toBe(OLD_TITLE)
+  })
+
+  test("the file beside a terminal session's pickup carries no title", async ($, on) => {
+    let served: any = null
+    const d = dashboard(on)
+    d.world.appSession.title = OLD_TITLE
+    on('tool.call', { tool: API }, (_$: any, e: any) => {
+      if (isPickupCall(e)) served = servedCall(d, e)
+      return pickupAnswer({ status: 'ok' })
+    })
+    await startSession($, d, 'terminal')
+    await $.tool.call(PICKUP)
+    expect('title' in served).toBe(false)
   })
 })
 

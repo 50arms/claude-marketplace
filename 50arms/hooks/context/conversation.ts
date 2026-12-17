@@ -54,10 +54,10 @@ export const toolUseFilePath = (home: string, toolUseId: unknown): string | null
   typeof toolUseId === 'string' && TOOL_USE_ID.test(toolUseId) ? `${toolUseDir(home)}/${toolUseId}.json` : null
 
 // What the plugin states about a model's call, which the server takes in place of the same-named arguments: the conversation it is made in (null: one the server
-// would not keep, so it names none), and on a connect that names the thread the thread's real title (null: none could be read, so the connect sends none).
+// would not keep, so it names none), and on a call after which the plugin names the thread (a connect, or a pickup that can connect) the thread's real title (null: none could be read, so a connect sends none).
 export type CallStatement = { v: 1; conversation: string | null; title?: string | null }
 
-// The statement of a model's call made in the loop `agentId`; `title` is present only for a connect that names the thread.
+// The statement of a model's call made in the loop `agentId`; `title` is present only for a call after which the plugin names the thread, and its presence tells the server so.
 export function modelCallStatement(agentId: unknown, title?: { title: string | null }): CallStatement {
   return { v: 1, conversation: callConversation(false, agentId, undefined), ...(title === undefined ? {} : { title: title.title }) }
 }

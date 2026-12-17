@@ -150,6 +150,13 @@ follows moves the mark to what the view says. It then connects again with that t
 - The `missedEvents` the server hands that connect (it marks them received, and the model
   never sees this answer) are passed on in the note.
 - Its owed comments are not read: the owed-comments reminder brings them to the model.
+- **A rename that failed is told to the model (CP-390):** the exact title, to rename the
+  thread to it and to connect again with it. Nothing else tells it: 50 Arms sends no rename
+  order for a thread the plugin names (DX-11073). It knows from the file written beside the
+  call (`topic.platform-mcp-version`, "Where the name travels").
+- **A pickup that connects the session** is named the same way, after a connect the plugin
+  makes itself with the thread's real title. When that connect fails, the model is told to
+  take the title the pickup's answer gave.
 
 ## A toast is only for what nothing else on screen shows (CP-100, DEC-724)
 

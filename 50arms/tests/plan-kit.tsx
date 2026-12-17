@@ -748,6 +748,8 @@ export function dashboard(
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
     // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
     cardConnect: {} as Record<string, Record<string, unknown>>,
+    // CP-390: the error a card connect the plugin makes is refused with (409), by the card's id; none by default
+    cardConnectRefused: {} as Record<string, string>,
     // CP-215 (DX-7788): what DELETE /api/plan-sessions/me/connect (a fix Job card given back with its worktree error) answers: the dashboard's accepted answer by default
     giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv and the folder it runs in, for a program a test answers per command.
@@ -1766,6 +1768,8 @@ export function dashboard(
         }
         world.titleSeen = e.args.title
         if (world.connectReplyFile !== null && e.args.title !== undefined) return { value: text({ ok: true, status: 200, reply_file: { path: world.connectReplyFile, sha256: 'ab'.repeat(32) } }) }
+        const refused = world.cardConnectRefused[e.args.target]
+        if (refused !== undefined) return { value: text({ ok: false, status: 409, body: { error: refused } }) }
         if (planNumberOf(e.args.target) === undefined) {
           world.card = { id: e.args.target, title: 'x' }
           return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target }, missedEvents: { events: [], omitted: 0 }, ...(world.cardConnect[e.args.target] ?? {}) } }) }

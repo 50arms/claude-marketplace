@@ -132,8 +132,10 @@ PLAN-151 comment 31877: a path for an older platform server lives at most 24 hou
 - Instead, just before the model's call goes out, the innermost `tool.call` hook
   (`onConversationStamp`) writes `{v: 1, conversation, title?}` to
   `~/.config/danxbot/tool-use/<tool use id>.json` and removes the file once the call
-  has answered. `title` is set only on a connect that names the thread: the real title
-  (`realTitleOf`), or null when none could be read.
+  has answered. `title` is set only on a call after which the plugin names the thread, a
+  desktop session's connect or card pickup: the real title (`realTitleOf`), or null when
+  none could be read. Its presence tells 50 Arms that the plugin names the thread, so the
+  reply orders the model no rename (CP-390, DX-11073).
 - The platform server reads that file by the `claudecode/toolUseId` Claude Code sends
   with every call (the same id the hook sees, EV-1603) and takes its values in place
   of the same-named arguments (DX-10631).
