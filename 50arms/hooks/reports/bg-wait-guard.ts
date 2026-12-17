@@ -1,7 +1,7 @@
 // The SubagentStop guard that refuses a sub-agent ending its turn while background work it started has no result yet. Ported from the
 // `subagent-bg-wait-guard` and `background-bash-runs` hook scripts of the 50 Arms service repo.
-// Pure over the sub-agent's own transcript lines: register.tsx reads the file (`agent_transcript_path`), asks which moved-run output files exist and when they were
-// written, and turns a verdict into the stop's `block` or a toast.
+// Pure over the sub-agent's own transcript lines: register.tsx reads the file (`agent_transcript_path`), asks which moved-run output files exist,
+// and turns a verdict into the stop's `block` or a toast.
 //
 // WHY: a background task's completion notice reaches the session that spawned it only while that session's turn is live. Once a sub-agent's turn ends there is
 // nothing to inject it into, so the result is lost (or surfaces in the wrong session). Two rules, both over structure and never over the agent's wording:
@@ -16,7 +16,9 @@ export const MAX_REFUSALS = 3
 
 // The harness's own launch messages (a Bash call that asked for `run_in_background` has the first; a call moved after its timeout has the second).
 const LAUNCHED = /^\s*Command running in background with ID:\s*([^\s.,)]+)(?:\.\s+Output is being written to:\s*(.+?\.output)\.?(?:\s|$))?/
-const MOVED = /Command did not complete within its \d+s timeout and was moved to the background \(ID:\s*([^)\s]+)\)\.\s+Output is being written to:\s*(.+?\.output)\.?(?:\s|$)/g
+const MOVED = /Command did not complete within its (\d+)s timeout and was moved to the background \(ID:\s*([^)\s]+)\)\.\s+Output is being written to:\s*(.+?\.output)\.?(?:\s|$)/g
+// The longest time limit a Bash call gets by default, whatever longer one it asks for.
+const DEFAULT_MAX_TIMEOUT_MS = 600_000
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // Agent/Task confirmations: "agentId: <id>" and "output_file: <path>"; a Bash one: its id and path.
 const ID_PATTERNS = [/running in background with ID:\s*([^\s.,)]+)/i, /agentId:\s*([^\s.,)]+)/i]
@@ -31,11 +33,12 @@ export const WAIT_ADVICE =
 export type Line = any
 /** The agent's refusals in a row, per `<session>-<agent>` key (a `$.state` atom of register.tsx). */
 export type Counts = Record<string, { n: number; calls: number }>
-/** Task output files that exist on this host, with their modification time (ms): the harness writes the file when it moves a run. */
-export type OutputFiles = ReadonlyMap<string, number>
+/** Paths of the task output files that exist on this host. */
+export type OutputFiles = ReadonlySet<string>
 /** `pass`: nothing open. `refuse`: the stop is blocked with `reason`. `left_behind`: the third refusal in a row was spent, the stop goes through and `runs` names what is lost. */
 export type Verdict = { kind: 'pass' } | { kind: 'refuse'; reason: string } | { kind: 'left_behind'; runs: string }
 export type OpenRun = { toolUseId: string; names: string[] }
+type BashCall = { at: number; timeoutMs?: number }
 export type Unconsumed = { toolName: string; identifiers: string[] }
 
 /** True when `path` is a harness task output file `<...>/claude[-<uid>]/<...>/<session uuid>/tasks/<id>.output` for this run. */
@@ -80,7 +83,7 @@ export function belongsToAgent(line: Line, agentId: string): boolean {
   return true
 }
 
-/** The task output paths a moved-to-background message names in the agent's Bash results: the host is asked which of them exist and when they were written. */
+/** The task output paths a moved-to-background message names in the agent's Bash results: the host is asked which of them exist. */
 export function movedOutputPaths(lines: Line[]): string[] {
   const found = new Set<string>()
   for (const line of lines) {
@@ -88,39 +91,46 @@ export function movedOutputPaths(lines: Line[]): string[] {
     if (!Array.isArray(content)) continue
     for (const block of content) {
       if (block?.type !== 'tool_result') continue
-      for (const m of resultText(block.content).matchAll(MOVED)) if (isHarnessTaskOutput(m[2], m[1])) found.add(m[2])
+      for (const m of resultText(block.content).matchAll(MOVED)) if (isHarnessTaskOutput(m[3], m[2])) found.add(m[3])
     }
   }
   return [...found]
 }
 
-function writtenAfterCall(mtimeMs: number | undefined, callTime: number): boolean {
-  if (mtimeMs === undefined) return false
-  return Number.isNaN(callTime) || mtimeMs >= callTime
+/**
+ * True when the call ran at least as long as the limit the message names, and as its own limit when it asked for one: the harness moves a call only then, while a command that prints a
+ * quote of the message ends sooner. Both times are the transcript's own. A line with no readable time counts as outlasted, since a false refusal is bounded and a lost run is not.
+ */
+function outlastedLimit(call: BashCall, resultAt: number, namedLimitMs: number): boolean {
+  const ownLimitMs = Math.min(call.timeoutMs ?? 0, DEFAULT_MAX_TIMEOUT_MS)
+  return !(resultAt - call.at < Math.max(namedLimitMs, ownLimitMs))
 }
 
-function parseLaunch(text: string, explicit: boolean, line: Line, callTime: number, existing: OutputFiles): { id: string; path?: string } | null {
+function parseLaunch(text: string, explicit: boolean, line: Line, call: BashCall, existing: OutputFiles): { id: string; path?: string } | null {
   if (explicit) {
     const match = text.match(LAUNCHED)
     return match ? { id: match[1], path: match[2] } : null
   }
   const last = [...text.matchAll(MOVED)].at(-1)
-  if (!last || !isHarnessTaskOutput(last[2], last[1])) return null
-  // the harness vouches with the result line's own `toolUseResult.backgroundTaskId` (printed output cannot set it); a line with none (a desktop sub-agent's file) is vouched by the
-  // task output file existing on this host and written at or after the Bash call: a quote of another machine's or an older run's message names a file this host does not have, or one
-  // last written before the call. The modification time stands for danxbot's creation time (`$.fs.stat` gives `mtimeMs`, and no read gives a birth time, DEC-3136): a moved run's file is
-  // written when it is moved, so its mtime is never before the call, and a finished older run's is. The one case that still differs from danxbot: a quote of an older run that is STILL writing
-  // output has a fresh mtime, so it counts as a new open run, where danxbot's birth time would see the file as older than the call.
+  if (!last) return null
+  const [, limitSeconds, id, path] = last
+  if (!isHarnessTaskOutput(path, id)) return null
+  // the harness vouches with the result line's own `toolUseResult.backgroundTaskId` (printed output cannot set it). A line with none (a desktop sub-agent's file) is vouched by the task
+  // output file existing on this host, which a quote of another machine's message fails, and by the call having outlasted its limit, which a quote of an older run's message fails.
+  // Never by the file's times: the file can be created seconds before the call's transcript time, and a command that prints nothing never writes to it again.
   const result = line.toolUseResult
-  const vouched = result === undefined || result === null ? writtenAfterCall(existing.get(last[2]), callTime) : typeof result === 'object' && result.backgroundTaskId === last[1]
-  return vouched ? { id: last[1], path: last[2] } : null
+  const vouched =
+    result === undefined || result === null
+      ? existing.has(path) && outlastedLimit(call, Date.parse(line.timestamp), Number(limitSeconds) * 1000)
+      : typeof result === 'object' && result.backgroundTaskId === id
+  return vouched ? { id, path } : null
 }
 
 /** The background Bash runs started in `lines` (the agent's turn so far, in order) that are still open. */
 export function openBackgroundRuns(lines: Line[], belongs: (line: Line) => boolean, existing: OutputFiles): OpenRun[] {
   type Run = { id?: string; path?: string; launched: boolean; stopped: boolean }
   const runs = new Map<string, Run>()
-  const bashCalls = new Map<string, number>()
+  const bashCalls = new Map<string, BashCall>()
   const notices: { index: number; toolUseId?: string; taskId?: string }[] = []
   let lastAssistantIndex = -1
   lines.forEach((line, index) => {
@@ -134,12 +144,13 @@ export function openBackgroundRuns(lines: Line[], belongs: (line: Line) => boole
     for (const block of content) {
       if (!block) continue
       if (line.type === 'assistant' && block.type === 'tool_use' && block.name === 'Bash') {
-        bashCalls.set(block.id, Date.parse(line.timestamp))
+        bashCalls.set(block.id, { at: Date.parse(line.timestamp), timeoutMs: block.input?.timeout })
         if (block.input?.run_in_background === true) runs.set(block.id, { launched: false, stopped: false })
       } else if (line.type === 'user' && block.type === 'tool_result') {
-        if (!bashCalls.has(block.tool_use_id)) continue
+        const call = bashCalls.get(block.tool_use_id)
+        if (!call) continue
         let run = runs.get(block.tool_use_id)
-        const launch = parseLaunch(resultText(block.content), Boolean(run), line, bashCalls.get(block.tool_use_id) as number, existing)
+        const launch = parseLaunch(resultText(block.content), Boolean(run), line, call, existing)
         // a foreground call the harness moved to the background is a run too
         if (!run && launch) {
           run = { launched: false, stopped: false }
