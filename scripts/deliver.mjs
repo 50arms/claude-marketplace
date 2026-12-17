@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // The delivery command (`make deliver LANDED_BRANCH=main`), a command step of the repo's landing profile that runs after the merge, from a checkout of the landed commit
-// (the landing runner's own, off the landing path). It brings THIS machine onto the commit the batch landed, in five steps, each failing with its own message. A failed step 1 or 2
-// (the commit cannot be read, or origin's main does not carry it) stops everything. Steps 3 and 4 (the installed records) and step 5 (the live plugin folder) do not depend on each
-// other: a failed step 3 stops step 4, step 5 runs either way, and the command then fails naming every failed step. It bumps, commits, pushes and tests nothing: the version rode
-// in the landed batch, and the landing checks judged it.
+// (the landing runner's own, off the landing path). It brings THIS machine onto the commit the batch landed, in six steps, each failing with its own message. A failed step 1 or 2
+// (the commit cannot be read, or origin's main does not carry it) stops everything. Steps 3 and 4 (the installed records), step 5 (the live plugin folder) and step 6 (the repo's
+// main folder) do not depend on each other: a failed step 3 stops step 4, steps 5 and 6 run either way, and the command then fails naming every failed step. It bumps, commits,
+// pushes and tests nothing: the version rode in the landed batch, and the landing checks judged it.
 //   1. read      the landed commit (HEAD of this checkout) and the marketplace's plugins with the versions that commit carries
 //   2. marketplace  refresh this machine's marketplace clone (`<claude dir>/plugins/marketplaces/<name>`) to origin's main and prove it holds the landed commit
 //   3. records   update this machine's installed plugin records (scripts/update-plugins.sh: every project's row of every installed plugin)
 //   4. verify    prove every installed plugin of the marketplace is recorded at the version the landed commit carries, and its newest cached version is that one
 //   5. preview   fast-forward the worktree that has `main` checked out (the operator's live plugin folder) to the landed commit
+//   6. main folder  fast-forward the repo's main folder, whose CLAUDE.md every session opened there loads, to the landed commit; left untouched when that would lose work
 // It runs again safely on a commit it already delivered: every step reads where the machine stands and does only what is missing.
 // Claude CLI: CLAUDE_BIN, else `claude` on PATH, else the desktop app's own (the runner's shell has none on PATH): the same lookup as the hooks-module landing check.
 import fs from "node:fs";
@@ -18,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { claudeCommand } from "./check-hooks-modules.mjs";
 import { capture } from "./lib/landing-check.mjs";
 import { manifestPath, readMarketplace, versionOf } from "./lib/marketplace.mjs";
-import { liveCheckOf, mainWorktreeOf } from "./lib/worktrees.mjs";
+import { liveCheckOf, mainFolderOf, mainWorktreeOf } from "./lib/worktrees.mjs";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,7 +39,7 @@ export class DeliveryFailed extends Error {
   }
 }
 
-/** Runs one part of the delivery and keeps its step failure, so the other part still runs; any other error is a fault of the command and is thrown. */
+/** Runs one part of the delivery and keeps its step failure, so the other parts still run; any other error is a fault of the command and is thrown. */
 function attempt(failures, part) {
   try {
     part();
@@ -87,6 +88,8 @@ function updateRecords(root, env, cli) {
 
 const log = (message) => console.log(message);
 
+const short = (sha) => sha.slice(0, 10);
+
 /** Step 1: the landed commit and the plugins' versions it carries. */
 function readLanded(root) {
   const head = gitIn(root, "rev-parse", "HEAD");
@@ -95,9 +98,9 @@ function readLanded(root) {
   try {
     carried = carriedVersions(root);
   } catch (e) {
-    throw new DeliveryFailure("1 (read)", `the plugins at ${head.out.slice(0, 10)} cannot be read: ${e.message}`);
+    throw new DeliveryFailure("1 (read)", `the plugins at ${short(head.out)} cannot be read: ${e.message}`);
   }
-  log(`delivering ${head.out.slice(0, 10)}: ${carried.plugins.map((p) => `${p.name} ${p.version}`).join(", ")}`);
+  log(`delivering ${short(head.out)}: ${carried.plugins.map((p) => `${p.name} ${p.version}`).join(", ")}`);
   return { landed: head.out, carried };
 }
 
@@ -107,8 +110,8 @@ function refreshMarketplace(claudeDir, marketplace, landed) {
   if (!fs.existsSync(path.join(clone, ".git"))) throw new DeliveryFailure("2 (marketplace)", `this machine has no marketplace clone at ${clone}, so no session here can load the new version; add the marketplace (claude plugin marketplace add) and run the delivery again`);
   const pulled = gitIn(clone, "pull", "--ff-only");
   if (!pulled.ok) throw new DeliveryFailure("2 (marketplace)", `${clone} could not be fast-forwarded (git pull --ff-only): ${pulled.out || pulled.error}`);
-  if (!gitIn(clone, "merge-base", "--is-ancestor", landed, "HEAD").ok) throw new DeliveryFailure("2 (marketplace)", `${clone} was fast-forwarded but does not hold the landed commit ${landed.slice(0, 10)}: origin's main does not carry it yet`);
-  log(`marketplace clone ${clone} holds ${landed.slice(0, 10)}`);
+  if (!gitIn(clone, "merge-base", "--is-ancestor", landed, "HEAD").ok) throw new DeliveryFailure("2 (marketplace)", `${clone} was fast-forwarded but does not hold the landed commit ${short(landed)}: origin's main does not carry it yet`);
+  log(`marketplace clone ${clone} holds ${short(landed)}`);
 }
 
 /** Step 3: the installed records are updated by the machine's update script. */
@@ -136,23 +139,60 @@ function verifyInstalled(root, claudeDir, carried) {
   }
 }
 
+/** The repo's worktrees as git lists them, for `step`. */
+function listWorktrees(root, step) {
+  const listed = gitIn(root, "worktree", "list", "--porcelain");
+  if (!listed.ok) throw new DeliveryFailure(step, `the worktrees cannot be listed: ${listed.out || listed.error}`);
+  return listed.out;
+}
+
 /** Step 5: the worktree that has main checked out (the live plugin folder) is on the landed commit. */
 function moveMainWorktree(root, landed) {
-  const listed = gitIn(root, "worktree", "list", "--porcelain");
-  if (!listed.ok) throw new DeliveryFailure("5 (preview)", `the worktrees cannot be listed: ${listed.out || listed.error}`);
+  const worktrees = listWorktrees(root, "5 (preview)");
   // CP-277: a live check holds the folder on purpose and its end brings main to origin's main, so this failure must not send anyone to check main out under it.
-  const check = liveCheckOf(listed.out);
-  if (check !== null) throw new DeliveryFailure("5 (preview)", `a live check of ${check.card} has ${check.path}, so the live plugin folder was not moved to ${landed.slice(0, 10)}; make live-check-end, run when that check is done, moves it, and nothing else of this delivery is left`);
-  const preview = mainWorktreeOf(listed.out);
+  const check = liveCheckOf(worktrees);
+  if (check !== null) throw new DeliveryFailure("5 (preview)", `a live check of ${check.card} has ${check.path}, so the live plugin folder was not moved to ${short(landed)}; make live-check-end, run when that check is done, moves it, and nothing else of this delivery is left`);
+  const preview = mainWorktreeOf(worktrees);
   // CP-194: a delivery that moved nothing must not read as delivered, so no worktree on main is a failure.
-  if (preview === null) throw new DeliveryFailure("5 (preview)", `no worktree of ${root} has main checked out, so the live plugin folder was not moved to ${landed.slice(0, 10)}; check main out in the preview worktree and deliver again`);
+  if (preview === null) throw new DeliveryFailure("5 (preview)", `no worktree of ${root} has main checked out, so the live plugin folder was not moved to ${short(landed)}; check main out in the preview worktree and deliver again`);
   if (gitIn(preview, "merge-base", "--is-ancestor", landed, "HEAD").ok) {
-    log(`main worktree ${preview} already holds ${landed.slice(0, 10)}`);
+    log(`main worktree ${preview} already holds ${short(landed)}`);
     return;
   }
   const merged = gitIn(preview, "merge", "--ff-only", landed);
-  if (!merged.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${landed.slice(0, 10)}: ${merged.out || merged.error}`);
-  log(`main worktree ${preview} fast-forwarded to ${landed.slice(0, 10)}`);
+  if (!merged.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${short(landed)}: ${merged.out || merged.error}`);
+  log(`main worktree ${preview} fast-forwarded to ${short(landed)}`);
+}
+
+/**
+ * Step 6: the repo's main folder is on the landed commit, with the branch it has checked out, if any. People and sessions work in that folder, so anything the move could lose
+ * leaves it untouched and fails the step: changed tracked files, a commit main does not carry, an untracked or ignored file the landed commit would overwrite.
+ */
+function moveMainFolder(root, landed) {
+  const step = "6 (main folder)";
+  const folder = mainFolderOf(listWorktrees(root, step));
+  const untouched = (why) => new DeliveryFailure(step, `${folder} was left untouched, so sessions opened there still load older instructions than ${short(landed)}: ${why}`);
+  const at = gitIn(folder, "rev-parse", "HEAD");
+  if (!at.ok) throw untouched(`the commit it stands on cannot be read: ${at.out || at.error}`);
+  if (at.out === landed) {
+    log(`main folder ${folder} already stands on ${short(landed)}`);
+    return;
+  }
+  if (!gitIn(folder, "merge-base", "--is-ancestor", at.out, landed).ok) {
+    // a delivery run again after a later one
+    if (gitIn(folder, "merge-base", "--is-ancestor", at.out, "refs/remotes/origin/main").ok) {
+      log(`main folder ${folder} is already past ${short(landed)} on main`);
+      return;
+    }
+    throw untouched(`the commit it stands on, ${short(at.out)}, is not on main; push it to its card branch, put the folder on origin/main and deliver again`);
+  }
+  const changed = gitIn(folder, "status", "--porcelain", "--untracked-files=no");
+  if (!changed.ok) throw untouched(`its changed files cannot be read: ${changed.out || changed.error}`);
+  if (changed.stdout.trim() !== "") throw untouched(`it has changed tracked files; commit or undo them and deliver again:\n${changed.stdout.trimEnd()}`);
+  // CP-380: by default git silently overwrites an ignored file the landed commit carries.
+  const moved = gitIn(folder, "merge", "--ff-only", "--no-overwrite-ignore", landed);
+  if (!moved.ok) throw untouched(moved.out || moved.error);
+  log(`main folder ${folder} stands on ${short(landed)}`);
 }
 
 /** Delivers the commit `root` stands on, step by step. `steps.updateRecords` is the tests' seam for the machine's update script. */
@@ -167,6 +207,7 @@ export function deliver(root, env, steps = { updateRecords }) {
     verifyInstalled(root, claudeDir, carried);
   });
   attempt(failures, () => moveMainWorktree(root, landed));
+  attempt(failures, () => moveMainFolder(root, landed));
   if (failures.length > 0) throw new DeliveryFailed(failures);
 }
 
