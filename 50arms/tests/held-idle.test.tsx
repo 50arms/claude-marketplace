@@ -50,11 +50,14 @@ describe('held idle (pure)', () => {
     expect(cardShapedRefsIn('Sign BP-17 rules BPR-439 and BPRC-2 of BPC-3 and BPG-4 / BPGC-5; see CHK-99682, CMNT-32485, PBLM-2757, SLN-2210, DSGN-575, DEC-9, EV-455, FB-30, BRD-10, PLAN-151 GOAL-2 RULE-1 CAV-3 and DLVR-BTCH-233 for CP-15 and JOB-DX-5')).toEqual(['CP-15', 'JOB-DX-5'])
   })
 
-  test("CP-365: the cards among a brief's refs are those 50 Arms answers a row for, in the brief's order; an answer with no list of cards is a bad_response", () => {
+  test("CP-365: the cards among a brief's refs are those 50 Arms answers a row for, in the brief's order", () => {
     const refs = ['UTF-8', 'CP-15', 'JOB-DX-5']
     expect(cardsAmong(refs, { issues: [{ id: 'JOB-DX-5' }, { id: 'CP-15' }], not_found: ['UTF-8'] })).toEqual({ ok: true, value: ['CP-15', 'JOB-DX-5'] })
     expect(cardsAmong(refs, { issues: [], not_found: refs })).toEqual({ ok: true, value: [] })
-    for (const body of [null, {}, { issues: [{ title: 'no id' }] }, { issues: [null] }]) expect(cardsAmong(refs, body)).toMatchObject({ ok: false, reason: expect.stringMatching(/^bad_response/) })
+  })
+
+  test('CP-365: an answer with no list of cards is a bad_response, never an empty list', () => {
+    for (const body of [null, {}, { issues: [{ title: 'no id' }] }, { issues: [null] }]) expect(cardsAmong(['CP-15'], body)).toMatchObject({ ok: false, reason: expect.stringMatching(/^bad_response/) })
   })
 
   test("CP-360: a spawn's brief is kept under the agent its answer names, whenever that agent's start comes, and a resume's spawn adds its cards", () => {

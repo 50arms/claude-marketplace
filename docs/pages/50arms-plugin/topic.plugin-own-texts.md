@@ -33,7 +33,12 @@ parts are in `50arms/hooks/context/*`.
 The plugin decides which agent finished (`announcedBy`, `finishedAgentLabel`,
 in `context/record.ts`). A finish only adds the agent's label to `$.state`
 `finishedAgents`. The label holds the agent's description, its id and the cards
-it was briefed on.
+its brief and the messages sent to it named.
+
+A technical term such as `UTF-8` has the shape of a card ref, so the plugin asks
+50 Arms which refs are cards (`GET /api/issues/batch`, `cardsNamed` in
+`register.tsx`) and names only those. When that read fails or takes over 3
+seconds, the label names every ref and says why 50 Arms could not tell.
 
 The main session's next prompt or `tool.call` result takes the labels once. It
 carries one text: `Finished: <labels>.`, then the bundle's `subagent.stop` texts.
