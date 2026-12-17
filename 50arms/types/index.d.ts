@@ -454,7 +454,7 @@ declare module 'claude-code' {
       heldNotices: { taskId: string; text: string; heldAt: number }[]
       // the permission prompts open now and the report of them 50 Arms is still owed (see hooks/permission/prompts.ts); a module reload keeps an unsent report.
       permissionPrompts: PromptState
-      // the card ids each sub-agent was briefed on, by agent id, and those of its latest SendMessage (see hooks/reports/held-idle.ts).
+      // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/held-idle.ts).
       agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
       // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled), by agent id, the newest 200 (see hooks/context/record.ts).
       spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean }>

@@ -124,8 +124,8 @@ import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
 import { READY_CARDS_DEADLINE_MS, cardListSlots, issuesQuery, planOf, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
 import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { NO_BRIEFS, NO_RECENT, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardsOf, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
-import type { Briefs, HeldCard, RecentBriefs } from './reports/held-idle'
+import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, NO_RECENT, briefEnded, briefRecent, briefRefsOf, briefResumed, briefSpawned, briefedCards, cardShapedRefsIn, cardsAmong, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
+import type { Briefs, HeldCard, Read, RecentBriefs } from './reports/held-idle'
 import { PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
 import type { PauseRead } from './reports/pause'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
@@ -252,7 +252,7 @@ const reports = atom({ plugin: '50arms', key: 'reports' } as const, { agents: {}
 // the briefs of the sub-agents that ended in the last few minutes; the held-idle Stop check counts their cards as worked for that long (reports/held-idle.ts).
 const recentBriefs = atom({ plugin: '50arms', key: 'recentBriefs' } as const, NO_RECENT as RecentBriefs)
 // the relay's undelivered events, kept beside the module's own outbox (relay/outbox.ts says why): $.state outlives a reload of this module, the module variable does not.
-// the card ids each admitted sub-agent spawn was briefed on, claimed by the sub-agent that starts (reports/held-idle.ts); the held-idle Stop check counts a card a running sub-agent was briefed on as worked.
+// the card-shaped refs each admitted sub-agent spawn was briefed on, claimed by the sub-agent that starts (reports/held-idle.ts); the held-idle Stop check counts a card a running sub-agent was briefed on as worked.
 const agentBriefs = atom({ plugin: '50arms', key: 'agentBriefs' } as const, NO_BRIEFS as Briefs)
 // what the plugin kept of each sub-agent when it spawned: its description, whether it runs in the background, whether the main loop spawned it (context/record.ts); the finish notice reads it.
 const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, {} as SpawnedAgents)
@@ -5497,8 +5497,8 @@ async function onSubagentStop($: any, e: any, next: any) {
   // a message that waits for the agent resumes it with that message: this stop ends nothing, and the run's real end comes after
   const by = agent?.messageWaiting === true ? null : announcedBy(agent)
   const ends = agent?.messageWaiting !== true
-  // read before the brief ends: it names the cards a foreground agent's finish carries
-  const cards = id === null || by !== 'stop' ? [] : (cardsOf(await read($, agentBriefs), id))
+  // read before the brief ends: the cards a foreground agent's finish names are among them
+  const refs = id === null || by !== 'stop' ? [] : briefRefsOf(await read($, agentBriefs), id)
   // a background agent's brief stays until its final notice ends it: a stop is no end for it (it fires at every turn's end, and the agent may only be waiting on background work)
   if (id !== null && ends && announcedBy(agent) !== 'notice') await endBrief($, id)
   // a foreground sub-agent's stop is its real end: a hold it still has is released and reported, its owed texts dropped. A background one's stop fires at every turn end while it lives; its real end is its final notice (finishNoticeLabel). An agent never recorded as spawned has no known end.
@@ -5510,10 +5510,36 @@ async function onSubagentStop($: any, e: any, next: any) {
   // its own to the main session costs a turn per sub-agent. It is owed here and handed with the main session's next tool result or prompt (subagentStopEntries), one text for all that finished.
   // Only a foreground sub-agent's stop is its finish (announcedBy): a background one's is its task notice (finishNoticeLabel), which the engine sends only when no work of its own is left.
   if (by === 'stop' && agent !== undefined && id !== null && (await signedInWithAgent($))) {
-    const finished = { id, label: finishedAgentLabel(id, agent, cards) }
+    const finished = await finishRecord($, id, agent, refs)
     await update($, finishedAgents, cur => [...cur, finished])
   }
   return r
+}
+
+// The cards among the refs a brief or a message names, as 50 Arms answers them, or why it could not say in time.
+async function cardsNamed($: any, refs: readonly string[]): Promise<Read<string[]>> {
+  if (refs.length === 0) return { ok: true, value: [] }
+  const answer = async (): Promise<Read<string[]>> => {
+    const r = await api($, 'GET', BRIEFED_CARDS_PATH, { query: { ids: refs.join(',') } })
+    return r.ok ? cardsAmong(refs, r.body) : { ok: false, reason: errText(r) }
+  }
+  return withinDeadline<Read<string[]>>($, BRIEFED_CARDS_DEADLINE_MS, answer(), () => ({ ok: false, reason: `no answer within ${BRIEFED_CARDS_DEADLINE_MS / 1000} s` }))
+}
+
+// A finish as the main session is told it. When 50 Arms cannot say which refs are cards, the finish is told all the same, with every ref and the reason.
+async function finishRecord($: any, id: string, agent: SpawnedAgent, refs: readonly string[]): Promise<FinishedAgent> {
+  const cards = await cardsNamed($, refs)
+  return { id, label: cards.ok ? finishedAgentLabel(id, agent, cards.value) : finishedAgentLabel(id, agent, refs, cards.reason) }
+}
+
+// The cards a SendMessage names join the brief of the agent it goes to. 50 Arms is asked only when they would replace those of an earlier message: one that names no card must not.
+async function noteResume($: any, to: string, text: unknown): Promise<void> {
+  const refs = cardShapedRefsIn(text)
+  if ((await read($, agentBriefs)).resumed?.[to] !== undefined) {
+    const cards = await cardsNamed($, refs)
+    if (cards.ok && cards.value.length === 0) return
+  }
+  await update($, agentBriefs, cur => briefResumed(cur, to, refs))
 }
 
 // A final task notice for a sub-agent the main loop spawned in the background is that agent's finish (an interim notice is held before it gets here): the
@@ -5533,9 +5559,9 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
   if (agent !== undefined) await updateSpawned($, id, cur => ({ ...cur, runEnded: true }))
   await endAgentContext($, id, true)
   if (!(await signedInWithAgent($))) return []
-  const cards = cardsOf(await read($, agentBriefs), id)
+  const refs = briefRefsOf(await read($, agentBriefs), id)
   await endBrief($, id)
-  return announcedBy(agent) === 'notice' && agent !== undefined ? [{ id, label: finishedAgentLabel(id, agent, cards) }] : []
+  return announcedBy(agent) === 'notice' && agent !== undefined ? [await finishRecord($, id, agent, refs)] : []
 }
 
 // A start of the plugin's own gets no task from the engine, so its end is its first report: the finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
@@ -7939,7 +7965,7 @@ export const register: Register = (on, options) => {
   on('session.send', async ($, e, next) => {
     if (typeof e.to === 'string' && e.to !== '') {
       const to = e.to
-      await update($, agentBriefs, cur => briefResumed(cur, to, e.text))
+      await noteResume($, to, e.text)
       await updateSpawned($, to, messageQueued)
     }
     return next(e)

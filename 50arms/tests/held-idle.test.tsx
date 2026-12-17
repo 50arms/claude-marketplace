@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // a failed or slow read never blocks.
 import { describe, expect } from 'claude-code/testing'
 
-import { NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardIdsIn, workedCards, heldIdleOf } from '../hooks/reports/held-idle'
+import { NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardShapedRefsIn, cardsAmong, workedCards, heldIdleOf } from '../hooks/reports/held-idle'
 import { READY_CARDS_DEADLINE_MS, cardListSlots } from '../hooks/reports/ready-cards'
 import { workflowText } from '../hooks/bundle/floor'
 import { test, SURFACES, answerReportEvents, dashboard, startSession } from './plan-kit'
@@ -31,13 +31,13 @@ describe('held idle (pure)', () => {
   })
 
   test("a Job card's JOB-<prefix>-<n> ref in a brief is one card, never the <prefix>-<n> inside it", () => {
-    expect(cardIdsIn('Fix JOB-DX-5, then DX-6 and JOB-DX-5 again')).toEqual(['JOB-DX-5', 'DX-6'])
-    expect(cardIdsIn('work DX-5')).toEqual(['DX-5'])
+    expect(cardShapedRefsIn('Fix JOB-DX-5, then DX-6 and JOB-DX-5 again')).toEqual(['JOB-DX-5', 'DX-6'])
+    expect(cardShapedRefsIn('work DX-5')).toEqual(['DX-5'])
   })
 
   test("a card a running sub-agent was briefed on is worked; an agent that ended covers nothing (CP-49)", () => {
-    expect(cardIdsIn('Build DX-1 and CP-49, then DX-1 again; not xDX-2y or 12')).toEqual(['DX-1', 'CP-49'])
-    expect(cardIdsIn(undefined)).toEqual([])
+    expect(cardShapedRefsIn('Build DX-1 and CP-49, then DX-1 again; not xDX-2y or 12')).toEqual(['DX-1', 'CP-49'])
+    expect(cardShapedRefsIn(undefined)).toEqual([])
     let b = briefSpawned(NO_BRIEFS, 'a1', 'work DX-1')
     b = briefSpawned(b, 'a2', 'explore the repo')
     expect([...briefedCards(b, ['a1'])]).toEqual(['DX-1'])
@@ -47,7 +47,17 @@ describe('held idle (pure)', () => {
   })
 
   test("CP-360: a brief's refs to 50 Arms' other records (behavior policies and rules, checklist items, comments, designs and the rest) are no cards", () => {
-    expect(cardIdsIn('Sign BP-17 rules BPR-439 and BPRC-2 of BPC-3 and BPG-4 / BPGC-5; see CHK-99682, CMNT-32485, PBLM-2757, SLN-2210, DSGN-575, DEC-9, EV-455, FB-30, BRD-10, PLAN-151 GOAL-2 RULE-1 CAV-3 and DLVR-BTCH-233 for CP-15 and JOB-DX-5')).toEqual(['CP-15', 'JOB-DX-5'])
+    expect(cardShapedRefsIn('Sign BP-17 rules BPR-439 and BPRC-2 of BPC-3 and BPG-4 / BPGC-5; see CHK-99682, CMNT-32485, PBLM-2757, SLN-2210, DSGN-575, DEC-9, EV-455, FB-30, BRD-10, PLAN-151 GOAL-2 RULE-1 CAV-3 and DLVR-BTCH-233 for CP-15 and JOB-DX-5')).toEqual(['CP-15', 'JOB-DX-5'])
+  })
+
+  test("CP-365: the cards among a brief's refs are those 50 Arms answers a row for, in the brief's order", () => {
+    const refs = ['UTF-8', 'CP-15', 'JOB-DX-5']
+    expect(cardsAmong(refs, { issues: [{ id: 'JOB-DX-5' }, { id: 'CP-15' }], not_found: ['UTF-8'] })).toEqual({ ok: true, value: ['CP-15', 'JOB-DX-5'] })
+    expect(cardsAmong(refs, { issues: [], not_found: refs })).toEqual({ ok: true, value: [] })
+  })
+
+  test('CP-365: an answer with no list of cards is a bad_response, never an empty list', () => {
+    for (const body of [null, {}, { issues: [{ title: 'no id' }] }, { issues: [null] }]) expect(cardsAmong(['CP-15'], body)).toMatchObject({ ok: false, reason: expect.stringMatching(/^bad_response/) })
   })
 
   test("CP-360: a spawn's brief is kept under the agent its answer names, whenever that agent's start comes, and a resume's spawn adds its cards", () => {
@@ -69,11 +79,11 @@ describe('held idle (pure)', () => {
   test('a resume names the cards a sub-agent works, replaced by its next resume (CP-191)', () => {
     let b = briefSpawned(NO_BRIEFS, 'a1', 'work DX-1')
     b = briefSpawned(b, 'a2', 'work DX-5')
-    b = briefResumed(b, 'a1', 'land DX-2 now')
+    b = briefResumed(b, 'a1', ['DX-2'])
     expect([...briefedCards(b, ['a1'])].sort()).toEqual(['DX-1', 'DX-2'])
-    b = briefResumed(b, 'a1', 'fix DX-3')
+    b = briefResumed(b, 'a1', ['DX-3'])
     expect([...briefedCards(b, ['a1'])].sort()).toEqual(['DX-1', 'DX-3'])
-    expect(briefResumed(b, 'a1', 'no card here')).toBe(b)
+    expect(briefResumed(b, 'a1', [])).toBe(b)
     expect([...briefedCards(b, [], ['a1'])].sort()).toEqual(['DX-1', 'DX-3'])
   })
 })

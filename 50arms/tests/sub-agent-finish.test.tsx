@@ -4,6 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { SPAWNED_KEPT, announcedBy, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter } from '../hooks/context/record'
+import { BRIEFED_CARDS_DEADLINE_MS } from '../hooks/reports/held-idle'
 import { INTERIM_NOTE } from '../hooks/context/interim-notice'
 import { test, SURFACES, EVENT_TEXT, bundleEvent, finishedAgentsText, dashboard, deliveredReports, startSession } from './plan-kit'
 
@@ -332,6 +333,67 @@ for (const surface of SURFACES) {
       expect(finishesIn(await tool($))).toEqual([])
       expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Review it" (a1) (its brief named CP-15, CP-16)')])
       expect(finishesIn(await tool($))).toEqual([])
+    })
+
+    test("CP-365: a technical term with a card ref's shape (UTF-8, SHA-256) is no card of the brief: the finish names the card alone", async ($, on) => {
+      await started($, on)
+      await spawn($, 'a1', { prompt: 'Read the file as UTF-8, check its SHA-256, then build CP-15', description: 'Build it' })
+      await startAgent($)
+      await stopAgent($)
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build it" (a1) (its brief named CP-15)')])
+    })
+
+    test("CP-365: a brief that names cards of several boards and a Job card has every one of them in its finish, in the brief's order", async ($, on) => {
+      const d = await started($, on)
+      await spawn($, 'a1', { prompt: 'Compare DX-7 with SG-3 and JOB-DX-5 for CP-15, in UTF-8', description: 'Compare', background: false })
+      await startAgent($)
+      await stopAgent($)
+      await d.clock.settle()
+      expect(finishesIn(await tool($))).toEqual([toldFor('"Compare" (a1) (its brief named DX-7, SG-3, JOB-DX-5, CP-15)')])
+    })
+
+    test('CP-365: a brief that holds such terms and no card has no list of cards in its finish', async ($, on) => {
+      await started($, on)
+      await spawn($, 'a1', { prompt: 'Print the field as UTF-8', description: 'Print it' })
+      await startAgent($)
+      await stopAgent($)
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Print it" (a1)')])
+    })
+
+    test('CP-365: when 50 Arms cannot say which refs are cards, the finish names every ref of the brief and says so', async ($, on) => {
+      const d = await started($, on)
+      d.world.routeAnswers['GET /api/issues/batch'] = { status: 500, body: { error: 'batch boom' } }
+      await spawn($, 'a1', { prompt: 'Build CP-15 in UTF-8', description: 'Build it' })
+      await startAgent($)
+      await stopAgent($)
+      const [told] = finishesIn(await notice($, FINAL('a1')))
+      expect(told).toContain('"Build it" (a1) (its brief named CP-15, UTF-8; 50 Arms could not say which of them are cards: ')
+      expect(told).toContain('batch boom')
+    })
+
+    test('CP-365: a read that does not answer in time holds the finish no longer than its deadline', async ($, on) => {
+      const d = await started($, on)
+      let release = () => {}
+      d.world.apiHolds.push({ method: 'GET', path: '/api/issues/batch', hold: new Promise<void>(r => (release = r)) })
+      await spawn($, 'a1', { prompt: 'Build CP-15', description: 'Build it' })
+      await startAgent($)
+      await stopAgent($)
+      const answer = notice($, FINAL('a1'))
+      await d.clock.advance(BRIEFED_CARDS_DEADLINE_MS)
+      expect(finishesIn(await answer)).toEqual([toldFor('"Build it" (a1) (its brief named CP-15; 50 Arms could not say which of them are cards: no answer within 3 s)')])
+      release()
+    })
+
+    test('CP-365: a message that names no card, only such a term, leaves the cards of the earlier message in the finish', async ($, on) => {
+      await started($, on)
+      await spawn($, 'a1', { prompt: 'Build CP-15', description: 'Build it' })
+      await startAgent($)
+      await $.session.send({ to: 'a1', text: 'Check CP-16 too.' })
+      await $.session.send({ to: 'a1', text: 'Write the file as UTF-8.' })
+      await stopAgent($)
+      await startAgent($)
+      await stopAgent($)
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build it" (a1) (its brief named CP-15, CP-16)')])
     })
 
     test('CP-360: a final notice that comes again with no resume between tells no second finish', async ($, on) => {
