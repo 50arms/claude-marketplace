@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { mainCheckoutOf } from '../hooks/builder/worktree'
-import { folderIsOtherRepo, folderIsRepoError, jobPlanOf } from '../hooks/ready/connect-job'
+import { COMMAND_OUTPUT_END_MAX, folderIsOtherRepo, folderIsRepoError, jobPlanOf, worktreePathOf } from '../hooks/ready/connect-job'
 import { fromPending, StalePendingError } from '../hooks/relay/outbox'
 import { test, SURFACES, dashboard, startSession } from './plan-kit'
 
@@ -45,6 +45,17 @@ const connect = async ($: any, d: any) => {
   await d.clock.settle()
   return r
 }
+
+describe('how much of a failed worktree command the error quotes', () => {
+  const errorOf = (stderr: string) => (worktreePathOf(['make'], { exitCode: 2, stdout: '', stderr }) as { error: string }).error
+  const start = 'a'.repeat(COMMAND_OUTPUT_END_MAX)
+  const end = 'z'.repeat(COMMAND_OUTPUT_END_MAX)
+
+  test('output up to both ends\' length is quoted whole, and of a longer one only the two ends', () => {
+    expect(errorOf(start + end)).toBe(`the worktree command \`make\` exited 2: ${start}${end}`)
+    expect(errorOf(`${start}${'m'.repeat(50_000)}${end}`)).toBe(`the worktree command \`make\` exited 2: ${start} [… 50000 characters left out …] ${end}`)
+  })
+})
 
 describe('what a connect answer asks the plugin to prepare', () => {
   test('a fix job names its worktree and command, filled with its branch and commit', () => {

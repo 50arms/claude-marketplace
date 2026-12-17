@@ -24,7 +24,7 @@ watch_out_for:
   - "The test runner cannot carry a host's rejection text through $.command.run, so stoppedByPerson is tested as a pure function and its wiring is not."
   - "Release order: the dashboard that serves a change to the job take must run first. A dashboard that still offers a take and expects the plugin to take it would strand the job, and a session on an older plugin cannot serve a dashboard without the take routes."
 provenance:
-  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
+  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, CP-381, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -288,11 +288,14 @@ server, so a reload of this module releases nothing.
   standard output must be the worktree's absolute path.
 - The answer then gains one context line, the path (`worktreeReadyLine`) or why it
   could not be made (`worktreeFailedLine`: a malformed `fixJob`, the command's
-  exit, its timeout or an engine rejection, no path).
+  exit, its timeout or an engine rejection, no path). Output longer than 1,200
+  characters is quoted by its first and last 600, with a mark for what was left out
+  (`quotedOutput`): a command says first why it failed and last the way out. A card
+  session's refused step quotes it the same way.
 - A failure is told once per job and error (`jobFailuresTold` in `$.state`, newest
-  20, carried across a /clear; a made worktree starts the job over), the job is
-  never handed back, and the model retries by calling `session_connect` with the
-  same target again (the holder's reconnect is answered the same `fixJob`).
+  20, carried across a /clear; a made worktree starts the job over). The plugin
+  gives a connect's job back to the queue with that error (CP-215), and a refused
+  give-back is told and never retried.
 - A `message` dispatch (the answer's `queueItem.purpose`) gets no worktree and no
   line: the purpose and context pass to the model as the dashboard wrote them.
 
