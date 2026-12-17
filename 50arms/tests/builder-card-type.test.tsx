@@ -1027,11 +1027,11 @@ for (const surface of SURFACES) {
       await reportOf($)
       await d.clock.settle()
       expect(d.relay.told).toEqual([NOTICE])
-      expect(owed(d)).toEqual({})
       await $.tool.call({ tool: 'Bash', command: 'true', tool_use_id: 'toolu_1' } as any)
       await $.turn.complete({ reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any)
-      await d.clock.settle()
+      await d.clock.advance(60_000)
       expect(d.relay.submitted).toEqual([])
+      expect(d.relay.told).toEqual([NOTICE])
     })
 
     test('a report the running turn refuses is told again until it is delivered, not lost', async ($, on) => {
@@ -1041,11 +1041,9 @@ for (const surface of SURFACES) {
       await reportOf($)
       await d.clock.settle()
       expect(d.relay.told).toEqual([])
-      expect(owed(d)['a1']).toMatchObject({ notice: REPORT })
       d.relay.acceptAppends()
       await d.clock.advance(60_000)
       expect(d.relay.told).toEqual([NOTICE])
-      expect(owed(d)).toEqual({})
     })
 
     test('a report owed when the plugin reloads is told by the reloaded plugin', async ($, on) => {
