@@ -21,7 +21,7 @@ watch_out_for:
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343, CP-367, CP-378]
+  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384]
   plans: [PLAN-169]
 ---
 
@@ -73,11 +73,37 @@ reported, or that step failed, or a failed step again.
 - `update` installs the newest plugin and platform MCP in the background
   (`scripts/update-for-restart.mjs`, following the session folder's own release tag,
   `distTagChoice`), and then waits until the session runs the installed plugin
-  ("Loading the installed plugin" below).
+  ("Loading the installed plugin" below). A failed install is tried again ("The
+  install" below).
 - `waiting` is reported only then. It carries what the install got (`installed: {platform_mcp, plugin}`), which
   makes 50 Arms tell the agent. The plugin sends the agent no text of its own, and
   nobody is asked anything. A session that waits for its next compaction shows
   `waiting`, however long that takes, never failed.
+
+## The install (CP-384)
+
+On a marketplace install the plugin is updated in every row of Claude Code's record of
+installed plugins (one for the person, one per project folder that has its own install),
+then the platform MCP is installed. A command cannot start in a folder that does not
+exist, and a removed git worktree leaves its row behind, so a row whose folder is gone is
+left out and named in the script's `detail`; the record itself is not changed.
+
+50 Arms orders a compaction only once the install succeeded, so nothing from outside
+moves a failed one on. The session tries it again by itself:
+
+- **The tries:** `INSTALL_TRIES_MAX` (7) in all, the waits 2, 4, 8, 16, 32 and 64
+  minutes, about two hours together (`installWaitMs`), judged by the wall clock, also
+  while the session is idle. A ready during a wait installs at once, and its failure
+  counts as one of the tries.
+- **A reload keeps them:** the run holds the count and the time of the next try
+  (`retry`, `installDue`), because another session's install reloads the module;
+  `resumeUpdate` waits on from there. A failed install with no try left makes one more at
+  a reload, since the reload says that an install on this computer just worked.
+- **Until the last try** nothing is reported failed and the update counts as under way
+  (`updateUnderWay`), so no message says to restart.
+- **The error:** the last try failed, or the script marked the reason `final: true` (the
+  record lists no install of the plugin). `update` is then reported failed with the
+  reason. The next ready still makes one more try.
 
 ## Loading the installed plugin (CP-367)
 
@@ -135,7 +161,7 @@ chose, and `runReset` for the ready list's clear.
 
 It acts only when the session's own row still lists it as behind (`readyAction`):
 
-- a failed `update` starts the install again (the compaction or clear runs alone and
+- a failed `update` starts the install again at once (the compaction or clear runs alone and
   reports nothing);
 - `waiting` or a failed `server` runs the whole server step;
 - a failed `compact` runs only the compaction (reported `compact` again);
@@ -233,7 +259,8 @@ and, while the update is installing or waiting, holds that text back.
   it again.
 - The relay stopped again (a connect or a load started it again) is the same stop and
   claims no second notice.
-- A failed install tells the held stop in the server's own words (`tellHeldStop`).
+- An install that failed with no try left tells the held stop in the server's own words
+  (`tellHeldStop`).
 - A session under no compaction handshake (its control file says `control: null`) is
   told the notice like any other (CP-343: its ready is answered with a release too).
 - A text the bundle cannot be read for is a toast and the claim is given back;
@@ -264,7 +291,8 @@ update is under way no message of the plugin says to restart the session, start 
 one or revert the plugin release.
 
 - **Under way** (`updateUnderWay`): the install runs, the update waits for the next
-  compaction, or the server is being replaced. A failed install is not under way.
+  compaction, or the server is being replaced. A failed install is under way while a try
+  is still to come.
 - A message whose fix is a newer plugin or a new server takes its fix from
   `fixFor(underWay, fix)`: `UPDATE_FIX` ("this session's update is applied at its next
   compaction") while one is under way, else `fix`. In `register.tsx`, `fixNow` asks the
@@ -295,7 +323,8 @@ installed, so the hooks module can change between two steps. A load that finds a
 with `busy` set (its task died with the old module) does this:
 
 - at `update`, the install runs again (what is installed is skipped), or, when it had
-  ended, the step goes on ("Loading the installed plugin");
+  ended, the step goes on ("Loading the installed plugin"); a failed install waits on for
+  its next try ("The install");
 - at `server`, the step fails, and the compaction or clear the ready chose, which was
   never started, starts now (`startOwedAct`);
 - at `compact`, the step is reported failed;
@@ -392,7 +421,8 @@ Anything new goes into the launcher.
 
 ## Tests
 
-- `50arms/tests/session-update.test.tsx` (pure).
+- `50arms/tests/session-update.test.tsx` (pure), `plugin-update.test.mjs` (the install
+  script).
 - `50arms/tests/session-update-hooks.test.tsx` (the kit: `d.world.processes['node
   <script file>']` answers each script, `noticeDescription`, `clientVersions`; a
   session the stream refuses: `d.relay.server.stopped`,

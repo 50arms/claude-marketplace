@@ -4,15 +4,15 @@
 // server's calls to a raised endpoint (426 `mcp_outdated`) until the session runs a newer one. The session is updated where it stands, never replaced by a copy:
 //   1. update: the newest plugin and platform MCP are installed in the background (scripts/update-for-restart.mjs), and the desktop app loads the installed plugin into the session;
 //      only then is `waiting` reported, which is what makes 50 Arms order the agent to compact: a compaction before the plugin is loaded cannot do the update. A load the app missed
-//      is asked for again (below, loadMissed). The agent goes on working, and nobody is asked anything.
+//      is asked for again (below, loadMissed), and an install that failed is tried again by the session itself (afterFailedInstall). The agent goes on working, and nobody is asked anything.
 //   2. At the agent's next compaction through 50 Arms (its ready), or the clear the agent or the ready list chose: step `server` replaces the session's server, then step
 //      `compact` runs the compaction or clear, and `done` follows once it came back. Whatever goes wrong, the compaction or clear still runs.
 // Every step is reported to the dashboard's progress route (the "Upgrade required" toast shows it). A session that waits for its next compaction shows as `waiting`, however
 // long that takes, never as failed.
 //
 // A step that fails is judged from the session's state now, never from the failure alone (failureOutcome): a session whose own row says it runs the versions it must has no
-// error and its update ends `done`; a behind session that an automatic step can still move on has no error either (it goes back to `waiting` for its next compaction, or the
-// next ready tries the step again); only a behind session that no automatic step can move on is reported failed, with why.
+// error and its update ends `done`; a behind session that an automatic step can still move on has no error either (it goes back to `waiting` for its next compaction, or a
+// failed install waits for its next try); only a behind session that no automatic step can move on is reported failed, with why.
 //
 // The server step: the new version is started once as a check (scripts/check-server-start.mjs); then the session's OWN server alone is ended with SIGKILL after the proof that it
 // descends from this session's engine (scripts/lib/own-server.mjs); Claude Code starts the server again by itself for the next call, through the fixed start entry
@@ -54,8 +54,8 @@ export function updateOrderDue(run: UpdateRun | null, now: number): boolean {
 }
 
 // Whether the session's update in place is still to be applied: its install is on its way (it ends in `waiting`), it waits for the next compaction, or the server is being replaced (a
-// replacement that failed is tried again at the next ready). An install that failed is not: no update is ready to be applied.
-export const updateUnderWay = (run: UpdateRun | null): boolean => run !== null && (run.step === 'update' ? run.failed === null : run.step === 'waiting' || run.step === 'server')
+// replacement that failed is tried again at the next ready). An install that failed and has no try left is not: no update is coming.
+export const updateUnderWay = (run: UpdateRun | null): boolean => run !== null && (run.step === 'update' ? run.failed === null || installDue(run) !== null : run.step === 'waiting' || run.step === 'server')
 
 // What a message names as the fix while the update is under way, in place of a restart, a new session or a reverted release: a running session updates in place and in no other way.
 export const UPDATE_FIX = "this session's update is applied at its next compaction"
@@ -76,6 +76,23 @@ export const PROGRESS_FAILED_MAX = 300
 export const REPORT_TIMEOUT_MS = 20_000
 // the install of the newest plugin and platform MCP
 export const UPDATE_TIMEOUT_MS = 600_000
+// An install that failed for a reason that may pass (the network, npm, the record of installed plugins locked by another session) is made again by the session itself: INSTALL_TRIES_MAX
+// tries in all, the first wait INSTALL_FIRST_WAIT_MS and each wait twice the one before (about two hours together). The clock is looked at every INSTALL_TICK_MS.
+export const INSTALL_TRIES_MAX = 7
+export const INSTALL_FIRST_WAIT_MS = 2 * 60_000
+export const INSTALL_TICK_MS = 15_000
+// the wait after the `failed`th install in a row that failed
+export const installWaitMs = (failed: number): number => INSTALL_FIRST_WAIT_MS * 2 ** (failed - 1)
+
+// The run's tries after step `update` failed once more at `now`: the next one is due after its wait, or none is when every try is used or no later one can end otherwise (`stuck`).
+export function afterFailedInstall(run: UpdateRun, now: number, stuck: boolean): NonNullable<UpdateRun['retry']> {
+  const tries = (run.retry?.tries ?? 0) + 1
+  return { tries, at: stuck || tries >= INSTALL_TRIES_MAX ? null : now + installWaitMs(tries) }
+}
+
+// When the session makes the next try of its failed install (epoch ms); null when none is to come.
+export const installDue = (run: UpdateRun): number | null => (run.step === 'update' && run.failed !== null && !run.busy ? (run.retry?.at ?? null) : null)
+
 // the checks run by the scripts (each script also bounds itself)
 export const RELOAD_CHECK_TIMEOUT_MS = 30_000
 export const START_CHECK_TIMEOUT_MS = 90_000
@@ -192,7 +209,7 @@ export function startsUpdate(run: UpdateRun | null, release: OutdatedRelease, de
 }
 
 export function newRun(release: OutdatedRelease): UpdateRun {
-  return { release: release.key, step: 'update', failed: null, installed: null, load: null, tried: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
+  return { release: release.key, step: 'update', failed: null, installed: null, load: null, retry: null, tried: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
 }
 
 // The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.
@@ -214,7 +231,7 @@ export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: b
 // What a ready does with the update, from the run and whether the session's own row still lists it as behind (`outdated`).
 //   'none'    nothing to update: no run, the update is done, the install still runs or its plugin is not loaded yet (the compaction or clear runs alone), a run
 //             whose session is no longer behind and whose compaction was not the failure, or a step cut off with no failure recorded yet.
-//   'install' the install failed: it starts again (detached); the compaction or clear runs alone and reports nothing.
+//   'install' the install failed: it starts again at once (detached), without the wait for its next try; the compaction or clear runs alone and reports nothing.
 //   'server'  the install is done (`waiting`), or the server step failed before: the whole server step runs, then the compaction or clear.
 //   'compact' the server step passed and the compaction or clear failed: only that, reported `compact` again.
 export type ReadyAction = 'none' | 'install' | 'server' | 'compact'
@@ -229,12 +246,13 @@ export function readyAction(run: UpdateRun | null, outdated: boolean): ReadyActi
 }
 
 // What a step's failure means, judged from the session's state now (`behind`: its own row read, `behindOf`) and whether the failure is one no automatic step can get past
-// (`stuck`: the plugin knows the next try would meet the same blocker). Only a behind session that cannot go on has an error; nothing else is reported failed:
+// (`stuck`: the plugin knows the next try would meet the same blocker, or has used every try of the install). Only a behind session that cannot go on has an error; nothing else is reported failed:
 //   'current' the row says the session runs the versions it must: no error, the update ends `done`, reporting `report` (the steps the route takes to get there honestly, below).
 //   'error'   behind (or no row verdict) and stuck: the failure is reported as the step's, naming why nothing automatic can move the session on.
 //   'retry'   behind, at `server` or `compact`: the session goes back to `waiting` through the install (what is installed is skipped), so 50 Arms asks the agent to compact
 //             again, mandatory, and that compaction tries the update again.
-//   'wait'    behind at `update` or `waiting` (the next ready tries the step again, readyAction), or no row verdict: the failure is kept for the next ready and not reported.
+//   'wait'    behind at `update` (the session tries the install again by itself, afterFailedInstall) or `waiting` (the next ready tries the step again, readyAction), or no row
+//             verdict: the failure is kept for that try and not reported.
 export type FailureOutcome = { kind: 'current'; report: UpdateStep[] } | { kind: 'error' } | { kind: 'retry' } | { kind: 'wait' }
 
 export function failureOutcome(step: UpdateStep, behind: boolean | null, stuck: boolean): FailureOutcome {
@@ -320,10 +338,10 @@ export function scriptOutcomeOf(what: string, exitCode: number, stdout: string):
   return { ok: true, data: parsed }
 }
 
-// The install step's outcome (`{step: "update", ok, detail, installed}`): what it installed, or the reason it failed.
-export function installOutcomeOf(exitCode: number, stdout: string): { ok: true; installed: NonNullable<UpdateRun['installed']> } | { ok: false; reason: string } {
+// The install step's outcome (`{step: "update", ok, detail, installed, final?}`): what it installed, or the reason it failed.
+export function installOutcomeOf(exitCode: number, stdout: string): { ok: true; installed: NonNullable<UpdateRun['installed']> } | Extract<ScriptOutcome, { ok: false }> {
   const outcome = scriptOutcomeOf('the update step', exitCode, stdout)
-  if (!outcome.ok) return { ok: false, reason: outcome.reason }
+  if (!outcome.ok) return outcome
   const i = outcome.data.installed
   const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
   return { ok: true, installed: { platform_mcp: isObject(i) ? text(i.platform_mcp) : null, plugin: isObject(i) ? text(i.plugin) : null } }

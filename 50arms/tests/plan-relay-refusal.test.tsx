@@ -8,6 +8,7 @@ import { toolName } from '../hooks/plan/config'
 import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
 import { namesThread, ownServerCheck, raisedByPlugin, renameScope } from '../hooks/relay/refusal'
 import { BACKOFF_MS } from '../hooks/relay/config'
+import { register } from '../hooks/register'
 import { blockedOrigin, optionDashboardUrl } from '../hooks/plan/origin'
 import { test, bandSilent, relayPhase, bandLabelOf, CLASSIFIER_REFUSAL, DASHBOARD_URL, SURFACES, dashboard, footerText, forceRefresh, linksOf, mountIndicator, startSession } from './plan-kit'
 
@@ -265,6 +266,22 @@ describe('raisedByPlugin (DX-4857)', () => {
     expect(raisedByPlugin({ plugin: '50arms' }, { agentId: 'a1' })).toBe(false)
     expect(raisedByPlugin({ plugin: '50arms', pluginId: '50arms@inline' }, { agentId: 'a1' })).toBe(true)
     expect(raisedByPlugin({ plugin: '50arms', pluginId: '50arms@inline' }, {})).toBe(true)
+  })
+})
+
+// CP-384: the host stamps the plugin's name, and no load id, on a call in the loop of a sub-agent the plugin started. The kit stamps its own origin on every call, so the handler the plugin
+// registers is called with that one.
+describe('a 50arms_api call of a sub-agent the plugin started', () => {
+  test('its answer reaches the sub-agent as it came', async ($, on) => {
+    dashboard(on)
+    let onApi: any = null
+    register(((event: string, ...rest: any[]) => {
+      if (event === 'tool.call' && rest[0]?.tool === 'mcp__plugin_50arms_platform__50arms_api') onApi = rest[1]
+      return { catch: () => undefined }
+    }) as any, {} as any)
+    const ran = { result: {}, text: JSON.stringify({ ok: true, status: 200, body: { id: 'CP-1' } }), isError: false }
+    const next = Object.assign(async () => ran, { origin: { plugin: '50arms', tier: 'user' } })
+    expect(await onApi($, { tool: 'mcp__plugin_50arms_platform__50arms_api', agentId: 'a1', method: 'GET', path: '/api/issues/CP-1' }, next)).toEqual(ran)
   })
 })
 

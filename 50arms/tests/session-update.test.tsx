@@ -108,12 +108,12 @@ describe('the plugin\'s own order to compact for a waiting update', () => {
 
 describe('whether an update is under way, so a message names it as the fix', () => {
   test('while it installs, waits for the next compaction or replaces the server, a replacement the next ready tries again included', () => {
-    for (const over of [{ step: 'update' }, { step: 'waiting' }, { step: 'waiting', busy: true }, { step: 'server' }, { step: 'server', failed: 'no new server' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(true)
+    for (const over of [{ step: 'update' }, { step: 'update', failed: 'npm exited 1', retry: { tries: 1, at: 5 } }, { step: 'waiting' }, { step: 'waiting', busy: true }, { step: 'server' }, { step: 'server', failed: 'no new server' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(true)
   })
 
-  test('not with no update, after an install that failed, or once the server is replaced', () => {
+  test('not with no update, after an install that failed with no try left, or once the server is replaced', () => {
     expect(updateUnderWay(null)).toBe(false)
-    for (const over of [{ step: 'update', failed: 'npm exited 1' }, { step: 'compact' }, { step: 'done' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(false)
+    for (const over of [{ step: 'update', failed: 'npm exited 1', retry: { tries: 7, at: null } }, { step: 'compact' }, { step: 'done' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(false)
   })
 })
 
@@ -161,7 +161,7 @@ describe('what a step\'s failure means', () => {
     expect(failureOutcome('compact', true, false)).toEqual({ kind: 'retry' })
   })
 
-  test('a failed install, a failure at `waiting`, or a failure judged with no row verdict waits for the next ready, with no error', () => {
+  test('a failed install, a failure at `waiting`, or a failure judged with no row verdict waits for its next try, with no error', () => {
     expect(failureOutcome('update', true, false)).toEqual({ kind: 'wait' })
     expect(failureOutcome('waiting', true, false)).toEqual({ kind: 'wait' })
     expect(failureOutcome('compact', null, false)).toEqual({ kind: 'wait' })
