@@ -546,6 +546,8 @@ export function dashboard(
     // `early`: the answer is made when the call arrives and held on its way back, so it says what the dashboard held then
     apiHolds: [] as { method: string; path: string; hold: Promise<void>; early?: boolean }[],
     processHolds: [] as { command: string; hold: Promise<void> }[],
+    // CP-387: while set, the session's server takes every 50arms_api call and answers none of them
+    apiHangs: false,
     planLeaveHold: null as Promise<void> | null,
     // every step of a job's end, in the order the plugin took it: `leave <card>`, `clear`, and `mark <repo>` for a mark the dashboard took (a /compact the plugin ran shows here too, as `compact`)
     readySteps: [] as string[],
@@ -1767,6 +1769,7 @@ export function dashboard(
         return { value: text({ ok: true, status: 200, body: { session: { planId: world.planId }, missedEvents: { events: [], omitted: 0 } } }) }
       }
       api.push({ method: e.args.method, path: e.args.path, body: e.args.body, query: e.args.query })
+      if (world.apiHangs) await hung.promise
       const apiHold = world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path)
       if (apiHold !== -1) {
         const h = world.apiHolds.splice(apiHold, 1)[0]
