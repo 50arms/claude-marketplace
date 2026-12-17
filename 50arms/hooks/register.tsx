@@ -49,7 +49,7 @@ import { renderFooter } from './plan/footer'
 import type { Handlers } from './plan/handlers'
 import { STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, shownStatus, startupControl } from './plan/startup'
 import type { StartupState } from './plan/startup'
-import { CONNECTED_TITLE_MARK, eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, type TitleActivity } from './plan/words'
+import { CONNECTED_TITLE_MARK, appTitle, eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, wholeTitle, type TitleActivity } from './plan/words'
 import {
   CALL_ERROR_MAX,
   COMMAND,
@@ -789,9 +789,9 @@ async function syncTitleMark($: any): Promise<void> {
     // The title is read again right before the write, and a title that changed in between (a rename racing this sync) is the new base. Bounded: a
     // title that keeps changing is left to the next sync.
     for (let tries = 0; held !== null && tries < TITLE_WRITE_TRIES; tries++) {
-      await rememberTitle($, held)
-      const want = sessionTitle(held, await read($, view), await read($, relay), await titleActivity($))
-      if (want === held) return
+      const whole = await rememberTitle($, held)
+      const want = sessionTitle(whole, await read($, view), await read($, relay), await titleActivity($))
+      if (appTitle(want) === held) return
       const again = await readAppTitle($)
       if (again !== held) {
         held = again
@@ -835,8 +835,9 @@ async function readAppTitle($: any): Promise<string | null> {
   return typeof held === 'string' && held.trim() !== '' ? held.trim() : null
 }
 
+// `to` is the whole title with its mark: the app is given what it can hold of it, and the whole one is remembered.
 async function setAppTitle($: any, to: string): Promise<void> {
-  await desktopCall($, 'set_session_title', { session_id: 'self', title: to })
+  await desktopCall($, 'set_session_title', { session_id: 'self', title: appTitle(to) })
   await rememberTitle($, to)
 }
 
@@ -865,10 +866,15 @@ function requestTitleSync($: any): void {
   detach($, 'The session title mark', syncTitleMark($))
 }
 
-// the plugin's remembered title (the one a later sign-in sends to session_connect) is the app's latest, never a name from before a rename
-async function rememberTitle($: any, held: string): Promise<void> {
-  const bare = unmarkedTitle(held)
-  if (bare) await update($, title, () => bare)
+// The plugin's remembered title (the one a later sign-in sends to session_connect) is the app's latest, never a name from before a rename, and whole where the app holds
+// it cut (wholeTitle). Answers the whole title, with the mark `held` carries. It is remembered at the length 50 Arms and the app take.
+async function rememberTitle($: any, held: string): Promise<string> {
+  let whole = held
+  await update($, title, cur => {
+    whole = wholeTitle(held, cur)
+    return appTitle(unmarkedTitle(whole)) || cur
+  })
+  return whole
 }
 
 // A connect answer (a session_connect, or a pickup that connected) whose `naming` block is `needed` carries the exact thread title. On a desktop
@@ -4001,15 +4007,18 @@ async function onConnectCall($: any, e: any, next: any) {
   return refused === null ? onSessionConnect($, e, next) : { deny: refused }
 }
 
-// On a desktop session a connect that names the thread is judged by the thread's real title (as the app holds it, without the plugin's marks), whatever title the model passed: the server judges
+// On a desktop session a connect that names the thread is judged by the thread's real title (the one the app holds, whole and without the plugin's marks), whatever title the model passed: the server judges
 // naming from the title it is sent, so a claimed title would answer ok for a thread that still names an older card. A title that cannot be read sends none (never the model's
 // unverified one) and is told once; the connect goes ahead. Null where no title is judged: a terminal session, a leave and the plugin's own connects pass as they are.
 let realTitleReadTold = false
 async function realTitleOf($: any, e: any, origin: { plugin: string }): Promise<{ title: string | null } | null> {
   if (!namesThread(origin, e) || !(await read($, desktopHosted))) return null
   try {
-    const held = await underTitleLock($, () => readAppTitle($))
-    const bare = held === null ? '' : unmarkedTitle(held)
+    const whole = await underTitleLock($, async () => {
+      const held = await readAppTitle($)
+      return held === null ? '' : rememberTitle($, held)
+    })
+    const bare = unmarkedTitle(whole)
     if (bare) return { title: bare }
     throw new Error('the app holds no title for this session')
   } catch (err) {
