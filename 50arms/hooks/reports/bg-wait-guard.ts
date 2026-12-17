@@ -32,6 +32,10 @@ export const WAIT_ADVICE =
   'then read its final result. A Read of the file mid-run does not close the run. Stop it with TaskStop only when you mean to end it. ' +
   "Never hand the wait to a background sub-agent: `claude -p` stops waiting for one after 10 idle minutes."
 
+// A refused sub-agent that had already written its report would otherwise end on a short line about the refusal, and that line alone reaches its parent.
+export const LAST_MESSAGE_ADVICE =
+  'Only your last message reaches the session that started you: end with a final message that holds your whole report, even if you wrote it before this refusal.'
+
 export type Line = any
 /** The agent's refusals in a row, per `<session>-<agent>` key (a `$.state` atom of register.tsx). */
 export type Counts = Record<string, { n: number; calls: number }>
@@ -255,7 +259,7 @@ export function bashRunReason(open: readonly OpenRun[]): string {
   return (
     `subagent-bg-wait-guard: a background Bash command you started has no completion notice yet, and ending your turn now loses its result: ` +
     `nothing surfaces it anywhere once your turn ends. Open: ${nameRuns(open)}. ` +
-    WAIT_ADVICE
+    `${WAIT_ADVICE} ${LAST_MESSAGE_ADVICE}`
   )
 }
 
@@ -266,7 +270,8 @@ export function spawnReason(unconsumed: readonly Unconsumed[]): string {
     `subagent-bg-wait-guard: you spawned a background task and never referenced its result again before ending your turn: structurally unconsumed: ${items}. ` +
     `A background task's completion notification is only delivered into a LIVE, ongoing turn; the moment your own turn ends there is nothing left to inject it into. ` +
     `Before ending your turn: either check it yourself right now (poll its output, read its file, or otherwise verify it directly) and continue, ` +
-    `or explicitly note the still-outstanding background item in your final report so the orchestrator (who WILL receive its notification) can relay it.`
+    `or explicitly note the still-outstanding background item in your final report so the orchestrator (who WILL receive its notification) can relay it. ` +
+    LAST_MESSAGE_ADVICE
   )
 }
 
