@@ -14,8 +14,6 @@ export const EXTERNAL_RUN_PROTOCOL_VERSION = 1;
 export const BOX_NAME = "danxbot-test-runner";
 export const BOX_DAEMON_PORT = 7358;
 export const BOX_NETWORK = "danxbot-test-net";
-/** Where a run's container finds the box: its name and daemon port on `BOX_NETWORK`. */
-export const BOX_HOST_IN_CONTAINER = `${BOX_NAME}:${BOX_DAEMON_PORT}`;
 /** The two variables the runner gives its container: where the box is and which run's hold to open. */
 export const BOX_HOST_ENV = "TEST_BOX_HOST";
 export const BOX_RUN_ID_ENV = "TEST_BOX_RUN_ID";
@@ -79,10 +77,21 @@ export function externalHoldRoute(runId, container) {
   return `${externalRunRoute(runId)}/hold?container=${encodeURIComponent(container)}`;
 }
 
-/** The loopback port the box publishes its daemon on, from `docker port danxbot-test-runner 7358/tcp`, or null. */
-export function publishedBoxPort(dockerPortOutput) {
-  const published = /127\.0\.0\.1:(\d+)/.exec(dockerPortOutput);
-  return published === null ? null : Number(published[1]);
+/** The length of the id docker gives every container as a name on its networks. */
+const DOCKER_SHORT_ID_LENGTH = 12;
+
+/**
+ * The box as one `docker inspect danxbot-test-runner` answered it: `port`, the loopback port it publishes its daemon on (null when it runs without one), and `hostInContainer`, where a run's container finds this same box on
+ * `BOX_NETWORK`. That address is the box's container id, never its name: a box being replaced is renamed and keeps the runs it granted until they end, while its name goes to the new box, which answers 409 for a run it never granted.
+ */
+export function boxOfInspect(dockerInspectOutput) {
+  const [container] = JSON.parse(dockerInspectOutput);
+  const published = (container.NetworkSettings.Ports?.[`${BOX_DAEMON_PORT}/tcp`] ?? []).find((binding) => binding.HostIp === "127.0.0.1");
+  return {
+    running: container.State.Running,
+    port: published === undefined ? null : Number(published.HostPort),
+    hostInContainer: `${container.Id.slice(0, DOCKER_SHORT_ID_LENGTH)}:${BOX_DAEMON_PORT}`,
+  };
 }
 
 /** What the box answered a request that is no run's connection: the cause named for the person running the tests. */

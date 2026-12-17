@@ -72,7 +72,11 @@ It prints the box's wait lines and builds and starts nothing until the box answe
 
 The container is then capped to the grant (`--memory` and `--memory-swap`), pinned to
 the box's core set, named on the box before it starts (the name is also its hostname)
-and joined to the box's network (`danxbot-test-net`). Its first step,
+and joined to the box's network (`danxbot-test-net`). It finds the box by the box's
+container id, never by its name: a box that is replaced while a run builds its image is
+renamed and keeps the runs it granted until they end, and its name goes to the new box,
+which answers 409 for a run it never granted. The port the run asks on and that id come
+from one `docker inspect`, so both name the same box. The container's first step,
 `scripts/test-container-hold.mjs`, opens the box's hold for that run and name before
 any test and stops the tests (exit 3) when the box closes it. A container started by
 hand from the test image is refused by the hold (exit 2) and runs no test.
