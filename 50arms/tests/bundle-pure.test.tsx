@@ -12,7 +12,7 @@ import { HOLD_FIXES, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, 
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { NO_BEHAVIOR, owe, owedAt, owedOfEarlierRelease, settleOwed } from '../hooks/bundle/state'
 import type { Behavior } from '../hooks/bundle/state'
-import { EMPTY_QUEUE, RETRY_DELAYS_MS, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
+import { EMPTY_QUEUE, RETRY_DELAYS_MS, bandLine, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
 const V2 = 'b'.repeat(64)
@@ -536,6 +536,30 @@ describe('the report queue', () => {
   test('a sent report leaves the queue', () => {
     const q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0)
     expect(settleOk(q, [1]).entries).toEqual([])
+  })
+
+  test('a loud report failure leaves the band once a later report is sent', () => {
+    const failed = settleFailure(enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0), [1], 400, 'contract mismatch', 5, '0.17.167').queue
+    expect(bandLine(failed)).toContain('50 Arms report failed: delivery report failed')
+    const later = enqueueDelivery(failed, delivery(2), 'main', 6)
+    expect(bandLine(settleOk(later, [later.next - 1]))).toBeNull()
+  })
+
+  test('the report_failed sent for a loud failure leaves it on the band', () => {
+    const failed = settleFailure(enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0), [1], 400, 'contract mismatch', 5, '0.17.167').queue
+    const reportFailedId = failed.entries.find(e => e.what === 'report_failed report')?.id as number
+    expect(bandLine(settleOk(failed, [reportFailedId]))).toContain('contract mismatch')
+  })
+
+  test('after a sent report, a new loud failure tells its agent context again', () => {
+    const fail = (q: typeof EMPTY_QUEUE, id: number) => settleFailure(q, [id], 400, 'contract mismatch', 5, '0.17.167')
+    const first = fail(enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0), 1)
+    const toldOnce = toTell(first.queue, first.loud).queue
+    const sent = enqueueDelivery(toldOnce, delivery(2), 'main', 6)
+    const recovered = settleOk(sent, [sent.next - 1])
+    const again = enqueueDelivery(recovered, delivery(3), 'main', 7)
+    const second = fail(again, again.next - 1)
+    expect(toTell(second.queue, second.loud).contexts).toEqual(['main'])
   })
 
   test('a failed report waits 1, 2 and 4 minutes and then fails loudly, naming the agent context once and sending report_failed on its own', () => {
