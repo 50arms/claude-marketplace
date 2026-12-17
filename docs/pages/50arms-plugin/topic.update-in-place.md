@@ -21,7 +21,7 @@ watch_out_for:
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384]
+  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385]
   plans: [PLAN-169]
 ---
 
@@ -88,6 +88,25 @@ then the platform MCP is installed. A command cannot start in a folder that does
 exist, and a removed git worktree leaves its row behind, so a row whose folder is gone is
 left out and named in the script's `detail`; the record itself is not changed.
 
+**The row a session loads (CP-385, EV-1960).** Several rows can apply to one session: the
+person's, the project's, a git worktree's own. Claude Code loads exactly one: the first,
+in the record's order, that is the person's or belongs to the same git repository as the
+session's project folder, whatever the folder of the repository (outside a repository only
+the very folder counts). `plugin update` picks the row it updates the same way within its
+scope. So a later row of a repository, such as a worktree's own, is neither updated nor
+loaded, and the command answers "already at the latest version" for it. `loadedRow`
+(`scripts/lib/plugin-update.mjs`) is the one place that holds this rule. Measured on
+Claude Code 2.1.347; it is not documented and can change.
+
+- What the install reports as installed (`installed.plugin`) is the version of that one
+  row, never a list of every row.
+- A row the command answered for and left on another version is named in `detail`. It is
+  left as it is: no session loads it.
+- When the folder of the row this session loads is gone, the command runs from the
+  session's project folder, which reaches the same row.
+- The install and the reload check are made for the project folder (`$.session.root()`),
+  never for the folder the shell stands in, which does not decide what is loaded.
+
 50 Arms orders a compaction only once the install succeeded, so nothing from outside
 moves a failed one on. The session tries it again by itself:
 
@@ -116,8 +135,8 @@ makes 50 Arms order a compaction, so a session reported `waiting` too early comp
 for nothing.
 
 `finishInstall` therefore asks `check-reload.mjs` first: the plugin version the
-session runs (its own manifest) must be the installed version of the scopes covering
-its folder. A plugin folder always passes.
+session runs (its own manifest) must be the version of the row Claude Code loads for
+the session ("The row a session loads" above). A plugin folder always passes.
 
 - **The reload comes:** it ends the module that waited. The module it starts finds the
   run at `update` with its install ended (`installed` set), and `resumeUpdate` goes on
