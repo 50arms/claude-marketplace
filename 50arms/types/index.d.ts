@@ -444,6 +444,8 @@ declare module 'claude-code' {
       jobFailuresTold: { item_id: number | null; error: string }[]
       // the card the dashboard last answered the session holds, a fix job's own worktree, the card's worktree by its path, another folder the worktree check settled on, what its last decision did and whether the card's work is over (see CardWorktree in hooks/builder/worktree.ts); null when it holds none.
       cardWorktree: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean } | null
+      // the cards the session let go of and whose place it has not been taken out of yet: a card let go in the middle of a turn is left when that turn ends (see `leaveOwed` in hooks/register.tsx).
+      leavesOwed: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }[]
       // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
       // a new process still owes 50 Arms the list of its live sub-agents (set by its first start, taken by the first signed-in load).
