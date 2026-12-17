@@ -22,7 +22,7 @@ watch_out_for:
   - "A rules file written into a worktree does not reach a sub-agent: a sub-agent takes its instruction files from the parent's project."
   - "Several things are not shown yet: see the lists at the end of each section."
 provenance:
-  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, DX-10304]
+  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, DX-10304]
   plans: [PLAN-151]
 ---
 
@@ -280,9 +280,17 @@ background sub-agent ends.
   finish through the same `finishedAgents` record every sub-agent's finish uses
   (`endBackgroundAgent`, shared with a final task notice; the `Finished:` line names it
   and the cards its brief named).
-- Then `deliverOwnReports` tells the report to the loop that made the call as a prompt
-  (`$.prompt.submit` for the main conversation, `$.session.send` to a calling sub-agent),
-  under a one-line heading naming the sub-agent.
+- Then `deliverOwnReports` tells the report to the loop that made the call, under a one-line
+  heading naming the sub-agent: `$.session.send` to a calling sub-agent; to the main
+  conversation, by the rule of an urgent relay event (`deliveryMode`, `issueLine`).
+  - While a main turn runs, the report is a note in that turn (`appendTrackedNote`), read
+    beside its next tool result with the `Finished:` line. It is never a prompt then: Claude
+    Code keeps a prompt until the turn ends, so the report came up to 22 minutes late and
+    started a turn about work already done (CP-364). A turn that ends with no tool result
+    after the note is followed by one short prompt that points at it.
+  - In an idle session the report is a prompt, which wakes it.
+  - A note of 45,965 characters was measured whole in the running turn's next model request
+    (Claude Code 2.1.335). The longest of 645 reports was 14,863.
 - The owed record is written by the `agent.spawn` hook first thing after the engine
   answers, and never over an entry that exists nor for a start that has already reported
   (asked inside the same write). A sub-agent that ends at once can report before that, and
@@ -290,7 +298,7 @@ background sub-agent ends.
   (each type belongs to one start), so the early report is kept and the spawn hook writes
   nothing for it. None is ever evicted.
 - The pump reads the next owed report inside an `update` (current state), and a report is
-  delivered when its engine call is made (`handToCourier`, as the relay's events are): it
+  delivered when its engine call is made (`issueLine`, as the relay's events are): it
   leaves `$.state` then, so a reload neither strands nor repeats it, and the pump does not
   wait for a prompt that settles only when the turn ends.
 - A report the session then refuses is put back (at the end of the owed ones) and held out

@@ -7,6 +7,7 @@ import { RELAY_MARKER } from './config'
 //                 next prompt, after the turn
 //   urgent, a turn running -> a note ($.session.append) the model reads with the next main-loop tool result
 //   urgent, no turn running -> a prompt like any other (nothing would read a note)
+// A sub-agent's report to the main conversation is told by the same rule, as urgent: the running turn reads it, and an idle session is woken by it.
 // A note nothing read (the turn ended with no tool result after it) stays in the conversation: Claude Code holds it and adds it beside the next
 // prompt. So the session is woken by a short prompt that points at the note (unreadNotesLine), never one that repeats its text, which would put
 // the same text into the conversation twice.
@@ -33,8 +34,8 @@ export const relayLine = (text: string) => `${RELAY_MARKER} ${text}`
 // the prompt that wakes the session for the notes a turn ended without reading: it points at them and carries none of their text
 export const unreadNotesLine = (count: number) =>
   count === 1
-    ? `${RELAY_MARKER} The last turn ended before it read the urgent note added above in this conversation: read it now and act on it.`
-    : `${RELAY_MARKER} The last turn ended before it read the ${count} urgent notes added above in this conversation: read them now and act on them.`
+    ? `${RELAY_MARKER} The last turn ended before it read the note added above in this conversation: read it now and act on it.`
+    : `${RELAY_MARKER} The last turn ended before it read the ${count} notes added above in this conversation: read them now and act on them.`
 
 // The turn: whether the main loop's turn is running now (turn.start .. turn.complete), and the texts of the notes appended into it that no
 // tool result has carried yet. A main-loop tool result carries every note appended so far; one still pending when the turn ends was appended

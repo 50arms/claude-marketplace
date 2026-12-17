@@ -2123,6 +2123,7 @@ export function dashboard(
     // with this reason (the plugin shows its "Could not tell the model" toast)
     told,
     rejectAppends: (reason: string) => void (deliveryFlags.appendRejects = reason),
+    acceptAppends: () => void (deliveryFlags.appendRejects = undefined),
     // DX-5398: every prompt submitted from now on is queued behind a running turn: its submit does not settle (and the prompt is not recorded in
     // `submitted` or `delivered`) until `release()`, which is the turn ending. `held()` counts the submits still queued.
     holdPrompts: () => {
