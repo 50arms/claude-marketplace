@@ -523,6 +523,8 @@ export function dashboard(
     // the team's boards by id (GET /api/boards/:id), and the board each card lives on (GET /api/issues/:id with board_id)
     boards: {} as Record<number, { repo_name: string }>,
     cardBoards: {} as Record<string, number>,
+    // the card prefixes of the team's boards: GET /api/issues/batch answers a row for each asked ref with one of them (a Job card's `JOB-<prefix>-<n>` included) and names every other ref in `not_found`
+    cardPrefixes: ['CP', 'DX', 'SG'] as string[],
     // the type of each card that is not a Story
     cardTypes: {} as Record<string, string>,
     // the whole dashboard answers nothing but an error: every route call of the session and of the plugin
@@ -929,6 +931,11 @@ export function dashboard(
       if (world.reposAnswer !== null) return reply(world.reposAnswer.body, world.reposAnswer.status)
       const from = query?.offset ?? 0
       return reply({ repos: world.repos.slice(from, from + (query?.limit ?? 50)).map(repoRow), total: world.repos.length })
+    }
+    if (method === 'GET' && path === '/api/issues/batch') {
+      const ids = String(query?.ids ?? '').split(',')
+      const isCard = (ref: string) => world.cardPrefixes.includes(ref.replace(/^JOB-/, '').split('-')[0])
+      return reply({ issues: ids.filter(isCard).map(id => ({ id, type: id.startsWith('JOB-') ? 'Job' : 'Story', title: `Card ${id}`, status: 'In Progress' })), not_found: ids.filter(id => !isCard(id)) })
     }
     const boardOne = /^\/api\/boards\/([0-9]+)$/.exec(path)
     if (method === 'GET' && boardOne) return world.boards[Number(boardOne[1])] === undefined ? reply({ error: 'Not found' }, 404) : reply({ id: Number(boardOne[1]), ...world.boards[Number(boardOne[1])] })

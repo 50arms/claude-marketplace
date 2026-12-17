@@ -90,11 +90,14 @@ export function announcedBy(agent: SpawnedAgent | undefined): 'notice' | 'stop' 
   return agent.background ? 'notice' : 'stop'
 }
 
-/** A finished sub-agent named by its description and id, and by the cards its brief named. */
-export function finishedAgentLabel(id: string, agent: SpawnedAgent, cards: readonly string[]): string {
+/**
+ * A finished sub-agent named by its description and id, and by the cards its brief named. `unread`: why 50 Arms could not say which of the
+ * brief's refs are cards; `cards` is then every ref that could be one, and the label says so.
+ */
+export function finishedAgentLabel(id: string, agent: SpawnedAgent, cards: readonly string[], unread: string | null = null): string {
   const words = agent.description.replace(/\s+/g, ' ').trim()
   const label = words === '' ? id : `"${words.length > DESCRIPTION_MAX ? `${words.slice(0, DESCRIPTION_MAX)}…` : words}" (${id})`
-  return cards.length === 0 ? label : `${label} (its brief named ${cards.join(', ')})`
+  return cards.length === 0 ? label : `${label} (its brief named ${cards.join(', ')}${unread === null ? '' : `; 50 Arms could not say which of them are cards: ${unread}`})`
 }
 
 /** A call that writes a plan or a card (the session's own, through 50arms_api). */
