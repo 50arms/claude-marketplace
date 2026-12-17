@@ -529,7 +529,7 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
 
 // Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts). A call the plugin made names it in its arguments: the conversation it named,
 // else the main conversation. The model's own call (a sub-agent the plugin started included: its calls are its model's) goes out exactly as the model sent it, since auto permission mode reviewed
-// it so and a change voids its verdict for every other call of the response: its conversation, and on a connect that names the thread the thread's real title, are written beside it, to the file
+// it so and a change voids its verdict for every other call of the response: its conversation, and on a call after which the plugin names the thread the thread's real title, are written beside it, to the file
 // the server reads for that call by its tool use id, and the file is removed once the call has answered. Registered after every other tool.call hook, so it runs innermost, just before the call goes out.
 async function onConversationStamp($: any, e: any, next: any) {
   if (!namedBeside(next.origin, e)) return next(ownCallStamped(e))
@@ -554,7 +554,8 @@ async function writeCallStatement($: any, e: any, origin: { plugin: string }): P
     if (home === null) throw new Error('no home directory')
     const path = toolUseFilePath(home, e.tool_use_id)
     if (path === null) throw new Error(`the call's tool use id ${JSON.stringify(e.tool_use_id)} names no file`)
-    const title = e.tool === toolName('session_connect') ? await realTitleOf($, e, origin) : null
+    // a connect, or a pickup, which connects a session that holds nothing: the server reads the title's presence as "the plugin names this thread", and orders the model no rename
+    const title = e.tool === toolName('session_connect') || isPickup(e) ? await realTitleOf($, e, origin) : null
     await $.fs.write(path, JSON.stringify(modelCallStatement(e.agentId, title ?? undefined)))
     return path
   } catch (err) {
@@ -896,16 +897,20 @@ async function rememberTitle($: any, held: string): Promise<string> {
 
 // A connect answer (a session_connect, or a pickup that connected) whose `naming` block is `needed` carries the exact thread title. On a desktop
 // session the plugin sets it itself (with the state mark), then connects again with that title so the server records it. A terminal session has
-// no title tool and keeps the model's instruction. Returns what was done, or null when no title was set.
+// no title tool and keeps the model's instruction. Returns what was done or failed, or null when there was nothing to name.
+// The server orders the model nothing about a title the plugin sets, so a rename that failed is told to the model here: nothing else tells it.
 // The title is set marked as connected (the answer that named it proves the session holds the work with its agent); the sync that follows moves the mark on to what the view says.
 // The second connect is a connect like the model's: the server hands it the events held for the session between the two connects (`missedEvents`) and marks them received, so the model,
 // who never sees this answer, is given them in the note (`withNamedNote`). An answer that cannot be read whole, or has no events list, is a failed second connect: the events it took are unknown.
 // Its owed comments are not read here: the owed-comments reminder brings them to the model.
-type Named = { title: string; connected: boolean; why: string | null; missed: unknown[] }
+type Named = { title: string; missed: unknown[] } & ({ failed: null } | { failed: 'rename' | 'connect'; why: string })
+const notRenamed = (title: string, why: string): Named => ({ title, missed: [], failed: 'rename', why })
+// the exact title a `naming` block asks for, or null when it asks for none
+const neededTitle = (naming: any): string | null =>
+  naming?.status === 'needed' && typeof naming.title === 'string' && naming.title.trim() !== '' ? naming.title.trim() : null
 async function applyNaming($: any, target: unknown, naming: any): Promise<Named | null> {
-  if (naming?.status !== 'needed' || typeof naming.title !== 'string' || naming.title.trim() === '') return null
-  if (!(await read($, desktopHosted))) return null
-  const exact = naming.title.trim()
+  const exact = neededTitle(naming)
+  if (exact === null || !(await read($, desktopHosted))) return null
   // the model's connect already succeeded on the server: a failure here is told, never thrown out of the hook
   // The connect just succeeded, so the session holds the agent the title names: the exact title is set as 50 Arms gave it, never run through
   // the view (which can still read signed out when this same call signed the session in, e.g. a launched session's first connect, which signs in by its grant). The mark
@@ -914,9 +919,8 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<Named 
     await underTitleLock($, () => setAppTitle($, `${CONNECTED_TITLE_MARK}${exact}`))
   } catch (err) {
     // a StartupFailure was told with the red band (the start-up record); a second toast for it would name the same failure
-    if (err instanceof StartupFailure) return null
-    $.ui.toast(`Setting the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
-    return null
+    if (!(err instanceof StartupFailure)) $.ui.toast(`Setting the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
+    return notRenamed(exact, errMessage(err))
   }
   let why: string | null = null
   let missed: unknown[] = []
@@ -937,18 +941,23 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<Named 
     why = errMessage(err)
   }
   if (why !== null) $.ui.toast(`Telling 50 Arms the thread title failed: ${why}`.slice(0, TOAST_ERROR_MAX))
-  return { title: exact, connected: why === null, why, missed }
+  return { title: exact, missed, ...(why === null ? { failed: null } : { failed: 'connect', why }) }
 }
 
-// the model is told the plugin named the thread, so it does not rename it as the connect answer's naming block asks; a second connect that failed is told as failed (the
-// model connects again with the title itself), and the events that second connect took are handed on
+// what the model is told of the thread's name: that the plugin set it, or the one step left to the model because the plugin's own failed
+function namedLine(named: Named): string {
+  if (named.failed === null) return `The plugin set this thread's title to "${named.title}" and connected again with it; do not rename the thread.`
+  if (named.failed === 'rename')
+    return `The plugin could not set this thread's title (${named.why}). Rename this thread to exactly "${named.title}" with the set_session_title tool, then call session_connect again for what you hold with that title, so 50 Arms records it.`
+  return `The plugin set this thread's title to "${named.title}" but its second connect with that title failed (${named.why}); do not rename the thread, and connect again yourself with the title "${named.title}" so 50 Arms records it. 50 Arms may already have marked events held for this session as received that you never saw: after you connect again, read this card's or plan's recent events.`
+}
+
+// the line above, and the events the plugin's second connect took, which are handed on
 const withNamedNote = (ran: any, named: Named) => ({
   ...ran,
   context: [
     ...(ran.context ?? []),
-    named.connected
-      ? `The plugin set this thread's title to "${named.title}" and connected again with it; do not rename the thread.`
-      : `The plugin set this thread's title to "${named.title}" but its second connect with that title failed (${named.why}); do not rename the thread, and connect again yourself with the title "${named.title}" so 50 Arms records it. 50 Arms may already have marked events held for this session as received that you never saw: after you connect again, read this card's or plan's recent events.`,
+    namedLine(named),
     ...(named.missed.length > 0 ? [`The plugin's second connect took these events held for this session before you saw them: ${JSON.stringify(named.missed)}`] : []),
   ],
 })
@@ -4503,16 +4512,19 @@ async function showPermissionRequest($: any, request: PermissionRequest) {
 }
 
 // A pickup that connected the session: the plugin connects to that card itself with the thread's real title (the pickup's own answer judged no title), and renames the thread when that answers needed.
-async function namePickedUp($: any, origin: { plugin: string }, card: string | undefined): Promise<Named | null> {
+// When that connect fails, the model is told to name the thread as the pickup's own answer asked (`asked`, its `naming` block).
+async function namePickedUp($: any, origin: { plugin: string }, card: string | undefined, asked: unknown): Promise<Named | null> {
   if (card === undefined || !(await read($, desktopHosted))) return null
   try {
     const sent = await withRealTitle($, { target: card }, origin)
     const result = await $.mcp.call(SERVER, 'session_connect', sent)
     const again = textOutcome(mcpText(result), result.isError === true)
-    return again.ok ? await applyNaming($, card, again.body?.naming) : null
+    if (again.ok) return await applyNaming($, card, again.body?.naming)
+    throw new Error(errMessage(again.body?.error ?? again.status))
   } catch (err) {
     $.ui.toast(`Telling 50 Arms the thread title failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
-    return null
+    const title = neededTitle(asked)
+    return title === null ? null : notRenamed(title, errMessage(err))
   }
 }
 
@@ -4539,7 +4551,7 @@ async function onAckCall($: any, e: any, next: any) {
     const connected = (await wholeAnswer($, answer, false)).body
     if (connected?.connectedByPickup === true) {
       await reportActivityOnConnect($)
-      if (namesThread(next.origin, e)) named = await namePickedUp($, next.origin, CARD_TRANSITION_PATH.exec(e.path)?.[1])
+      if (namesThread(next.origin, e)) named = await namePickedUp($, next.origin, CARD_TRANSITION_PATH.exec(e.path)?.[1], connected.naming)
     }
   }
   if (answer.ok && isCardTransition(e) && !raisedByPlugin(next.origin, e)) {
