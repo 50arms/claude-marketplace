@@ -161,6 +161,16 @@ describe('background Bash runs', () => {
   })
 })
 
+// CP-395: a sub-agent that had already written its report was refused, stopped the run, ended with a short line about that, and the report never reached its parent.
+test('each refusal tells the sub-agent that only its last message reaches the session that started it, so that message must hold its whole report', () => {
+  const bashRefusal = reason([call('t1', 'Bash', { command: 'make test', run_in_background: true }), result('t1', LAUNCH('b1'))])
+  const spawnRefusal = reason([call('s1', 'Agent', { run_in_background: true }), result('s1', 'agentId: ag9')])
+  for (const refusal of [bashRefusal, spawnRefusal]) {
+    expect(refusal).toMatch(/only your last message reaches the session that started you/i)
+    expect(refusal).toMatch(/whole report/i)
+  }
+})
+
 describe('background Agent spawns', () => {
   const spawned = [call('s1', 'Agent', { run_in_background: true }), result('s1', 'agentId: ag9\noutput_file: /o/ag9.output')]
 
