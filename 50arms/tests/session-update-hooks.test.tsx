@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, SESSION_ROOT, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
@@ -279,8 +279,8 @@ describe('the update of a session in place', () => {
   // CP-387: the engine puts no time limit on a call, so a new server that took a call and never answered it left the step busy for good
   test('a new server that never answers ends the step with no error, the compaction runs, and the next ready replaces the server again, though the row cannot be read before it', async ($, on) => {
     const d = await started($, on)
-    const timePasses = async () => {
-      for (let i = 0; i < 24; i++) await d.clock.advance(10_000)
+    const timePasses = async (ms: number) => {
+      for (let passed = 0; passed < ms; passed += STEP_READ_TIMEOUT_MS) await d.clock.advance(STEP_READ_TIMEOUT_MS)
       await d.clock.settle()
     }
     d.world.processes['node end-own-server.mjs'] = () => {
@@ -288,7 +288,8 @@ describe('the update of a session in place', () => {
       return line({ ok: true, pid: 321 })
     }
     await agreed($, d, 'ready-1')
-    await timePasses()
+    // the checks after the end, the read under way as their time ends, and the read that judges the failure
+    await timePasses(AFTER_END_WAIT_MS + 2 * STEP_READ_TIMEOUT_MS)
     expect(d.compactRuns).toHaveLength(1)
     expect(progress(d).slice(2)).toEqual([{ step: 'server' }])
     // the server started in its place by the next try answers
@@ -297,12 +298,13 @@ describe('the update of a session in place', () => {
       return line({ ok: true, pid: 322 })
     }
     await agreed($, d, 'ready-2')
-    await timePasses()
+    // the old server answers neither the read before the step nor the step's report
+    await timePasses(STEP_READ_TIMEOUT_MS + REPORT_TIMEOUT_MS)
     expect(scriptRuns(d, 'check-server-start.mjs')).toHaveLength(2)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(2)
     expect(d.compactRuns).toHaveLength(2)
     await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
-    await timePasses()
+    await timePasses(COMPACT_RESULT_POLL_MS)
     expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'server' }, { step: 'compact' }, { step: 'done' }])
   })
 
