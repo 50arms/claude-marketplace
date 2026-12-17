@@ -1,4 +1,5 @@
-// The repo's worktrees as `git worktree list --porcelain` names them: which one has `main` checked out (the live plugin folder), and which one a live check has out.
+// The repo's worktrees as `git worktree list --porcelain` names them: which one has `main` checked out (the live plugin folder), which one a live check has out,
+// and which one is the repo's main folder.
 
 // CP-277: a live check is recorded as git's own lock on the worktree it took, so the command that ends it finds the folder again while no worktree has main checked out,
 // and a second check is refused by git itself.
@@ -22,6 +23,11 @@ function worktreesOf(porcelain) {
 /** The worktree directory with `refs/heads/main` checked out; null when none has. */
 export function mainWorktreeOf(porcelain) {
   return worktreesOf(porcelain).find((w) => w.branch === "refs/heads/main")?.path ?? null;
+}
+
+/** The repo's main folder: the one its `.git` is in, which sessions are opened in. Git always lists it first, whatever it has checked out. */
+export function mainFolderOf(porcelain) {
+  return worktreesOf(porcelain)[0].path;
 }
 
 /** The live check that is running: the worktree it took and the card it checks; null when none is. */
