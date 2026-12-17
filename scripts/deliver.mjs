@@ -135,7 +135,7 @@ function verifyInstalled(root, claudeDir, carried) {
     const expected = carried.plugins.find((p) => p.name === name).version;
     const checked = capture(root, process.execPath, [path.join(SCRIPTS, "verify-delivery.mjs"), installedFile, path.join(claudeDir, "plugins", "cache", carried.marketplace), carried.marketplace, name, expected]);
     if (!checked.ok) throw new DeliveryFailure("4 (verify)", `${name} is not running v${expected} on this machine:\n${checked.out}\nRun scripts/update-plugins.sh and deliver again.`);
-    log(`${name} v${expected} verified in every install row`);
+    log(`${name} v${expected} verified in every install row a session loads`);
   }
 }
 
