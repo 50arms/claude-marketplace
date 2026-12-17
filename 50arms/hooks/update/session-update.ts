@@ -60,6 +60,11 @@ export const updateUnderWay = (run: UpdateRun | null): boolean => run !== null &
 // What a message names as the fix while the update is under way, in place of a restart, a new session or a reverted release: a running session updates in place and in no other way.
 export const UPDATE_FIX = "this session's update is applied at its next compaction"
 
+// The detail of a restart notice's stop holds, for each earlier session it could not ask about, `<reason>: <what failed>. Fix: <fix>.`, joined by ` | `. A fix that is a restart
+// (SERVER_RESTART_REASONS) is the update's while one is under way.
+const RESTART_FIXES = new RegExp(`\\b((?:${SERVER_RESTART_REASONS.join('|')}): .*?) Fix: .*?(?= \\| |$)`, 'gs')
+export const detailFor = (underWay: boolean, detail: string): string => (underWay ? detail.replace(RESTART_FIXES, `$1 Fix: ${UPDATE_FIX}.`) : detail)
+
 // The one rule of every message whose fix is a newer plugin or a new platform MCP server: `fix` is what the person does in a session with no update under way.
 export const fixFor = (underWay: boolean, fix: string): string => (underWay ? UPDATE_FIX : fix)
 
@@ -83,6 +88,9 @@ export const LOAD_IDLE_MS = 60_000
 export const LOAD_TURN_ENDS = 2
 export const LOAD_ASKS_MAX = 5
 export const LOAD_WAITS_TOTAL_MS = 3 * 60 * 60_000
+// A check for the loaded plugin that failed for a reason that may pass is made again every LOAD_TICK_MS, this many times in all, before it counts as "not loaded". The reload a session waited
+// for is checked at once, just when every session on the computer reads the same record.
+export const LOAD_CHECKS_MAX = 3
 
 // Whether the app's reload is missed: `idleMs` is how long the session stood idle, and `turnEnds` how many main-loop turns ended, since the app was due to send it.
 export const loadMissed = (idleMs: number, turnEnds: number): boolean => idleMs >= LOAD_IDLE_MS || turnEnds >= LOAD_TURN_ENDS
@@ -295,8 +303,8 @@ export function toolListCheck(tools: unknown, minimum: string): { ok: true } | {
 }
 
 // A script's outcome, from its exit code and the one JSON line it prints last (`{ok: true, ...}` or `{ok: false, reason}`).
-// `pending`: the plugin version that is installed but not loaded into the session yet (check-reload.mjs), which is no failure by itself.
-export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: string }
+// `pending`: the plugin version that is installed but not loaded into the session yet (check-reload.mjs), which is no failure by itself. `final`: no later run of the script can end otherwise.
+export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: string; final?: true }
 
 export function scriptOutcomeOf(what: string, exitCode: number, stdout: string): ScriptOutcome {
   const line = stdout.split(/\r?\n/).filter(l => l.trim() !== '').at(-1) ?? ''
@@ -307,7 +315,7 @@ export function scriptOutcomeOf(what: string, exitCode: number, stdout: string):
     return { ok: false, reason: `${what} printed no outcome line (exit ${exitCode}): ${line.slice(0, 200) || 'no output'}` }
   }
   if (!isObject(parsed) || typeof parsed.ok !== 'boolean') return { ok: false, reason: `${what} printed an outcome with no ok (exit ${exitCode})` }
-  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, ...(typeof parsed.pending === 'string' ? { pending: parsed.pending } : {}) }
+  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, ...(typeof parsed.pending === 'string' ? { pending: parsed.pending } : {}), ...(parsed.final === true ? { final: true as const } : {}) }
   if (exitCode !== 0) return { ok: false, reason: `${what} exited ${exitCode} after it printed ok` }
   return { ok: true, data: parsed }
 }

@@ -1,5 +1,5 @@
 import "./designated-test-container.mjs";
-// CP-379: what the model has read at each of its calls after a compaction, in the real engine: the `claude` CLI runs this plugin headless, a scripted model answers it and a stand-in serves the plugin's 50 Arms reads.
+// CP-379, CP-383: what the model has read at each of its calls once the plugin submitted a prompt, in the real engine: the `claude` CLI runs this plugin headless, a scripted model answers it and a stand-in serves the plugin's 50 Arms reads.
 // The plugin test runner cannot show this: it has no queue, and tells a hook nothing of a prompt submitted with `wait: false`.
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
 const SERVER = fileURLToPath(new URL("./fixtures/stand-in-platform-server.mjs", import.meta.url));
 const MANTRA = "THE MANTRA TEXT";
+const UPDATE_ORDER = "THE ORDER TO COMPACT FOR THE UPDATE";
 const TIMEOUT_MS = 120_000;
 
 const until = async (what, isDone) => {
@@ -52,16 +53,18 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
-// A headless session of the engine with this plugin, holding a card. `answer(body)` scripts the model: the request's body in, what the model says out.
-async function startSession(answer) {
+// A headless session of the engine with this plugin, holding a card. `answer(body)` scripts the model: the request's body in, what the model says out. `isBehind`: a desktop session whose versions are below the floor; its
+// install is stood in for, and once `refuseStream` is called the event stream refuses its server.
+async function startSession(answer, { isBehind = false } = {}) {
   const sessionId = randomUUID();
   const at = (...parts) => path.join(dir, ...parts);
   for (const folder of ["cwd", "config", "replies", "home/.config/danxbot/plan-sessions"]) mkdirSync(at(folder), { recursive: true });
   writeFileSync(at("home/.config/danxbot/plan-sessions", `${sessionId}.json`), "{}");
   cpSync(PLUGIN, at("plugin"), { recursive: true, filter: (from) => !from.startsWith(path.join(PLUGIN, "tests")) });
+  if (isBehind) writeFileSync(at("plugin/scripts/update-for-restart.mjs"), `console.log(${JSON.stringify(JSON.stringify({ step: "update", ok: true, detail: "stood in", installed: { platform_mcp: "0.1.2", plugin: "skipped" } }))});\n`);
   const manifestPath = at("plugin/.claude-plugin/plugin.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  manifest.mcpServers = { platform: { command: process.execPath, args: [SERVER], env: { STAND_IN_DIR: at("replies"), STAND_IN_MANTRA: MANTRA } } };
+  manifest.mcpServers = { platform: { command: process.execPath, args: [SERVER], env: { STAND_IN_DIR: at("replies"), STAND_IN_MANTRA: MANTRA, ...(isBehind ? { STAND_IN_UPDATE_ORDER: UPDATE_ORDER } : {}) } } };
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const model = http.createServer((req, res) => {
@@ -78,7 +81,7 @@ async function startSession(answer) {
   const { PATH } = process.env;
   const child = spawn("claude", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--session-id", sessionId, "--model", "claude-haiku-5-5", "--plugin-dir", at("plugin"), "--dangerously-skip-permissions", "--debug-file", at("debug.log")], {
     cwd: at("cwd"),
-    env: { PATH, HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.address().port}`, ANTHROPIC_API_KEY: "stand-in", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+    env: { PATH, HOME: at("home"), CLAUDE_CONFIG_DIR: at("config"), ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.address().port}`, ANTHROPIC_API_KEY: "stand-in", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ...(isBehind ? { CLAUDE_CODE_ENTRYPOINT: "claude-desktop" } : {}) },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const ended = new Promise((resolve) => child.on("exit", resolve));
@@ -90,6 +93,7 @@ async function startSession(answer) {
   return {
     at,
     turnsEnded,
+    refuseStream: () => writeFileSync(at("replies/stream-refused"), ""),
     say: (content) => child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`),
     // the engine's own record of its queue: the notice of a finished command waits in it
     isNoticeQueued: () =>
@@ -140,5 +144,35 @@ describe("the resume prompt after a compaction, in the real engine", { timeout: 
   test("with nothing queued it starts the next turn at once, with the Mantra", async () => {
     const requests = await requestsAfterCompaction({ hasNotice: false });
     assert.deepEqual(requests.map((r) => count(r, MANTRA)), [1, 1, 1, 1]);
+  });
+});
+
+// CP-383: the event stream refuses the server of a session whose update waits, so the plugin orders the compaction itself
+describe("the order to compact for a waiting update, in the real engine", { timeout: TIMEOUT_MS }, () => {
+  // a turn of this many short commands is far longer than the order needs to come
+  const TURN_CALLS = 40;
+
+  test("a session in a running turn reads it inside that turn, once", async () => {
+    const requests = [];
+    let readInTurn = false;
+    const session = await startSession(async (body) => {
+      requests.push(body);
+      session.refuseStream();
+      readInTurn = body.includes(UPDATE_ORDER);
+      return readInTurn || requests.length > TURN_CALLS ? { text: "done" } : { command: "sleep 0.5" };
+    }, { isBehind: true });
+    session.say("start");
+    await until("the turn ends", () => session.turnsEnded() === 1);
+    assert.ok(readInTurn, `no call of the turn had the order (${requests.length} calls)`);
+    assert.equal(count(requests.at(-1), UPDATE_ORDER), 1);
+  });
+
+  test("an idle session is woken by it", async () => {
+    const requests = [];
+    const session = await startSession(async (body) => (requests.push(body), { text: "done" }), { isBehind: true });
+    session.say("start");
+    await until("the first turn ends", () => session.turnsEnded() === 1);
+    session.refuseStream();
+    await until("a turn starts with the order", () => requests.some((r) => r.includes(UPDATE_ORDER)));
   });
 });

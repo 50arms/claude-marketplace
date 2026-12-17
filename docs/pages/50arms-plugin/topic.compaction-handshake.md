@@ -314,7 +314,7 @@ nothing to carry the briefing. So `classic.SessionStart` detaches `resumeAfterCo
   resume prompt.
 - `turn.start` and `turn.complete` of a sub-agent or fork (they carry an `agentId`) never
   touch the main loop's `turn` state, or `isRunning` could stick true.
-- Tests: `50arms/tests/compaction-resume.test.tsx`, and `50arms/tests/resume-prompt-engine.test.mjs`
+- Tests: `50arms/tests/compaction-resume.test.tsx`, and `50arms/tests/plugin-prompts-engine.test.mjs`
   for the order of queued prompts: it runs the plugin in the real `claude` CLI against a
   scripted model, since the plugin test runner has no queue and shows a hook `wait: false` for
   every plugin prompt.
