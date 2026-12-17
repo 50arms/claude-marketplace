@@ -7222,9 +7222,9 @@ function startClaimedAct($: any, releaseId: string, how: 'compact' | 'clear'): v
   // person's turn would otherwise hold the ready list's clear for minutes); an act that throws before that gives it back here
   if (how === 'compact') {
     detach($, 'Compaction', withGuardUntilTaken(taken => actWithUpdate($, 'compact', async () => {
-      await noteActStarted($)
       try {
-        await $.command.run({ command: 'compact' })
+        // one step, the mark first: a reload finds the compaction either owed or started
+        await Promise.all([noteActStarted($), $.command.run({ command: 'compact' })])
       } finally {
         clearInProgress = false
         taken()
