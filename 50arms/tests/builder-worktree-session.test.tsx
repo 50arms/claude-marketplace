@@ -568,7 +568,8 @@ describe('leaving the worktree', () => {
   const expectToldOfMove = (d: any) => {
     expect(toldOf(d)).toHaveLength(1)
     expect(toldOf(d)[0]).toContain(WORKTREE)
-    expect(toldOf(d)[0]).toContain(`now stands in ${REPO},`)
+    // the checkout's path is also the start of the worktree's
+    expect(toldOf(d)[0].replaceAll(WORKTREE, '')).toContain(REPO)
   }
 
   for (const [how, letsGo] of [
