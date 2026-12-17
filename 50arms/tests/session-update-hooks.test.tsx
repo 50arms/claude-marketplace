@@ -318,7 +318,7 @@ describe('the update of a session in place', () => {
   // CP-389: a ready is a call through the session's own server, which a silent one never carries, so the tries after the first are the session's own
   // `minutes` pass, in steps short enough for the reads' own time limits to run out in turn
   const minutesPass = async (d: any, minutes: number) => {
-    for (let passed = 0; passed < minutes * 60_000; passed += 10_000) await d.clock.advance(10_000)
+    for (let passed = 0; passed < minutes * 60_000; passed += STEP_READ_TIMEOUT_MS) await d.clock.advance(STEP_READ_TIMEOUT_MS)
     await d.clock.settle()
   }
   // every server started in the old one's place takes calls and answers none, until the `answersFrom`th
@@ -334,7 +334,7 @@ describe('the update of a session in place', () => {
 
   test('a session whose new server never answers replaces it again by itself, with no ready, and the update ends once one answers', async ($, on) => {
     const d = await silentServer($, on, 2)
-    await minutesPass(d, 5)
+    await minutesPass(d, 4)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(2)
     // the one compaction the agent agreed to
     expect(d.compactRuns).toHaveLength(1)
