@@ -290,7 +290,6 @@ describe('the update of a session in place', () => {
     await agreed($, d, 'ready-1')
     await timePasses()
     expect(d.compactRuns).toHaveLength(1)
-    await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
     expect(progress(d).slice(2)).toEqual([{ step: 'server' }])
     // the server started in its place by the next try answers
     d.world.processes['node end-own-server.mjs'] = () => {
