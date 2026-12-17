@@ -1,5 +1,5 @@
 import "../../50arms/tests/designated-test-container.mjs";
-// CP-2, CP-192 (DX-8553): the runner behind `npm test`, against a stub `docker` on PATH and a stand-in test box. `build` succeeds (or exits STUB_BUILD_EXIT), `port` answers the box's loopback port (or fails when STUB_PORT_FAIL),
+// CP-2, CP-192 (DX-8553): the runner behind `npm test`, against a stub `docker` on PATH and a stand-in test box. `build` succeeds (or exits STUB_BUILD_EXIT), `inspect` answers the box's container, its id and loopback port (or fails when STUB_INSPECT_FAIL),
 // `run` records its argv and stdin, prints what the container would (and its measure line) and either exits with STUB_EXIT or waits for a signal, and `rm` records the container it was asked to remove. Every docker call is logged.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -14,9 +14,11 @@ import { fakeBox, theRun, until } from "./fake-test-box.mjs";
 
 const RUNNER = fileURLToPath(new URL("../test-in-container.mjs", import.meta.url));
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+/** The container id of the box the stub's `docker inspect` answers. */
+const BOX_ID = "1fd5f34ae971189d45259e6209d900c843b8651bec269560d9991f4abc9a563e";
 const SHA = /^[0-9a-f]{40}$/;
 
-/** Starts the runner with `args` and `env`; `box` is the stand-in box the stub's `docker port` points at (null: no box). */
+/** Starts the runner with `args` and `env`; `box` is the stand-in box the stub's `docker inspect` points at (null: no box). */
 function stubbedRunner(t, { box, args = ["scripts/tests/ustar.test.mjs"], env = {} }) {
   const dir = mkdtempSync(join(tmpdir(), "cp2-runner-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -28,8 +30,8 @@ function stubbedRunner(t, { box, args = ["scripts/tests/ustar.test.mjs"], env = 
     `#!/bin/bash
 echo "$1" >> ${log("calls")}
 case "$1" in
-  port) if [ -n "$STUB_PORT_FAIL" ]; then echo "Error response from daemon: No such container: danxbot-test-runner" >&2; exit 1; fi
-        echo "127.0.0.1:$STUB_BOX_PORT" ;;
+  inspect) if [ -n "$STUB_INSPECT_FAIL" ]; then echo "Error response from daemon: No such container: danxbot-test-runner" >&2; exit 1; fi
+        echo '[{"Id":"${BOX_ID}","State":{"Running":true},"NetworkSettings":{"Ports":{"7358/tcp":[{"HostIp":"127.0.0.1","HostPort":"'"$STUB_BOX_PORT"'"}]}}}]' ;;
   build) exit "\${STUB_BUILD_EXIT:-0}" ;;
   run) printf '%s\\n' "$@" > ${log("run.argv")}
        cat > ${log("run.stdin")}
@@ -91,6 +93,7 @@ test("the runner asks the box for the suite's fixed room, runs the container und
   assert.equal(argv[argv.indexOf("--memory") + 1], "3000m", "the container is capped to the box's grant");
   assert.equal(argv[argv.indexOf("--cpuset-cpus") + 1], "0-3");
   assert.equal(argv[argv.indexOf("--hostname") + 1], nameOf(argv));
+  assert.ok(argv.includes("TEST_BOX_HOST=1fd5f34ae971:7358"), "the container finds the box that granted the run by its id, which a rename of a replaced box leaves alone");
   assert.equal(state.container, nameOf(argv), "the box took the container's name before the container started");
   assert.deepEqual(state.end, { exitCode: 7, peakMemoryMib: 123.5, oomKills: 0 });
   assert.ok(statSync(s.log("run.stdin")).size > 0, "the archive arrived on stdin");
@@ -128,12 +131,12 @@ test("while the box queues the run, no image is built and no container is starte
   const { state } = await theRun(box);
   await until("the box's wait line", () => /queued behind 1 run/.test(s.stderr()));
   await new Promise((resolve) => setTimeout(resolve, 1000));
-  assert.deepEqual(s.calls(), ["port"], "nothing but the box's port was asked of docker");
+  assert.deepEqual(s.calls(), ["inspect"], "nothing but the box's port was asked of docker");
   s.child.kill("SIGTERM");
   const { code } = await s.done;
   assert.equal(code, 143);
   await until("the box to see the connection leave", () => state.cancelled);
-  assert.deepEqual(s.calls(), ["port"]);
+  assert.deepEqual(s.calls(), ["inspect"]);
 });
 
 test("a refused run exits non-zero with the box's reason and starts nothing", async (t) => {
@@ -143,16 +146,16 @@ test("a refused run exits non-zero with the box's reason and starts nothing", as
   assert.equal(code, 79);
   assert.match(s.stderr(), /box-stopping/);
   assert.match(s.stderr(), /takes no new run/);
-  assert.deepEqual(s.calls(), ["port"]);
+  assert.deepEqual(s.calls(), ["inspect"]);
 });
 
 test("with no box running the run exits non-zero naming it and starts nothing", async (t) => {
-  const s = stubbedRunner(t, { box: null, env: { STUB_PORT_FAIL: "1" } });
+  const s = stubbedRunner(t, { box: null, env: { STUB_INSPECT_FAIL: "1" } });
   const { code } = await s.done;
   assert.equal(code, 79);
   assert.match(s.stderr(), /no test box: the container danxbot-test-runner is not running/);
   assert.match(s.stderr(), /no container was started/);
-  assert.deepEqual(s.calls(), ["port"]);
+  assert.deepEqual(s.calls(), ["inspect"]);
 });
 
 test("a box that answers 404 fails the run naming the status and starts nothing", async (t) => {
@@ -161,7 +164,7 @@ test("a box that answers 404 fails the run naming the status and starts nothing"
   const { code } = await s.done;
   assert.equal(code, 79);
   assert.match(s.stderr(), /the test box answered 404/);
-  assert.deepEqual(s.calls(), ["port"]);
+  assert.deepEqual(s.calls(), ["inspect"]);
 });
 
 test("a failed build ends the connection and starts no container", async (t) => {
@@ -169,7 +172,7 @@ test("a failed build ends the connection and starts no container", async (t) => 
   const s = stubbedRunner(t, { box, env: { STUB_BUILD_EXIT: "1" } });
   const { code } = await s.done;
   assert.equal(code, 79);
-  assert.deepEqual(s.calls(), ["port", "build"]);
+  assert.deepEqual(s.calls(), ["inspect", "build"]);
   const { state } = await theRun(box);
   assert.equal(state.container, null, "no container name was registered");
   await until("the box to see the connection leave", () => state.cancelled && !state.grantLive);

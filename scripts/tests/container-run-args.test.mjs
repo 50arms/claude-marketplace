@@ -11,7 +11,8 @@ import { buildUstar } from "../lib/ustar.mjs";
 // CP-192: the box's grant and the run it belongs to, which every container's arguments carry.
 const GRANT = { memoryMib: 3000, queuedSeconds: 1, cpuset: "0-3" };
 const RUN_ID = "0b6b0f0e-6f5e-4a53-9c5b-1d2e3f4a5b6c";
-const argsOf = (name, testFiles, env) => containerRunArgs(name, "img", testFiles, GRANT, RUN_ID, env);
+const BOX_HOST = "1fd5f34ae971:7358";
+const argsOf = (name, testFiles, env) => containerRunArgs(name, "img", testFiles, GRANT, RUN_ID, BOX_HOST, env);
 
 // CP-2: the daemon, not the runner's exit handler, removes the container.
 test("docker run carries --rm directly after `run`, before the image", () => {
@@ -105,7 +106,7 @@ test("the container's hostname is its registered name, and it joins the box's ne
   assert.equal(valueAfter(args, "--hostname"), "claude-plugins-test-1-2");
   assert.equal(valueAfter(args, "--network"), "danxbot-test-net");
   const env = args.flatMap((a, i) => (args[i - 1] === "-e" ? [a] : []));
-  assert.deepEqual(env, ["TEST_BOX_HOST=danxbot-test-runner:7358", `TEST_BOX_RUN_ID=${RUN_ID}`]);
+  assert.deepEqual(env, [`TEST_BOX_HOST=${BOX_HOST}`, `TEST_BOX_RUN_ID=${RUN_ID}`]);
 });
 
 test("every grant flag sits before the image, and the bootstrap's exec is the box's hold, which runs the entry script", () => {

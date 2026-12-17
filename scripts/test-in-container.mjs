@@ -31,10 +31,10 @@ import {
   BOX_NAME,
   BoxError,
   awaitGrant,
+  boxOfInspect,
   endRun,
   firstLineOf,
   openRun,
-  publishedBoxPort,
   registerContainer,
   runClassOf,
 } from "./lib/test-box-client.mjs";
@@ -173,17 +173,17 @@ function runSubject() {
   return { commit, tree, card, checkout: ROOT.replaceAll("\\", "/") };
 }
 
-/** The loopback port the test box publishes its daemon on. No box running, or none publishing the port, names its cause and ends the run: nothing is started without the box's grant (DEC-3947). */
-function boxPort() {
-  const r = docker(["port", BOX_NAME, `${BOX_DAEMON_PORT}/tcp`]);
-  const port = r.status === 0 ? publishedBoxPort(r.stdout) : null;
-  if (port === null) {
-    const why = r.status === 0 ? `publishes no loopback port for ${BOX_DAEMON_PORT}` : `is not running (${r.stderr.trim() || `docker port exited ${r.status}`})`;
+/** The test box to ask, its port and its address for the run's container read in one `docker inspect`, so both name the same box. No box running, or none publishing the port, names its cause and ends the run: nothing is started without the box's grant (DEC-3947). */
+function runningBox() {
+  const r = docker(["inspect", "--type", "container", BOX_NAME]);
+  const box = r.status === 0 ? boxOfInspect(r.stdout) : null;
+  if (box === null || !box.running || box.port === null) {
+    const why = box?.running ? `publishes no loopback port for ${BOX_DAEMON_PORT}` : `is not running (${box ? "it is stopped" : r.stderr.trim() || `docker inspect exited ${r.status}`})`;
     die(
       `no test box: the container ${BOX_NAME} ${why}. Every test run of this project is admitted by the machine's one test box, so no container was started. The box is made and repaired by the landing runner and by any test run in the danxbot repo.`,
     );
   }
-  return port;
+  return box;
 }
 
 /** What the box's `status` line says about the run's wait, for the person waiting. */
@@ -201,14 +201,14 @@ async function admit() {
     if (e instanceof BoxError) die(e.message);
     throw e;
   }
-  const port = boxPort();
+  const box = runningBox();
   const runId = randomUUID();
   try {
-    connection = await openRun({ host: "127.0.0.1", port, runId, first: firstLineOf({ runClass, ...runSubject() }) });
+    connection = await openRun({ host: "127.0.0.1", port: box.port, runId, first: firstLineOf({ runClass, ...runSubject() }) });
     console.error(`test-in-container: asking the test box for room (run ${runId}, class ${runClass})`);
     const grant = await awaitGrant(connection, (status) => console.error(`test-in-container: test box: ${waitWords(status)}`));
     console.error(`test-in-container: the test box granted ${grant.memoryMib} MiB after ${grant.queuedSeconds}s queued`);
-    return { runId, grant };
+    return { runId, grant, boxHost: box.hostInContainer };
   } catch (e) {
     if (e instanceof BoxError) die(e.message);
     throw e;
@@ -216,10 +216,10 @@ async function admit() {
 }
 
 /** The one `docker run` of the run, once the box has granted it room and taken the container's name; ends the process with the container's exit code after the box has the run's end line. */
-function startContainer({ name, image, testFiles, grant, runId, archive }) {
+function startContainer({ name, image, testFiles, grant, runId, boxHost, archive }) {
   // CP-2: one `docker run --rm -i`; the archive goes in on stdin, so the only window left is inside `docker run` itself (see containerName above).
   containerName = name;
-  const run = spawn("docker", containerRunArgs(name, image, testFiles, grant, runId), { env: DOCKER_ENV, stdio: ["pipe", "pipe", "inherit"] });
+  const run = spawn("docker", containerRunArgs(name, image, testFiles, grant, runId, boxHost), { env: DOCKER_ENV, stdio: ["pipe", "pipe", "inherit"] });
   stopRun = (signal) => run.kill(signal);
   // The container's last line is its own measure of the run (scripts/test-container-hold.mjs); everything else is the tests' output.
   const output = measureFilter((text) => process.stdout.write(text));
@@ -253,7 +253,7 @@ async function main() {
     });
   }
   const testFiles = normalizeTestPaths(process.argv.slice(2));
-  const { runId, grant } = await admit();
+  const { runId, grant, boxHost } = await admit();
   // The box takes the room back when the connection ends, so a connection that ends before the container does stops the run, loudly.
   connection.closed.then(() => {
     if (ended) return;
@@ -273,7 +273,7 @@ async function main() {
     if (e instanceof BoxError) die(e.message);
     throw e;
   }
-  startContainer({ name, image, testFiles, grant, runId, archive });
+  startContainer({ name, image, testFiles, grant, runId, boxHost, archive });
 }
 
 main();

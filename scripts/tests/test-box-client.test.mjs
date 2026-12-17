@@ -10,12 +10,12 @@ import {
   EXTERNAL_RUN_PROTOCOL_VERSION,
   SUITE,
   awaitGrant,
+  boxOfInspect,
   endRun,
   externalHoldRoute,
   firstLineOf,
   openHold,
   openRun,
-  publishedBoxPort,
   registerContainer,
   runClassOf,
 } from "../lib/test-box-client.mjs";
@@ -62,10 +62,12 @@ test("the first line names this repo, its suite, its fixed room, the subject and
   assert.equal(EXTERNAL_RUN_PROTOCOL_VERSION, 1);
 });
 
-test("the box's published loopback port is read from docker port's output", () => {
-  assert.equal(publishedBoxPort("127.0.0.1:49153\n"), 49153);
-  assert.equal(publishedBoxPort("0.0.0.0:49153\n[::]:49153\n"), null);
-  assert.equal(publishedBoxPort(""), null);
+test("the box's loopback port and the address its run's containers find it at, its container id, are read from one docker inspect", () => {
+  const inspected = (Running, Ports) => JSON.stringify([{ Id: "1fd5f34ae971189d45259e6209d900c843b8651bec269560d9991f4abc9a563e", Name: "/danxbot-test-runner", State: { Running }, NetworkSettings: { Ports } }]);
+  const hostInContainer = "1fd5f34ae971:7358";
+  assert.deepEqual(boxOfInspect(inspected(true, { "7358/tcp": [{ HostIp: "127.0.0.1", HostPort: "49153" }] })), { running: true, port: 49153, hostInContainer });
+  assert.deepEqual(boxOfInspect(inspected(true, { "7358/tcp": [{ HostIp: "0.0.0.0", HostPort: "49153" }] })), { running: true, port: null, hostInContainer });
+  assert.deepEqual(boxOfInspect(inspected(false, {})), { running: false, port: null, hostInContainer });
 });
 
 test("the hold's path carries the container's name, encoded", () => {
