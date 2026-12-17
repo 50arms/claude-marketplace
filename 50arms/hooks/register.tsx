@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailedInstall, installDue, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1076,24 +1076,31 @@ async function rowBehind($: any): Promise<boolean | null> {
 
 // The run's current step failed with `reason`, judged from the session's state now (failureOutcome): only a behind session no automatic step can move on
 // (`stuck`) is reported failed; one that runs the versions it must ends `done`; a behind one at `server` or `compact` goes back to `waiting` through the install, so the next
-// compaction tries again; any other keeps the failure for the next ready (readyAction) and reports nothing. `only`: the judgement lands only while the run is busy at that step,
+// compaction tries again; a failed install waits for its next try (retryInstallAt) until none is left, which is an error too; any other keeps the failure for the next ready
+// (readyAction) and reports nothing. `only`: the judgement lands only while the run is busy at that step,
 // so of two instances judging the same step (a reload) only the one that takes the busy flag writes and reports.
 async function failStep($: any, release: string, reason: string, stuck = false, only: UpdateStep | null = null): Promise<void> {
   const behind = await rowBehind($)
   let step: UpdateStep | null = null
   let outcome: ReturnType<typeof failureOutcome> | null = null
+  let due: number | null = null
   const failed = reason.slice(0, PROGRESS_FAILED_MAX)
+  const now = await $.clock.now()
   await updateOwned($, release, cur => {
     step = null
     outcome = null
+    due = null
     if (cur.step === 'done' || (only !== null && (cur.step !== only || !cur.busy))) return cur
     step = cur.step
-    const judged = failureOutcome(cur.step, behind, stuck)
+    const retry = cur.step === 'update' ? afterFailedInstall(cur, now, stuck) : cur.retry
+    const judged = failureOutcome(cur.step, behind, stuck || (cur.step === 'update' && retry?.at === null))
     outcome = judged
     if (judged.kind === 'current') return { ...cur, step: 'done', failed: null, busy: false }
     // the install runs again, busy from this very write, so no ready or row read takes the run in between
     if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, installed: null, busy: true }
-    return { ...cur, failed, busy: false }
+    const kept = { ...cur, failed, busy: false, retry }
+    due = installDue(kept)
+    return kept
   })
   const at = step as UpdateStep | null
   const judged = outcome as ReturnType<typeof failureOutcome> | null
@@ -1107,7 +1114,10 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
     detach($, UPDATE_TASK, guardUpdate($, release, installUpdate($, release)))
     return
   }
-  if (judged.kind === 'error') await reportProgress($, at, failed)
+  const next = due as number | null
+  if (next !== null) detach($, UPDATE_TASK, retryInstallAt($, next))
+  if (judged.kind !== 'error') return
+  await reportProgress($, at, failed)
   if (at === 'update') await tellHeldStop($)
 }
 
@@ -1135,12 +1145,12 @@ async function isUpdating($: any): Promise<boolean> {
 // The fix a message names now: `fix`, or the update in place while one is under way
 const fixNow = async ($: any, fix: string): Promise<string> => fixFor(await isUpdating($), fix)
 
-// Step `update`: the newest plugin and platform MCP are installed (scripts/update-for-restart.mjs, detached from whatever found the release). A failure is the step's, and a ready
-// tries it again. What was installed is kept on the run: a reload that finds it goes on from there (resumeUpdate).
+// Step `update`: the newest plugin and platform MCP are installed (scripts/update-for-restart.mjs, detached from whatever found the release). A failure is the step's: the session
+// tries it again by itself, and a ready does so at once. What was installed is kept on the run: a reload that finds it goes on from there (resumeUpdate).
 async function installUpdate($: any, release: string): Promise<void> {
   await reportProgress($, 'update')
   const outcome = await runInstall($)
-  if (!outcome.ok) return failStep($, release, outcome.reason)
+  if (!outcome.ok) return failStep($, release, outcome.reason, outcome.final)
   if ((await updateOwned($, release, cur => ({ ...cur, installed: outcome.installed }))) === null) return
   await finishInstall($, release)
 }
@@ -1151,7 +1161,7 @@ async function installUpdate($: any, release: string): Promise<void> {
 async function finishInstall($: any, release: string): Promise<void> {
   const loaded = await untilLoaded($, release)
   if (!loaded.ok) return failStep($, release, loaded.reason, true)
-  const run = await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, busy: false }))
+  const run = await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, busy: false, retry: null }))
   if (run === null) return
   await reportProgress($, 'waiting', null, run.installed)
   await noteUpdateReady($)
@@ -1271,7 +1281,7 @@ async function updateNoticeAtTurn($: any): Promise<void> {
   await noteUpdateReady($)
 }
 
-// An install that failed leaves a stop whose own words were held back for it: they are told now, since no update is coming to say anything else.
+// An install that failed with no try left leaves a stop whose own words were held back for it: they are told now, since no update is coming to say anything else.
 async function tellHeldStop($: any): Promise<void> {
   let stop: OutdatedStop | null = null
   await update($, outdatedStop, cur => {
@@ -1282,11 +1292,12 @@ async function tellHeldStop($: any): Promise<void> {
   if (held !== null) await tellModel($, stoppedLine(held.detail, held.fix))
 }
 
-// A failed install starts again (the ready's compaction or clear runs alone).
-async function retryInstall($: any): Promise<void> {
+// A failed install starts again: at a ready (whose compaction or clear runs alone), or as the try due at `due`, which a ready, another release or a later failure may have replaced.
+async function retryInstall($: any, due: number | null = null): Promise<void> {
   let taken: string | null = null
   await update($, sessionUpdate, cur => {
-    if (cur === null || cur.step !== 'update' || cur.failed === null || cur.busy) return cur
+    taken = null
+    if (cur === null || cur.step !== 'update' || cur.failed === null || cur.busy || (due !== null && installDue(cur) !== due)) return cur
     taken = cur.release
     return { ...cur, failed: null, installed: null, busy: true }
   })
@@ -1294,6 +1305,13 @@ async function retryInstall($: any): Promise<void> {
   if (release === null) return
   updateDriven = true
   detach($, UPDATE_TASK, guardUpdate($, release, installUpdate($, release)))
+}
+
+// Waits until the next try of a failed install is due (epoch ms, by the wall clock: a computer's sleep counts) and makes it. Nothing else would: 50 Arms orders the agent to compact only
+// once an install succeeded, so the session would stay behind until a compaction of its own.
+async function retryInstallAt($: any, due: number): Promise<void> {
+  while ((await $.clock.now()) < due) await $.clock.sleep(INSTALL_TICK_MS)
+  await retryInstall($, due)
 }
 
 // The one function that acts on a ready (item 101903), called where the plugin starts a compaction or clear for it: `startReadyCompaction` (both branches) and `runReset`, through
@@ -1534,8 +1552,8 @@ async function finishMarkedUpdate($: any): Promise<void> {
 }
 
 // After a reload of the module (the desktop reloads the plugin into every open session whenever a new plugin version is installed): the run's busy step belonged to the earlier
-// instance. At `update` the install runs again (what is installed is skipped), or, when it had ended, the step goes on from there: this reload is the one it waited for, also when
-// the wait had been given up. At `server` the step's failure is judged (failStep) and the compaction or clear the ready chose,
+// instance. At `update` the install runs again (what is installed is skipped); one that had failed runs when its next try is due; when it had ended, the step goes on from there: this
+// reload is the one it waited for, also when the wait had been given up. At `server` the step's failure is judged (failStep) and the compaction or clear the ready chose,
 // which that instance never started, starts now. At `compact` the reload is no failure: the compaction or clear starts if that instance had not started it, and the step is judged by what it comes back with
 // (resumeCompactStep). At `waiting` there is nothing to do.
 async function resumeUpdate($: any): Promise<void> {
@@ -1543,6 +1561,12 @@ async function resumeUpdate($: any): Promise<void> {
   const run = await read($, sessionUpdate)
   if (run === null) return
   updateKnown = true
+  const due = installDue(run)
+  if (due !== null) {
+    updateDriven = true
+    detach($, UPDATE_TASK, retryInstallAt($, due))
+    return
+  }
   if (run.step === 'update' && run.failed !== null && run.installed !== null && !run.busy) {
     detach($, UPDATE_TASK, resumeGivenUpLoad($, run.release))
     return
@@ -4365,7 +4389,7 @@ async function onAckCall($: any, e: any, next: any) {
   }
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
-  if (!raisedByPlugin(next.origin)) await noteReadyAnswer($, e, answer)
+  if (!raisedByPlugin(next.origin, e)) await noteReadyAnswer($, e, answer)
   if (!raisedByPlugin(next.origin, e)) await endReportOnReturn($, e, answer.ok)
   const withName = named === null ? ran : withNamedNote(ran, named)
   const told = shown === null ? withName : withPermissionNote(withName, shown)

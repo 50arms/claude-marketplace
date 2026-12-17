@@ -331,6 +331,9 @@ export type UpdateRun = {
   // how often the desktop app was asked again to load the plugin version installed, and when last (epoch ms); null before the first ask. Kept here, not in a module: each ask
   // reloads the module. An ask for another version starts the count over
   load: { version: string; asks: number; askedAt: number } | null
+  // the installs of step `update` that failed in a row, and when the session makes the next try by itself (epoch ms; null when none is to come); null before the first failure. Kept here,
+  // not in a module: the install of another session reloads the module
+  retry: { tries: number; at: number | null } | null
   // the last compaction or clear a ready started while the update waited or its server step had failed: what was installed then, and when (epoch ms); null before
   tried: { installed: UpdateRun['installed']; at: number } | null
   minimum: string | null

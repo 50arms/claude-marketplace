@@ -13,10 +13,12 @@ import { REGISTRY_BASE_URL_ENV, startFakeRegistry } from "./fixtures/fake-regist
 
 const CLAUDE = "/opt/claude";
 const NPM = { command: "npm", args: [] };
+const USER_ROW = { scope: "user", version: "0.17.9" };
 
 let dir;
 let dataDir;
 let root;
+let appDir;
 let registry;
 let env;
 beforeEach(async () => {
@@ -24,18 +26,9 @@ beforeEach(async () => {
   dataDir = path.join(dir, "data");
   root = path.join(dir, "home", "plugins", "cache", "50arms", "50arms", "0.17.1");
   mkdirSync(root, { recursive: true });
-  writeFileSync(
-    path.join(dir, "home", "plugins", "installed_plugins.json"),
-    JSON.stringify({
-      version: 2,
-      plugins: {
-        "50arms@50arms": [
-          { scope: "user", version: "0.17.9" },
-          { scope: "project", projectPath: "/work/app", version: "0.17.9" },
-        ],
-      },
-    }),
-  );
+  appDir = path.join(dir, "app");
+  mkdirSync(appDir);
+  recordInstalls([USER_ROW, { scope: "project", projectPath: appDir, version: "0.17.9" }]);
   registry = await startFakeRegistry({ version: "0.1.648" });
   env = { ...process.env, CLAUDE_PLUGIN_DATA: dataDir, [REGISTRY_BASE_URL_ENV]: registry.url };
 });
@@ -43,6 +36,11 @@ afterEach(async () => {
   await registry.stop();
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** Writes Claude Code's record of installed plugins with these rows of the plugin. */
+function recordInstalls(rows) {
+  writeFileSync(path.join(dir, "home", "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "50arms@50arms": rows } }));
+}
 
 /** One spawn for both processes: `claude` commands are recorded (and fail when `failClaudeOn` matches their joined args), npm lays down its package. */
 function fakeSpawn({ failClaudeOn = null, staleCache = false } = {}) {
@@ -54,6 +52,8 @@ function fakeSpawn({ failClaudeOn = null, staleCache = false } = {}) {
     child.stderr = new EventEmitter();
     child.kill = () => {};
     setImmediate(() => {
+      // a process cannot start in a folder that does not exist
+      if (options.cwd !== undefined && !existsSync(options.cwd)) return child.emit("error", new Error(`spawn ${command} ENOENT`));
       if (command === CLAUDE) {
         if (failClaudeOn && args.join(" ").includes(failClaudeOn)) {
           child.stderr.emit("data", "Error: could not reach the marketplace\n");
@@ -86,7 +86,7 @@ describe("updateForRestart", () => {
       [
         [["plugin", "marketplace", "update", "50arms"], undefined],
         [["plugin", "update", "50arms@50arms", "--scope", "user"], undefined],
-        [["plugin", "update", "50arms@50arms", "--scope", "project"], "/work/app"],
+        [["plugin", "update", "50arms@50arms", "--scope", "project"], appDir],
       ],
     );
     assert.equal(outcome.ok, true);
@@ -95,6 +95,24 @@ describe("updateForRestart", () => {
     assert.match(outcome.detail, /platform MCP 0\.1\.648 installed and recorded; plugin 50arms@50arms updated to/);
     assert.equal(existsSync(installedBin(dataDir, "0.1.648")), true, "the fork's MCP start finds it installed");
     assert.equal(recordedVersionOrNull(env), "0.1.648", "and recorded");
+  });
+
+  test("a row of a project folder that no longer exists is left out: every other row is updated and the platform MCP is installed", async () => {
+    const gone = { scope: "project", projectPath: path.join(dir, "removed-worktree"), version: "0.16.0" };
+    recordInstalls([gone, USER_ROW, { scope: "project", projectPath: appDir, version: "0.17.9" }]);
+    const spawn = fakeSpawn();
+    const outcome = await run(spawn);
+    assert.equal(outcome.ok, true, outcome.detail);
+    assert.deepEqual(spawn.claude().slice(1).map((c) => [c.args.at(-1), c.options.cwd]), [["user", undefined], ["project", appDir]]);
+    assert.deepEqual(outcome.installed, { platform_mcp: "0.1.648", plugin: "0.17.9, 0.17.9" });
+    assert.match(outcome.detail, /left out .*removed-worktree/);
+  });
+
+  test("a record that lists no install of the plugin is a failure no later try changes; a failed command is not", async () => {
+    recordInstalls([]);
+    assert.equal((await run(fakeSpawn())).final, true);
+    recordInstalls([USER_ROW]);
+    assert.equal((await run(fakeSpawn({ failClaudeOn: "marketplace update" }))).final, undefined);
   });
 
   test("a plugin run from a plugin folder skips the plugin update, says so, and still installs the platform MCP", async () => {

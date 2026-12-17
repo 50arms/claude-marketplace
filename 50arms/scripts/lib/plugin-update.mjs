@@ -7,14 +7,14 @@
 //
 // PLUGIN. Installed from a marketplace, the plugin's folder is `<claude dir>/plugins/cache/<marketplace>/<plugin>/<version>`: the
 // marketplace copy is updated (`claude plugin marketplace update <marketplace>`), then the plugin in every scope it is installed in
-// (`claude plugin update <plugin>@<marketplace> --scope <scope>`, run in the project folder for a project scope). Run from any other
-// folder (a plugin folder named to Claude Code, which hot-reloads it) there is nothing installed to update: the step is skipped and
+// (`claude plugin update <plugin>@<marketplace> --scope <scope>`, run in the project folder for a project scope; a scope whose
+// folder no longer exists is left out). Run from any other folder (a plugin folder named to Claude Code, which hot-reloads it) there is nothing installed to update: the step is skipped and
 // says so. The `claude` that runs is the one running this session: the program of process `CLAUDE_PID`. The engine puts `CLAUDE_PID` (its own
 // pid) in every environment `$.process.hookEnv` answers, and `CLAUDE_CODE_EXECPATH` in none (measured on 2.1.335), so the path is
 // asked of the operating system (`executableOfPid`), never guessed from an install folder.
 //
-// The outcome is one record, the first step of the update's progress: `{step: "update", ok, detail, installed}`. It never throws:
-// a failure is `ok: false` with its reason in `detail`, and the caller calls no update ready.
+// The outcome is one record, the first step of the update's progress: `{step: "update", ok, detail, installed, final?}`. It never throws:
+// a failure is `ok: false` with its reason in `detail` (`final: true` when no later try can end otherwise), and the caller calls no update ready.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -116,14 +116,21 @@ async function claudeOf(env, { spawnFn, exeOfPid, timeoutMs }) {
   return program;
 }
 
-/** Updates the marketplace copy, then the plugin in each scope. Returns the plugin's installed versions, one per scope. */
+/** Whether the folder of a scope is there: no command starts in a missing one, and a removed project (a git worktree) leaves its row in the record. */
+const folderExists = (s) => s.projectPath === undefined || fs.existsSync(s.projectPath);
+
+/**
+ * Updates the marketplace copy, then the plugin in each scope whose folder exists. Returns the plugin's installed versions, one per such scope (`versions`), and the
+ * folders left out because they no longer exist (`missing`).
+ */
 async function updatePlugin(install, { env, spawnFn, claude, timeoutMs }) {
   await runCommand(claude, ["plugin", "marketplace", "update", install.marketplace], { spawnFn, env, timeoutMs });
-  for (const s of installedScopes(install)) {
+  for (const s of installedScopes(install).filter(folderExists)) {
     const args = ["plugin", "update", install.key, "--scope", s.scope];
     await runCommand(claude, args, { spawnFn, env, cwd: s.projectPath, timeoutMs });
   }
-  return installedScopes(install).map((s) => s.version);
+  const scopes = installedScopes(install);
+  return { versions: scopes.filter(folderExists).map((s) => s.version), missing: scopes.filter((s) => !folderExists(s)).map((s) => s.projectPath) };
 }
 
 /**
@@ -133,7 +140,7 @@ async function updatePlugin(install, { env, spawnFn, claude, timeoutMs }) {
  */
 export async function updateForRestart({ env = process.env, spawnFn = spawn, claude, exeOfPid = executableOfPid, root = env.CLAUDE_PLUGIN_ROOT ?? SELF_ROOT, cliTimeoutMs = CLAUDE_CLI_TIMEOUT_MS, ...installOptions } = {}) {
   const installed = { platform_mcp: null, plugin: null };
-  const fail = (what, err) => ({ step: UPDATE_STEP, ok: false, detail: oneLine(`${what} failed: ${err.message}`), installed });
+  const fail = (what, err) => ({ step: UPDATE_STEP, ok: false, detail: oneLine(`${what} failed: ${err.message}`), installed, ...(err instanceof NotInstalledError ? { final: true } : {}) });
   const install = pluginInstallOf(root);
   let pluginNote;
   if (install.kind === "plugin_folder") {
@@ -142,11 +149,12 @@ export async function updateForRestart({ env = process.env, spawnFn = spawn, cla
   } else {
     try {
       claude ??= await claudeOf(env, { spawnFn, exeOfPid, timeoutMs: cliTimeoutMs });
-      installed.plugin = (await updatePlugin(install, { env, spawnFn, claude, timeoutMs: cliTimeoutMs })).join(", ");
+      const { versions, missing } = await updatePlugin(install, { env, spawnFn, claude, timeoutMs: cliTimeoutMs });
+      installed.plugin = versions.join(", ");
+      pluginNote = `plugin ${install.key} updated to ${installed.plugin}${missing.length > 0 ? `, left out where the project folder no longer exists: ${missing.join(", ")}` : ""}`;
     } catch (err) {
       return fail("updating the plugin", err);
     }
-    pluginNote = `plugin ${install.key} updated to ${installed.plugin}`;
   }
   try {
     installed.platform_mcp = await refreshInstall({ env, spawnFn, ...installOptions });

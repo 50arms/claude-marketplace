@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The update's first step: installs the newest plugin and platform MCP for an outdated session (lib/plugin-update.mjs) and prints its outcome as ONE JSON
-// line on stdout. Exit 0 when they are installed, 1 when the install failed. The install follows the session folder's own release tag (`DANXBOT_MCP_DIST_TAG`
-// of its settings, as the launcher reads it), so a canary folder gets the canary release, never `latest`.
+// line on stdout. Exit 0 when they are installed, 1 when the install failed (`final: true` when no later try can end otherwise).
+// The install follows the session folder's own release tag (`DANXBOT_MCP_DIST_TAG` of its settings, as the launcher reads it), so a canary folder gets the canary release, never `latest`.
 //   node update-for-restart.mjs [session folder]
 import { distTagChoice } from "./dashboard-mcp-server.mjs";
 import { updateForRestart } from "./lib/plugin-update.mjs";

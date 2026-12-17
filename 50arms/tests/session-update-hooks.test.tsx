@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, UPDATE_ORDER_PAUSE_MS, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
@@ -33,7 +33,7 @@ const HIGHER = { outdated: true, mcp: { version: '0.1.646', required: '0.1.660' 
 // a refusal below an endpoint's floor: the model's call to the dashboard answers it, and the plugin asks for the session's row, whose floors name the release
 const REFUSED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_outdated', endpoint: 'GET /api/plans/:id', behind: 'mcp', mcp: { have: '0.1.646', need: '0.1.577' }, plugin: null, message: 'update' } })
 // a run the module of an earlier plugin version left in $.state with a step still working
-const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, load: null, tried: null, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
+const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, load: null, retry: null, tried: null, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
 // The ready's compaction has started when the compact command ran; the update's last step then waits for the result `session.compact` settles. The engine raises that event itself, a kit fake's `$` cannot, so the test
 // raises it here, in time (`answer` false leaves the step waiting and the clock where it is).
 const compactionComes = async ($: any, d: any, answer = true) => {
@@ -47,6 +47,18 @@ const compactionComes = async ($: any, d: any, answer = true) => {
   }
 }
 const scriptRuns = (d: any, name: string) => d.runCalls.filter((argv: string[]) => argv[0] === 'node' && String(argv[1]).endsWith(`/scripts/${name}`))
+
+const INSTALL_FAILED = line({ step: 'update', ok: false, detail: 'npm exited 1' }, 1)
+// `ms` pass on the wall clock, as over a computer's sleep, and the next look at it comes
+const clockPasses = async (d: any, ms: number) => {
+  d.suspend(ms)
+  await d.clock.advance(INSTALL_TICK_MS)
+  await d.clock.settle()
+}
+// every try of the install that is still to come is made, from the `failed`th that failed
+const installTriesPass = async (d: any, failed = 1) => {
+  for (let i = failed; i < INSTALL_TRIES_MAX; i++) await clockPasses(d, installWaitMs(i))
+}
 
 // the record of installed plugins, which every session on the computer shares, locked for a moment
 const LOCKED = line({ ok: false, reason: 'cannot read installed_plugins.json (EBUSY), so the installed plugin\'s scopes are unknown' }, 1)
@@ -122,7 +134,7 @@ describe('the update of a session in place', () => {
 
   // CP-357 (PLAN-169 RULE-4): the next ready installs again, so a failed install is no error: nothing is reported failed
   test('a failed install reports no error while the next ready can install again; that ready installs, and its compaction runs alone with no report of its own', async ($, on) => {
-    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': line({ step: 'update', ok: false, detail: 'npm exited 1' }, 1) })
+    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': INSTALL_FAILED })
     expect(progress(d)).toEqual([{ step: 'update' }])
     d.world.processes['node update-for-restart.mjs'] = UPDATED
     await ready($, d)
@@ -130,6 +142,42 @@ describe('the update of a session in place', () => {
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(2)
     expect(progress(d).slice(1)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
     expect(scriptRuns(d, 'check-server-start.mjs')).toHaveLength(0)
+  })
+
+  // CP-384: nothing orders a compaction while the install has not succeeded, so a failed install that waited for the next ready left the session behind with nobody told
+  test('a failed install is tried again by the idle session itself after a growing wait, with no error, until one succeeds', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': INSTALL_FAILED })
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
+    await clockPasses(d, installWaitMs(1))
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(2)
+    // the wait after the second failure is longer than the one after the first
+    await clockPasses(d, installWaitMs(1))
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(2)
+    d.world.processes['node update-for-restart.mjs'] = UPDATED
+    await clockPasses(d, installWaitMs(2) - installWaitMs(1))
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(3)
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+    expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([])
+    expect(d.compactRuns).toHaveLength(0)
+  })
+
+  test('an install that fails every time is the update\'s error, with the reason, only once every try is used, and is then not tried again', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': INSTALL_FAILED })
+    for (let failed = 1; failed < INSTALL_TRIES_MAX; failed++) {
+      expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([])
+      await clockPasses(d, installWaitMs(failed))
+    }
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(INSTALL_TRIES_MAX)
+    expect(progress(d).at(-1)).toEqual({ step: 'update', failed: 'npm exited 1' })
+    await clockPasses(d, installWaitMs(INSTALL_TRIES_MAX))
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(INSTALL_TRIES_MAX)
+  })
+
+  test('an install that failed for a reason no later try can change is reported at once', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': line({ step: 'update', ok: false, final: true, detail: 'installed_plugins.json lists no install of 50arms@50arms' }, 1) })
+    expect(progress(d).at(-1).failed).toContain('lists no install')
+    await installTriesPass(d)
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
   })
 
   test('a ready replaces the server first: start check, the own-server end, the checks after it; then the compaction, and `done` once it came back', async ($, on) => {
@@ -543,6 +591,26 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
   })
 
+  // CP-384: the reload another session's install causes ends the module that waited for the next try
+  test('a reload while a failed install waits for its next try makes that try when it is due, and the tries before the reload still count', async ($, on) => {
+    const lastTry = { tries: INSTALL_TRIES_MAX - 1, at: CLOCK_START + installWaitMs(1) }
+    const d = await startedWith($, on, d => {
+      d.seedState('sessionUpdate', RUN({ installed: null, how: null, busy: false, failed: 'npm exited 1', retry: lastTry }))
+      d.world.processes['node update-for-restart.mjs'] = INSTALL_FAILED
+    })
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(0)
+    await clockPasses(d, installWaitMs(1))
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
+    expect(progress(d).at(-1)).toEqual({ step: 'update', failed: 'npm exited 1' })
+  })
+
+  test('an install a release that never tried again left failed is tried as soon as this release is loaded', async ($, on) => {
+    const { retry: _none, ...left } = RUN({ installed: null, how: null, busy: false, failed: 'npm exited 1' })
+    const d = await seeded($, on, left)
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+  })
+
   // CP-367: this reload is the one the session waited for
   for (const [state, over] of [['waits for', { busy: true }], ['gave up on', { busy: false, failed: 'the session runs plugin 0.18.0' }]] as const) {
     test(`the reload an installed update ${state} reports it \`waiting\`, with no second install`, async ($, on) => {
@@ -803,7 +871,7 @@ describe('a session whose server the event stream refused', () => {
     Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
     d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
     d.world.bundle.events[UPDATE_READY_EVENT] = bundleEvent(UPDATE_READY_EVENT, [READY_TEMPLATE], { id: 9100, slots: ['notice_label', 'ready_path'], hookSlots: ['notice_label', 'ready_path'], mechanism: 'plugin.prompt' })
-    d.world.processes['node update-for-restart.mjs'] = options.installFails === true ? line({ step: 'update', ok: false, detail: 'npm exited 1' }, 1) : options.install === undefined ? UPDATED : () => options.install!.then(() => UPDATED)
+    d.world.processes['node update-for-restart.mjs'] = options.installFails === true ? INSTALL_FAILED : options.install === undefined ? UPDATED : () => options.install!.then(() => UPDATED)
     if (options.noHandshake === true) d.world.files[CONTROL_FILE] = control(null).replace(/"control":\{.*\}\}$/, '"control":null}')
     d.world.processes['node check-reload.mjs'] = line({ ok: true, version: '0.18.0' })
     d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
@@ -919,8 +987,10 @@ describe('a session whose server the event stream refused', () => {
     expect(everythingToldOf(d)).not.toContain('/mcp')
   })
 
-  test('a session whose install failed is told the stop in the server\'s own words and no update notice', async ($, on) => {
+  test('a session whose install failed is told nothing while a try is still to come, and the stop in the server\'s own words once every try is used', async ($, on) => {
     const d = await refusedSession($, on, { stopped: true, installFails: true })
+    expect(d.relay.told.join('\n')).not.toContain('events stopped')
+    await installTriesPass(d)
     expect(noticesTold(d)).toHaveLength(0)
     expect(d.relay.told.join('\n')).toContain('events stopped')
   })
