@@ -31,9 +31,10 @@ export const AGENT_SHELL_ENV_NAMES = Object.freeze(["CLAUDE_CODE_SESSION_ID", "D
 
 /**
  * This repo's one suite as the box knows it (DEC-3942): its connected name, its name, the fixed memory room every run of it asks, and the cores it records. The room is never learned and never run again by the box, so it is set from a measured
- * whole-suite run's peak and changed only from another one. 4608 is EV-540's: the whole suite peaked at 4073 MiB under a 4096 grant and 3922 MiB under 8192, plus about 13 percent.
+ * whole-suite run's peak and changed only from another one. 5632 is JOB-CP-388's: on 2026-12-17 passing whole-suite runs peaked between 4116 and 4487 MiB under a 4608 grant, and one needed more than the 4608: the kernel killed two
+ * test processes, and their files ended "without a report". It is that 4608 plus about 22 percent, since a run that was cut off shows no true peak.
  */
-export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", memoryMib: 4608, cores: 4 });
+export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", memoryMib: 5632, cores: 4 });
 
 /** An error whose message is the whole account for the person running `npm test`: no box, a refusal, a connection that ended. */
 export class BoxError extends Error {}

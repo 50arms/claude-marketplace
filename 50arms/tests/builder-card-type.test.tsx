@@ -66,7 +66,7 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
       const answered = await opts.started?.()
       if (answered !== undefined) return answered
       n += 1
-      const spawn = { ...input, tool_use_id: `toolu_plugin_${n}`, fork: false, background: true, parentModel: 'opus' } as any
+      const spawn = { ...input, tool_use_id: `toolu_plugin_${n}`, fork: false, parentModel: 'opus' } as any
       const out: any = await types.onSpawn(spawn, async s => {
         if (!w.known.has(s.subagentType)) return { deny: 'the engine knows no such type' } as any
         w.seenPrompts.push(input.prompt)
@@ -279,6 +279,20 @@ describe('a start with a structured brief', () => {
     expect(w.reads).toEqual(['gate-designer card=DX-8888', 'gate-reviewer card=DX-8888 gate=code-architecture'])
     expect(w.started.map(x => x.subagentType)).toEqual([nth(1, 'gate-designer-dx-8888'), nth(2, 'gate-reviewer-dx-8888-code-architecture')])
     expect(w.started[0].prompt).toBe(START_MESSAGE)
+  })
+
+  test("CP-360: the plugin's own start asks the engine to run the sub-agent in the background exactly when the session runs its sub-agents there", async () => {
+    for (const background of [true, false]) {
+      const types = fresh()
+      const { env, w } = worldOf(types, {}, {}, { background })
+      const asked: boolean[] = []
+      const seen: CardTypeEnv = { ...env, start: input => (asked.push((input as { background?: unknown }).background === true), env.start(input)) }
+      const running = agentCall(types, seen, w, call())
+      await settle()
+      if (!background) await ends(types, seen, { agentId: 'a1' })
+      await running
+      expect(asked).toEqual([background])
+    }
   })
 
   test('in the foreground answers the call only when the sub-agent ends, with its final text as the tool result', async () => {
@@ -834,7 +848,7 @@ for (const surface of SURFACES) {
     // told to the main conversation, a report is a sub-agent's report, not a plan event
     const NOTICE = REPORT
     const owedRecord = (over: Record<string, unknown> = {}) => ({ a1: { to: null, description: 'build', deliver: true, notice: null, ...over } })
-    const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, ...over } })
+    const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ...over } })
 
     // `agents` and `drop` are set before the session starts: a report owed at the load is told by the load's own pass
     async function started($: any, on: any, seed: { owed?: Record<string, unknown>; spawned?: Record<string, unknown>; agents?: any[]; drop?: boolean; send?: 'refused' } = {}) {
@@ -844,7 +858,7 @@ for (const surface of SURFACES) {
       const d = dashboard(on)
       d.seedState('ownStartReports', seed.owed ?? owedRecord())
       d.seedState('spawnedAgents', seed.spawned ?? spawned())
-      d.seedState('agentBriefs', { pending: [], byAgent: { a1: ['CP-200'] } })
+      d.seedState('agentBriefs', { byAgent: { a1: ['CP-200'] }, resumed: {} })
       if (seed.agents !== undefined) d.world.agents = seed.agents
       if (seed.drop === true) d.relay.dropPrompts('busy')
       if (seed.send !== undefined) d.setSendMode(seed.send)
@@ -932,6 +946,44 @@ for (const surface of SURFACES) {
       await running
     })
 
+    testWithHeldEngine("CP-360: a background start of the plugin's own that a SendMessage reaches as it ends is finished once, after its last stop, naming the cards of its brief and of the message and no behavior policy or rule", async ($, on) => {
+      on('classic.SessionStart', () => ({}) as any)
+      on('classic.SubagentStart', () => ({}) as any)
+      on('classic.SubagentStop', () => ({}) as any)
+      on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
+      on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
+      const types: string[] = []
+      on('agent.register', (_$: any, e: any) => (types.push(`50arms:${e.name}`), { value: { agent: `50arms:${e.name}` } }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
+      const d = dashboard(on)
+      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER } }
+      await startSession($, d, surface)
+      // the Agent call names no run_in_background; background tasks are on, so the engine runs the start in the background
+      const running = $.tool.call({ tool: 'Agent', ...call() } as any)
+      await d.clock.settle()
+      expect(types).toHaveLength(1)
+      // the engine starts the sub-agent as the plugin's start asks: in the background (the start's input says so, as the case above pins)
+      await $.agent.spawn({ subagentType: types[0], prompt: brief(), description: 'build', model: 'sonnet', background: true } as any)
+      const agent = { agent_id: 'a1', agent_type: types[0] }
+      await $.classic.SubagentStart(agent)
+      await $.session.send({ to: 'a1', text: 'Sign BP-17 rules BPR-439 and BPR-129, and check CP-201 too.' })
+      // its run ends with the message still queued: the engine resumes it with the message
+      await $.classic.SubagentStop({ ...agent, background_tasks: [] } as any)
+      await reportOf($, { subagentType: types[0] })
+      await d.clock.settle()
+      expect(finishRecords(d).filter((r: { id: string }) => r.id === 'a1')).toEqual([])
+      await $.classic.SubagentStart(agent)
+      await $.classic.SubagentStop({ ...agent, background_tasks: [] } as any)
+      await reportOf($, { subagentType: types[0], text: 'Signed.' })
+      // the engine's one task notice, after the resumed run: it carries the finish, and nothing before it did
+      const r = await $.prompt.submit({ text: `<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent "build" finished</summary>\n<result>Signed.</result>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
+      await d.clock.settle()
+      expect(finishRecords(d).filter((x: { id: string }) => x.id === 'a1')).toEqual([])
+      expect(((r as any).context ?? []).filter((t: string) => t.startsWith('Finished: '))).toEqual([expect.stringContaining('Finished: "build" (a1) (its brief named CP-200, CP-201).')])
+      await d.clock.advance(60_000)
+      await running
+    })
+
     test("a start made from a sub-agent ends its brief and context, and names no finish: the main session did not start it", async ($, on) => {
       const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: spawned({ direct: false, parent: 'a77' }) })
       d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
@@ -964,6 +1016,34 @@ for (const surface of SURFACES) {
       await d.clock.advance(60_000)
       expect(toldReports(d)).toEqual([NOTICE])
       expect(owed(d)).toEqual({})
+    })
+
+    // CP-364: the engine keeps a submitted prompt until the running turn ends, so a report sent as one came up to 22 minutes late and started a turn of its own
+    test('a report that arrives in a running turn is read in that turn, whole, and starts no turn after it', async ($, on) => {
+      on('tool.call', { tool: 'Bash' }, () => ({ result: 'ok' }) as any)
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      const d = await started($, on)
+      await $.turn.start({ turnId: 't1' } as any)
+      await reportOf($)
+      await d.clock.settle()
+      expect(d.relay.told).toEqual([NOTICE])
+      await $.tool.call({ tool: 'Bash', command: 'true', tool_use_id: 'toolu_1' } as any)
+      await $.turn.complete({ reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any)
+      await d.clock.advance(60_000)
+      expect(d.relay.submitted).toEqual([])
+      expect(d.relay.told).toEqual([NOTICE])
+    })
+
+    test('a report the running turn refuses is told again until it is delivered, not lost', async ($, on) => {
+      const d = await started($, on)
+      await $.turn.start({ turnId: 't1' } as any)
+      d.relay.rejectAppends('append refused')
+      await reportOf($)
+      await d.clock.settle()
+      expect(d.relay.told).toEqual([])
+      d.relay.acceptAppends()
+      await d.clock.advance(60_000)
+      expect(d.relay.told).toEqual([NOTICE])
     })
 
     test('a report owed when the plugin reloads is told by the reloaded plugin', async ($, on) => {

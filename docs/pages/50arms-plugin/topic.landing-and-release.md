@@ -19,9 +19,9 @@ rules:
 watch_out_for:
   - "A live check puts every desktop session on the machine on the branch while it is out. Keep it short, and make one of a change that can break running sessions only with the operator present."
   - "Routes that look like a live check silently run the old plugin: a test folder's own CLAUDE_CODE_PLUGIN_DIRS setting, a dev mod named 50arms, and a headless claude -p with only the branch's plugin (EV-1053)."
-  - "The delivery's last step fails when a live check holds the preview folder, naming the check. Ending the check does that step."
+  - "The delivery's step 5 fails when a live check holds the preview folder, naming the check. Ending the check does that step."
 provenance:
-  cards: [CP-277, CP-193, CP-194, CP-288, CP-83, DX-5786]
+  cards: [CP-380, CP-277, CP-193, CP-194, CP-288, CP-83, DX-5786]
   plans: [PLAN-151]
 ---
 
@@ -49,7 +49,7 @@ it (`scripts/live-check.mjs`), run from any checkout of this repo:
   fails, do what it names and run it again.
 - **Every desktop session on the machine runs the branch while it is out**, so keep the
   check short, and make one of a change that can break running sessions only with the
-  operator present. A batch that lands meanwhile fails the last step of its delivery, naming
+  operator present. A batch that lands meanwhile fails step 5 of its delivery, naming
   the check; ending the check does that step.
 - **Routes that look like a live check and silently run the old plugin** (EV-1053): a test
   folder's own `CLAUDE_CODE_PLUGIN_DIRS` setting (the user setting wins), a dev mod named
@@ -168,7 +168,11 @@ of the landed commit that the runner makes off the landing path.
   CLI under `%LOCALAPPDATA%/Claude-Data`.
 - It bumps, commits, pushes and tests nothing.
 
-It has five steps, each failing the command with its own message and stopping the rest:
+It has six steps, each failing the command with its own message. A failed step 1 or 2 stops
+everything. Steps 3 and 4 (the installed records), step 5 (the live plugin folder) and step 6
+(the repo's main folder) do not depend on each other: a failed step 3 stops step 4, steps 5
+and 6 run either way, and the command then fails naming every failed step, so a stale install
+record never leaves every session on the old plugin:
 
 1. Read the landed commit and the versions its manifests carry.
 2. Fast-forward this machine's marketplace clone
@@ -188,6 +192,17 @@ It has five steps, each failing the command with its own message and stopping th
    none has, and naming the live check when one has it out. That worktree is the operator's
    preview folder `.claude/worktrees/preview`, which `CLAUDE_CODE_PLUGIN_DIRS` loads and
    hot-reloads.
+6. Fast-forward the repo's main folder, the one its `.git` is in, to the landed commit
+   (CP-380). Sessions are opened there, and Claude Code loads that folder's `CLAUDE.md` into
+   each of them and their sub-agents, so a folder left behind gives every one of them old
+   instructions. A branch checked out there moves with it. The step fails and leaves the
+   folder untouched, saying why, when it has changed tracked files, stands on a commit that
+   is not on `main`, or holds an untracked or ignored file the landed commit would
+   overwrite. The first delivery after that is cleared moves it.
+
+So a delivery moves two folders: the live plugin folder, which sessions run the plugin from
+(step 5), and the main folder, which they read this repo's instructions from (step 6). A
+card's worktree is never moved.
 
 The delivery is safe to run again on a commit it already delivered. Updates apply to the
 NEXT session; a running session keeps the versions it loaded.

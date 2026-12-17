@@ -14,7 +14,7 @@ rules:
   - "Events are issued strictly in the order the server sent them: only the head of the outbox goes, and a refused event is put back at its place."
   - "Every queued event is written to the relayOutbox atom before the poll that acknowledges it, and removed once called for, after its cursor is stored."
   - "Every host call issueOutbox and settleOutbox await is bounded by hostCall. No wait on the outbox head is unbounded."
-  - "A server older than the plugin is refused loudly with the update step (restart the session), never served on a degraded path and never retried."
+  - "A server older than the plugin is refused loudly with the update step, never served on a degraded path and never retried."
   - "A queued relayOutbox entry not in the shape toPending writes is refused (StalePendingError), never read with a default."
   - "A record meant only for an idle session (idleOnly) is held in the heldNudge atom and judged by lookAtHeldNudge, never submitted by issueOutbox."
 watch_out_for:
@@ -22,7 +22,7 @@ watch_out_for:
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377]
   plans: [PLAN-151]
 ---
 
@@ -83,6 +83,12 @@ queued prompt across a hook-module reload (measured, DX-5602 note 18703). Waitin
 promise kept every event in the atom and re-sent the whole backlog at each reload (a plugin
 install, turning on dev mods).
 
+The call itself is made by the courier, the one loop that submits the plugin's prompts
+(`topic.behavior-bundle`, "Telling a text outside its own hook"). The relay is often started
+from inside a running hook (the one around the model's `session_connect`), and Claude Code
+refuses a prompt submitted from there until that hook has ended (EV-1169). The outbox waits
+for the courier to start, which is once the `session.start` hook has ended (CP-362).
+
 ### A refusal puts the event back at its place
 
 A refusal `settleOutbox` sees (`drop`, a throw) puts the event back at its place in the
@@ -100,6 +106,9 @@ after the backoff, the events behind it waiting for it.
 - The backoff steps once per refusal, so a burst of refused events backs off faster, and a
   delivery that works resets it. A late success clears `retrying` only when no put-back
   event waits.
+- The session is told of a refusal once (`deliveryTold`), until a delivery works. Issuing the
+  event again does not clear that: it is only called for, and each retry would tell the same
+  sentence again (CP-362).
 - Delivery is strictly in the original order, so an urgent note waits behind a refused
   prompt's backoff (up to the backoff step per refusal).
 - A failing cursor store halts the relay as the loop's own unexpected errors do
@@ -184,7 +193,8 @@ the model note, the ready-list leave) is bounded by `hostCall` (`RELAY_CALL_MS`,
 
 ### Testing the relay's outbox
 
-Tests: `plan-relay-outbox.test.tsx`.
+Tests: `plan-relay-outbox.test.tsx`, and `plan-relay-hook-refusal.test.tsx` for an event
+that comes while the connect's hook runs.
 
 - The kit's server drops records at or below a presented cursor as the real one does
   (`relay.server.dropped`).
@@ -207,6 +217,21 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   and no turn started, then drops it when `runningAgents`, `readyShells` or `heldNotices`
   holds anything (the dashboard decides a new one after the session's next call), else
   submits it.
+- **A nudge the session's own work outdated is dropped (CP-377).** A nudge held through a
+  turn in which the session, or a sub-agent of it, calls 50 Arms says something that is no
+  longer true ("no call for 106 minutes"), and the dashboard decides a new one by itself
+  once the session has stopped again. So the innermost hook of every call to the platform
+  server (`onConversationStamp`, through `dropOutdatedNudge`) takes it out of `heldNudge`.
+- **Only a call the dashboard is sure to have counted drops it.** The dashboard sends the
+  queued-job nudge again only after a call it counted since the last one, it counts a
+  session's calls at most once a minute, and it does not count every route. A nudge dropped
+  for an uncounted call would never come again. So the call must be accepted, be on the
+  list in `hooks/relay/counted-call.ts`, and start no earlier than `countsFrom`:
+  `COUNTED_AGAIN_MS` after the last call made before the nudge came (`lastModelCallAt`).
+  Any other call leaves the nudge held, to be judged as above.
+- The nudge stays in `heldNudge` while `submitHeldNudge` reads what the session holds, and
+  is taken out only as its prompt is submitted. A turn that starts during that read keeps
+  it held, so it never queues behind a turn that can outdate it.
 - **Why a whole wait, and why never earlier:** a submitted prompt is out of the plugin's
   reach (the engine does not run the plugin's own `prompt.submit` hook on it, EV-1145), and
   prompts already queued at a turn's end enter one per wait, up to 20 s later (EV-1149),
@@ -226,10 +251,12 @@ A server older than the plugin is refused loudly, never served on a degraded pat
 - A record with no `urgent`, `idleOnly` or `acks`, or a wait the server refuses an argument
   of (`unrecognized_keys`), stops the relay with `outdatedServerDetail` and
   `OUTDATED_SERVER_FIX` (restart the session to load the current platform MCP). It is never
-  retried.
+  retried. While the session's update in place is under way the agent is told that update is
+  ready instead (`topic.update-in-place`).
 - A queued `relayOutbox` entry not in the shape `toPending` writes (`fromPending` throws
   `StalePendingError`, and `restoreOutbox`'s caller stops the run with `STALE_PENDING_*`) is
-  refused the same way, never read with a default.
+  refused the same way, never read with a default. The update's new server ends that stop: the
+  queue is dropped with the old one.
 
 A "not connected" answer whose `$.tool.list` shows the plugin server's other tools without
 `plan_events_wait` (what a session whose key was lost is served) is judged only after

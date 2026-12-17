@@ -101,7 +101,7 @@ export type PacingVerdict = { level: PacingLevel; budget: number | null; resetsA
 // a `request_permission` request the band counts until it is decided. No expiry clock (the claim decides it).
 export type PermissionRequest = { url: string; code: string; publicId: string; permissions: string[] }
 
-// the main loop's turn as the delivery of an urgent event needs it: whether a turn is running now, and the texts of the urgent notes
+// the main loop's turn as the delivery of an urgent event or a sub-agent's report needs it: whether a turn is running now, and the texts of the notes
 // appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts).
 export type TurnState = { isRunning: boolean; pending: string[] }
 
@@ -119,6 +119,9 @@ export type RelayState = { phase: 'off' | 'streaming' | 'retrying' | 'held' | 's
 export type ReadyJob = { kind: 'plan'; id: number } | { kind: 'card'; id: string } | { kind: 'job'; queue_item_id: number } | { kind: 'behavior_policy'; id: string } | { kind: 'behavior_policy_group'; id: string } | { kind: 'docs_merge'; accept_id: number }
 // the permission prompts open now (an agent context, the tool, the epoch ms it opened), what the last report said, the newest report time, the report 50 Arms is still owed and its failed sends (hooks/permission/prompts.ts).
 export type PromptState = { open: { key: string; tool: string; at: number }[]; wanted: { since: number | null } | null; lastAt: number; pending: { openSince: number | null; reportedAt: number } | null; tries: number }
+
+// what the session's person typed last, as 50 Arms is still owed it (null: it has it), which message that is, whether the person was told it has not arrived, its failed sends, and the copy kept in $.store for the session's next process (hooks/reports/person-message.ts).
+export type PersonReport = { owed: 'ready' | 'other' | null; seq: number; told: boolean; tries: number; saved: 'ready' | 'other' | null }
 
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null }
 
@@ -323,7 +326,16 @@ export type UpdateRun = {
   release: string
   step: UpdateStep
   failed: string | null
+  // null until the install of step `update` ended
   installed: { platform_mcp: string | null; plugin: string | null } | null
+  // how often the desktop app was asked again to load the plugin version installed, and when last (epoch ms); null before the first ask. Kept here, not in a module: each ask
+  // reloads the module. An ask for another version starts the count over
+  load: { version: string; asks: number; askedAt: number } | null
+  // the installs of step `update` that failed in a row, and when the session makes the next try by itself (epoch ms; null when none is to come); null before the first failure. Kept here,
+  // not in a module: the install of another session reloads the module
+  retry: { tries: number; at: number | null } | null
+  // the last compaction or clear a ready started while the update waited or its server step had failed: what was installed then, and when (epoch ms); null before
+  tried: { installed: UpdateRun['installed']; at: number } | null
   minimum: string | null
   busy: boolean
   before: UpdateHold | null
@@ -332,6 +344,8 @@ export type UpdateRun = {
   how: 'compact' | 'clear' | null
   // whether the compaction or clear of step `compact` was started: a reload that finds it not started starts it
   acted: boolean
+  // what that compaction came back with (null until it has): kept here, not in a module, so a reload while it runs still judges the step by it
+  compacted: { ok: boolean; reason: string | null } | null
 }
 
 // A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs (hooks/compaction/control.ts).
@@ -435,13 +449,18 @@ declare module 'claude-code' {
       relayOutbox: PendingEvent[]
       // the newest record meant only for an idle session, taken from the stream and held until the session has stayed idle for a whole wait of the relay (null: none); a newer one replaces it.
       // `holds` is what the session held as it came (the role key: `card:<id>`, `plan:<id>` or `none`); it is submitted only while the session's row still holds the same.
-      heldNudge: { planId: number | null; text: string; holds: string } | null
+      // `countsFrom` (epoch ms): a call the session makes from then on is sure to be counted by the dashboard after it decided this record, so it outdates the record, which is dropped.
+      heldNudge: { planId: number | null; text: string; holds: string; countsFrom: number } | null
+      // when (epoch ms) the session or a sub-agent of it last called 50 Arms, the plugin's own calls left out (null: no call yet).
+      lastModelCallAt: number | null
       // the events issued to the session whose acknowledgement call has not succeeded yet (see AckInFlight): the relay drops a re-send of one the session already holds while its turn runs.
       ackInFlight: AckInFlight
       // the worktree failures of a connected fix job already told to the model, one entry per job and error (the newest few): an identical failure of the same job at its next connect adds no line to its answer.
       jobFailuresTold: { item_id: number | null; error: string }[]
       // the card the dashboard last answered the session holds, a fix job's own worktree, the card's worktree by its path, another folder the worktree check settled on, what its last decision did and whether the card's work is over (see CardWorktree in hooks/builder/worktree.ts); null when it holds none.
       cardWorktree: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean } | null
+      // the cards the session let go of and whose place it has not been taken out of yet: a card let go in the middle of a turn is left when that turn ends (see `leaveOwed` in hooks/register.tsx).
+      leavesOwed: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }[]
       // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
       // a new process still owes 50 Arms the list of its live sub-agents (set by its first start, taken by the first signed-in load).
@@ -452,9 +471,12 @@ declare module 'claude-code' {
       heldNotices: { taskId: string; text: string; heldAt: number }[]
       // the permission prompts open now and the report of them 50 Arms is still owed (see hooks/permission/prompts.ts); a module reload keeps an unsent report.
       permissionPrompts: PromptState
-      agentBriefs: { pending: { ids: string[]; at: number }[]; byAgent: Record<string, string[]> }
-      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent), by agent id, the newest 200 (see hooks/context/record.ts).
-      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null }>
+      // the report of what the person typed last that 50 Arms is still owed (see hooks/reports/person-message.ts); a module reload keeps it.
+      personReport: PersonReport
+      // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/held-idle.ts).
+      agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
+      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled), by agent id, the newest 200 (see hooks/context/record.ts).
+      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.

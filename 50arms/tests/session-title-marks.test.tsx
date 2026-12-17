@@ -6,8 +6,8 @@ import { describe, expect } from 'claude-code/testing'
 
 import { EMPTY } from '../hooks/plan/config'
 import { RELAY_OFF } from '../hooks/relay/config'
-import { BUILDING_TITLE_MARK, CONNECTED_TITLE_MARK, DISCONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK, NEEDS_YOU_TITLE_MARK, PAUSED_TITLE_MARK, WAITING_TITLE_MARK, sessionTitle, titleConnection, unmarkedTitle, withAgentName, withoutAgentName } from '../hooks/plan/words'
-import { test, CLOCK_START, answerReportEvents, dashboard, forceRefresh, startSession } from './plan-kit'
+import { BUILDING_TITLE_MARK, CONNECTED_TITLE_MARK, DISCONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK, NEEDS_YOU_TITLE_MARK, PAUSED_TITLE_MARK, WAITING_TITLE_MARK, appTitle, sessionTitle, titleConnection, unmarkedTitle, withAgentName, withoutAgentName } from '../hooks/plan/words'
+import { test, CLOCK_START, answerReportEvents, dashboard, forceRefresh, servedCall, startSession } from './plan-kit'
 
 const TITLE = '50 Arms I: PLAN-18 Card plugins'
 const AGENT = { id: 1, name: '50 Arms I', avatar_url: null }
@@ -296,30 +296,38 @@ describe('a connect answer whose naming is needed (CP-93)', () => {
     expect(unmarkedTitle(app.title)).toBe(NEEDED.title)
   })
 
-  test("the model's connect carries the thread's real title, so a thread still titled for an older card is renamed whatever title the model passed (CP-219)", async ($, on) => {
+  test("the model's connect is served with the thread's real title, so a thread still titled for an older card is renamed whatever title the model passed (CP-219); the call itself goes out as the model sent it (CP-341)", async ($, on) => {
     const STALE = 'Dunnock: DX-9163 Fix landing batch 182'
     const sent: unknown[] = []
+    const asSent: unknown[] = []
+    let world: any = null
     const d = await desktop($, on, 'Dunnock', STALE, () =>
       on('tool.call', { tool: CONNECT }, (_$: any, e: any) => {
-        sent.push(e.title)
-        return cardConnect(e.title === NEEDED.title ? { status: 'ok' } : NEEDED)
+        asSent.push(e.title)
+        const served = servedCall({ world }, e)
+        sent.push(served.title)
+        return cardConnect(served.title === NEEDED.title ? { status: 'ok' } : NEEDED)
       }),
     )
+    world = d.world
     const ran: any = await $.tool.call({ tool: CONNECT, target: 'DX-7061', title: NEEDED.title } as any)
     await d.clock.settle()
+    expect(asSent[0]).toBe(NEEDED.title)
     expect(sent[0]).toBe(STALE)
     expect(d.world.appSession.title).toBe(`${UP}${NEEDED.title}`)
     expect(JSON.stringify(ran)).toContain(NOT_RENAME)
   })
 
-  test('a desktop title that cannot be read sends no title on the model connect, tells the person once, and the connect goes ahead (CP-219)', async ($, on) => {
+  test('a desktop title that cannot be read serves no title on the model connect, tells the person once, and the connect goes ahead (CP-219)', async ($, on) => {
     const sent: any[] = []
+    let world: any = null
     const d = await desktop($, on, 'Dunnock', OLD_TITLE, () =>
       on('tool.call', { tool: CONNECT }, (_$: any, e: any) => {
-        sent.push(e)
+        sent.push(servedCall({ world }, e))
         return cardConnect({ status: 'ok' })
       }),
     )
+    world = d.world
     d.world.appSession.title = ''
     await $.tool.call({ tool: CONNECT, target: 'DX-7061', title: 'Wrong claim' } as any)
     await d.clock.settle()
@@ -384,6 +392,82 @@ describe('a connect answer whose naming is needed (CP-93)', () => {
     await d.clock.settle()
     expect(d.toasts.some((t: string) => t.includes('Setting the thread title failed'))).toBe(true)
     expect(JSON.stringify(ran)).not.toContain(NOT_RENAME)
+  })
+})
+
+describe("a 50 Arms title that leaves no room for the mark within the desktop app's 200 characters (CP-371)", () => {
+  // as 50 Arms cuts a long card title: 200 characters, the last one an ellipsis
+  const LONG = `${'Dunnock: DX-7061 '.padEnd(199, 'long card title ')}…`
+  const LONG_NEEDED = { status: 'needed', title: LONG }
+  const onLongTitle = ($: any, on: any) => desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(LONG_NEEDED)))
+  const connect = ($: any) => $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
+
+  test('the thread is named with its mark in front, cut to the limit', async ($, on) => {
+    const d = await onLongTitle($, on)
+    await connect($)
+    await d.clock.settle()
+    expect(d.world.appSession.title).toBe(`${UP}${LONG.slice(0, 196)}…`)
+  })
+
+  test('the model is told the thread is named', async ($, on) => {
+    await onLongTitle($, on)
+    expect(JSON.stringify(await connect($))).toContain(NOT_RENAME)
+  })
+
+  test('the second connect sends 50 Arms the exact title it asked for', async ($, on) => {
+    const d = await onLongTitle($, on)
+    await connect($)
+    await d.clock.settle()
+    expect(connectCalls(d).filter((c: any) => c.args.title !== undefined).map((c: any) => c.args)).toEqual([{ target: 'DX-7061', title: LONG }])
+  })
+
+  test('a later status change replaces the mark', async ($, on) => {
+    const d = await onLongTitle($, on)
+    await connect($)
+    await d.clock.settle()
+    await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'Explore' })
+    await d.clock.settle()
+    expect(d.world.appSession.title).toBe(`${BUILD}${LONG.slice(0, 196)}…`)
+  })
+
+  test("the model's next connect is served with the whole title, so 50 Arms does not ask for the rename again", async ($, on) => {
+    const served: unknown[] = []
+    let world: any = null
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () =>
+      on('tool.call', { tool: CONNECT }, (_$: any, e: any) => {
+        const { title } = servedCall({ world }, e)
+        served.push(title)
+        return cardConnect(title === LONG ? { status: 'ok' } : LONG_NEEDED)
+      }),
+    )
+    world = d.world
+    await connect($)
+    await d.clock.settle()
+    await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'Explore' })
+    await d.clock.settle()
+    await connect($)
+    expect(served).toEqual([OLD_TITLE, LONG])
+  })
+
+  test('a cut never splits an emoji', async () => {
+    expect(appTitle(`${'x'.repeat(198)}🟢 tail`)).toBe(`${'x'.repeat(198)}…`)
+  })
+
+  test("a person's own title that opens like the remembered one is taken as it stands", async ($, on) => {
+    const served: unknown[] = []
+    let world: any = null
+    const d = await desktop($, on, 'Dunnock', OLD_TITLE, () =>
+      on('tool.call', { tool: CONNECT }, (_$: any, e: any) => {
+        served.push(servedCall({ world }, e).title)
+        return cardConnect(served.length === 1 ? LONG_NEEDED : { status: 'ok' })
+      }),
+    )
+    world = d.world
+    await connect($)
+    await d.clock.settle()
+    d.world.appSession.title = `${LONG.slice(0, 40)}…`
+    await connect($)
+    expect(served[1]).toBe(`${LONG.slice(0, 40)}…`)
   })
 })
 

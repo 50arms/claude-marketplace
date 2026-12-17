@@ -48,9 +48,12 @@ export function folderIsRepoError(repo: string | null, folder: FolderRepo, repoR
 // Whether the folder is proven to be ANOTHER repo's checkout: its origin and the job repo's registered remote are both known and differ. Every other doubt (no origin, no remote, no repo) is not a proof.
 export const folderIsOtherRepo = (folder: FolderRepo, repoRemote: string | null): boolean => 'origin' in folder && repoRemote !== null && folder.origin.toLowerCase() !== repoRemote.toLowerCase()
 
-// how much of a failed command's output the error quotes
-export const COMMAND_OUTPUT_MAX = 600
-const tail = (text: string) => (text.length > COMMAND_OUTPUT_MAX ? `…${text.slice(-COMMAND_OUTPUT_MAX)}` : text)
+// How much of a failed command's output the error quotes from each end: a command says first why it failed and last the way out, so a long output loses its middle
+export const COMMAND_OUTPUT_END_MAX = 600
+function quotedOutput(text: string): string {
+  const leftOut = text.length - 2 * COMMAND_OUTPUT_END_MAX
+  return leftOut > 0 ? `${text.slice(0, COMMAND_OUTPUT_END_MAX)} [… ${leftOut} characters left out …] ${text.slice(-COMMAND_OUTPUT_END_MAX)}` : text
+}
 
 const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
 
@@ -59,10 +62,10 @@ export function worktreePathOf(argv: readonly string[], run: { exitCode: number;
   const command = argv.join(' ')
   if (run.exitCode !== 0) {
     const output = (run.stderr.trim() !== '' ? run.stderr : run.stdout).trim()
-    return { error: `the worktree command \`${command}\` exited ${run.exitCode}${output === '' ? '' : `: ${tail(output)}`}` }
+    return { error: `the worktree command \`${command}\` exited ${run.exitCode}${output === '' ? '' : `: ${quotedOutput(output)}`}` }
   }
   const last = run.stdout.replace(/\s+$/, '').split(/\r?\n/).at(-1)?.trim() ?? ''
-  if (!isAbsolute(last)) return { error: `the worktree command \`${command}\` printed no worktree path as its last line${last === '' ? '' : ` (it printed: ${tail(last)})`}` }
+  if (!isAbsolute(last)) return { error: `the worktree command \`${command}\` printed no worktree path as its last line${last === '' ? '' : ` (it printed: ${quotedOutput(last)})`}` }
   return { path: last }
 }
 

@@ -1,5 +1,7 @@
 import { toolName } from '../plan/config'
 import { isBrowserKeepaliveTool } from './browser'
+import { STALE_MCP_FIX } from './text'
+import { fixFor } from '../update/session-update'
 
 // The plugin's name as the host stamps it on a call the plugin raised (`next.origin.plugin`).
 export const PLUGIN_NAME = '50arms'
@@ -51,7 +53,7 @@ export const isModelLeave = (e: CallLoop & { disconnect?: unknown }, target: unk
 // The permission rule that allows every tool of the plugin's own server.
 export const CLASSIFIER_RULE = `${toolName('')}*`
 
-export const CLASSIFIER_FIX = `the auto mode classifier refused the plugin's own call; updating the plugin does not change that: add the allow rule ${CLASSIFIER_RULE} to permissions.allow in ~/.claude/settings.json once the person says yes (or the person adds it themselves); it then resumes on its own (restart if not)`
+export const CLASSIFIER_FIX = `the auto mode classifier refused the plugin's own call; updating the plugin does not change that: add the allow rule ${CLASSIFIER_RULE} to permissions.allow in ~/.claude/settings.json once the person says yes (or the person adds it themselves); it then resumes on its own`
 
 // What the engine says of a call the auto mode classifier refused (any verdict of it: no verdict, or judged unsafe).
 const CLASSIFIER_MARK = /auto mode classifier/i
@@ -67,13 +69,14 @@ export function classifierRefusal(message: string): Refusal | null {
 // `conversation`: the conversation the call is made for, when not the main one (api() sends it only where the running server takes it)
 export type ApiExtra = { query?: object; body?: object; board?: number; reply_to_file?: boolean; conversation?: string }
 const API_EXTRA_KEYS: Record<keyof ApiExtra, true> = { query: true, body: true, board: true, reply_to_file: true, conversation: true }
-const API_CALL_KEYS: readonly string[] = ['method', 'path', 'background', ...Object.keys(API_EXTRA_KEYS)]
+// and `person_wrote`, the key with which the plugin names its person's message on a `session_connect` of its own
+const API_CALL_KEYS: readonly string[] = ['method', 'path', 'background', ...Object.keys(API_EXTRA_KEYS), 'person_wrote']
 
 // A 50 Arms MCP from before a release that added a key the hooks send with a 50arms_api call (`background`, `reply_to_file`, ...) refuses that key (a strict schema:
-// MCP error -32602, `unrecognized_keys`, `keys: ["reply_to_file"]`). The call is not retried without the key (one path); the failure is STALE_MCP_LINE,
+// MCP error -32602, `unrecognized_keys`, `keys: ["reply_to_file"]`). The call is not retried without the key (one path); the failure is `staleMcpLine`,
 // short enough to stay whole in every toast this failure reaches. It is recognised by the keys the refusal names: any key `api()` sends makes it one, never one key by name;
 // a refusal of a key the plugin does not send, or a message that is no unrecognized-keys refusal, is some other failure.
-export const STALE_MCP_LINE = `50 Arms' MCP is older than the plugin: revert the plugin release, or restart the session.`
+export const staleMcpLine = (underWay: boolean): string => `50 Arms' MCP is older than the plugin: ${fixFor(underWay, STALE_MCP_FIX)}.`
 
 const KEYS_LIST = /"keys":\s*\[([^\]]*)\]/
 const KEYS_SENTENCE = /Unrecognized keys?(?:\(s\))? in object:\s*((?:'[^']*'(?:,\s*)?)+)/i

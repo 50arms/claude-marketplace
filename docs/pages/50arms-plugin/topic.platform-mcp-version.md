@@ -12,16 +12,17 @@ rules:
   - "The plugin names no @50arms/platform-mcp version. No plugin file carries a version literal of the package (a test scans for one)."
   - "An invalid dist-tag name or a tag the registry lacks fails the start, never falling back to latest."
   - "The launcher is the one thing that refreshes and installs the server. The refresh is a detached child with all stdio ignored, and a refresh is never silent: its failure is one line in refresh.log that the next launcher prints."
+  - "The server starts on the recorded version at once: a start never waits for the refresh or any network install, which has no bound inside Claude Code's 30 s connect limit."
   - "Every process that runs an installed version leases it, so another session's prune never removes a version a live session runs."
   - "An older relay, platform MCP server, dashboard or stored state is refused loudly with its update step, never served on a degraded path. The plugin keeps no path for an older relay and never waits for older relays to age out."
   - "A field the plugin requires and an older relay lacks, and a key it sends and an older server refuses, are each a refusal naming the fix, never a default and never a feature quietly switched off."
   - "Use raisedByPlugin (hooks/relay/refusal.ts) as the one test every own-call check uses."
   - "When a running session cannot work with a change, set the release size above the smallest."
 watch_out_for:
-  - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as STALE_MCP_LINE (isStaleMcpRefusal), which holds the session with the line telling the person to restart it."
+  - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as staleMcpLine (isStaleMcpRefusal), which holds the session with the line naming the fix."
   - "On Windows a detached refresh child gets a hard terminate, so its npm and stage are left to the next prune."
 provenance:
-  cards: [CP-221, CP-298, CP-299, CP-301, CP-330, DX-4321, DX-5075, DX-5314]
+  cards: [CP-221, CP-298, CP-299, CP-301, CP-330, CP-340, DX-4321, DX-5075, DX-5314]
   plans: [PLAN-151]
 ---
 
@@ -54,24 +55,22 @@ installs it.
 
 ## The refresh and the install
 
-- Before it starts the server it refreshes the record in a detached child, and waits
-  for that child up to `START_WAIT_MS` (22 s, under Claude Code's 30 s MCP start
-  limit; `DASHBOARD_MCP_START_WAIT_MS` is the tests' seam). The child asks the
-  registry for `latest`, installs it (node, no bash, no shell, into
-  `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/<version>/`; an install already there is
-  skipped) and records it.
-- A session started after a 50 Arms publish therefore runs that publish, with no
-  plugin release (DX-5075: the refresh used to start only after the server, so the
-  first session after a publish ran the version the previous refresh had recorded,
-  one release behind; 0.1.300 predates the advisory dedupe by id and repeated a
-  stored pacing message).
-- The recorded version is installed first if it is not, and with no record the
-  registry's answer is needed to start at all. The registry request is one added
-  round trip on every start, plus the install on the first start after a publish.
-- A refresh that settles in time with a new version starts that version. A refresh
-  that fails, or is not done in `START_WAIT_MS`, starts the RECORDED version
-  (installed first if it is not); an unfinished refresh goes on in the background,
-  never restarting the running server, and the next start runs what it recorded.
+- The server starts at once on the RECORDED version (installed first if it is not;
+  with no record at all, the registry's answer is resolved, installed and recorded
+  first, since there is nothing else to run).
+- Beside it the launcher starts the refresh in a detached child and never waits for
+  it (CP-340). The child asks the registry for `latest`, installs it (node, no bash,
+  no shell, into `${CLAUDE_PLUGIN_DATA}/dashboard-mcp/<version>/`; an install already
+  there is skipped) and records it, never restarting the running server.
+- A 50 Arms publish therefore runs from the session start after the one that found
+  it, with no plugin release. The update path (`update-for-restart.mjs`) installs and
+  records the release itself before it starts the new server, so it runs the release
+  at once.
+- Why no wait: Claude Code gives the server 30 s to connect, and a network install
+  has no bound that fits inside it. Until CP-340 a start waited up to 22 s for the
+  refresh (DX-5075, so the first session after a publish ran it), and the first
+  session after the 0.1.818 publish timed out and lost its 50 Arms tools (EV-1477 on
+  CP-340). The operator chose to start the installed version at once (PBLM-7538).
 - A refresh that fails keeps the recorded version and appends one line to
   `dashboard-mcp/refresh.log`; the next launcher prints that line to its stderr at its
   start.
@@ -90,11 +89,11 @@ installs it.
   of every version directory, kept and young ones included, and deletes the dead
   ones.
 
-## The refresh is a detached child (DX-5314, waited for by DX-5075)
+## The refresh is a detached child (DX-5314, never waited for since CP-340)
 
 The launcher starts the child before the server (`node dashboard-mcp-server.mjs
---run-refresh <recorded version>`, node only, no shell, `detached`, `unref`ed after
-the wait, ALL stdio ignored: it holds none of the launcher's pipes, because the MCP
+--run-refresh <recorded version>`, node only, no shell, `detached`, `unref`ed at
+once, ALL stdio ignored: it holds none of the launcher's pipes, because the MCP
 transport may wait for stderr to close) and exits when the server does, without
 waiting for it or stopping it.
 
@@ -120,10 +119,30 @@ npm's CLI (the child is a real process).
 No plugin file carries a version literal of the package (a test scans for one).
 
 Every call to the plugin's own platform server names its conversation from the
-session's start (`conversation`: `main`, or a sub-agent's agent id; a delivery report
-its `agent_id`; `50arms/hooks/context/conversation.ts`, CP-298), with no version check
-(CP-299, PLAN-151 comment 31877: a path for an older platform server lives at most 24
-hours).
+session's start (`main`, or a sub-agent's agent id; a delivery report its `agent_id`;
+`50arms/hooks/context/conversation.ts`, CP-298), with no version check (CP-299,
+PLAN-151 comment 31877: a path for an older platform server lives at most 24 hours).
+
+**Where the name travels (CP-341, DEC-6147):**
+
+- The plugin's own call carries it as its `conversation` argument.
+- The model's own call is never changed. In auto permission mode a hook's change to
+  one call of a response voids auto mode's verdict for every other call of it, a Bash
+  call included (EV-1601).
+- Instead, just before the model's call goes out, the innermost `tool.call` hook
+  (`onConversationStamp`) writes `{v: 1, conversation, title?}` to
+  `~/.config/danxbot/tool-use/<tool use id>.json` and removes the file once the call
+  has answered. `title` is set only on a connect that names the thread: the real title
+  (`realTitleOf`), or null when none could be read.
+- The platform server reads that file by the `claudecode/toolUseId` Claude Code sends
+  with every call (the same id the hook sees, EV-1603) and takes its values in place
+  of the same-named arguments (DX-10631).
+- A file that cannot be written leaves the call unnamed and is toasted once; the call
+  still runs.
+- Each session start prunes files older than an hour, left behind by a process that
+  ended mid-call.
+- Answering the call from the plugin at `tool.run` was rejected: any answer over about
+  50,000 characters reaches the agent only as a pointer to a file (EV-1602).
 
 **Whose call it is (CP-330, EV-1448):** the host names a plugin as `next.origin.plugin`
 on its own `$` calls AND on every call made in the loop of a sub-agent it started
@@ -131,15 +150,14 @@ on its own `$` calls AND on every call made in the loop of a sub-agent it starte
 carries its load's id, `next.origin.pluginId`.
 
 - So `raisedByPlugin` (`hooks/relay/refusal.ts`), the one test every own-call check
-  uses (the conversation stamp, the sub-agent connect refusal, the pane guard, the
+  uses (whether a call is named beside it, the sub-agent connect refusal, the pane guard, the
   own-server permission, thread naming), reads a call with no load id inside a
   sub-agent's loop as that sub-agent's model's own call.
 - With no load id on the main loop it is still the plugin's (a replaced load's call
   carries none either).
 - A platform server from before 0.1.809 refuses the argument as an unknown key: the
-  plugin's own call fails as `STALE_MCP_LINE` (`isStaleMcpRefusal`), which holds the
-  session with the line telling the person to restart it onto the current platform
-  server.
+  plugin's own call fails as `staleMcpLine` (`isStaleMcpRefusal`), which holds the
+  session with the line naming the fix (`topic.update-in-place`).
 
 ## A plugin never serves an older relay (DX-5314, CP-301, BPRC-130)
 
@@ -155,7 +173,7 @@ MCP server, dashboard or stored state is refused loudly with its update step, ne
 served on a degraded path.**
 
 - A field the plugin requires and an older relay lacks is a refusal naming the fix
-  (restart the session to load the current platform MCP), never a default and never a
+  (the restart, or the update in place while one is under way), never a default and never a
   feature quietly switched off.
 - A key it sends and an older server refuses is the same refusal.
 - The plugin keeps no path for an older relay and never waits for older relays to age

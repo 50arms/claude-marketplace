@@ -11,7 +11,7 @@ This file holds only the rules for working here. How each part works is on this 
 - Never refuse, deny or delay a tool call because a bundle fetch failed: hold the context, tell it, and let every tool call run.
 - Never let a text that cannot be delivered disappear: it holds its context and is owed again.
 - Never write a `plugin.context` text to a file: split it into consecutive entries within the 99,000-character entry limit, and keep one delivery at or under 132,000 characters.
-- Never submit a prompt from inside a hook that a running hook started: hand the text to `tellModelAwake`, which the courier submits.
+- Never call `$.prompt.submit` outside the courier (`runCourier`), since Claude Code refuses it from anything a running hook started: submit through `submitEvent`, or `handToCourier` where only the call must be made (CP-273, CP-362).
 - Never reword a Stop reason or a spawn refusal in this repo: change its policy.
 - Never call the dashboard except through the session's own server (`$.mcp.call`), never by spawning the platform-mcp CLI.
 Read `topic.behavior-bundle`.
@@ -59,6 +59,7 @@ Read `topic.team-agent-and-band`.
 - Keep the worktree check the FIRST step of the one `agent.spawn` hook, before `spawnGuard`; never add a second `agent.spawn` registration without a matcher.
 - Make a hook wait on another hook through `waitForHook`, never a bare promise or `$.clock.sleep`.
 - Never refuse Bash or read a path a call names in this check.
+- Never take a session out of a worktree without telling it both folders before its next command, and never in the middle of a turn except within the model's own call (`leaveOwed`, CP-368).
 Read `topic.card-worktree-and-subagents`.
 
 ## A sub-agent starts as its own agent type
@@ -69,7 +70,7 @@ Read `topic.card-worktree-and-subagents`.
 Read `topic.card-worktree-and-subagents`.
 
 ## The ready-agent loop (CP-43)
-- Never write the ready mark or call `PUT`/`DELETE /api/plan-sessions/me/ready`: the dashboard marks a session at sign-in; add no `ready` word and no rule of your own for when a job has ended (`ended` is the dashboard's verdict).
+- Never write the ready mark or call `PUT`/`DELETE /api/plan-sessions/me/ready`: the dashboard marks a session at sign-in; report a typed `ready` but never join or leave the list on it, and add no rule of your own for when a job has ended (`ended` is the dashboard's verdict).
 - Run the clear as `/clear` alone, once per `releaseId`, and spend the release in `$.store` only after `$.session.id()` changed; never start it while a turn, sub-agent or background shell runs, and never report it from a session that left the loop.
 - `leaveReady` ends only the plugin's loop and sends nothing; never leave the list from the loop.
 - Never take or hand back a queued job in the plugin: the model's own `session_connect` takes it; a fix job's worktree is made by `withJobWorktree` from the repo's main checkout, never inside a card's worktree.
@@ -81,8 +82,9 @@ Read `topic.ready-loop`.
 - Make every `50arms_api` call a hook makes through `api()` (it passes `background: true`); never pass `background` on the agent's own calls, and keep `d.unmarked` in the test kit empty.
 - Never swallow a report the dashboard refuses: toast it.
 - Post every owed close before a leave or move to another plan, in one call bounded by `LEAVE_CLOSE_DEADLINE_MS`.
-- Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `STALE_MCP_LINE`.
+- Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `staleMcpLine`.
 - Count only what the session itself does as working a card, never a mark set by hand.
+- Tell what a person typed by the prompt's origin (`composer`, `bridge`), never by its text, and never send the words (CP-366).
 Read `topic.dashboard-reports`.
 
 ## An open permission prompt is reported, or refused with the bundle's text (CP-292)
@@ -106,6 +108,7 @@ Read `topic.hooks-module`.
 - Write every queued event to the `relayOutbox` atom before the poll that acknowledges it, and remove it only after its cursor is stored.
 - Bound every host call `issueOutbox` and `settleOutbox` await with `hostCall`; never leave the outbox head waiting unbounded.
 - Never submit an `idleOnly` record from `issueOutbox`: hold it in `heldNudge` for `lookAtHeldNudge`.
+- Drop a held nudge for the session's own call only when the dashboard is sure to have counted that call (`dropOutdatedNudge`); dropped for any other, a queued-job nudge never comes again.
 - Refuse a server older than the plugin (a record without `urgent`, `idleOnly` or `acks`, or a stale outbox entry) loudly with the update step; never serve it on a degraded path, retry it or read a default.
 - Answer every plan load within `LOAD_DEADLINE_MS` or show it as an error.
 Read `topic.plan-event-relay`.
@@ -124,6 +127,7 @@ Read `topic.plan-tab-and-permissions`.
 - End the session's own server and no other, only after `proveOwnServer` (the one proof) passes, and with SIGKILL on every system, never SIGTERM or SIGINT.
 - After a failed or skipped update the compaction or clear reports nothing and still runs; take `clearInProgress` before a release is spent.
 - Never take a second way after a failed check (PLAN-169 RULE-3). Never tell the agent an older server's own "restart or /mcp" fix text.
+- Name a fix that a newer plugin or server brings through `fixNow` (`fixFor`), never a bare restart, new session or reverted release (CP-378).
 Read `topic.update-in-place`.
 
 ## Tests run in ONE place: a Linux Docker container (DX-5648)

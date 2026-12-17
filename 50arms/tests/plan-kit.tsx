@@ -523,6 +523,8 @@ export function dashboard(
     // the team's boards by id (GET /api/boards/:id), and the board each card lives on (GET /api/issues/:id with board_id)
     boards: {} as Record<number, { repo_name: string }>,
     cardBoards: {} as Record<string, number>,
+    // the card prefixes of the team's boards: GET /api/issues/batch answers a row for each asked ref with one of them (a Job card's `JOB-<prefix>-<n>` included) and names every other ref in `not_found`
+    cardPrefixes: ['CP', 'DX', 'SG'] as string[],
     // the type of each card that is not a Story
     cardTypes: {} as Record<string, string>,
     // the whole dashboard answers nothing but an error: every route call of the session and of the plugin
@@ -544,6 +546,8 @@ export function dashboard(
     // `early`: the answer is made when the call arrives and held on its way back, so it says what the dashboard held then
     apiHolds: [] as { method: string; path: string; hold: Promise<void>; early?: boolean }[],
     processHolds: [] as { command: string; hold: Promise<void> }[],
+    // CP-387: while set, the session's server takes every 50arms_api call and answers none of them
+    apiHangs: false,
     planLeaveHold: null as Promise<void> | null,
     // every step of a job's end, in the order the plugin took it: `leave <card>`, `clear`, and `mark <repo>` for a mark the dashboard took (a /compact the plugin ran shows here too, as `compact`)
     readySteps: [] as string[],
@@ -566,6 +570,8 @@ export function dashboard(
     fsReads: [] as string[],
     // every file path the plugin checked for existence, in order
     fsExists: [] as string[],
+    // every file path the plugin removed, in order
+    fsRemoved: [] as string[],
     // CP-43: runs after each existence check is answered, so a test can land a write between two checks of one look
     afterExists: undefined as ((path: string) => void) | undefined,
     listener: (options.listener === undefined ? 'healthy' : options.listener) as string | null,
@@ -720,6 +726,14 @@ export function dashboard(
     // CP-292: the open-permission-prompt reports (PUT /api/plan-sessions/me/permission-prompt) the stand-in took, in order, as the route stores them: a report at or before the stored `reported_at` answers `stale` and changes nothing
     permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
     permissionPromptStored: null as { open_since: string | null; reported_at: string } | null,
+    // CP-366: each report of what the session's person typed (POST /api/plan-sessions/me/person-message) that reached the stand-in, taken or refused, in order
+    personMessages: [] as string[],
+    // whether the dashboard reads the session as talking with its person: `other` sets it, `ready` ends it, and a sign-in that carries the platform server's noted report (`personNoted`) sets it
+    personTalking: false,
+    // the report the platform server holds in its memory for the session's next sign-in (`person_wrote` on any session_connect); a test that restarts the server sets it to false
+    personNoted: false,
+    // a platform server from before the report refuses `person_wrote` as an unknown key
+    personWroteRefused: false,
     // DX-4993: the context `$.session.usage()` answers (tokens now, the model's window): none by default, a session before its first response
     context: {} as { tokens?: number; window?: number },
     // DX-4993: files on the fixture's disk by path (the compaction control the relay writes), as `$.fs.exists` / `$.fs.read` see them
@@ -927,6 +941,11 @@ export function dashboard(
       if (world.reposAnswer !== null) return reply(world.reposAnswer.body, world.reposAnswer.status)
       const from = query?.offset ?? 0
       return reply({ repos: world.repos.slice(from, from + (query?.limit ?? 50)).map(repoRow), total: world.repos.length })
+    }
+    if (method === 'GET' && path === '/api/issues/batch') {
+      const ids = String(query?.ids ?? '').split(',')
+      const isCard = (ref: string) => world.cardPrefixes.includes(ref.replace(/^JOB-/, '').split('-')[0])
+      return reply({ issues: ids.filter(isCard).map(id => ({ id, type: id.startsWith('JOB-') ? 'Job' : 'Story', title: `Card ${id}`, status: 'In Progress' })), not_found: ids.filter(id => !isCard(id)) })
     }
     const boardOne = /^\/api\/boards\/([0-9]+)$/.exec(path)
     if (method === 'GET' && boardOne) return world.boards[Number(boardOne[1])] === undefined ? reply({ error: 'Not found' }, 404) : reply({ id: Number(boardOne[1]), ...world.boards[Number(boardOne[1])] })
@@ -1465,6 +1484,18 @@ export function dashboard(
       world.permissionPromptStored = e.args.body
       return { value: reply({ outcome: e.args.body.open_since === null ? 'cleared' : 'recorded' }) }
     }
+    // CP-366: the report of what the person typed; a `reportReplies` entry for the route answers an error or a delay, and a session with no key is answered its sign-in halt, which reaches no dashboard
+    if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/person-message') {
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
+      world.personMessages.push(e.args.body.message)
+      sequence.push(`person ${e.args.body.message}`)
+      const over = world.reportReplies['POST /api/plan-sessions/me/person-message']
+      if (over?.delayMs !== undefined) await clock.sleep(over.delayMs)
+      if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'person message boom' }, over.status) }
+      world.personTalking = e.args.body.message === 'other'
+      return { value: reply({ talking_since: world.personTalking ? new Date(clock.now()).toISOString() : null, ready: null }) }
+    }
     // DX-5694: the turn activity sends (PUT /api/plan-sessions/me/turn-activity), kept in their own list so every suite that asserts on `reports` stays about its own subject
     if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/turn-activity') {
       const over = world.reportReplies[`PUT ${e.args.path}`]
@@ -1509,6 +1540,8 @@ export function dashboard(
         return answer
       }
       if (e.tool === 'set_session_title' && app.failSet !== undefined) return { value: { content: [{ type: 'text', text: app.failSet }], isError: true } }
+      // the app refuses a title longer than this (CP-371)
+      if (e.tool === 'set_session_title' && (e.args.title.length < 1 || e.args.title.length > 200)) return { value: { content: [{ type: 'text', text: 'title must be 1 to 200 characters.' }], isError: true } }
       if (e.tool === 'detach_session' || e.tool === 'archive_session') {
         const refused = world.appRecord.refuse[e.tool]
         if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
@@ -1540,6 +1573,10 @@ export function dashboard(
     if (e.server === SERVER && e.tool === 'session_connect' && e.args.registration_only === true) {
       const machine = world.machine
       machine.calls.push(e.args)
+      if (e.args.person_wrote === true) {
+        if (world.personWroteRefused) return { deny: 'MCP error -32602: Invalid arguments for tool session_connect: [{"code":"unrecognized_keys","keys":["person_wrote"],"path":[],"message":"Unrecognized key: \\"person_wrote\\""}]' }
+        world.personNoted = true
+      }
       // an MCP older than the flag refuses it: every tool's input schema is strict
       if (machine.refuse === 'deny') return { deny: 'session_connect: unrecognized key registration_only' }
       if (machine.refuse === 'error') return { value: { content: [{ type: 'text', text: 'MCP error -32602: Invalid arguments: unrecognized key registration_only' }], isError: true } }
@@ -1592,6 +1629,9 @@ export function dashboard(
         const approvedAnswer = () => {
           world.signedOut = null
           world.keyStoredAt = clock.now()
+          // the sign-in carries the report the platform server holds, and the server then holds none
+          if (world.personNoted) world.personTalking = true
+          world.personNoted = false
           if (e.args.target === undefined) return { value: text({ state: 'signed_in', instruction: 'This session is signed in. Call `session_connect` with `target` to connect it to a plan or a card.' }) }
           world.titleSeen = e.args.title
           if (planNumberOf(e.args.target) === undefined) return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target } } }) }
@@ -1729,6 +1769,7 @@ export function dashboard(
         return { value: text({ ok: true, status: 200, body: { session: { planId: world.planId }, missedEvents: { events: [], omitted: 0 } } }) }
       }
       api.push({ method: e.args.method, path: e.args.path, body: e.args.body, query: e.args.query })
+      if (world.apiHangs) await hung.promise
       const apiHold = world.apiHolds.findIndex(h => h.method === e.args.method && h.path === e.args.path)
       if (apiHold !== -1) {
         const h = world.apiHolds.splice(apiHold, 1)[0]
@@ -1921,7 +1962,15 @@ export function dashboard(
       const dirLike = rest.includes('/') || text === ''
       kinds.set(name, dirLike || kinds.get(name) === 'dir' ? 'dir' : 'file')
     }
-    return { value: [...kinds].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) } as any
+    return { value: [...kinds].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: world.fileTimes[`${dir}/${name}`] ?? 0, isLink: false })) } as any
+  })
+  // a file the plugin removes leaves `world.files` (and is listed in `world.fsRemoved`); a path with no file is ENOENT
+  on('fs.remove', (_$: any, e: any) => {
+    const path = fsKey(e.path)
+    if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
+    delete world.files[path]
+    world.fsRemoved.push(path)
+    return { value: undefined } as any
   })
   // a file the plugin writes lands in `world.files`
   on('fs.write', (_$: any, e: any) => {
@@ -2113,6 +2162,7 @@ export function dashboard(
     // with this reason (the plugin shows its "Could not tell the model" toast)
     told,
     rejectAppends: (reason: string) => void (deliveryFlags.appendRejects = reason),
+    acceptAppends: () => void (deliveryFlags.appendRejects = undefined),
     // DX-5398: every prompt submitted from now on is queued behind a running turn: its submit does not settle (and the prompt is not recorded in
     // `submitted` or `delivered`) until `release()`, which is the turn ending. `held()` counts the submits still queued.
     holdPrompts: () => {
@@ -2276,6 +2326,17 @@ export async function needsYouBadgeOf(ui: any): Promise<string | undefined> {
 
 // DX-4630: the plugin opens no page itself: every call the fake dashboard host saw for the in-app browser's server, which stays empty
 export const browserCalls = (d: { calls: { server: string }[] }) => d.calls.filter(c => c.server === 'Claude_Browser')
+
+// CP-341: what the platform server serves of a model's own call (DX-10631): the statement the plugin wrote beside the call, in the file named by its tool use id, in place of the
+// same-named arguments (null: none). A call with no such file is served from its arguments.
+export function servedCall(d: { world: { files: Record<string, string> } }, e: any): any {
+  const path = Object.keys(d.world.files).find(p => p.endsWith(`/.config/danxbot/tool-use/${e.tool_use_id}.json`))
+  if (path === undefined) return e
+  const { v: _version, ...named } = JSON.parse(d.world.files[path])
+  const served: any = { ...e, ...named }
+  for (const [key, value] of Object.entries(named)) if (value === null) delete served[key]
+  return served
+}
 
 // The model's session_connect as the host runs it (the engine has no implementation of its own): the dashboard connects the plan the call names,
 // and the call answers. Registered before the test first uses `$`, like every hook.

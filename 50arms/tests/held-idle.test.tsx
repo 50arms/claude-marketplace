@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // a failed or slow read never blocks.
 import { describe, expect } from 'claude-code/testing'
 
-import { BRIEF_PENDING_TTL_MS, NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefClaimed, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardIdsIn, workedCards, heldIdleOf } from '../hooks/reports/held-idle'
+import { NO_BRIEFS, NO_RECENT, RECENT_BRIEF_MS, briefEnded, briefRecent, briefResumed, briefSpawned, briefedCards, cardShapedRefsIn, cardsAmong, workedCards, heldIdleOf } from '../hooks/reports/held-idle'
 import { READY_CARDS_DEADLINE_MS, cardListSlots } from '../hooks/reports/ready-cards'
 import { workflowText } from '../hooks/bundle/floor'
 import { test, SURFACES, answerReportEvents, dashboard, startSession } from './plan-kit'
@@ -31,42 +31,59 @@ describe('held idle (pure)', () => {
   })
 
   test("a Job card's JOB-<prefix>-<n> ref in a brief is one card, never the <prefix>-<n> inside it", () => {
-    expect(cardIdsIn('Fix JOB-DX-5, then DX-6 and JOB-DX-5 again')).toEqual(['JOB-DX-5', 'DX-6'])
-    expect(cardIdsIn('work DX-5')).toEqual(['DX-5'])
+    expect(cardShapedRefsIn('Fix JOB-DX-5, then DX-6 and JOB-DX-5 again')).toEqual(['JOB-DX-5', 'DX-6'])
+    expect(cardShapedRefsIn('work DX-5')).toEqual(['DX-5'])
   })
 
-  test("a card a running sub-agent was briefed on is worked; an agent that ended, or a stale unclaimed brief, covers nothing (CP-49)", () => {
-    expect(cardIdsIn('Build DX-1 and CP-49, then DX-1 again; not xDX-2y or 12')).toEqual(['DX-1', 'CP-49'])
-    expect(cardIdsIn(undefined)).toEqual([])
-    let b = briefSpawned(NO_BRIEFS, 'work DX-1', 0)
-    b = briefSpawned(b, 'explore the repo', 1)
-    b = briefClaimed(b, 'a1', 2)
-    b = briefClaimed(b, 'a2', 3)
+  test("a card a running sub-agent was briefed on is worked; an agent that ended covers nothing (CP-49)", () => {
+    expect(cardShapedRefsIn('Build DX-1 and CP-49, then DX-1 again; not xDX-2y or 12')).toEqual(['DX-1', 'CP-49'])
+    expect(cardShapedRefsIn(undefined)).toEqual([])
+    let b = briefSpawned(NO_BRIEFS, 'a1', 'work DX-1')
+    b = briefSpawned(b, 'a2', 'explore the repo')
     expect([...briefedCards(b, ['a1'])]).toEqual(['DX-1'])
     expect([...briefedCards(b, ['a2'])]).toEqual([])
     expect([...briefedCards(b, [])]).toEqual([])
     expect([...briefedCards(briefEnded(b, 'a1'), ['a1'])]).toEqual([])
-    const stale = briefClaimed(briefSpawned(NO_BRIEFS, 'work DX-1', 0), 'a1', BRIEF_PENDING_TTL_MS)
-    expect([...briefedCards(stale, ['a1'])]).toEqual([])
+  })
+
+  test("CP-360: a brief's refs to 50 Arms' other records (behavior policies and rules, checklist items, comments, designs and the rest) are no cards", () => {
+    expect(cardShapedRefsIn('Sign BP-17 rules BPR-439 and BPRC-2 of BPC-3 and BPG-4 / BPGC-5; see CHK-99682, CMNT-32485, PBLM-2757, SLN-2210, DSGN-575, DEC-9, EV-455, FB-30, BRD-10, PLAN-151 GOAL-2 RULE-1 CAV-3 and DLVR-BTCH-233 for CP-15 and JOB-DX-5')).toEqual(['CP-15', 'JOB-DX-5'])
+  })
+
+  test("CP-365: the cards among a brief's refs are those 50 Arms answers a row for, in the brief's order", () => {
+    const refs = ['UTF-8', 'CP-15', 'JOB-DX-5']
+    expect(cardsAmong(refs, { issues: [{ id: 'JOB-DX-5' }, { id: 'CP-15' }], not_found: ['UTF-8'] })).toEqual({ ok: true, value: ['CP-15', 'JOB-DX-5'] })
+    expect(cardsAmong(refs, { issues: [], not_found: refs })).toEqual({ ok: true, value: [] })
+  })
+
+  test('CP-365: an answer with no list of cards is a bad_response, never an empty list', () => {
+    for (const body of [null, {}, { issues: [{ title: 'no id' }] }, { issues: [null] }]) expect(cardsAmong(['CP-15'], body)).toMatchObject({ ok: false, reason: expect.stringMatching(/^bad_response/) })
+  })
+
+  test("CP-360: a spawn's brief is kept under the agent its answer names, whenever that agent's start comes, and a resume's spawn adds its cards", () => {
+    let b = briefSpawned(NO_BRIEFS, 'a1', 'work DX-1')
+    b = briefSpawned(b, 'a2', 'work DX-5')
+    expect([...briefedCards(b, ['a1'])]).toEqual(['DX-1'])
+    expect([...briefedCards(b, ['a2'])]).toEqual(['DX-5'])
+    expect([...briefedCards(briefSpawned(b, 'a1', 'carry on with DX-1 and DX-7'), ['a1'])]).toEqual(['DX-1', 'DX-7'])
   })
 
   test('the cards of a sub-agent that ended stay worked for five minutes, then fall away (DX-7388)', () => {
-    const b = briefClaimed(briefSpawned(NO_BRIEFS, 'work DX-1', 0), 'a1', 1)
+    const b = briefSpawned(NO_BRIEFS, 'a1', 'work DX-1')
     const recent = briefRecent(NO_RECENT, b, 'a1', 1000)
     expect([...workedCards(briefEnded(b, 'a1'), [], recent, 1000 + RECENT_BRIEF_MS - 1)]).toEqual(['DX-1'])
     expect([...workedCards(briefEnded(b, 'a1'), [], recent, 1000 + RECENT_BRIEF_MS)]).toEqual([])
     expect(briefRecent(recent, b, 'a1', 1000 + RECENT_BRIEF_MS)).toEqual([{ ids: ['DX-1'], at: 1000 + RECENT_BRIEF_MS }])
   })
 
-  test('a resume names the cards a sub-agent works, replaced by its next resume, and takes no pending brief (CP-191)', () => {
-    let b = briefClaimed(briefSpawned(NO_BRIEFS, 'work DX-1', 0), 'a1', 1)
-    b = briefSpawned(b, 'work DX-5', 2)
-    b = briefResumed(b, 'a1', 'land DX-2 now')
+  test('a resume names the cards a sub-agent works, replaced by its next resume (CP-191)', () => {
+    let b = briefSpawned(NO_BRIEFS, 'a1', 'work DX-1')
+    b = briefSpawned(b, 'a2', 'work DX-5')
+    b = briefResumed(b, 'a1', ['DX-2'])
     expect([...briefedCards(b, ['a1'])].sort()).toEqual(['DX-1', 'DX-2'])
-    b = briefResumed(b, 'a1', 'fix DX-3')
+    b = briefResumed(b, 'a1', ['DX-3'])
     expect([...briefedCards(b, ['a1'])].sort()).toEqual(['DX-1', 'DX-3'])
-    expect(briefResumed(b, 'a1', 'no card here')).toBe(b)
-    expect(briefClaimed(b, 'a1', 3).pending).toHaveLength(1)
+    expect(briefResumed(b, 'a1', [])).toBe(b)
     expect([...briefedCards(b, [], ['a1'])].sort()).toEqual(['DX-1', 'DX-3'])
   })
 })
@@ -112,7 +129,7 @@ for (const surface of SURFACES) {
     })
 
     test('a card a sub-agent was briefed on does not block the stop while it runs or for five minutes after; then it does (CP-49, DX-7388)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       d.world.heldRows = [held('DX-1', null), held('DX-2', null)]
       await $.agent.spawn({ prompt: 'Build DX-1 on its branch', subagentType: 'general-purpose' })
@@ -125,7 +142,7 @@ for (const surface of SURFACES) {
     })
 
     test('the ready-cards report leaves out a card a running sub-agent was briefed on, and says nothing when none is left; once none runs it names it (CP-49)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       const row = (id: string) => ({ id, type: 'Story', title: `Ready ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, queued_build: false })
       d.world.readyRows[BOARD] = [row('DX-9'), row('DX-8')]
@@ -139,7 +156,7 @@ for (const surface of SURFACES) {
     })
 
     test('a gate reviewer running a card whose review can start keeps the ready-cards check quiet; a card nobody works still fires (CP-191)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       const row = (id: string) => ({ id, type: 'Story', title: `Card ${id}`, assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: true, conflict_on_active_count: 0, review_runnable: true, next_pre_gate: 'plan-architecture', queued_build: false })
       d.world.readyRows[BOARD] = [row('DX-9'), row('DX-8')]
@@ -151,7 +168,7 @@ for (const surface of SURFACES) {
     })
 
     test('a sub-agent resumed by SendMessage works the card its message names, whether it was running or had ended (CP-191)', async ($, on) => {
-      on('agent.spawn', () => ({ model: 'm', agentId: 'new' }) as any)
+      on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }) as any)
       const d = await started($, on)
       d.world.heldRows = [held('DX-1', null), held('DX-2', null)]
       await $.agent.spawn({ prompt: 'Build DX-1', subagentType: 'general-purpose' })

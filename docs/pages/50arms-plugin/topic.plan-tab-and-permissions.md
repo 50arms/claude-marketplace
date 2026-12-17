@@ -188,7 +188,6 @@ It is never a quiet retry.
 
 The fix text is `CLASSIFIER_FIX`: an allow rule `mcp__plugin_50arms_platform__*` in
 `permissions.allow` of `~/.claude/settings.json` (or `/permissions`). The plugin then
-resumes on its own (restart the session only if it does not); updating the plugin does not
-help. The band's line gives the same rule directly; the agent adds it on the person's yes
+resumes on its own; updating the plugin does not help. The band's line gives the same rule directly; the agent adds it on the person's yes
 (CP-71: there is no start skill). This is the documented workaround for any session whose
 relay never attaches in auto mode.

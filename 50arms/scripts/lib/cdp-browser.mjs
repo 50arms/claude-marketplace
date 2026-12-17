@@ -152,8 +152,8 @@ class Session {
 }
 
 /**
- * Stops the browser (`exited()` says whether it has), then deletes its profile. A browser still running keeps
- * writing into its profile and brings back what a delete removed, so the delete waits for the exit, a forced one too.
+ * Stops the browser (`exited()` says whether every process of it has ended), then deletes its profile. A browser still running
+ * keeps writing into its profile and brings back what a delete removed, so the delete waits for the exit, a forced one too.
  */
 export async function endBrowser({ child, exited, profile, exitWaitMs = EXIT_WAIT_MS }) {
   // A profile that will not delete must not mask a capture already written (or the real launch error).
@@ -183,13 +183,15 @@ export async function launchPage(executable, timeoutMs, dpr) {
   let child = null;
   let session = null;
   let exited = false;
+  // The processes the browser started (its network service above all) write into the profile for a moment after the browser itself has exited.
+  let allExited = false;
   let stderrTail = "";
 
   const close = async () => {
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigterm);
     session?.close();
-    await endBrowser({ child, exited: () => exited, profile });
+    await endBrowser({ child, exited: () => allExited, profile });
   };
   // The kill itself makes an in-flight wait fail; the signal's exit code outranks that error (see the script's catch).
   const onSignal = (code) => () => {
@@ -225,9 +227,12 @@ export async function launchPage(executable, timeoutMs, dpr) {
     let spawnError = null;
     child.stderr.on("data", (d) => (stderrTail = (stderrTail + d).slice(-STDERR_TAIL_CHARS)));
     child.once("exit", () => (exited = true));
+    // Each of those processes holds the browser's stderr, so it closes once the last one has ended.
+    child.once("close", () => (allExited = true));
     // A spawn failure (ENOENT, EACCES) emits `error` and never `exit`.
     child.once("error", (e) => {
       exited = true;
+      allExited = true;
       spawnError = e;
     });
     const port = await poll("the browser's DevTools port", timeoutMs, () => {

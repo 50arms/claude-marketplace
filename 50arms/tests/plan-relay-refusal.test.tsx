@@ -8,13 +8,14 @@ import { toolName } from '../hooks/plan/config'
 import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
 import { namesThread, ownServerCheck, raisedByPlugin, renameScope } from '../hooks/relay/refusal'
 import { BACKOFF_MS } from '../hooks/relay/config'
+import { register } from '../hooks/register'
 import { blockedOrigin, optionDashboardUrl } from '../hooks/plan/origin'
 import { test, bandSilent, relayPhase, bandLabelOf, CLASSIFIER_REFUSAL, DASHBOARD_URL, SURFACES, dashboard, footerText, forceRefresh, linksOf, mountIndicator, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, bodyColumns: 100 } } as any
 const text = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).join(' | ')
 const ENGINE_WORDS = `50 Arms: $.mcp.call(plugin:50arms:platform, plan_events_wait) refused: ${CLASSIFIER_REFUSAL}`
-const LOUD = /^\[50 Arms plan event\] events delayed: events are NOT reaching this session: .*auto mode classifier gave no verdict.*Fix: .*mcp__plugin_50arms_platform__\*.*it then resumes on its own \(restart if not\)\.$/
+const LOUD = /^\[50 Arms plan event\] events delayed: events are NOT reaching this session: .*auto mode classifier gave no verdict.*Fix: .*mcp__plugin_50arms_platform__\*.*it then resumes on its own\.$/
 const NAMES_START = /add the allow rule \S+ to permissions\.allow in ~\/\.claude\/settings\.json once the person says yes \(or the person adds it themselves\)/
 const NOT_THE_FIX = /\b(update[ds]?|updating|reinstall(ing)?)\b(?!( the plugin)? does not)/i
 
@@ -22,7 +23,7 @@ const NOT_THE_FIX = /\b(update[ds]?|updating|reinstall(ing)?)\b(?!( the plugin)?
 const LEFT = JSON.stringify({ ok: true, status: 200, body: { session: { planId: null }, agent: { id: 7, name: 'Katya' } } })
 const MODEL_CONNECTED = JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23, planName: 'Plan twenty-three' } } })
 // DX-4982: the words the person reads, whole, and nothing of the engine's raw refusal in them
-const SAID = "Auto mode blocks 50 Arms. Have Claude add mcp__plugin_50arms_platform__* to permissions.allow; it clears by itself, else restart."
+const SAID = "Auto mode blocks 50 Arms. Have Claude add mcp__plugin_50arms_platform__* to permissions.allow; it clears by itself."
 const RAW = /\$\.mcp\.call|refused:|classifier gave no verdict|Sign in failed|Disconnected/
 
 for (const surface of SURFACES) {
@@ -265,6 +266,22 @@ describe('raisedByPlugin (DX-4857)', () => {
     expect(raisedByPlugin({ plugin: '50arms' }, { agentId: 'a1' })).toBe(false)
     expect(raisedByPlugin({ plugin: '50arms', pluginId: '50arms@inline' }, { agentId: 'a1' })).toBe(true)
     expect(raisedByPlugin({ plugin: '50arms', pluginId: '50arms@inline' }, {})).toBe(true)
+  })
+})
+
+// CP-384: the host stamps the plugin's name, and no load id, on a call in the loop of a sub-agent the plugin started. The kit stamps its own origin on every call, so the handler the plugin
+// registers is called with that one.
+describe('a 50arms_api call of a sub-agent the plugin started', () => {
+  test('its answer reaches the sub-agent as it came', async ($, on) => {
+    dashboard(on)
+    let onApi: any = null
+    register(((event: string, ...rest: any[]) => {
+      if (event === 'tool.call' && rest[0]?.tool === 'mcp__plugin_50arms_platform__50arms_api') onApi = rest[1]
+      return { catch: () => undefined }
+    }) as any, {} as any)
+    const ran = { result: {}, text: JSON.stringify({ ok: true, status: 200, body: { id: 'CP-1' } }), isError: false }
+    const next = Object.assign(async () => ran, { origin: { plugin: '50arms', tier: 'user' } })
+    expect(await onApi($, { tool: 'mcp__plugin_50arms_platform__50arms_api', agentId: 'a1', method: 'GET', path: '/api/issues/CP-1' }, next)).toEqual(ran)
   })
 })
 

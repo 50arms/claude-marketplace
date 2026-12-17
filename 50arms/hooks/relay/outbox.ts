@@ -98,6 +98,8 @@ const isPendingShape = (p: PendingEvent): boolean =>
   (p.idleOnly === undefined || p.idleOnly === true) &&
   (p.again === undefined || p.again === true) &&
   isAckList(p.acks)
+// Whether the kept queue holds an entry this plugin cannot read: such a queue is delivered by no run of it.
+export const isStalePending = (pending: readonly PendingEvent[]): boolean => !pending.every(isPendingShape)
 export const fromPending = (pending: readonly PendingEvent[], planId: number | null, firstSeq: number): Queued[] =>
   pending
     .filter(p => p.planId === planId)

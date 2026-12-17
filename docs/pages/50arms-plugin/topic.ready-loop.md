@@ -24,7 +24,7 @@ watch_out_for:
   - "The test runner cannot carry a host's rejection text through $.command.run, so stoppedByPerson is tested as a pure function and its wiring is not."
   - "Release order: the dashboard that serves a change to the job take must run first. A dashboard that still offers a take and expects the plugin to take it would strand the job, and a session on an older plugin cannot serve a dashboard without the take routes."
 provenance:
-  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
+  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, CP-381, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -180,7 +180,11 @@ silent, or the dashboard's own rules.
 
 ### A person's `ready` is no word of the plugin's (CP-220, replaces CP-202 and CP-54)
 
-The prompt `ready` or `ready off` is an ordinary prompt to the plugin (only a
+The plugin joins and leaves nothing on the word `ready`: it only tells 50 Arms that the
+person typed it, or typed anything else, and 50 Arms puts the session back on the list
+or keeps it off (CP-366, `topic.dashboard-reports`, "What the person typed").
+
+Beyond that report, the prompt `ready` or `ready off` is an ordinary prompt to the plugin (only a
 signed-out session's model is told to sign in on it, by the invitation above,
 CP-314), and `READY_JOINING`, `READY_OFF` and `READY_REJOIN_PROMPT` are gone. No
 restart judgement prompt exists: a resumed session that is signed in is in the loop
@@ -284,11 +288,14 @@ server, so a reload of this module releases nothing.
   standard output must be the worktree's absolute path.
 - The answer then gains one context line, the path (`worktreeReadyLine`) or why it
   could not be made (`worktreeFailedLine`: a malformed `fixJob`, the command's
-  exit, its timeout or an engine rejection, no path).
+  exit, its timeout or an engine rejection, no path). Output longer than 1,200
+  characters is quoted by its first and last 600, with a mark for what was left out
+  (`quotedOutput`): a command says first why it failed and last the way out. A card
+  session's refused step quotes it the same way.
 - A failure is told once per job and error (`jobFailuresTold` in `$.state`, newest
-  20, carried across a /clear; a made worktree starts the job over), the job is
-  never handed back, and the model retries by calling `session_connect` with the
-  same target again (the holder's reconnect is answered the same `fixJob`).
+  20, carried across a /clear; a made worktree starts the job over). The plugin
+  gives a connect's job back to the queue with that error (CP-215), and a refused
+  give-back is told and never retried.
 - A `message` dispatch (the answer's `queueItem.purpose`) gets no worktree and no
   line: the purpose and context pass to the model as the dashboard wrote them.
 
@@ -360,8 +367,7 @@ stands. Test: `50arms/tests/ready-queue-card.test.tsx`.
   GitHub repo and reports it, the session list shows it, and the queue offers the
   session only that repo's cards. A server that refuses the argument
   (`unrecognized_keys`) is older than the plugin: the relay stops with the update
-  step (`outdatedServerDetail`, `OUTDATED_SERVER_FIX`: restart the session to load
-  the current platform MCP), and never waits without the folder (CP-301).
+  step (`outdatedServerDetail`, `OUTDATED_SERVER_FIX`), and never waits without the folder (CP-301).
 - **The clear guard has one owner per clear (`clearInProgress`).** Whoever takes it
   frees it in its own `finally`, after everything it runs under it:
   `startReadyCompaction` and `clearCommandOnce` over their clear.

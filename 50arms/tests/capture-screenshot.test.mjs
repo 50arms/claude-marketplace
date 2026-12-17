@@ -316,6 +316,26 @@ test("pages with something to see capture by default", { skip: !browser }, () =>
     }
   }));
 
+// JOB-CP-374: Chromium's network service outlives the browser's main process and writes into the profile meanwhile. This browser's leftover process does the same.
+test("a process the browser leaves running for a moment leaves no profile behind", () =>
+  withServer(async ({ base, dir, run, leftovers }) => {
+    const browserPath = path.join(dir, "browser");
+    const wrote = path.join(dir, "wrote");
+    writeFileSync(
+      browserPath,
+      `#!/bin/sh
+for arg; do case "$arg" in --user-data-dir=*) profile="\${arg#*=}" ;; esac; done
+(sleep 0.5; mkdir -p "$profile/Default"; echo {} > "$profile/Default/state"; touch "${wrote}") &
+exit 1
+`,
+    );
+    chmodSync(browserPath, 0o755);
+    const r = await run([`${base}/`, path.join(dir, "p.png")], { CHROME_PATH: browserPath });
+    assert.match(r.stderr, /exited 1 before it was ready/);
+    await poll("the leftover process to write", 5000, () => existsSync(wrote));
+    assert.deepEqual(leftovers(), []);
+  }));
+
 test("pages with nothing to see fail by default, naming the missing content", { skip: !browser }, () =>
   withServer(async ({ base, dir, run, leftovers }) => {
     for (const route of ["/blank", ...Object.keys(BLANKS)]) {
