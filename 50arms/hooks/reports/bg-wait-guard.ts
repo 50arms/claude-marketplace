@@ -19,6 +19,8 @@ const LAUNCHED = /^\s*Command running in background with ID:\s*([^\s.,)]+)(?:\.\
 const MOVED = /Command did not complete within its (\d+)s timeout and was moved to the background \(ID:\s*([^)\s]+)\)\.\s+Output is being written to:\s*(.+?\.output)\.?(?:\s|$)/g
 // The longest time limit a Bash call gets by default, whatever longer one it asks for.
 const DEFAULT_MAX_TIMEOUT_MS = 600_000
+// The type of the line the harness writes each time it asks the model for the agent's next message, before that message exists.
+const MODEL_REQUEST = 'api-request'
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // Agent/Task confirmations: "agentId: <id>" and "output_file: <path>"; a Bash one: its id and path.
 const ID_PATTERNS = [/running in background with ID:\s*([^\s.,)]+)/i, /agentId:\s*([^\s.,)]+)/i]
@@ -132,13 +134,13 @@ export function openBackgroundRuns(lines: Line[], belongs: (line: Line) => boole
   const runs = new Map<string, Run>()
   const bashCalls = new Map<string, BashCall>()
   const notices: { index: number; toolUseId?: string; taskId?: string }[] = []
-  let lastAssistantIndex = -1
+  let lastModelTurnIndex = -1
   lines.forEach((line, index) => {
     for (const note of noticesIn(line)) {
       notices.push({ index, toolUseId: note.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1].trim(), taskId: note.match(/<task-id>([^<]+)<\/task-id>/)?.[1].trim() })
     }
     if (!belongs(line)) return
-    if (line.type === 'assistant') lastAssistantIndex = index
+    if (line.type === MODEL_REQUEST || line.type === 'assistant') lastModelTurnIndex = index
     const content = line.message?.content
     if (!Array.isArray(content)) return
     for (const block of content) {
@@ -174,8 +176,9 @@ export function openBackgroundRuns(lines: Line[], belongs: (line: Line) => boole
   const open: OpenRun[] = []
   for (const [toolUseId, run] of runs) {
     if (run.stopped) continue
-    // a notice closes the run only with a later assistant line of the agent's own: with none, it landed as the turn ended and the model never saw it
-    const noticed = notices.some(n => n.index < lastAssistantIndex && (n.toolUseId === toolUseId || (run.id !== undefined && n.taskId === run.id)))
+    // a notice closes the run only when the model was asked for a message after it: with no later request or message, it landed as the turn ended and the model never saw it. The request
+    // counts by itself because the stop can fire before the message that answers it is in the file; the message counts by itself because a transcript can hold no request lines.
+    const noticed = notices.some(n => n.index < lastModelTurnIndex && (n.toolUseId === toolUseId || (run.id !== undefined && n.taskId === run.id)))
     if (noticed) continue
     open.push({ toolUseId, names: [run.id, run.path].filter((x): x is string => x !== undefined) })
   }
