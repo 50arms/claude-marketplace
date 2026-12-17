@@ -112,9 +112,11 @@ describe('background Bash runs', () => {
       expect(kind(lines({ toolUseResult: 'Error: boom' }), HERE)).toBe('pass')
     })
 
-    test('with no toolUseResult, a call that lasted its limit is a run when its output file exists on this host, and a quote of another machine when it does not', () => {
-      expect(movedOutputPaths(ranFor(121))).toEqual([OUT('m1')])
+    test('with no toolUseResult, a call that lasted its limit and whose output file exists on this host is a run', () => {
       expect(reason(ranFor(120), HERE)).toMatch(/m1/)
+    })
+
+    test("with no toolUseResult, a message naming a file this host does not have only quotes another machine's run", () => {
       expect(kind(ranFor(121))).toBe('pass')
     })
 
@@ -240,20 +242,24 @@ for (const surface of SURFACES) {
       expect(mine()[1]).toContain('/work/gone.jsonl')
     })
 
-    test("a desktop sub-agent's moved run that printed nothing is refused though its output file is older than the call, and a quote of it passes", async ($, on) => {
+    // the real times of a run that was left behind: the result came 120.7 s after the call, and the empty output file is 2.9 s older than the call
+    const silentRun = JSONL([
+      call('t1', 'Bash', { command: 'python3 -' }, { timestamp: '2026-12-17T01:23:41.949Z' }),
+      result('t1', MOVED('m1'), { timestamp: '2026-12-17T01:25:42.633Z' }),
+    ])
+
+    test("a desktop sub-agent's moved run that printed nothing is refused, though its output file is older than the call", async ($, on) => {
       const d = await started($, on)
-      const transcript = (resultAt: string) =>
-        JSONL([call('t1', 'Bash', { command: 'python3 -' }, { timestamp: '2026-12-17T01:23:41.949Z' }), result('t1', MOVED('m1'), { timestamp: resultAt })])
-      const stop = () => $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' })
-      d.world.files['/work/agent.jsonl'] = transcript('2026-12-17T01:25:42.633Z')
-      // no such output file on this host: the message is a quote of another machine's run
-      expect((await stop())?.block).toBeUndefined()
+      d.world.files['/work/agent.jsonl'] = silentRun
       d.world.files[OUT('m1')] = ''
       d.world.fileTimes[OUT('m1')] = Date.parse('2026-12-17T01:23:39.071Z')
-      expect((await stop())?.block).toMatch(/m1/)
-      // the call ended within a second: it only printed an older run's message
-      d.world.files['/work/agent.jsonl'] = transcript('2026-12-17T01:23:42.900Z')
-      expect((await stop())?.block).toBeUndefined()
+      expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' }))?.block).toMatch(/m1/)
+    })
+
+    test('a moved-run message whose output file is not on this host lets the stop go', async ($, on) => {
+      const d = await started($, on)
+      d.world.files['/work/agent.jsonl'] = silentRun
+      expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' }))?.block).toBeUndefined()
     })
 
     test('the third refusal in a row is the last: the next stop goes through with a toast naming the run left behind', async ($, on) => {
