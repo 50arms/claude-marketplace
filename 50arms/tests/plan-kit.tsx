@@ -1518,6 +1518,8 @@ export function dashboard(
         return answer
       }
       if (e.tool === 'set_session_title' && app.failSet !== undefined) return { value: { content: [{ type: 'text', text: app.failSet }], isError: true } }
+      // the app refuses a title longer than this (CP-371)
+      if (e.tool === 'set_session_title' && (e.args.title.length < 1 || e.args.title.length > 200)) return { value: { content: [{ type: 'text', text: 'title must be 1 to 200 characters.' }], isError: true } }
       if (e.tool === 'detach_session' || e.tool === 'archive_session') {
         const refused = world.appRecord.refuse[e.tool]
         if (refused !== undefined) return { value: { content: [{ type: 'text', text: refused }], isError: true } }
