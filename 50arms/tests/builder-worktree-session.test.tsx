@@ -30,6 +30,8 @@ const transition = ($: any, card: string, action: string) => $.tool.call({ tool:
 const answersTransition = (app: any, card: string, status: number, body: unknown) => (app.answers[`POST /api/issues/${card}/transition`] = { status, body })
 // the model has read the answers and sends its next message
 const nextMessage = (d: any) => d.clock.advance(2000)
+const turnStarts = ($: any) => $.turn.start({ turnId: 't1' } as any)
+const turnEnds = ($: any) => $.turn.complete({ turnId: 't1', reason: 'answer', answer: 'done', durationMs: 10, isAborted: false } as any)
 const makeRuns = (d: any) => d.runFolders.filter((r: any) => r.argv[0] === 'make')
 const toldOf = (d: any): string[] => d.relay.told.filter((t: string) => t.includes(CARD))
 // real time, for the one behaviour that depends on it: a hook's own 10 s. The test engine has the timer; the plugin typings do not name it
@@ -38,7 +40,20 @@ const realTime = (ms: number) => new Promise<void>(resolve => setTimeout(resolve
 
 // The session holds the card, whose repo `app` declares a card form, and starts in that repo's main checkout. The folders answer git as the real ones do; the app's EnterWorktree moves the session.
 function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {}) {
+  let exitGate: (() => Promise<void>) | null = null
   const app = {
+    // the app takes its time over the next ExitWorktree: `asked` resolves once it is called, and it is answered at `release`
+    holdsExit() {
+      let release = () => {}
+      const released = new Promise<void>(resolve => (release = resolve))
+      const asked = new Promise<void>(resolve => {
+        exitGate = async () => {
+          resolve()
+          await released
+        }
+      })
+      return { asked, release }
+    },
     entered: [] as string[],
     exited: 0,
     // the app's refusal of an EnterWorktree or an ExitWorktree, and whether an accepted move shows in the session's folder
@@ -81,7 +96,8 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
     if (app.moveShows) standsIn(e.path)
     return { result: {}, text: `Entered worktree at ${e.path}` } as any
   })
-  on('tool.call', { tool: 'ExitWorktree' }, () => {
+  on('tool.call', { tool: 'ExitWorktree' }, async () => {
+    await exitGate?.()
     if (app.refusesExit !== null) return { result: undefined, text: app.refusesExit, isError: true } as any
     app.exited++
     standsIn(REPO)
@@ -546,6 +562,134 @@ describe('leaving the worktree', () => {
     await engineClears($, d)
     expect((await spawn($)).deny).toBeUndefined()
     expect(app.entered).toEqual([WORKTREE, WORKTREE])
+  })
+
+  // CP-368: a session moved out of its card's worktree is told so, with both folders, before the model can choose its next command
+  const expectToldOfMove = (d: any) => {
+    expect(toldOf(d)).toHaveLength(1)
+    expect(toldOf(d)[0]).toContain(WORKTREE)
+    expect(toldOf(d)[0]).toContain(`now stands in ${REPO},`)
+  }
+
+  for (const [how, letsGo] of [
+    // the landing registration holds the card from then on: the session's row names it no more
+    ['registered for landing', async (_$: any, d: any) => void (d.world.card = null)],
+    ['handed back', async ($: any, d: any, app: any) => {
+      answersTransition(app, CARD, 200, { issue: { id: CARD, status: 'ToDo' } })
+      await transition($, CARD, 'rollback_pickup')
+      d.world.card = null
+    }],
+  ] as const) {
+    test(`a card ${how} during a turn: the session stays in the worktree until the turn ends, and is told of the move out before its next prompt`, async ($, on) => {
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      const { d, app } = build(on)
+      await startSession($, d, 'desktop')
+      await turnStarts($)
+      await spawn($)
+      await letsGo($, d, app)
+      await forceRefresh($, d)
+      expect(app.exited).toBe(0)
+      expect(toldOf(d)).toEqual([])
+      await turnEnds($)
+      expect(app.exited).toBe(1)
+      expectToldOfMove(d)
+    })
+  }
+
+  test('a card completed by the session during a turn: it is told of the move out with that answer, before its next step', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await turnStarts($)
+    await spawn($)
+    answersTransition(app, CARD, 200, { issue: { id: CARD, status: 'Done' } })
+    await transition($, CARD, 'complete')
+    expect(app.exited).toBe(1)
+    expectToldOfMove(d)
+  })
+
+  test('a prompt that arrives while the session is being moved out enters only once the move is made and told', async ($, on) => {
+    const { d, app } = build(on)
+    d.world.processes['node'] = async () => (await realTime(50), { stdout: '' })
+    await startSession($, d, 'desktop')
+    await spawn($)
+    const moved = app.holdsExit()
+    d.world.card = null
+    const load = forceRefresh($, d)
+    await moved.asked
+    const prompt = $.prompt.submit({ text: 'Clear requested' } as any)
+    await realTime(100)
+    expect(d.relay.submitted).not.toContain('Clear requested')
+    moved.release()
+    await Promise.all([prompt, load])
+    expectToldOfMove(d)
+  })
+
+  test('a card let go as a prompt enters: the session stays in the worktree for the turn that prompt starts', async ($, on) => {
+    on('turn.complete', () => ({ text: 'done' }) as any)
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    await $.prompt.submit({ text: 'go on' } as any)
+    d.world.card = null
+    await forceRefresh($, d)
+    expect(app.exited).toBe(0)
+    await turnStarts($)
+    await turnEnds($)
+    expect(app.exited).toBe(1)
+    expectToldOfMove(d)
+  })
+
+  test('a prompt that starts no turn does not keep the session in the worktree', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    await $.prompt.submit({ text: '/status' } as any)
+    d.world.card = null
+    await forceRefresh($, d)
+    await d.clock.advance(10_000)
+    expect(app.exited).toBe(1)
+    expectToldOfMove(d)
+  })
+
+  test("a card let go and held again during one turn keeps its session in the worktree", async ($, on) => {
+    on('turn.complete', () => ({ text: 'done' }) as any)
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await turnStarts($)
+    await spawn($)
+    d.world.card = null
+    await forceRefresh($, d)
+    d.world.card = { id: CARD, title: 'the card' }
+    await forceRefresh($, d)
+    await turnEnds($)
+    expect(app.exited).toBe(0)
+    expect(toldOf(d)).toEqual([])
+  })
+
+  test("a connect to the next card in the turn that let go of the last one moves the session out at once", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await turnStarts($)
+    await spawn($)
+    await leaveCard($, d)
+    expect(app.exited).toBe(0)
+    d.world.card = { id: 'XY-9', title: 'the next card' }
+    d.world.cardConnect[CARD] = { session: { cardId: 'XY-9' } }
+    await $.tool.call({ tool: CONNECT, target: 'XY-9' } as any)
+    expect(app.exited).toBe(1)
+    expectToldOfMove(d)
+  })
+
+  test("a session that was not in its card's worktree is told nothing when the card ends", async ($, on) => {
+    on('turn.complete', () => ({ text: 'done' }) as any)
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await turnStarts($)
+    d.world.card = null
+    await forceRefresh($, d)
+    await turnEnds($)
+    expect(app.exited).toBe(0)
+    expect(toldOf(d)).toEqual([])
   })
 
   test('a leave the app refuses is told and the release goes on; a session that had entered no worktree has nothing to leave and is told nothing', async ($, on) => {
