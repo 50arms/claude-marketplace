@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, SESSION_ROOT, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
@@ -23,8 +23,8 @@ const UPDATED = line({ step: 'update', ok: true, detail: 'installed', installed:
 
 const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 const CURRENT = { outdated: false, mcp: { version: '0.1.648', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
-const control = (releaseId: string | null, mode = 'compact') =>
-  JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, askedAt: null, control: { floorTokens: 250_000, passAtTokens: 907_000, windowTokens: 1_000_000, releaseUntilMs: releaseId === null ? null : CLOCK_START + 60_000, releaseId, mode, agents: {}, valves: {} } })
+const control = (releaseId: string | null, mode = 'compact', untilMs = CLOCK_START + 60_000) =>
+  JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, askedAt: null, control: { floorTokens: 250_000, passAtTokens: 907_000, windowTokens: 1_000_000, releaseUntilMs: releaseId === null ? null : untilMs, releaseId, mode, agents: {}, valves: {} } })
 
 const progress = (d: any) => d.api.filter((a: any) => a.method === 'POST' && a.path === PROGRESS_PATH).map((a: any) => a.body)
 const API = 'mcp__plugin_50arms_platform__50arms_api'
@@ -99,12 +99,16 @@ describe('the update of a session in place', () => {
     await d.clock.settle()
     return d
   }
-  // the agent's ready: its release in the control file, the compaction started at the turn's end
-  async function ready($: any, d: any, id = 'ready-1', answer = true) {
+  // the agent's ready: its release in the control file at the turn's end
+  async function agreed($: any, d: any, id: string) {
     d.world.files[CONTROL_FILE] = control(null)
     await $.turn.start(START)
-    d.world.files[CONTROL_FILE] = control(id)
+    d.world.files[CONTROL_FILE] = control(id, 'compact', d.clock.now() + 60_000)
     await $.turn.complete(TURN)
+  }
+  // ... and the compaction it started
+  async function ready($: any, d: any, id = 'ready-1', answer = true) {
+    await agreed($, d, id)
     await compactionComes($, d, answer)
   }
 
@@ -270,6 +274,36 @@ describe('the update of a session in place', () => {
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
     expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'compact' }, { step: 'done' }])
+  })
+
+  // CP-387: the engine puts no time limit on a call, so a new server that took a call and never answered it left the step busy for good
+  test('a new server that never answers ends the step with no error, the compaction runs, and the next ready replaces the server again, though the row cannot be read before it', async ($, on) => {
+    const d = await started($, on)
+    const timePasses = async (ms: number) => {
+      for (let passed = 0; passed < ms; passed += STEP_READ_TIMEOUT_MS) await d.clock.advance(STEP_READ_TIMEOUT_MS)
+      await d.clock.settle()
+    }
+    d.world.processes['node end-own-server.mjs'] = () => {
+      d.world.apiHangs = true
+      return line({ ok: true, pid: 321 })
+    }
+    await agreed($, d, 'ready-1')
+    // the checks after the end, the read under way as their time ends, and the read that judges the failure
+    await timePasses(AFTER_END_WAIT_MS + 2 * STEP_READ_TIMEOUT_MS)
+    expect(d.compactRuns).toHaveLength(1)
+    expect(progress(d).slice(2)).toEqual([{ step: 'server' }])
+    // the server started in its place by the next try answers
+    d.world.processes['node end-own-server.mjs'] = () => {
+      d.world.apiHangs = false
+      return line({ ok: true, pid: 322 })
+    }
+    await agreed($, d, 'ready-2')
+    // the old server answers neither the read before the step nor the step's report
+    await timePasses(STEP_READ_TIMEOUT_MS + REPORT_TIMEOUT_MS)
+    expect(scriptRuns(d, 'check-server-start.mjs')).toHaveLength(2)
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(2)
+    expect(d.compactRuns).toHaveLength(2)
+    expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'server' }, { step: 'compact' }])
   })
 
   test('a behind session no update step can move on is reported failed, naming why it cannot go on', async ($, on) => {
