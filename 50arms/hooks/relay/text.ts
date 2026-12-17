@@ -39,6 +39,8 @@ export const HELD_FOR_INPUT_BAND = 'Events waiting: send any message to resume t
 // plugin sends. The relay stops with the update step; it never goes on without what it requires.
 export const outdatedServerDetail = (what: string) => `this session's platform MCP server is older than this plugin (${what})`
 export const OUTDATED_SERVER_FIX = 'restart the session to load the current platform MCP'
+// ... and when that server refused a call of the plugin's: a plugin release sent what no released server takes yet, or the server is an old one
+export const STALE_MCP_FIX = 'revert the plugin release, or restart the session'
 
 // a queued event this plugin kept is not in the shape it stores: it cannot be delivered
 export const STALE_PENDING_DETAIL = 'a queued event this plugin kept is not in the shape it stores, so it cannot be delivered'

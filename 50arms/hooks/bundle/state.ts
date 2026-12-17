@@ -28,8 +28,11 @@ export const startArrived = (cur: Behavior, start: NonNullable<PendingStart>): B
   const ended = triesPutBack(cur, () => true)
   return { ...(replacesConversation(start.source) ? { ...nothingTold(ended), conversation: ended.conversation + 1 } : ended), pendingStart: start }
 }
-// No role, no policy parts and no once-only text (`emptied`) was told. A role kept for the next hook goes: it is told afresh, whole. What else is kept was counted told and reported, so it is still told
-const nothingTold = (cur: Behavior): Behavior => ({ ...cur, roleTold: null, partsTold: null, emptied: true, kept: keptAs(cur.kept, mainContext, (cur.kept[mainContext] ?? []).filter(i => !i.role)) })
+// What an earlier release left that cannot be read (an event the main conversation owes, a moment with no id) goes with the conversation it was owed to. No role, no policy parts and no once-only text (`emptied`) was told. A role kept for the next hook goes: it is told afresh, whole. What else is kept was counted told and reported, so it is still told
+const nothingTold = (cur: Behavior): Behavior => ({ ...cur, owed: Object.fromEntries(Object.entries(cur.owed).filter(([key]) => key !== mainContext)), owedMoments: cur.owedMoments.filter(o => hasMomentId(o)), roleTold: null, partsTold: null, emptied: true, kept: keptAs(cur.kept, mainContext, (cur.kept[mainContext] ?? []).filter(i => !i.role)) })
+
+// An occurrence a release below 0.20.0 left has no id, so it can never be read.
+export const hasMomentId = (at: { momentId?: unknown }): boolean => typeof at.momentId === 'string' && at.momentId !== ''
 
 // A start made or given back for the next hook: never over one that arrived meanwhile.
 export const startWaits = (cur: Behavior, start: NonNullable<PendingStart>): Behavior => (cur.pendingStart !== null ? cur : { ...cur, pendingStart: start })
@@ -173,10 +176,12 @@ export const settleOwed = (owed: Record<string, OwedEvent[]>, key: string, event
 }
 
 // a value that lacks any of the main conversation's moment fields was not written by this release (a release below 0.20.0 wrote such values), so none of it is read. It is replaced by this release's empty value, in
-// which the main conversation owes UNREADABLE_START, an event no bundle lists: its next tool call holds it with the reason (register.tsx `tellEvent`) and it stays held until a new session.
+// which the main conversation owes UNREADABLE_START, an event no bundle lists: its next tool call holds it with the reason (register.tsx `tellEvent`) and it stays held until the conversation is replaced (`nothingTold`).
 export const UNREADABLE_START = 'state.below_0_20_0'
 const MOMENT_FIELDS = ['pendingStart', 'owedMoments', 'telling', 'kept', 'conversation', 'emptied'] as const
 export const lacksMoments = (v: Behavior): boolean => MOMENT_FIELDS.some(f => (v as Partial<Behavior>)[f] === undefined)
+// ... and what starts the session over, in a session with no update under way
+export const OLD_STATE_FIX = 'start a new session'
 export const HELD_AS_UNREADABLE: Behavior = { ...NO_BEHAVIOR, owed: { [mainContext]: [owedAt(UNREADABLE_START)] } }
 
 // An owed event with no matcher field and no slot: what a release that kept only the owed event's name knew of it.

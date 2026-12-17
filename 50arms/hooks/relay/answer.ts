@@ -3,6 +3,7 @@ import { RELAY_TOOL, FAILURE_MAX, WAIT_MS } from './config'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from './text'
 import { keyRevokedBy, mcpText } from '../plan/mcp'
 import { classifierRefusal, refusedKeys } from './refusal'
+import { MCP_OUTDATED_REASON } from '../update/session-update'
 import type { AckRef } from '../../types'
 
 // What one `plan_events_wait` call came to. The tool answers:
@@ -19,7 +20,7 @@ import type { AckRef } from '../../types'
 export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[] }
 export type WaitAnswer =
   | { kind: 'events'; events: RelayEvent[] }
-  // `reason` is the server's own key for why it stopped (the one its logs use): null when the answer names none or the plugin itself judged the server too old
+  // `reason` is the server's own key for why it stopped (the one its logs use): `mcp_outdated` too when the plugin itself judged the server too old; null when the answer names none
   | { kind: 'stopped'; detail: string; fix: string; reason: string | null }
   // the auto mode classifier refused the call: the relay keeps retrying (the refusal ends when the rule is allowed), telling the session once
   | { kind: 'refused'; detail: string; fix: string }
@@ -69,7 +70,7 @@ export function readWaitAnswer(r: any): WaitAnswer {
   if (list !== null && list.every(isEvent)) return { kind: 'events', events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, idleOnly: x.idleOnly, acks: x.acks })) }
   if (list !== null && list.every(isRecord)) {
     const missing = REQUIRED_FIELDS.filter(field => list.some(x => x[field] === undefined))
-    if (missing.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`its events carry no ${missing.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: null }
+    if (missing.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`its events carry no ${missing.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: MCP_OUTDATED_REASON }
     return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent or idleOnly is not a boolean or whose acks is not a list of {eventId, attempt}: ${cut(text, SNIPPET_MAX)}` }
   }
   return { kind: 'failed', message: `${RELAY_TOOL} answered neither {events} nor {stopped}: ${cut(text, SNIPPET_MAX)}` }
@@ -82,7 +83,7 @@ export function readWaitAnswer(r: any): WaitAnswer {
 export function classifyText(text: string): WaitAnswer {
   if (keyRevokedBy(text) !== null || SIGNED_OUT_PATTERN.test(text)) return { kind: 'signed-out' }
   const unknownKeys = refusedKeys(text)
-  if (unknownKeys.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`it refused ${unknownKeys.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: null }
+  if (unknownKeys.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`it refused ${unknownKeys.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: MCP_OUTDATED_REASON }
   // the auto mode classifier refused the plugin's own call: the relay says why and keeps retrying, so it resumes by itself once the rule is added
   const refused = classifierRefusal(text)
   if (refused !== null) return { kind: 'refused', ...refused }

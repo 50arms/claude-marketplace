@@ -8,7 +8,7 @@ import { describe, expect } from 'claude-code/testing'
 import { TOOL_USE_FILE_MAX_AGE_MS, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, reportAgentId, staleToolUseFiles, toolUseFilePath, withConversation } from '../hooks/context/conversation'
 import { dueRequests, enqueueDelivery, EMPTY_QUEUE } from '../hooks/bundle/reports'
 import { toolName } from '../hooks/plan/config'
-import { STALE_MCP_LINE } from '../hooks/relay/refusal'
+import { staleMcpLine } from '../hooks/relay/refusal'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { CLOCK_START, HOME_DIR, SUB_BRIEFING, bundleEvent, dashboard, deliveredReports, firstPrompt, forceRefresh, servedCall, startSession, test } from './plan-kit'
 
@@ -181,9 +181,9 @@ describe('the conversation every call to the platform server names', () => {
   test('a platform server too old to take the argument is refused loudly: the agent and the person are told to restart the session, and no call is sent again without the argument', async ($, on) => {
     const k = await started($, on, { mcp: 'beforeConversation' })
     const first = (await firstPrompt($, 'startup')).context.join('\n')
-    expect(first).toContain(STALE_MCP_LINE)
+    expect(first).toContain(staleMcpLine(false))
     expect(first).not.toMatch(/unrecognized/i)
-    expect(k.d.toasts).toContain(`Plan load failed: ${STALE_MCP_LINE}`)
+    expect(k.d.toasts).toContain(`Plan load failed: ${staleMcpLine(false)}`)
     expect(k.d.conversationRefusals).toContain('GET /api/plan-sessions/me')
     // no fallback: the server refused every call, each for carrying the argument, and none went out again without it (a call without it would reach the server)
     await k.d.clock.advance(RETRY_WINDOW_MS + 1_000)

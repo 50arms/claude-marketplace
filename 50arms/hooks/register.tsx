@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateReplacing, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -16,7 +16,7 @@ import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdLine, holdOn
 import type { Failure, Hold, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { HELD_AS_UNREADABLE, NO_BEHAVIOR, UNREADABLE_START, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
+import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, hookTold, isHeard, keepItems, lacksMoments, momentOpen, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, opened, retryDelay, settled } from './permission/prompts'
 import type { PromptReport, PromptState } from './permission/prompts'
@@ -103,9 +103,9 @@ import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanT
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
 import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted, type DeliveryMode } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
-import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
+import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalePending, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
-import { classifierRefusal, isStaleMcpRefusal, STALE_MCP_LINE, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
+import { classifierRefusal, isStaleMcpRefusal, staleMcpLine, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
@@ -500,7 +500,7 @@ let eventsToastHeld = false
 // `background: true` (the MCP turns it into a request header): the dashboard keeps the session registered and live for it but does not take it as
 // the agent acting, which would end the agent's pause. The agent's own 50arms_api calls never pass through here. Any rejection (including the engine's "no such server") is an error shown as one.
 // A call on the plugin's own server names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, else the main conversation; hooks/context/conversation.ts).
-// A platform server too old to take the argument refuses it, and that refusal is the "older than the plugin" failure that tells the person to restart the session.
+// A platform server too old to take the argument refuses it, and that refusal is the "older than the plugin" failure, which tells the person the fix.
 async function api($: any, method: string, path: string, extra: ApiExtra = {}, server: string = SERVER): Promise<Api> {
   const { conversation: given, ...rest } = extra
   const conversation = server === SERVER ? callConversation(true, undefined, given) : null
@@ -508,7 +508,7 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
   try {
     res = await $.mcp.call(server, '50arms_api', { method, path, ...rest, background: true, ...(conversation === null ? {} : { conversation }) })
   } catch (err: any) {
-    const failed = failedCall(err)
+    const failed = await failedCall($, err)
     // the engine's "no connected MCP tool" is the server absent, a session with no key, or a sign-in whose tool list is still due: serverStanding tells them apart, and only the second is signed out
     if (failed.unreachable === true && (await serverStanding($, server)) === 'signed-out') return { ok: false, status: 0, body: { error: SIGNED_OUT_MARK } }
     return failed
@@ -657,7 +657,7 @@ async function wholeAnswer($: any, outcome: Api, askedForFile: boolean): Promise
 }
 
 // what a thrown call to the plugin's server means, never in the engine's raw words
-function failedCall(err: any): Api {
+async function failedCall($: any, err: any): Promise<Api> {
   const message = String(err?.message ?? err)
   // `unreachable` is the engine's "no such server" and nothing else: the plugin's own server is not connected (yet). The plan
   // load carries it on its error view (the start-up record then waits for the MCP tools, startup.ts `afterLoad`); the pacing and usage readers
@@ -668,7 +668,7 @@ function failedCall(err: any): Api {
   // a 50 Arms MCP older than the plugin refuses a key the hooks send; its failure is one whole sentence naming the fix (`sentence`, so errText adds no prefix)
   const failed: Api =
     refusal !== null ? { ok: false, status: 0, body: { error: BLOCKED_LINE }, refusal, sentence: true }
-    : isStaleMcpRefusal(message) ? { ok: false, status: 0, body: { error: STALE_MCP_LINE }, sentence: true, staleMcp: true }
+    : isStaleMcpRefusal(message) ? { ok: false, status: 0, body: { error: staleMcpLine(await isUpdating($)) }, sentence: true, staleMcp: true }
     : { ok: false, status: 0, body: { error: message.slice(0, CALL_ERROR_MAX) } }
   if (!notConnected) return failed
   failed.unreachable = true
@@ -1122,6 +1122,13 @@ async function runUpdateScript($: any, args: string[], env: unknown, timeoutMs: 
   }
 }
 
+// Whether the session's update in place is still to be applied (`updateUnderWay`), asked inside an `update`: a `read` answers what stood as the hook began, and an update another hook started since must be seen.
+async function isUpdating($: any): Promise<boolean> {
+  return updateUnderWay(await update($, sessionUpdate, cur => cur))
+}
+// The fix a message names now: `fix`, or the update in place while one is under way
+const fixNow = async ($: any, fix: string): Promise<string> => fixFor(await isUpdating($), fix)
+
 // Step `update`: the newest plugin and platform MCP are installed (scripts/update-for-restart.mjs, detached from whatever found the release). A failure is the step's, and a ready
 // tries it again. What was installed is kept on the run: a reload that finds it goes on from there (resumeUpdate).
 async function installUpdate($: any, release: string): Promise<void> {
@@ -1208,9 +1215,8 @@ async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> 
 async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fix: string }): Promise<boolean> {
   // the relay stopped again (a connect or a load started it again) is the same stop: a notice it already claimed is not claimed a second time, which would only enter beside the first
   await update($, outdatedStop, cur => (cur === null ? { detail: got.detail, fix: got.fix, told: false } : { ...cur, detail: got.detail, fix: got.fix }))
-  const upd = await read($, sessionUpdate)
-  if (!updateInstalling(upd) && !updateWaits(upd) && !updateReplacing(upd)) return false
-  if (!(await setRelay($, run, 'stopped', got.fix))) return true
+  if (!(await isUpdating($))) return false
+  if (!(await setRelay($, run, 'stopped', UPDATE_FIX))) return true
   relayHalted = { planId: run.planId }
   await noteUpdateReady($)
   return true
@@ -1295,6 +1301,8 @@ async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'
 async function resumeRelayAfterReplace($: any): Promise<void> {
   await update($, outdatedStop, () => null)
   relayHalted = null
+  // the new server sends every event past the stored cursor again, so a kept queue this plugin cannot read, which would stop the relay again, is dropped with the old server
+  await update($, relayOutbox, cur => (isStalePending(cur) ? [] : cur))
   await syncRelay($)
 }
 
@@ -3326,7 +3334,8 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
   }
   if (got.kind === 'stopped') {
     if (got.reason === MCP_OUTDATED_REASON && (await stoppedForUpdate($, run, got))) return { next: 'end', cursor }
-    await relayFailed($, run, 'stopped', got.fix, stoppedLine(got.detail, got.fix))
+    const fix = got.reason !== null && SERVER_RESTART_REASONS.includes(got.reason) ? await fixNow($, got.fix) : got.fix
+    await relayFailed($, run, 'stopped', fix, stoppedLine(got.detail, fix))
     return { next: 'end', cursor }
   }
   await relayFailed($, run, 'retrying', got.message, delayedLine(got.message))
@@ -3345,7 +3354,8 @@ async function relayLoop($: any, run: RelayRun): Promise<void> {
     } catch (err: any) {
       // a queued event not in the shape this plugin stores: a fault, never a default. The relay stops with the remedy.
       if (!(err instanceof StalePendingError)) throw err
-      await relayFailed($, run, 'stopped', STALE_PENDING_FIX, stoppedLine(`${STALE_PENDING_DETAIL} (${err.message})`, STALE_PENDING_FIX))
+      const fix = await fixNow($, STALE_PENDING_FIX)
+      await relayFailed($, run, 'stopped', fix, stoppedLine(`${STALE_PENDING_DETAIL} (${err.message})`, fix))
       return
     }
     // on from the newest event still waiting in the outbox (a run replacing a stuck one, or a reloaded module), else from the stored cursor
@@ -6690,9 +6700,10 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
     const file = await compactionControl($)
     if (file.kind === 'bad') {
       // the control's session id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
-      if (compactionFaultTold !== file.reason && (await startupOf($).settled())) {
-        $.ui.toast(`Compaction control unreadable (${file.reason}): Claude Code's own automatic compaction applies until it is fixed.`)
-        compactionFaultTold = file.reason
+      const fault = file.fix === undefined ? file.reason : `${file.reason}; ${await fixNow($, file.fix)}`
+      if (compactionFaultTold !== fault && (await startupOf($).settled())) {
+        $.ui.toast(`Compaction control unreadable (${fault}): Claude Code's own automatic compaction applies until it is fixed.`)
+        compactionFaultTold = fault
       }
     } else compactionFaultTold = null
     await dropExpiredHeldRelease($)
@@ -7669,7 +7680,8 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
       // the main conversation owes no event of its own since 0.20.0 (its starts are moments), so one it owes that the bundle does not list is state a release below that left (a start, resume, compaction or clear event, or
       // UNREADABLE_START): it holds the context with the reason, and stays owed
       if (key === mainContext && owed.some(o => o.event === m.event) && !bundle.events.some(e => e.event === m.event)) {
-        throw new BundleShapeError(m.event === UNREADABLE_START ? "this session's state was written by a 50arms release below 0.20.0 and cannot be read: start a new session" : `the main conversation owes "${m.event}", an event the bundle does not list (state a 50arms release below 0.20.0 left): start a new session`)
+        const fix = await fixNow($, OLD_STATE_FIX)
+        throw new BundleShapeError(m.event === UNREADABLE_START ? `this session's state was written by a 50arms release below 0.20.0 and cannot be read: ${fix}` : `the main conversation owes "${m.event}", an event the bundle does not list (state a 50arms release below 0.20.0 left): ${fix}`)
       }
       const slots = await slotsOf($, namedSlots(bundle, m.event), m.extra, budget.deadlineAt)
       // the reads the bundle names for this event, which only 50 Arms can build at this moment
@@ -7745,7 +7757,7 @@ type MomentOutcome = { kind: 'texts'; entries: string[]; groups: number[]; role:
 async function tellMoment($: any, taken: MomentTry, at: MomentAt, budget: Budget, waitMs = BUNDLE_WAIT_MS): Promise<MomentOutcome> {
   try {
     // an occurrence with no id is a pending start a release below 0.20.0 left: it holds the context with the reason, and stays owed
-    if (typeof at.momentId !== 'string' || at.momentId === '') throw new BundleShapeError(`the ${at.moment} start this session holds has no moment id (state a 50arms release below 0.20.0 left): start a new session`)
+    if (!hasMomentId(at)) throw new BundleShapeError(`the ${at.moment} start this session holds has no moment id (state a 50arms release below 0.20.0 left): ${await fixNow($, OLD_STATE_FIX)}`)
     const ensured = await ensureBundle($, MAIN_KEY, waitMs, budget)
     if (ensured.kind !== 'ready') {
       if (!(await oweTry($, budget, taken))) return { kind: 'gone' }
@@ -7824,7 +7836,7 @@ async function holdNotice($: any, key: string, hold: Hold, now: number): Promise
     if (!tell) return cur
     return held === undefined ? cur : { ...cur, holds: { ...cur.holds, [key]: { ...held, noticed: phase } } }
   })
-  return tell ? holdLine(hold, now) : null
+  return tell ? holdLine(hold, now, await isUpdating($)) : null
 }
 
 // What a context reads beside the result of its next tool call, which always runs: the loading or hold line when it is held (once per phase), and a context whose owed start texts

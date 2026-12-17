@@ -62,7 +62,8 @@ file, and a body inline in the answer to a `reply_to_file` call.
 A key that `api()` sends and the session's MCP is too old to know is refused
 `unrecognized_keys`. `reply_to_file` before DX-8226 is such a key.
 `isStaleMcpRefusal` recognises that refusal for every key `api()` sends
-(`ApiExtra`), and the hold line tells the agent to restart the session.
+(`ApiExtra`), and the hold line names the fix: the session's update in place while one
+is under way, else the revert or the restart (`topic.update-in-place`).
 
 For tests, the kit's `hostLimited` refuses a tool result over the limit as Claude
 Code does, and `assembleBundle` lists each section once, as the wire does.

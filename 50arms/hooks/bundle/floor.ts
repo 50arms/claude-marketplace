@@ -1,6 +1,6 @@
 import { foregroundLockNotice } from '../context/foreground'
 import { diskFaultLine, floorsUnavailableLine } from '../context/disk'
-import { delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
+import { STALE_MCP_FIX, delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
 import { machineRegisteredNote } from '../plan/registration'
 import { permissionExpiredNote, revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from '../plan/notes'
 import { failureLine } from './reports'
@@ -31,13 +31,20 @@ const HELD_OPENING =
 export const HOLD_LINES: Record<HoldReason, string> = {
   dashboard_unreachable: `${HELD_OPENING} The 50 Arms dashboard has been unreachable since {{slot:unreachable_since}}.`,
   fetch_failed: `${HELD_OPENING} The fetch of the instructions failed or was refused.`,
-  plugin_outdated: `${HELD_OPENING} The 50 Arms plugin is too old to read them: it must be updated to version {{slot:need_version}} or later (tell the person to update it, then start a new session).`,
+  plugin_outdated: `${HELD_OPENING} The 50 Arms plugin is too old to read them: it must be updated to version {{slot:need_version}} or later. The fix: {{slot:fix}}.`,
   key_revoked: `${HELD_OPENING} This session's 50 Arms key was revoked: the person must sign in again.`,
-  relay_broken: `${HELD_OPENING} The relay that tells this session when its instructions change is broken and the check for a change also failed: tell the person to reconnect the 50 Arms dashboard server (/mcp) or start a new session.`,
+  relay_broken: `${HELD_OPENING} The relay that tells this session when its instructions change is broken and the check for a change also failed. The fix: {{slot:fix}}.`,
   // the running MCP server is older than the plugin and refused a key the fetch sends. Nothing the session can run fixes it (the desktop app's connector reconnect re-dials
-  // only a failed server, and a stale one still answers), so the fix is the person's: revert the plugin release, or restart the session, which starts the newest server.
-  stale_mcp: `${HELD_OPENING} The fix: revert the plugin release, or restart the session.`,
+  // only a failed server, and a stale one still answers), so the fix is the person's, or the session's update in place.
+  stale_mcp: `${HELD_OPENING} The fix: {{slot:fix}}.`,
   classifier_refused: `${HELD_OPENING} The permission classifier refused the plugin's own call to 50 Arms: tell the person to allow the plugin's server in their permissions.`,
+}
+
+// The `fix` slot of the hold lines a newer plugin or a new platform MCP server ends, in a session with no update under way (`fixFor` names the update in place of it while one is).
+export const HOLD_FIXES: Partial<Record<HoldReason, string>> = {
+  plugin_outdated: 'tell the person to update the plugin, then start a new session',
+  relay_broken: 'tell the person to reconnect the 50 Arms dashboard server (/mcp) or start a new session',
+  stale_mcp: STALE_MCP_FIX,
 }
 
 // What opens the system prompt of a sub-agent's own agent type, made for its start from a structured brief (hooks/builder/card-type.ts), before the agent profile instruction the plugin places after it: the sub-agent

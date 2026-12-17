@@ -1,0 +1,96 @@
+import "./run-tests-with-npm-test.generated"
+// CP-378 (PLAN-169 RULE-3): a running session updates in place and in no other way, so while its update waits no message of the plugin says to restart the session, start a new one, revert the
+// plugin release or reconnect the server: each message a newer plugin or server would end says the update is applied at the session's next compaction.
+import { describe, expect } from 'claude-code/testing'
+
+import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
+import { NO_BEHAVIOR, owedAt } from '../hooks/bundle/state'
+import { UPDATE_READY_EVENT } from '../hooks/update/session-update'
+import { HOME_DIR, OWN_SESSION, answerReportEvents, bundleEvent, dashboard, firstPrompt, said, startSession, test } from './plan-kit'
+
+const APPLIED = "this session's update is applied at its next compaction"
+const BY_HAND = /restart (the|this|your) |start a new session|revert the plugin|\/mcp/i
+const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
+const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
+const line = (outcome: unknown) => ({ exitCode: 0, stdout: `${JSON.stringify(outcome)}\n` })
+const answer = (body: unknown) => ({ value: { content: [{ type: 'text', text: JSON.stringify(body) }], isError: false } })
+const tool = async ($: any) => said(await $.tool.call({ tool: 'Bash', command: 'ls' } as any))
+// the hold line comes once the retry window has passed
+const heldLine = async ($: any, d: any, source = 'startup') => {
+  await firstPrompt($, source)
+  await d.clock.advance(RETRY_WINDOW_MS + 10_000)
+  return tool($)
+}
+
+// `before`: what stands as the session starts; `then`: what happens once its update waits, answering what a hook's result told the agent
+type Case = { message: string; mcp?: string; before?: (d: any) => void; then?: ($: any, d: any) => Promise<unknown> }
+const CASES: Case[] = [
+  { message: 'the plugin is too old to read its instructions', before: d => void (d.world.bundle.override = { status: 426, body: { error: 'mcp_outdated', plugin: { have: null, need: '99.0.0' } } }), then: heldLine },
+  { message: 'the server is too old for the fetch of the instructions', mcp: 'beforeReplyToFile', then: heldLine },
+  { message: 'the relay is down and the check for changed instructions failed', before: d => void (d.world.momentOverride = { status: 500, body: { error: 'moment boom' } }), then: ($, d) => heldLine($, d, 'compact') },
+  {
+    message: 'the server is too old for a call of the plugin',
+    then: async ($, d) => {
+      d.setMcp('strictKeys')
+      await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: 'general-purpose' })
+    },
+  },
+  {
+    message: 'the compaction file of an older server lacks fields',
+    then: async ($, d) => {
+      d.world.files[CONTROL_FILE] = JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, askedAt: null, control: { floorTokens: 400_000, passAtTokens: 907_000, windowTokens: 1_000_000, releaseUntilMs: null, releaseId: null } })
+      await $.turn.start({ prompt: 'go', turnId: 't1' })
+      await $.turn.complete({ reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' })
+    },
+  },
+  {
+    message: 'the events of an older server lack fields',
+    then: async (_$, d) => {
+      d.relay.server.script.push(() => answer({ events: [{ cursor: 'c3', text: 'x', urgent: false, idleOnly: false }] }))
+      d.relay.push({ cursor: 'c1', text: 'wake the wait' })
+    },
+  },
+  {
+    message: 'the relay inside the server failed, whose own fix is a restart',
+    then: async (_$, d) => {
+      d.relay.server.stopped = { reason: 'relay_failed', detail: 'the relay met a bug', fix: 'the next call tries again, and if it keeps failing restart this Claude Code session' }
+      d.relay.push({ cursor: 'c1', text: 'wake the wait' })
+    },
+  },
+  { message: 'a queued event is not in the shape the plugin stores', before: d => d.seedState('relayOutbox', [{ planId: 23, cursor: 'c1', text: 'old shape', urgent: false }]) },
+  {
+    message: 'the state of a release below 0.20.0 cannot be read',
+    before: d => {
+      d.world.bundle.omitted = ['session.start']
+      d.seedState('behavior', { ...NO_BEHAVIOR, owed: { main: [owedAt('session.start')] } })
+    },
+    then: $ => tool($),
+  },
+]
+
+describe('a message met while the session\'s update in place waits', () => {
+  for (const c of CASES) {
+    test(`${c.message}: it names the update as the fix, and nothing to do by hand`, async ($, on) => {
+      on('classic.SessionStart', () => ({}) as any)
+      answerReportEvents(on)
+      on('tool.call', () => ({ result: {}, text: 'done' }) as any)
+      const d: any = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' }, stateSteps: true, ...(c.mcp === undefined ? {} : { mcp: c.mcp }) } as any)
+      d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
+      d.world.clientVersions = BEHIND
+      d.world.bundle.events[UPDATE_READY_EVENT] = bundleEvent(UPDATE_READY_EVENT, ['Your update is ready.'], { mechanism: 'plugin.prompt' })
+      d.world.processes['node update-for-restart.mjs'] = line({ step: 'update', ok: true, detail: 'installed', installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })
+      d.world.processes['node check-reload.mjs'] = line({ ok: true, version: '0.18.0' })
+      d.world.processes['node session-roots.mjs'] = line({ ok: true, removed: [] })
+      c.before?.(d)
+      await startSession($, d, 'desktop')
+      await d.clock.settle()
+      const told = await c.then?.($, d)
+      await d.clock.settle()
+      const lastOf = (key: string) => d.stateWrites.filter((w: any) => w.key === key).at(-1)?.value
+      expect(lastOf('sessionUpdate')).toMatchObject({ step: 'waiting', failed: null })
+      const all = [typeof told === 'string' ? told : '', ...d.toasts, ...d.relay.told, ...d.relay.submitted, lastOf('relay')?.detail ?? ''].join('\n')
+      expect(all).toContain(APPLIED)
+      expect(all).not.toMatch(BY_HAND)
+    })
+  }
+})

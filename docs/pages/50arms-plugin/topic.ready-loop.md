@@ -360,8 +360,7 @@ stands. Test: `50arms/tests/ready-queue-card.test.tsx`.
   GitHub repo and reports it, the session list shows it, and the queue offers the
   session only that repo's cards. A server that refuses the argument
   (`unrecognized_keys`) is older than the plugin: the relay stops with the update
-  step (`outdatedServerDetail`, `OUTDATED_SERVER_FIX`: restart the session to load
-  the current platform MCP), and never waits without the folder (CP-301).
+  step (`outdatedServerDetail`, `OUTDATED_SERVER_FIX`), and never waits without the folder (CP-301).
 - **The clear guard has one owner per clear (`clearInProgress`).** Whoever takes it
   frees it in its own `finally`, after everything it runs under it:
   `startReadyCompaction` and `clearCommandOnce` over their clear.

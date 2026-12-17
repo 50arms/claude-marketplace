@@ -318,7 +318,7 @@ export async function runRefreshProcess(version, tag, { proc = process, exit = (
     return exit(1);
   }
   if (!isDistTagName(tag)) {
-    stderr.write(`${PREFIX} ${oneLine(`the refresh was started without a valid dist-tag (${JSON.stringify(tag ?? null)}): the launcher that started it is older than this plugin; restart the session`)}
+    stderr.write(`${PREFIX} ${oneLine(`the refresh was started without a valid dist-tag (${JSON.stringify(tag ?? null)}): the launcher that started it is older than this plugin; the next start of the server runs the current one`)}
 `);
     return exit(1);
   }

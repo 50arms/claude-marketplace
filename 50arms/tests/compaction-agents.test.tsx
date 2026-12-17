@@ -5,6 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { AGENT_FAULT_TOLD_KEEP, AGENT_HELD_REASON, AGENT_SIZES_KEEP, ENGINE_VERSION_NOTICE, HELD_REASON, agentVerdict, armedPercentOf, floorPercent, parseControlFile, sizeOfUsage, usedReleaseKey, verdict } from '../hooks/compaction/control'
 import type { AgentControl, AgentGateInput, ControlFile, GateControl, ModelValves } from '../hooks/compaction/control'
+import { OUTDATED_SERVER_FIX } from '../hooks/relay/text'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, SURFACES, dashboard, startSession, test } from './plan-kit'
 
 const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
@@ -27,7 +28,7 @@ const withControl = (over: Partial<WireControl> = {}): ControlFile => {
 }
 
 describe('sub-agents in the control file (pure)', () => {
-  const bad = (control: unknown, reason: string) => expect(parse(JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, control, askedAt: null }))).toEqual({ kind: 'bad', reason })
+  const bad = (control: unknown, reason: string, fix?: string) => expect(parse(JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, control, askedAt: null }))).toEqual({ kind: 'bad', reason, ...(fix === undefined ? {} : { fix }) })
 
   test('every sub-agent entry is read as its safety valve and every line valve whole; a key the relay does not write is ignored', () => {
     const agents = { a1: entry(), a2: entry({ passAtTokens: 400_000 }) }
@@ -36,13 +37,13 @@ describe('sub-agents in the control file (pure)', () => {
     expect(parse(fileText(gateControl({ agents: { a1: { passAtTokens: 600_000, ask: { seq: 1, at: 'x', text: 'y' }, releaseUntilMs: 9, releaseId: 'r' } as any } })))).toEqual(withControl({ agents: { a1: entry() } }))
   })
 
-  // CP-301: a field the relay did not write is a platform MCP server older than the plugin: the file is bad, naming the update step, never read with sub-agent control off
-  test('a file with no agents or no valves is bad, naming the restart to load the current platform MCP; a malformed one is bad', () => {
+  // CP-301: a field the relay did not write is a platform MCP server older than the plugin: the file is bad, with the restart as its fix, never read with sub-agent control off
+  test('a file with no agents or no valves is bad, with the restart to load the current platform MCP as its fix; a malformed one is bad with none', () => {
     const { agents: _a, valves: _v, ...main } = gateControl()
-    const older = (missing: string) => `${missing} missing: this session's platform MCP server is older than this plugin; restart the session to load the current platform MCP`
-    bad({ ...main }, older('agents, valves'))
-    bad({ ...main, agents: {} }, older('valves'))
-    bad({ ...main, valves: VALVES }, older('agents'))
+    const older = (missing: string) => `${missing} missing: this session's platform MCP server is older than this plugin`
+    bad({ ...main }, older('agents, valves'), OUTDATED_SERVER_FIX)
+    bad({ ...main, agents: {} }, older('valves'), OUTDATED_SERVER_FIX)
+    bad({ ...main, valves: VALVES }, older('agents'), OUTDATED_SERVER_FIX)
     bad({ ...main, agents: 'x', valves: {} }, 'agents must be an object keyed by agent id')
     bad({ ...gateControl(), agents: [] }, 'agents must be an object keyed by agent id')
     bad({ ...gateControl(), agents: null }, 'agents must be an object keyed by agent id')

@@ -356,8 +356,9 @@ So a streaming `turn.step` hook (`noteAgentStep`) records each sub-agent's last 
 The control file is `{control: {..., mode, agents, valves}}`, every field required.
 
 - A file without `mode`, `agents` or `valves` was written by a platform MCP server older than
-  the plugin. `parseControlFile` answers `bad`, its reason naming the missing fields and the
-  update step (restart the session to load the current platform MCP), so the person is told
+  the plugin. `parseControlFile` answers `bad`, its reason naming the missing fields and its
+  `fix` the update step (the restart, or the update in place while one is under way:
+  `topic.update-in-place`), so the person is told
   once by the unreadable-control toast and the gate fails open. It is never read on a degraded
   path (CP-301).
 - A field that is present but malformed is `bad` with its own reason.

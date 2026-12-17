@@ -8,6 +8,7 @@ import { describe, expect } from 'claude-code/testing'
 import { agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from '../hooks/compaction/briefing'
 import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, releaseOfReadyAnswer, staleReleaseKeys, usedReleaseKey, verdict, waitingRelease } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
+import { OUTDATED_SERVER_FIX } from '../hooks/relay/text'
 import type { AgentControl, ControlFile, GateControl, GateInput, ModelValves } from '../hooks/compaction/control'
 import { BAD_SESSION_ID, BAD_SESSION_ID_PATH, CLOCK_START, COMPACTED_MARK, EVENT_TEXT, CLEARED_SESSION_ID, HOME_DIR, OWN_SESSION, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
 
@@ -63,12 +64,12 @@ describe('the control file (pure)', () => {
 // The literal is the real shape relay 0.1.311 wrote (no `mode`, `agents` or `valves`).
 const OLDER_RELAY_FILE = (ms: number) =>
   `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":{"floorTokens":400000,"passAtTokens":907000,"windowTokens":1000000,"releaseUntilMs":${ms},"releaseId":"r1"},"askedAt":"2026-10-17T12:00:00.000Z"}`
-const OLDER_REASON = (missing: string) => `${missing} missing: this session's platform MCP server is older than this plugin; restart the session to load the current platform MCP`
+const OLDER_REASON = (missing: string) => `${missing} missing: this session's platform MCP server is older than this plugin`
 describe('a file an older platform MCP server wrote (pure)', () => {
-  test('a control without mode, agents or valves is bad, naming each missing field and the restart', () => {
-    expect(parse(OLDER_RELAY_FILE(1_800_000_000_000))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode, agents, valves') })
+  test('a control without mode, agents or valves is bad, naming each missing field, with the restart as its fix', () => {
+    expect(parse(OLDER_RELAY_FILE(1_800_000_000_000))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode, agents, valves'), fix: OUTDATED_SERVER_FIX })
     const { mode: _m, ...noMode } = gateControl()
-    expect(parse(fileText(noMode as any))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode') })
+    expect(parse(fileText(noMode as any))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode'), fix: OUTDATED_SERVER_FIX })
     expect(parse(fileText({ ...gateControl(), mode: 'other' as any }))).toEqual({ kind: 'bad', reason: 'mode must be "compact" or "clear"' })
   })
 })
@@ -356,7 +357,7 @@ for (const surface of SURFACES) {
       await $.turn.complete(TURN)
       expect(compactRuns(d)).toHaveLength(0)
       expect(d.envSets).toEqual([])
-      expect(d.toasts.filter(t => t.startsWith('Compaction control unreadable'))).toEqual([`Compaction control unreadable (${OLDER_REASON('mode, agents, valves')}): Claude Code's own automatic compaction applies until it is fixed.`])
+      expect(d.toasts.filter(t => t.startsWith('Compaction control unreadable'))).toEqual([`Compaction control unreadable (${OLDER_REASON('mode, agents, valves')}; ${OUTDATED_SERVER_FIX}): Claude Code's own automatic compaction applies until it is fixed.`])
     })
 
     test("the agent's ready starts /compact once, at the main loop's turn end, and not before", async ($, on) => {

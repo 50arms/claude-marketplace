@@ -34,8 +34,12 @@ export const UPDATE_STEPS: readonly UpdateStep[] = ['update', 'waiting', 'server
 export const UPDATE_READY_EVENT = 'session.update_ready'
 export const UPDATE_READY_SLOTS = { ready_path: COMPACTION_READY_PATH, notice_label: ' Session update ready:' }
 
-// The server's reason key for stopping the event relay of a platform MCP server below the event stream's version floor.
+// The reason key of an event relay stopped because the session's platform MCP server is outdated: the server's own for one below the event stream's version floor, and the plugin's for one
+// whose answers or arguments are older than the plugin (relay/answer.ts).
 export const MCP_OUTDATED_REASON = 'mcp_outdated'
+
+// The server's other stop reasons whose own fix is a restart of the session: each is a fault of the running server process, which the update replaces.
+export const SERVER_RESTART_REASONS: readonly string[] = ['credential_mismatch', 'relay_failed']
 
 // Whether the install finished and the update waits for the session's next compaction: the one state a notice that it is ready is told in.
 export const updateWaits = (run: UpdateRun | null): boolean => run !== null && run.step === 'waiting' && run.failed === null && !run.busy
@@ -49,12 +53,15 @@ export function updateOrderDue(run: UpdateRun | null, now: number): boolean {
   return tried.installed?.plugin !== run.installed?.plugin || tried.installed?.platform_mcp !== run.installed?.platform_mcp
 }
 
-// Whether the install is still on its way (running, not failed): an event stream stop met now holds its restart advice back, since the install ends in `waiting`.
-export const updateInstalling = (run: UpdateRun | null): boolean => run !== null && run.step === 'update' && run.failed === null
+// Whether the session's update in place is still to be applied: its install is on its way (it ends in `waiting`), it waits for the next compaction, or the server is being replaced (a
+// replacement that failed is tried again at the next ready). An install that failed is not: no update is ready to be applied.
+export const updateUnderWay = (run: UpdateRun | null): boolean => run !== null && (run.step === 'update' ? run.failed === null : run.step === 'waiting' || run.step === 'server')
 
-// Whether the session's server is being replaced, or its replacement failed and the next ready tries it again: the relay runs again as soon as the old server has ended, so an event
-// stream stop met now is the replacement's, and its restart advice is held back too.
-export const updateReplacing = (run: UpdateRun | null): boolean => run !== null && run.step === 'server'
+// What a message names as the fix while the update is under way, in place of a restart, a new session or a reverted release: a running session updates in place and in no other way.
+export const UPDATE_FIX = "this session's update is applied at its next compaction"
+
+// The one rule of every message whose fix is a newer plugin or a new platform MCP server: `fix` is what the person does in a session with no update under way.
+export const fixFor = (underWay: boolean, fix: string): string => (underWay ? UPDATE_FIX : fix)
 
 export const PROGRESS_PATH = '/api/session-restart-progress'
 export const SESSION_SELF_PATH = '/api/plan-sessions/me'
