@@ -2789,7 +2789,10 @@ async function pruneCursors($: any): Promise<void> {
 // task and a timer included, and much of what submits one is started so (the relay itself, by the hook around the model's session_connect). So every prompt is handed to this loop, which no hook started.
 // `called` hears that the engine call was made, with `done` settling as the call does: null when the prompt entered, else why it did not.
 type SubmitCall = { done: Promise<string | null> }
-const courierPrompts: { line: string; called: (call: SubmitCall) => void }[] = []
+// `entersTurn`: Claude Code takes a submitted prompt only once the session is idle, so behind a turn that something queued before it starts, the prompt waits that whole turn. One submitted with `wait: false` enters that turn
+// after the tool calls under way; with nothing queued it starts the next turn, as any other does.
+type SubmitOptions = { entersTurn?: boolean }
+const courierPrompts: { line: string; options: SubmitOptions; called: (call: SubmitCall) => void }[] = []
 let wakeCourier = (): void => {}
 let courierRuns = false
 
@@ -2799,15 +2802,15 @@ async function runCourier($: any): Promise<void> {
   courierRuns = true
   detach($, 'Plan event delivery', issueOutbox($))
   for (;;) {
-    for (const { line, called } of courierPrompts.splice(0)) called({ done: enterPrompt($, line) })
+    for (const { line, options, called } of courierPrompts.splice(0)) called({ done: enterPrompt($, line, options) })
     await new Promise<void>(resolve => (wakeCourier = resolve))
   }
 }
 
 // Called by the courier alone.
-async function enterPrompt($: any, line: string): Promise<string | null> {
+async function enterPrompt($: any, line: string, { entersTurn = false }: SubmitOptions): Promise<string | null> {
   try {
-    const r = await $.prompt.submit({ text: line })
+    const r = await $.prompt.submit(entersTurn ? { text: line, wait: false } : { text: line })
     return typeof r?.drop === 'string' ? notTakenLine(r.drop) : null
   } catch (err: any) {
     return notTakenLine(errMessage(err))
@@ -2815,16 +2818,16 @@ async function enterPrompt($: any, line: string): Promise<string | null> {
 }
 
 // Resolves once the courier has made the engine call.
-function handToCourier(line: string): Promise<SubmitCall> {
+function handToCourier(line: string, options: SubmitOptions = {}): Promise<SubmitCall> {
   return new Promise(resolve => {
-    courierPrompts.push({ line, called: resolve })
+    courierPrompts.push({ line, options, called: resolve })
     wakeCourier()
   })
 }
 
-// A prompt that wakes an idle session (or queues behind the running turn). Null when it entered, else why it did not.
-async function submitEvent(line: string): Promise<string | null> {
-  return (await handToCourier(line)).done
+// A prompt that wakes an idle session (or queues behind the running turn, or enters it: `entersTurn`). Null when it entered, else why it did not.
+async function submitEvent(line: string, options: SubmitOptions = {}): Promise<string | null> {
+  return (await handToCourier(line, options)).done
 }
 
 // A note the model reads in the turn that is running. A refused or throwing append is a failure like any other (no silent fallback to
@@ -5432,7 +5435,8 @@ async function resumeAfterCompaction($: any): Promise<void> {
     if ((await appendTrackedNote($, relayLine(resume.text))) !== null) await refused()
     return
   }
-  const failure = await submitEvent(relayLine(resume.text))
+  // a turn can still start ahead of the prompt: a background command's notice queued during the compaction is taken first, and its turn must not run without the briefing
+  const failure = await submitEvent(relayLine(resume.text), { entersTurn: true })
   if (failure === null) return
   await refused()
   $.ui.toast(`The resume prompt was not taken by the session: ${failure}`.slice(0, TOAST_ERROR_MAX))

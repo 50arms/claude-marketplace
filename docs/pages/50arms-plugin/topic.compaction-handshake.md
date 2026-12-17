@@ -23,7 +23,7 @@ watch_out_for:
   - "When the main agent and a sub-agent compact together, the sub-agent's restart can use up the main agent's note. If the main compaction then fails, the main agent gets a stray briefing."
   - "Three kinds of proposal skip session.compact and reach only the classic hooks, so each passes the classic gate unjudged. That is fail open, and it assumes the 1M models the handshake is built for (PLAN-42 caveat CAV-2)."
 provenance:
-  cards: [DX-5231, DX-5222, DX-7106, DX-7133, CP-104, CP-249, CP-343, CP-60, CP-301, DX-5217, DX-5259, DX-5365, DX-5344, DX-5385, DX-5562, DX-5230]
+  cards: [DX-5231, DX-5222, DX-7106, DX-7133, CP-104, CP-249, CP-343, CP-60, CP-301, DX-5217, DX-5259, DX-5365, DX-5344, DX-5385, DX-5562, DX-5230, CP-379]
   plans: [PLAN-42, PLAN-151]
 ---
 
@@ -288,6 +288,12 @@ nothing to carry the briefing. So `classic.SessionStart` detaches `resumeAfterCo
   newest handoff agent note, re-read the In Progress cards, check the running sub-agents,
   continue the step). It starts the turn with it through `submitEvent` (the relay's one prompt
   path).
+- The prompt is submitted with `entersTurn` (`wait: false` of `$.prompt.submit`), because
+  another turn can still start ahead of it (CP-379): the notice of a background command that
+  ended during the compaction is already queued, and Claude Code takes a plain plugin prompt
+  only once the session is idle, so the agent worked that whole turn without the Mantra. With
+  `wait: false` the prompt enters that turn after its first tool calls and starts no turn of
+  its own; with nothing queued it starts the next turn at once.
 - The prompt is the only telling: the start is taken, so no second briefing on the next
   prompt or tool result. A start whose dashboard reads failed still carries the procedure
   after its warning line.
@@ -308,7 +314,10 @@ nothing to carry the briefing. So `classic.SessionStart` detaches `resumeAfterCo
   resume prompt.
 - `turn.start` and `turn.complete` of a sub-agent or fork (they carry an `agentId`) never
   touch the main loop's `turn` state, or `isRunning` could stick true.
-- Tests: `50arms/tests/compaction-resume.test.tsx`.
+- Tests: `50arms/tests/compaction-resume.test.tsx`, and `50arms/tests/resume-prompt-engine.test.mjs`
+  for the order of queued prompts: it runs the plugin in the real `claude` CLI against a
+  scripted model, since the plugin test runner has no queue and shows a hook `wait: false` for
+  every plugin prompt.
 
 ### Size
 
