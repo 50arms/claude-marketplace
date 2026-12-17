@@ -941,7 +941,7 @@ async function applyNaming($: any, target: unknown, naming: any): Promise<Named 
     why = errMessage(err)
   }
   if (why !== null) $.ui.toast(`Telling 50 Arms the thread title failed: ${why}`.slice(0, TOAST_ERROR_MAX))
-  return { title: exact, missed, ...(why === null ? { failed: null } : { failed: 'connect', why }) }
+  return why === null ? { title: exact, missed, failed: null } : { title: exact, missed, failed: 'connect', why }
 }
 
 // what the model is told of the thread's name: that the plugin set it, or the one step left to the model because the plugin's own failed
