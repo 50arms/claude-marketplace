@@ -59,6 +59,20 @@ for (const surface of SURFACES) {
       expect(briefings(await k.toolResult('a1'))).toEqual([])
     })
 
+    test('a sub-agent whose compaction finished while the bundle cannot be had reads once that its texts are loading, never that its instructions still apply, and then gets its briefing', async ($, on) => {
+      const k = await started($, on)
+      k.d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
+      await k.d.clock.advance(120_000)
+      await k.propose('a1')
+      await k.compactStart()
+      const held = [...(await k.toolResult('a1')), ...(await k.toolResult('a1'))]
+      expect(held.filter(l => /are loading/.test(l))).toHaveLength(1)
+      expect(held.join('\n')).not.toMatch(/still apply/)
+      k.d.world.bundle.override = undefined
+      await k.d.clock.advance(60_000)
+      expect(briefings(await k.toolResult('a1'))).toHaveLength(1)
+    })
+
     // CP-171: the sub-agent's open refs are a read the bundle names for its compaction, made for that sub-agent's id
     test("the sub-agent's compaction reads its open refs by its agent id and tells them after its briefing; the main agent's compaction reads none for a sub-agent", async ($, on) => {
       const k = await started($, on)

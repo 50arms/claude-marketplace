@@ -166,7 +166,7 @@ main-loop prompt or a tool result adds are fitted to that limit by `fitDelivery`
 (`hooks/bundle/fit.ts`), at the hook's last write (`hookTold`). The kept state is
 `Behavior.kept`, per agent context. Whatever does not fit is kept in order and
 whole. The context's next prompt or tool result tells it, after that hook's own
-texts. A prompt's texts begin with its time stamp. A loading or hold line leads a
+texts. A prompt's texts begin with its time stamp. A held context's line leads a
 tool result. Kept texts are never dropped and never joined past the bound.
 
 Entries kept for a sub-agent end with that sub-agent (`endAgentContext`). Entries
@@ -197,12 +197,30 @@ fallback. This rule comes from PLAN-151 R-21, DEC-1452 and DEC-1385. A "bug in 5
 Arms" must never render agents useless.
 
 An agent context (the main conversation, or a sub-agent by its id) with no current
-bundle is held. Every tool call still runs. The hold is announced once per phase,
-beside a tool result, a prompt or a start (`holdNotice`, `Hold.noticed`). The
-announcement is the loading line for 2 minutes from the first failure; a deploy
-restart takes about 35 seconds. After that, the hold line for that reason (in
-`floor.ts`) names the failure (its status, its route and since when). It tells
-the agent to tell the person and keep working.
+bundle is held. Every tool call still runs. The hold is announced beside a tool
+result, a prompt or a start (`holdNotice`, `Hold.noticed`), with the line the
+context is due (`noticeOf`). Each line is told once, and never after a later one:
+
+1. The unconfirmed line, in the first 2 minutes, to a context that is owed
+   nothing. It has its instructions, and only whether they changed is unknown. So
+   the line says that they still apply.
+2. The loading line, in the first 2 minutes, to a context that is owed texts. It
+   says that they arrive with a later tool result. A context told the unconfirmed
+   line that is then owed texts, such as after a compaction, is told this one too.
+3. The hold line for the reason (in `floor.ts`), after 2 minutes from the first
+   failure. It names the failure (its status, its route and since when). It tells
+   the agent to tell the person and keep working.
+
+A deploy restart takes about 35 seconds, so most holds end in the first 2 minutes.
+
+A context is owed texts when one of these waits for it:
+
+- a start event or a moment;
+- a text whose delivery failed (`undelivered`, `retell`);
+- the main conversation's role or policy parts, when they were not told for what
+  the session holds now;
+- the reminder of a finished sub-agent;
+- the texts of a sub-agent's own compaction.
 
 A plugin never refuses, denies or delays a tool call because a fetch failed. A
 moment that fires meanwhile is owed. It is read once a bundle arrives, on the
@@ -249,7 +267,7 @@ an agent's conduct. It is `hooks/bundle/floor.ts`. Each line is the plugin's own
 function, called with `{{slot:name}}` placeholders. The floor holds:
 
 - the sign-in invitation;
-- the loading line, and the hold lines;
+- the unconfirmed line, the loading line and the hold lines;
 - the relay failure lines;
 - the revoked-key, sign-in and expired-permission notes;
 - the foreground-lock notice;

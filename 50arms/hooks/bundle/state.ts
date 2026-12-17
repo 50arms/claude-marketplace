@@ -144,7 +144,13 @@ export function promptRefused(cur: Behavior, by: Teller, { tries, wereKept }: De
 }
 
 // Whether a moment's read is still to answer: it answers the role too, so no other read of the role is made.
-export const momentOpen = (cur: Behavior): boolean => cur.owedMoments.length > 0 || cur.pendingStart !== null || cur.telling.some(t => t.at !== null && t.marked === null)
+const momentOpen = (cur: Behavior): boolean => cur.owedMoments.length > 0 || cur.pendingStart !== null || cur.telling.some(t => t.at !== null && t.marked === null)
+
+// Whether a text of this context waits to be told: a start event, a text whose delivery failed, or a moment of the main conversation (one a hook is telling now may still fail).
+export const textsWait = (cur: Behavior, key: string): boolean => cur.owed[key] !== undefined || cur.holds[key]?.retell !== undefined || (key === mainContext && momentOpen(cur))
+
+// Whether the main conversation was told the role and the policy parts of what it holds (`key`).
+export const isRoleTold = (cur: Behavior, key: string): boolean => cur.roleTold === key && cur.partsTold === key
 
 // What of the role and the policy parts the main conversation was not told under this key, or null when it was told both; and the marks of such a claim, made and taken back. A mark is taken back only while it still names the claim's key, and is cleared,
 // never set to what it named before: reads overlap, so the earlier key may name a text this conversation was never told, and one a connect to another plan or card set meanwhile stands.

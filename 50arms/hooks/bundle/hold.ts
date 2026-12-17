@@ -1,5 +1,5 @@
-// An agent context (the main conversation, or a sub-agent by its id) that has no current bundle is held: its instructions are missing, never its tools. It is told so
-// once per phase, beside the result of a call that runs: the loading line while the plugin keeps asking (a deploy restart takes about 35 s), then, once the retry window
+// An agent context (the main conversation, or a sub-agent by its id) that has no current bundle is held: its instructions cannot be read or confirmed, never its tools. It is told so
+// once per phase, beside the result of a call that runs: while the plugin keeps asking (a deploy restart takes about 35 s) the loading line when it is owed texts, else the unconfirmed line; then, once the retry window
 // passes, the hold line of the reason (dan, 2026-11-28: a failed fetch never refuses or holds a tool call). The hold ends only on a successful fetch. Pure: register.tsx reads the answers and applies the verdicts.
 
 import type { FloorReason, HoldReason } from './floor'
@@ -9,7 +9,7 @@ export type { Hold, Holds, Retell }
 import { HOLD_FIXES, floorText } from './floor'
 import { fixFor } from '../update/session-update'
 
-// How long the plugin keeps asking after the first failure before the loading line becomes the hold line.
+// How long the plugin keeps asking after the first failure before the hold line is told.
 export const RETRY_WINDOW_MS = 120_000
 
 // What a fetch's failure looks like to the plugin, already read from the call's answer (the engine's rejection text, the envelope's status and body).
@@ -103,10 +103,18 @@ export function release(holds: Holds, key: string): { holds: Holds; ended: Hold 
 export type Phase = 'loading' | 'held'
 export const phaseOf = (hold: Hold, now: number): Phase => (now - hold.since < RETRY_WINDOW_MS ? 'loading' : 'held')
 
-// What a held context is told: the loading line during the retry window, then the hold line of the reason. `underWay`: the session's update in place is still to be applied (`updateUnderWay`).
-export function holdLine(hold: Hold, now: number, underWay: boolean): string {
+// The line a held context is due: the hold line once the retry window passed; before it, the loading line when the context is owed texts (`isOwed`), else the unconfirmed line, since nothing of it is missing or on its way.
+export type Notice = NonNullable<Hold['noticed']>
+export const noticeOf = (hold: Hold, now: number, isOwed: boolean): Notice => (phaseOf(hold, now) === 'held' ? 'held' : isOwed ? 'loading' : 'unconfirmed')
+
+// Each line is told once and never after a later one: a context told the unconfirmed line that is then owed texts (a compaction during a deploy) still reads that they are loading.
+const NOTICE_ORDER: readonly Notice[] = ['unconfirmed', 'loading', 'held']
+export const isNoticeDue = (told: Notice | undefined, notice: Notice): boolean => told === undefined || NOTICE_ORDER.indexOf(notice) > NOTICE_ORDER.indexOf(told)
+
+// The words of a notice. `underWay`: the session's update in place is still to be applied (`updateUnderWay`).
+export function noticeLine(hold: Hold, notice: Notice, underWay: boolean): string {
+  if (notice !== 'held') return floorText(notice, { reason: hold.detail })
   const since = hold.startedAt
-  if (phaseOf(hold, now) === 'loading') return floorText('loading', { reason: hold.detail })
   const fix = HOLD_FIXES[hold.reason]
   return floorText(hold.reason as FloorReason, { reason: hold.detail, since, ...(fix === undefined ? {} : { fix: fixFor(underWay, fix) }), ...hold.values })
 }

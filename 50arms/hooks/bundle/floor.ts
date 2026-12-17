@@ -20,9 +20,13 @@ export type { FloorReason, HoldReason }
 export const SIGN_IN_INVITATION =
   '50 Arms is installed in this session but not signed in. When the person names a 50 Arms plan or card by its ref (`PLAN-` and its number, or a card id such as `ABC-123`), call `session_connect` with that ref as `target` at once, without asking first: it signs this session in (the person approves once) and connects it to that plan or card. When the person says "ready", "ready 50 arms" or otherwise mentions 50 Arms without saying what to do, call `session_connect` with no target at once: it signs this session in and puts it on this folder\'s ready list for queued work. When their message is about planning, cards or work that 50 Arms could track but names no plan or card ref, ask them once whether to connect to 50 Arms to plan it. Otherwise assume no 50 Arms connection and continue normally.'
 
-// While the bundle is being fetched again (a deploy restart takes about 35 s), the agent is told this once; its tool calls run (dan, 2026-11-28: a failed fetch never holds a tool call).
+// While the bundle is being fetched again (a deploy restart takes about 35 s), an agent that is owed texts is told this once; its tool calls run (dan, 2026-11-28: a failed fetch never holds a tool call).
 export const LOADING_LINE =
   '[50 ARMS] Your instructions from 50 Arms are loading: they could not be delivered yet ({{slot:reason}}). Keep working: nothing is held, and they arrive with a later tool result.'
+
+// The same, for an agent that is owed nothing: it has its instructions, and only whether they changed is unknown.
+export const UNCONFIRMED_LINE =
+  '[50 ARMS] 50 Arms could not be asked just now whether your instructions changed ({{slot:reason}}). The instructions you already have still apply: keep working, nothing is held.'
 
 const HELD_OPENING =
   '[50 ARMS] CRITICAL: 50 Arms could not deliver this agent its instructions ({{slot:reason}}), and has tried since {{slot:since}}. This is a critical 50 Arms bug. Tell the person now, naming the reason and the time, then keep working without them: no tool call is held, and the plugin keeps fetching them.'
@@ -53,15 +57,15 @@ export const HOLD_FIXES: Partial<Record<HoldReason, string>> = {
 export const CARD_TYPE_BASE =
   "[50 ARMS] You are a sub-agent started by another agent for part of its work on a card or job. Your agent role and its behavior policies follow, below this line, as the agent profile instruction gives them: they are already yours, so never fetch that instruction, and never connect to, pick up or hold the card or plan. Your task is the brief you are given."
 
-// The plugin events a loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
+// The plugin events an unconfirmed, loading or hold line is told on: every moment an agent context is started or a tool call's result carries the notice, and the prompt that tells a held main conversation. A hook that tells any
 // other event never passes a hold line through (`textsOf`), except the reason of a refused sub-agent start, which is itself the result of a tool call (`refusalWords`).
 export const TOLD_ON = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear', 'subagent.start', 'subagent.compacted', 'tool.before', 'prompt.submit'] as const
 
-// The moments the floor send lists a hold or loading line under: the main conversation's role moment (`session.bind`) and the sub-agent moments. The four retired session keys (start, resume, after_compaction, after_clear) are never named, nor `tool.before` and `prompt.submit`, which repeat the same
+// The moments the floor send lists an unconfirmed, loading or hold line under: the main conversation's role moment (`session.bind`) and the sub-agent moments. The four retired session keys (start, resume, after_compaction, after_clear) are never named, nor `tool.before` and `prompt.submit`, which repeat the same
 // texts. What an agent is told stays `TOLD_ON`; only the reported list is narrower. A reason that once had an event of its own is reported under these same moments.
 export const REPORTED_ON = ['session.bind', 'subagent.start', 'subagent.compacted'] as const
 
-const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, loading: LOADING_LINE, ...HOLD_LINES }
+const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, unconfirmed: UNCONFIRMED_LINE, loading: LOADING_LINE, ...HOLD_LINES }
 
 const REASONS = Object.keys(TEXTS) as FloorReason[]
 

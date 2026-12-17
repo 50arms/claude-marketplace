@@ -131,6 +131,21 @@ for (const surface of SURFACES) {
       expect((await tool($)).deny).toBeUndefined()
     })
 
+    test('a final notice that arrives while the bundle cannot be had tells once that texts are loading, never that the instructions still apply, and its finish is told once a bundle arrives', async ($, on) => {
+      const d = await started($, on)
+      await spawn($, 'a1')
+      await startAgent($)
+      await stopAgent($)
+      d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
+      await d.clock.advance(120_000)
+      const context = ((await notice($, FINAL('a1'))).context ?? []) as string[]
+      expect(context.filter(c => /are loading/.test(c))).toHaveLength(1)
+      expect(context.join('\n')).not.toMatch(/still apply/)
+      d.world.bundle.override = undefined
+      await d.clock.advance(60_000)
+      expect(finishesIn(await tool($))).toEqual([toldFor('"Build it" (a1)')])
+    })
+
     const holdsNow = (d: any) => Object.keys((d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any)?.holds ?? {})
     const holdReports = (d: any) => d.world.deliveryReports.flatMap((r: any) => r.body.reports).filter((r: any) => r.kind === 'hold')
     const WINDOW = 130_000

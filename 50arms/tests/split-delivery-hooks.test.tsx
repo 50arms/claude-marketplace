@@ -357,6 +357,21 @@ for (const surface of SURFACES) {
         expect(d.world.roleReads).toEqual([])
       })
 
+      for (const carried of [true, false]) {
+        test(`a connect to another plan while the bundle cannot be had, whose reply ${carried ? 'carried the role and the parts whole, is owed nothing: no loading line' : 'carried no role, is owed them: the loading line once'}`, async ($, on) => {
+          const d = await started($, on)
+          bindRole(d, 99_000)
+          d.world.role = roleEntry('ROLE from the role route.')
+          d.world.cardPolicies = [PART('PARTA from the role route.')]
+          await firstPrompt($, 'startup')
+          d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
+          await d.clock.advance(120_000)
+          connectReply = envelope(carried ? { computed: roleEntry(textLines('ROLE', 20)), card_policies: [PART(textLines('PARTA', 20))] } : undefined, 24)
+          const lines = [...(await toolContext($, MOVE)), ...(((await $.prompt.submit({ text: 'next' })).context ?? []) as string[])]
+          expect(lines.filter(c => /are loading/.test(c))).toHaveLength(carried ? 0 : 1)
+        })
+      }
+
       test('a reply that carried the role whole and `card_policies_error` has the next hook tell the parts alone, never the role again', async ($, on) => {
         const d = await started($, on)
         bindRole(d, 99_000)
