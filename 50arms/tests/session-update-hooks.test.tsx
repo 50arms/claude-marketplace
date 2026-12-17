@@ -149,6 +149,15 @@ describe('the update of a session in place', () => {
   })
 
   // CP-357 (PLAN-169 RULE-4): a failure is judged from the session's state now. Running the versions it must, the session has no error; behind, its next compaction tries again.
+  // CP-378: the stop told the update as its fix, so the update must end it
+  test('a kept event queue the plugin cannot read goes with the old server: the relay waits on the new one', async ($, on) => {
+    const d = await started($, on, 'desktop', {}, d => d.seedState('relayOutbox', [{ planId: 23, cursor: 'c1', text: 'old shape', urgent: false }]))
+    expect(d.relay.server.calls).toHaveLength(0)
+    await ready($, d)
+    expect(progress(d).at(-1)).toEqual({ step: 'done' })
+    expect(d.relay.server.calls.length).toBeGreaterThan(0)
+  })
+
   test('a compaction that was skipped while the session runs the versions it must is no error: the update is `done`', async ($, on) => {
     const d = await started($, on, 'desktop', {}, () => {}, SKIPPED)
     await ready($, d)

@@ -14,7 +14,7 @@ rules:
   - "Events are issued strictly in the order the server sent them: only the head of the outbox goes, and a refused event is put back at its place."
   - "Every queued event is written to the relayOutbox atom before the poll that acknowledges it, and removed once called for, after its cursor is stored."
   - "Every host call issueOutbox and settleOutbox await is bounded by hostCall. No wait on the outbox head is unbounded."
-  - "A server older than the plugin is refused loudly with the update step (restart the session), never served on a degraded path and never retried."
+  - "A server older than the plugin is refused loudly with the update step, never served on a degraded path and never retried."
   - "A queued relayOutbox entry not in the shape toPending writes is refused (StalePendingError), never read with a default."
   - "A record meant only for an idle session (idleOnly) is held in the heldNudge atom and judged by lookAtHeldNudge, never submitted by issueOutbox."
 watch_out_for:
@@ -251,10 +251,12 @@ A server older than the plugin is refused loudly, never served on a degraded pat
 - A record with no `urgent`, `idleOnly` or `acks`, or a wait the server refuses an argument
   of (`unrecognized_keys`), stops the relay with `outdatedServerDetail` and
   `OUTDATED_SERVER_FIX` (restart the session to load the current platform MCP). It is never
-  retried.
+  retried. While the session's update in place is under way the agent is told that update is
+  ready instead (`topic.update-in-place`).
 - A queued `relayOutbox` entry not in the shape `toPending` writes (`fromPending` throws
   `StalePendingError`, and `restoreOutbox`'s caller stops the run with `STALE_PENDING_*`) is
-  refused the same way, never read with a default.
+  refused the same way, never read with a default. The update's new server ends that stop: the
+  queue is dropped with the old one.
 
 A "not connected" answer whose `$.tool.list` shows the plugin server's other tools without
 `plan_events_wait` (what a session whose key was lost is served) is judged only after

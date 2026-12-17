@@ -578,7 +578,7 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
     assert.equal(existsSync(refreshLogFile(env)), false);
   });
 
-  test("CP-301: a refresh started with no tag fails naming the launcher older than the plugin and the restart, and records nothing", async () => {
+  test("CP-301: a refresh started with no tag fails naming the launcher older than the plugin, and records nothing", async () => {
     recordAt(A);
     layDown(A);
     registry.setVersion(B);
@@ -588,7 +588,7 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
     assert.deepEqual(exits, [1]);
     assert.equal(recordedVersionOrNull(env), A);
     const logged = readFileSync(refreshLogFile(env), "utf8");
-    assert.match(logged, /without a valid dist-tag \(null\): the launcher that started it is older than this plugin; restart the session/);
+    assert.match(logged, /without a valid dist-tag \(null\): the launcher that started it is older than this plugin/);
   });
 
   test("after the refresh, an old install no live process runs is pruned; one another session still runs is kept", async () => {

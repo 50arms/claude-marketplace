@@ -36,6 +36,7 @@ import {
   updateMarkKey,
   updateMarkOf,
   updateOrderDue,
+  updateUnderWay,
 } from '../hooks/update/session-update'
 import type { UpdateRun } from '../hooks/update/session-update'
 
@@ -102,6 +103,17 @@ describe('the plugin\'s own order to compact for a waiting update', () => {
   test('other versions installed since that compaction are ordered at once', () => {
     expect(updateOrderDue({ ...waiting, installed: { ...installed, plugin: '0.18.3' } }, 2000)).toBe(true)
     expect(updateOrderDue({ ...waiting, installed: { ...installed, platform_mcp: '0.1.649' } }, 2000)).toBe(true)
+  })
+})
+
+describe('whether an update is under way, so a message names it as the fix', () => {
+  test('while it installs, waits for the next compaction or replaces the server, a replacement the next ready tries again included', () => {
+    for (const over of [{ step: 'update' }, { step: 'waiting' }, { step: 'waiting', busy: true }, { step: 'server' }, { step: 'server', failed: 'no new server' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(true)
+  })
+
+  test('not with no update, after an install that failed, or once the server is replaced', () => {
+    expect(updateUnderWay(null)).toBe(false)
+    for (const over of [{ step: 'update', failed: 'npm exited 1' }, { step: 'compact' }, { step: 'done' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(false)
   })
 })
 

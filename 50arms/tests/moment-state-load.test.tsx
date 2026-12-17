@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { NO_BEHAVIOR, UNREADABLE_START, owedAt } from '../hooks/bundle/state'
-import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, momentText, roleEntry, startSession, said } from './plan-kit'
+import { test, OWN_SESSION, SURFACES, bundleEvent, dashboard, firstPrompt, momentText, roleEntry, startSession, said } from './plan-kit'
 
 const ROLE_TEXT = 'Your role: work the plan.'
 const LEFT_EVENTS = ['session.start', 'session.resume', 'session.after_compaction', 'session.after_clear'] as const
@@ -56,6 +56,19 @@ for (const surface of SURFACES) {
       expect(d.world.momentReads).toEqual([])
       expect(lastBehavior(d)).toMatchObject({ pendingStart: null, owedMoments: [{ moment: 'compaction' }] })
     })
+
+    // CP-378: while an update waits the hold names the next compaction as the fix, so a compaction must end it
+    for (const [left, seeded] of [
+      ['an owed event the bundle does not list', { owed: { main: ['session.start'] } }],
+      ['an owed moment with no id', { owedMoments: [{ moment: 'compaction' }] }],
+    ] as const) {
+      test(`${left} goes with the conversation a compaction replaces: the new one is told its own texts`, async ($, on) => {
+        const d = await loaded($, on, seeded)
+        toldHeld(d, await tool($), 'loading')
+        expect((await firstPrompt($, 'compact')).context.join('\n')).toContain('compaction moment text')
+        expect(lastBehavior(d)).toMatchObject({ owed: {}, owedMoments: [], holds: {} })
+      })
+    }
 
     // the value as that release wrote it: none of this release's moment fields (it kept the start to be told in a key of its own)
     const { held, told, holds, owed, queue, floorLoud, roleTold, partsTold } = NO_BEHAVIOR

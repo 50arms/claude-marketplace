@@ -6,6 +6,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { CLEAR_MARK_PREFIX, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, compactionClearMarkKey, parseControlFile, usedReleaseKey } from '../hooks/compaction/control'
+import { OUTDATED_SERVER_FIX } from '../hooks/relay/text'
 import { relayLine } from '../hooks/relay/delivery'
 import { CLEARED_MARK, CLEARED_SESSION_ID, CLOCK_START, EVENT_TEXT, OWN_SESSION, RECORD_PATH, SESSION_ID, HOME_DIR, SURFACES, clearedMoment, dashboard, startSession, test } from './plan-kit'
 
@@ -25,9 +26,9 @@ describe('the control file carries the compaction mode (pure)', () => {
     expect(parse(fileText(control({ mode: 'compact' })))).toMatchObject({ kind: 'control', control: { mode: 'compact' } })
   })
 
-  // CP-301: a file with no mode comes from a platform MCP server older than the plugin: unreadable, naming the restart, never read as `compact`
-  test('a file with no mode is bad, naming the restart to load the current platform MCP', () => {
-    expect(parse(fileText(control({ mode: undefined })))).toEqual({ kind: 'bad', reason: "mode missing: this session's platform MCP server is older than this plugin; restart the session to load the current platform MCP" })
+  // CP-301: a file with no mode comes from a platform MCP server older than the plugin: unreadable, with the restart as its fix, never read as `compact`
+  test('a file with no mode is bad, with the restart to load the current platform MCP as its fix', () => {
+    expect(parse(fileText(control({ mode: undefined })))).toEqual({ kind: 'bad', reason: "mode missing: this session's platform MCP server is older than this plugin", fix: OUTDATED_SERVER_FIX })
   })
 
   test('a mode that is neither is a file the relay would not have written', () => {

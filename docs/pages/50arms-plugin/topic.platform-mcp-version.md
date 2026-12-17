@@ -19,7 +19,7 @@ rules:
   - "Use raisedByPlugin (hooks/relay/refusal.ts) as the one test every own-call check uses."
   - "When a running session cannot work with a change, set the release size above the smallest."
 watch_out_for:
-  - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as STALE_MCP_LINE (isStaleMcpRefusal), which holds the session with the line telling the person to restart it."
+  - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as staleMcpLine (isStaleMcpRefusal), which holds the session with the line naming the fix."
   - "On Windows a detached refresh child gets a hard terminate, so its npm and stage are left to the next prune."
 provenance:
   cards: [CP-221, CP-298, CP-299, CP-301, CP-330, CP-340, DX-4321, DX-5075, DX-5314]
@@ -156,9 +156,8 @@ carries its load's id, `next.origin.pluginId`.
 - With no load id on the main loop it is still the plugin's (a replaced load's call
   carries none either).
 - A platform server from before 0.1.809 refuses the argument as an unknown key: the
-  plugin's own call fails as `STALE_MCP_LINE` (`isStaleMcpRefusal`), which holds the
-  session with the line telling the person to restart it onto the current platform
-  server.
+  plugin's own call fails as `staleMcpLine` (`isStaleMcpRefusal`), which holds the
+  session with the line naming the fix (`topic.update-in-place`).
 
 ## A plugin never serves an older relay (DX-5314, CP-301, BPRC-130)
 
@@ -174,7 +173,7 @@ MCP server, dashboard or stored state is refused loudly with its update step, ne
 served on a degraded path.**
 
 - A field the plugin requires and an older relay lacks is a refusal naming the fix
-  (restart the session to load the current platform MCP), never a default and never a
+  (the restart, or the update in place while one is under way), never a default and never a
   feature quietly switched off.
 - A key it sends and an older server refuses is the same refusal.
 - The plugin keeps no path for an older relay and never waits for older relays to age

@@ -8,7 +8,7 @@ import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVer
 import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
+import { HOLD_FIXES, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { NO_BEHAVIOR, owe, owedAt, owedOfEarlierRelease, settleOwed } from '../hooks/bundle/state'
 import type { Behavior } from '../hooks/bundle/state'
@@ -430,10 +430,10 @@ describe('holds', () => {
   test('a value the plugin does not know is left out of the hold line, so the line names it unknown', () => {
     const notConnected = failureOf(fail({ serverNotConnected: true }))
     expect(notConnected.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', notConnected, 0).main!, RETRY_WINDOW_MS)).toContain('[unreachable_since unknown]')
+    expect(holdLine(holdOn({}, 'main', notConnected, 0).main!, RETRY_WINDOW_MS, false)).toContain('[unreachable_since unknown]')
     const noNeed = failureOf(fail({ status: 426, body: {} }))
     expect(noNeed.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', noNeed, 0).main!, RETRY_WINDOW_MS)).toContain('[need_version unknown]')
+    expect(holdLine(holdOn({}, 'main', noNeed, 0).main!, RETRY_WINDOW_MS, false)).toContain('[need_version unknown]')
     expect(failureOf(fail({ status: 503, body: { error: 'dashboard_unreachable' } })).values).toEqual({})
   })
 
@@ -450,14 +450,21 @@ describe('holds', () => {
     expect(failureOf(fail({ status: 503, body: { error: 'dashboard_unreachable' }, relayDown: { why: null } })).reason).toBe('dashboard_unreachable')
   })
 
+  test('with no update of the session under way, each hold line a newer plugin or server ends names what the person does', () => {
+    const fixOf = (over: object) => holdLine(holdOn({}, 'main', failureOf(fail(over)), 0).main!, RETRY_WINDOW_MS, false).split('The fix: ')[1]
+    expect(fixOf({ status: 426, body: { plugin: { need: '1.0.0' } } })).toBe(`${HOLD_FIXES.plugin_outdated}.`)
+    expect(fixOf({ status: 500, relayDown: { why: null } })).toBe(`${HOLD_FIXES.relay_broken}.`)
+    expect(fixOf({ staleMcp: true })).toBe(`${HOLD_FIXES.stale_mcp}.`)
+  })
+
   test('the loading line for the first 2 minutes, then the hold line naming the reason and since when', () => {
     const f = failureOf(fail({ status: 426, body: { plugin: { need: '0.17.200' } } }))
     const holds = holdOn({}, 'main', f, 1_000)
     const hold = holds.main!
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS - 1)).toBe('loading')
-    expect(holdLine(hold, 1_000 + 30_000)).toContain('loading')
+    expect(holdLine(hold, 1_000 + 30_000, false)).toContain('loading')
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS)).toBe('held')
-    const line = holdLine(hold, 1_000 + RETRY_WINDOW_MS)
+    const line = holdLine(hold, 1_000 + RETRY_WINDOW_MS, false)
     expect(line).toContain('0.17.200')
     expect(line).toContain(new Date(1_000).toISOString())
   })

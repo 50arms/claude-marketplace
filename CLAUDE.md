@@ -82,7 +82,7 @@ Read `topic.ready-loop`.
 - Make every `50arms_api` call a hook makes through `api()` (it passes `background: true`); never pass `background` on the agent's own calls, and keep `d.unmarked` in the test kit empty.
 - Never swallow a report the dashboard refuses: toast it.
 - Post every owed close before a leave or move to another plan, in one call bounded by `LEAVE_CLOSE_DEADLINE_MS`.
-- Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `STALE_MCP_LINE`.
+- Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `staleMcpLine`.
 - Count only what the session itself does as working a card, never a mark set by hand.
 Read `topic.dashboard-reports`.
 
@@ -126,6 +126,7 @@ Read `topic.plan-tab-and-permissions`.
 - End the session's own server and no other, only after `proveOwnServer` (the one proof) passes, and with SIGKILL on every system, never SIGTERM or SIGINT.
 - After a failed or skipped update the compaction or clear reports nothing and still runs; take `clearInProgress` before a release is spent.
 - Never take a second way after a failed check (PLAN-169 RULE-3). Never tell the agent an older server's own "restart or /mcp" fix text.
+- Name a fix that a newer plugin or server brings through `fixNow` (`fixFor`), never a bare restart, new session or reverted release (CP-378).
 Read `topic.update-in-place`.
 
 ## Tests run in ONE place: a Linux Docker container (DX-5648)
