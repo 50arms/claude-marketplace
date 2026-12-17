@@ -116,9 +116,23 @@ export function sessionTitle(title: string, v: PlanView, relay: RelayState, acti
   return connection === 'up' ? `${CONNECTED_TITLE_MARK}${base}` : base
 }
 
-// `text` cut to `max` characters, the last one an ellipsis, so a cut name never reads as a whole one.
+// `text` cut to `max` characters, the last one an ellipsis, so a cut name never reads as a whole one. A character of two units (an emoji) is never split.
 export function ellipsize(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : text
+}
+
+// The longest title the desktop app takes, its mark included; it refuses a longer one.
+const APP_TITLE_MAX = 200
+// the title as the desktop app can hold it
+export const appTitle = (title: string): string => ellipsize(title, APP_TITLE_MAX)
+
+// The title the app's `held` one stands for: the app holds a title its mark pushed past the limit cut, so a `held` that is exactly `remembered` (the whole title without its
+// mark) cut under held's own mark is that whole title, with the mark. Any other `held` is the title itself.
+export function wholeTitle(held: string, remembered: string | null): string {
+  if (remembered === null) return held
+  const mark = held.slice(0, held.length - unmarkedTitle(held).length)
+  const whole = `${mark}${remembered}`
+  return appTitle(whole) === held ? whole : held
 }
 
 const NAME_SEP = ' · '
