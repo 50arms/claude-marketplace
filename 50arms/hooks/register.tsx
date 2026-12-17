@@ -110,7 +110,7 @@ import { usageBody } from './plan/usage'
 import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
-import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
@@ -271,6 +271,8 @@ type HeldNudge = { planId: number | null; text: string; holds: string }
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
 const cardWorktree = atom({ plugin: '50arms', key: 'cardWorktree' } as const, null as CardWorktree | null)
+// the cards let go of whose place the session has not been taken out of yet (`leaveOwed`). $.state, so a reload in the middle of a turn still finds them; carried across a /clear, which moves nobody.
+const leavesOwed = atom({ plugin: '50arms', key: 'leavesOwed' } as const, [] as CardWorktree[])
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
 const ackInFlight = atom({ plugin: '50arms', key: 'ackInFlight' } as const, [] as AckInFlight)
 // this session's update onto a new version (update/session-update.ts), once a release below the floor started one. $.state, so a reload in the middle of a step finds it.
@@ -356,6 +358,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     outdatedStop: read($, outdatedStop),
     heldRelease: read($, heldRelease),
     cardWorktree: read($, cardWorktree),
+    leavesOwed: read($, leavesOwed),
     behavior: read($, behavior),
     permissionPrompts: read($, permissionPrompts),
   }
@@ -430,6 +433,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, outdatedStop, () => carried.outdatedStop),
     update($, heldRelease, () => carried.heldRelease),
     update($, cardWorktree, () => carried.cardWorktree),
+    update($, leavesOwed, () => carried.leavesOwed),
     update($, behavior, () => carried.behavior),
     update($, permissionPrompts, () => carried.permissionPrompts),
   ])
@@ -3809,6 +3813,7 @@ async function resetCleared($: any, sessionId: string, releaseId: string): Promi
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, phase: 'resetting', rejoining: true }))
   // the card is finished: the session leaves its worktree before the clear, so the repo's cleanup can remove the folder
   await noteCard($, null)
+  await leaveOwed($, true)
   const { refused, failure } = await clearCommand($)
   if (refused !== null && stoppedByPerson(refused)) {
     await leaveReady($, READY_STOPPED, true)
@@ -3961,6 +3966,8 @@ async function onSessionConnect($: any, e: any, next: any) {
   const noting = Object.assign(async (x: any) => {
     const answered = await next(x)
     await noteHeld($, e, target, answered)
+    // the model took something new in the turn that let go of its last card: it is out of that card's worktree before it is told the answer
+    if (e.disconnect !== true && !raisedByPlugin(next.origin, e) && answerOf(answered).ok) await leaveOwed($, true)
     return answered
   }, { origin: next.origin })
   let ran = target?.kind === 'card' ? await afterCardConnect($, e, noting) : await afterPlanConnect($, e, noting, target)
@@ -4731,6 +4738,10 @@ async function onPromptStamp($: any, e: any, next: any) {
   readyStopped = false
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
   if (!raisedByPlugin(next.origin, e)) $.clock.after(0, () => detach($, 'Update notice', updateNoticeAtTurn($)))
+  // from here no leave starts until this prompt's turn has begun, and one under way is over, and told, before the prompt enters (`leaveOwed`)
+  const beginning = {}
+  turnBeginning = beginning
+  await leaveSettled($)
   const budget = await hookBudget($, next.signal)
   // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
   // the stamp is the plugin's own line, no bundle text. It comes first, and it is no item of `hookTells`: kept for a later hook it would tell the wrong time
@@ -4742,6 +4753,8 @@ async function onPromptStamp($: any, e: any, next: any) {
     entered = r?.drop === undefined
     return r
   } finally {
+    // a prompt can also start no turn (a local command): what it held back is then left a moment later
+    $.clock.after(entered ? TURN_BEGINS_MS : 0, () => detach($, 'Leaving a card worktree', noTurnBegan($, beginning)))
     // a prompt that did not enter (a hook or a settings hook beneath blocked it, a Stop stands) told nothing
     if (!entered && told.tries.length + told.wereKept.length > 0) await update($, behavior, cur => promptRefused(cur, budget, told))
   }
@@ -5676,6 +5689,8 @@ async function onTurnComplete($: any, e: any, next: any) {
     })
     // detached: the turn.complete hook does not wait on the session taking a prompt
     if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
+    // a card let go of during the turn: the engine holds a queued prompt's turn until this hook has answered, so the next turn begins in the place this one tells
+    await leaveOwed($, true)
     await reportTurnActivity($, 'idle')
     // a sub-agent's end is not the session going idle
     await armKeepalive($, false)
@@ -5686,6 +5701,7 @@ async function onTurnComplete($: any, e: any, next: any) {
     if (e.isAborted === true && (await read($, readyLoop)) !== null) detach($, 'Ready list', leaveReady($, READY_STOPPED, true))
     else detach($, 'Ready list', syncReady($))
     await syncTitleOnTurn($)
+    await leaveSettled($)
   } else {
     // a sub-agent's turn ended, cleanly or not: its activity row closes
     detach($, '50 Arms activity report', reportSubagentEnd($, e.agentId))
@@ -5702,6 +5718,7 @@ async function onTurnStart($: any, e: any, next: any) {
   if (e.agentId !== undefined) return next(e)
   // a look of the ready loop acts on nothing it read before a turn began (lookGoesOn)
   readyTurns++
+  turnBeginning = {}
   idleSinceLastWait = false
   cancelKeepalive()
   const since = await read($, idleSince)
@@ -5710,6 +5727,7 @@ async function onTurnStart($: any, e: any, next: any) {
   await update($, idleSince, () => null)
   if (keepalivePlan !== null && since !== null && now >= since + KEEPALIVE_GIVE_UP_MS) detach($, 'Plan tab re-check', recheckTab($))
   await update($, turn, () => turnStarted())
+  turnBeginning = null
   await reportTurnActivity($, 'in_turn')
   await syncCompaction($, { start: false })
   await syncTitleOnTurn($)
@@ -5952,8 +5970,8 @@ async function afterCheckFault($: any, e: any, next: any): Promise<any> {
   return verdict.go ? next(e) : { deny: verdict.deny }
 }
 
-// The card the session holds, as 50 Arms just answered it (null: none, its key has ended, or the ready loop clears a finished job). One update changes the record, so of two callers one sees the old card go and leaves its worktree, when the
-// session stands in it, with the engine's own ExitWorktree and `keep`. A leave that fails is told with the one call to make, and nothing waits for it. The worktree itself is never removed: the repo's cleanup does that.
+// The card the session holds, as 50 Arms just answered it (null: none, its key has ended, or the ready loop clears a finished job). One update changes the record, so of two callers one sees the old card go and owes the leave of its
+// worktree (`leaveOwed`). The worktree itself is never removed: the repo's cleanup does that.
 async function noteCard($: any, card: string | null): Promise<void> {
   const before: { record: CardWorktree | null } = { record: null }
   await update($, cardWorktree, cur => {
@@ -5962,8 +5980,10 @@ async function noteCard($: any, card: string | null): Promise<void> {
     return card === null ? null : heldCard(card)
   })
   const left = before.record
-  if (left === null || left.card === card) return
-  await leaveCardsPlace($, left)
+  if (left !== null && left.card !== card) await update($, leavesOwed, cur => [...cur, left])
+  // a card let go of and held again before the leave: the session stays where it is
+  else if (card !== null) await update($, leavesOwed, cur => (cur.some(owed => owed.card === card) ? cur.filter(owed => owed.card !== card) : cur))
+  if ((await update($, leavesOwed, cur => cur)).length > 0) await leaveOwed($, false)
 }
 
 // A transition of the card the session holds, as the dashboard answered it: one that ends the card's work (Done or Cancelled) takes the session out of the card's worktree at once, before its next step, since the
@@ -5978,15 +5998,62 @@ async function noteCardMoved($: any, body: unknown): Promise<void> {
     // the session leaves the place an earlier decision found for it, so nothing that decision remembered holds when the card opens again
     return moved.ended ? { ...cur, ended: true, stays: null, last: null } : { ...cur, ended: false }
   })
-  if (ending.record !== null) await leaveCardsPlace($, ending.record)
+  const ended = ending.record
+  if (ended === null) return
+  await update($, leavesOwed, cur => [...cur, ended])
+  await leaveOwed($, true)
 }
 
-// The session leaves the place it was put for its card, when it stands there, with the engine's own ExitWorktree and `keep`
-async function leaveCardsPlace($: any, left: CardWorktree): Promise<void> {
-  if (!standsInCardsPlace(String(await $.session.root()), await sessionStanding($), left)) return
+// A move out that the model does not know of makes its next relative path act on the shared checkout. So the session leaves only where the model is told before it chooses its next command: between turns, as a
+// turn ends, and within the call of the model's own that ends the work or takes something new (`now`). A card let go of in the middle of a turn, which only a load or another call hears of, is owed until that turn ends: the
+// model may already be writing its next command. A row appended as a turn starts misses that turn's first request, so a prompt waits for a leave under way (`leaveSettled`) and holds back a new one (`turnBeginning`).
+let leaving: Promise<void> | null = null
+// set from a prompt's arrival, or a turn's start, until the turn's state says it runs
+let turnBeginning: object | null = null
+// how long an entered prompt may take to start its turn before it is read as one that starts none
+const TURN_BEGINS_MS = 5_000
+
+// One leave runs at a time, and `leaving` is set before its first step, so whoever asks finds it.
+function leaveOwed($: any, now: boolean): Promise<void> {
+  const run: Promise<void> = takeOwedLeaves($, now, leaving).finally(() => {
+    if (leaving === run) leaving = null
+  })
+  leaving = run
+  return run
+}
+
+async function takeOwedLeaves($: any, now: boolean, before: Promise<void> | null): Promise<void> {
+  if (before !== null) await waitForHook($, before.catch(() => undefined))
+  // both asked of the newest values: a load that began before the turn would read that none runs
+  const owed: CardWorktree[] = await update($, leavesOwed, cur => cur)
+  if (owed.length === 0) return
+  if (!now && (turnBeginning !== null || (await update($, turn, cur => cur)).isRunning)) return
+  const root = String(await $.session.root())
+  const standing = await sessionStanding($)
+  const left = owed.find(record => standsInCardsPlace(root, standing, record))
+  if (left !== undefined) await leaveCardsPlace($, left, root)
+  // taken off the list only now, so a reload in the middle of a leave still owes it
+  await update($, leavesOwed, cur => cur.filter(record => !owed.some(done => done.card === record.card)))
+}
+
+// waits for a leave under way, if any; how it went is its own caller's to say
+async function leaveSettled($: any): Promise<void> {
+  if (leaving !== null) await waitForHook($, leaving.catch(() => undefined))
+}
+
+// The prompt that held the leaves back started no turn: what is owed is left now. A later prompt's, or a turn's, own mark stands.
+async function noTurnBegan($: any, beginning: object): Promise<void> {
+  if (turnBeginning !== beginning) return
+  turnBeginning = null
+  await leaveOwed($, false)
+}
+
+// The session leaves the place it was put for its card, its project root `root`, with the engine's own ExitWorktree and `keep`, and is told where it stands and where the worktree is. A leave that fails is told with the one call to make.
+async function leaveCardsPlace($: any, left: CardWorktree, root: string): Promise<void> {
   const refused = await moveSession($, { tool: 'ExitWorktree', action: 'keep' })
+  if (refused === null) return tellModel($, leftText(left.card, root, String(await $.session.root())))
   // a session opened in the worktree entered none: the engine answers that as an error which says `No-op`, and there is nothing to leave
-  if (refused !== null && !/\bno-op\b/i.test(refused.error)) await tellModel($, leaveFailedText(left.card, refused.error))
+  if (!/\bno-op\b/i.test(refused.error)) await tellModel($, leaveFailedText(left.card, refused.error))
 }
 
 // A structured brief's start runs as its own agent type (builder/card-type.ts). The types registered live in this module's memory and in the engine's, which drops a plugin's types when it unloads it, so a

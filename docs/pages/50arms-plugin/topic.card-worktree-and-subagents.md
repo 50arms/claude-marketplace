@@ -134,12 +134,30 @@ does not turn the `.catch` off.
 
 ### Leaving is the plugin's job
 
-Leaving is done by `noteCard`, with the engine's `ExitWorktree` and `keep`, whoever
-entered the worktree: when 50 Arms answers that the session no longer holds the card, and
-just before the ready loop's `/clear` after a finished job (`resetCleared`).
+Leaving is done by `leaveOwed`, with the engine's `ExitWorktree` and `keep`, whoever
+entered the worktree. `noteCard` owes it when 50 Arms answers that the session no longer
+holds the card, and `noteCardMoved` when the session's own transition ends the card.
+
+**The agent is told of every move out before it chooses its next command (CP-368,
+EV-1833):** otherwise its relative paths and plain git commands act on the shared checkout
+without its knowing. `leftText` names the folder it stands in now and the worktree it
+left. So the moment of the leave is:
+
+- within the model's own call that ends the card's work (Done, Cancelled) or connects to
+  something new, whose result it reads next;
+- at the end of the turn, in the `turn.complete` hook, for a card let go of during a turn
+  (registered for landing, handed back, released by its own disconnect): until then the
+  session still stands in the worktree (`leavesOwed` in `$.state`);
+- at once when no turn runs, and just before the ready loop's `/clear` (`resetCleared`).
+
+What the engine does (measured on 2.1.347, EV-1833): a row appended in `prompt.submit` is
+in the turn's first model request, one appended in `turn.start` is not, and a queued
+prompt's turn begins only after the `turn.complete` hooks have answered. So a prompt waits
+for a leave under way (`leaveSettled`), and no leave between turns starts once a prompt
+has arrived (`turnBeginning`), never a wait in `turn.start`.
 
 - A compaction or a clear while the card is still held is not letting go (the record is
-  carried across a clear).
+  carried across a clear). A card let go of and held again in one turn is not left.
 - A leave that fails is told with the one call to make and nothing waits on it.
 - `ExitWorktree` in a session that entered no worktree answers an error that says
   `No-op`: nothing to leave, and nothing is told.

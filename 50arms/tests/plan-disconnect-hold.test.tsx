@@ -171,7 +171,8 @@ for (const surface of SURFACES) {
       await d.clock.settle()
       expect(d.personDisconnects).toHaveLength(1)
       expect(d.world.leaveOrder).toEqual(['person-disconnect'])
-      expect(d.relay.told).toHaveLength(1)
+      // the move out of the worktree is told too; the Revoke itself is told once
+      expect(d.relay.told.filter(row => row.includes('Revoke button'))).toHaveLength(1)
     })
 
     test('card_mismatch (the session holds another card now): refusal toasted, agent kept, model told nothing, the band refreshes', async ($, on) => {
