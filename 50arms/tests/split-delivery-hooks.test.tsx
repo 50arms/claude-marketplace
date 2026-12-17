@@ -166,6 +166,40 @@ for (const surface of SURFACES) {
       expect(d.world.roleReads).toEqual([])
     })
 
+    // CP-386: a plan sign-off job is taken by its Job card's id, and the session then holds the plan: the reply's session and the session's own row both name the plan and no card
+    describe('a connect to a plan sign-off Job card', () => {
+      const SIGN_OFF = { tool: CONNECT.tool, target: 'JOB-DX-40' } as any
+      const signOffReply = (role?: unknown) => JSON.stringify({ ok: true, status: 200, body: { card: { id: 'JOB-DX-40' }, session: { planId: 24, planName: 'A plan', cardId: null } }, ...(role === undefined ? {} : { role }) })
+      // every role text the plugin adds from the connect on, the view refresh the connect starts landing only after its answer (the session's row is read slowly)
+      const rolesTold = async ($: any, d: any): Promise<string[]> => {
+        await firstPrompt($, 'startup')
+        await d.clock.settle()
+        let landed!: () => void
+        d.world.apiHolds.push({ method: 'GET', path: '/api/plan-sessions/me', hold: new Promise<void>(r => (landed = r)) })
+        const connected = await toolContext($, SIGN_OFF)
+        const beforeView = await toolContext($)
+        landed()
+        await d.clock.settle()
+        return [...connected, ...beforeView, ...(await toolContext($)), ...(await toolContext($))].filter(isRole)
+      }
+
+      test('a reply that carries the role whole is the only telling: the view that names the plan has it told by no later hook', async ($, on) => {
+        const d = await started($, on)
+        bindRole(d, 99_000)
+        d.world.role = roleEntry('ROLE from the role route.')
+        connectReply = signOffReply({ computed: roleEntry(textLines('ROLE', 20)), card_policies: [] })
+        expect(await rolesTold($, d)).toEqual([])
+      })
+
+      test('a reply that carries no role has the plugin tell it once, for the plan the session then holds', async ($, on) => {
+        const d = await started($, on)
+        bindRole(d, 99_000)
+        d.world.role = roleEntry('ROLE from the role route.')
+        connectReply = signOffReply()
+        expect(await rolesTold($, d)).toEqual(['ROLE from the role route.'])
+      })
+    })
+
     test('a connect whose reply has no role, to another plan than the view names, tells the role once for the plan it named, not again when the view changes', async ($, on) => {
       const d = await started($, on)
       bindRole(d, 99_000)
