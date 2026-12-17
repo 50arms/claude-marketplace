@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailedInstall, installDue, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailedInstall, installDue, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1009,11 +1009,16 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
   detach($, UPDATE_TASK, guardUpdate($, release.key, installUpdate($, release.key)))
 }
 
+// The session's own row, read for its update. The read has a time limit, so a server that never answers holds up no step.
+function readOwnRow($: any): Promise<Api> {
+  return withinDeadline($, STEP_READ_TIMEOUT_MS, api($, 'GET', SESSION_SELF_PATH), (): Api => ({ ok: false, status: 0, body: { error: `no answer within ${STEP_READ_TIMEOUT_MS / 1000} s` }, sentence: true }))
+}
+
 // One row read for a refusal: its answer goes through api(), whose check starts the run when the row names a release.
 function askRowRead($: any): void {
   if (rowReadAsked) return
   rowReadAsked = true
-  detach($, UPDATE_TASK, api($, 'GET', SESSION_SELF_PATH).finally(() => void (rowReadAsked = false)))
+  detach($, UPDATE_TASK, readOwnRow($).finally(() => void (rowReadAsked = false)))
 }
 
 // Every update task ends its step as failed on a throw, so a fault never leaves the run busy for ever (which would hold every later release).
@@ -1062,11 +1067,11 @@ async function endCurrentUpdate($: any): Promise<void> {
   for (const step of (reports as UpdateStep[] | null) ?? []) await reportProgress($, step)
 }
 
-// The session's own row read for judging a failure: behind (true), running the versions it must (false), or no verdict (null: the read failed or the row said neither). A throw is
+// The session's own row read for judging a failure: behind (true), running the versions it must (false), or no verdict (null: the read failed or got no answer in time, or the row said neither). A throw is
 // told, and is no verdict: the step being judged must still end, or the run would stay busy and hold every later release.
 async function rowBehind($: any): Promise<boolean | null> {
   try {
-    const row = await api($, 'GET', SESSION_SELF_PATH)
+    const row = await readOwnRow($)
     return row.ok ? behindOf(row.body) : null
   } catch (err) {
     $.ui.toast(`50 Arms could not read this session's row to judge a failed update step: ${errMessage(err)}`.slice(0, FAILURE_TOAST_MAX))
@@ -1315,16 +1320,15 @@ async function retryInstallAt($: any, due: number | null): Promise<void> {
 }
 
 // The one function that acts on a ready (item 101903), called where the plugin starts a compaction or clear for it: `startReadyCompaction` (both branches) and `runReset`, through
-// actWithUpdate. It acts only when the session's own row still lists it as behind, or the last compaction step failed. True when the compaction or clear that follows reports `compact`
+// actWithUpdate. What it does is readyAction's. True when the compaction or clear that follows reports `compact`
 // and `done`: only after a server step that passed its checks, or a compaction tried again. After a failed or skipped update the compaction or clear runs alone and reports nothing.
 async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
   // the row read goes through api(), whose check starts the install of a higher release once no step works (readyAction then finds it busy: not while installing)
-  const row = await api($, 'GET', SESSION_SELF_PATH)
-  const outdated = row.ok && releaseOfClientVersions(row.body) !== null
+  const row = await readOwnRow($)
   const run = await read($, sessionUpdate)
   // another release took the run over meanwhile: this ready's update is not its
   if (run === null || run.release !== release) return false
-  const action = readyAction(run, outdated)
+  const action = readyAction(run, row.ok ? behindOf(row.body) : null)
   if (action === 'none') return false
   if (action === 'install') {
     await retryInstall($)
@@ -1347,18 +1351,19 @@ async function resumeRelayAfterReplace($: any): Promise<void> {
 // step's, judged by failStep). Never throws.
 async function replaceServer($: any, release: string, rowBody: any, how: 'compact' | 'clear'): Promise<boolean> {
   let taken = false
-  await updateOwned($, release, cur => {
+  // kept on the run: a later try whose row cannot be read still knows the version to reach
+  const named = releaseOfClientVersions(rowBody)?.mcp?.need ?? (typeof rowBody?.clientVersions?.mcp?.version === 'string' ? rowBody.clientVersions.mcp.version : null)
+  const run = await updateOwned($, release, cur => {
     taken = !cur.busy
-    return taken ? { ...cur, busy: true, before: holdOf(rowBody), how } : cur
+    return taken ? { ...cur, busy: true, before: holdOf(rowBody), how, minimum: named ?? cur.minimum } : cur
   })
-  if (!taken) return false
+  if (run === null || !taken) return false
   updateDriven = true
   try {
     const env = await $.process.hookEnv()
     const root = String($.plugin.root)
     if (!(await takeStep($, release, 'server'))) return false
-    const run = await read($, sessionUpdate)
-    const minimum = releaseOfClientVersions(rowBody)?.mcp?.need ?? (typeof rowBody?.clientVersions?.mcp?.version === 'string' ? rowBody.clientVersions.mcp.version : (run?.minimum ?? null))
+    const minimum = run.minimum
     if (minimum === null) return await serverFailed($, release, 'the session row names no platform MCP version the new server must reach')
     const started = await runUpdateScript($, [`${root}/scripts/check-server-start.mjs`, root, minimum], env, START_CHECK_TIMEOUT_MS, 'the start check')
     if (!started.ok) return await serverFailed($, release, started.reason)
@@ -1395,7 +1400,7 @@ async function checkNewServer($: any, before: UpdateHold | null, minimum: string
   const until = (await $.clock.now()) + AFTER_END_WAIT_MS
   let found = 'the new server answered nothing'
   for (;;) {
-    const row = await api($, 'GET', SESSION_SELF_PATH)
+    const row = await readOwnRow($)
     if (!row.ok) found = `the session's own call after the end failed: ${refusalText(row)}`
     else {
       const checked = rowCheck(before, row.body)
@@ -1403,7 +1408,8 @@ async function checkNewServer($: any, before: UpdateHold | null, minimum: string
       else {
         let tools: unknown = null
         try {
-          tools = await $.tool.list()
+          tools = await withinDeadline<unknown>($, STEP_READ_TIMEOUT_MS, $.tool.list(), () => null)
+          if (tools === null) found = `the session's tool list did not come within ${STEP_READ_TIMEOUT_MS / 1000} s`
         } catch (err) {
           found = `the session's tool list could not be read: ${errMessage(err)}`
         }

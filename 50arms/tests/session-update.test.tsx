@@ -139,6 +139,13 @@ describe('what a ready does with the run', () => {
     expect(readyAction(run({ step: 'server' }), true)).toBe('none')
   })
 
+  // CP-387: the server that failed may be the very reason the row cannot be read
+  test('with no verdict from the row, a server step that failed is run again, and an update that only waits is left alone', () => {
+    expect(readyAction(run({ step: 'server', failed: 'the new server answered nothing' }), null)).toBe('server')
+    expect(readyAction(run({ step: 'server', failed: 'the new server answered nothing' }), false)).toBe('none')
+    expect(readyAction(run({ step: 'waiting' }), null)).toBe('none')
+  })
+
   test('a failed compaction step is tried again alone, whether or not the session is still listed behind (its server was replaced)', () => {
     expect(readyAction(run({ step: 'compact', failed: 'the compaction was skipped' }), false)).toBe('compact')
     expect(readyAction(run({ step: 'compact' }), true)).toBe('none')

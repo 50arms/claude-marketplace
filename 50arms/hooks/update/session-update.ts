@@ -74,6 +74,9 @@ export const SESSION_SELF_PATH = '/api/plan-sessions/me'
 export const PROGRESS_FAILED_MAX = 300
 // a progress report that gets no answer holds up nothing: each has this limit
 export const REPORT_TIMEOUT_MS = 20_000
+// One read an update step waits for through the session's own server (the session's row, the tool list): the host is not known to end a call that gets no answer, and a step that waited
+// for one for good would stay busy, with no compaction and no next try. A read that comes too late is no verdict.
+export const STEP_READ_TIMEOUT_MS = 20_000
 // the install of the newest plugin and platform MCP
 export const UPDATE_TIMEOUT_MS = 600_000
 // An install that failed for a reason that may pass (the network, npm, the record of installed plugins locked by another session) is made again by the session itself: INSTALL_TRIES_MAX
@@ -120,7 +123,7 @@ export const loadWaitEnds = (load: UpdateRun['load']): number => (load === null 
 export const END_TIMEOUT_MS = 30_000
 // How long after a compaction that left the update waiting the plugin orders no other one for the same installed versions, as the dashboard does for the sessions its event stream serves.
 export const UPDATE_ORDER_PAUSE_MS = 4 * 60 * 60_000
-// after the end: the first own call and the tool list are tried until this long has passed, every AFTER_END_POLL_MS
+// after the end: the first own call and the tool list are tried until this long has passed, every AFTER_END_POLL_MS (a read that began before that still has its own STEP_READ_TIMEOUT_MS)
 export const AFTER_END_WAIT_MS = 60_000
 export const AFTER_END_POLL_MS = 2_000
 // how long a compaction may take to come back with a result before the step fails; a clear is judged at once
@@ -228,21 +231,21 @@ export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: b
   return failed === null && last === step ? { kind: 'already' } : { kind: 'refused' }
 }
 
-// What a ready does with the update, from the run and whether the session's own row still lists it as behind (`outdated`).
+// What a ready does with the update, from the run and what the session's own row says (`behind`, by behindOf: null is no verdict, as for a row that could not be read).
 //   'none'    nothing to update: no run, the update is done, the install still runs or its plugin is not loaded yet (the compaction or clear runs alone), a run
 //             whose session is no longer behind and whose compaction was not the failure, or a step cut off with no failure recorded yet.
 //   'install' the install failed: it starts again at once (detached), without the wait for its next try; the compaction or clear runs alone and reports nothing.
-//   'server'  the install is done (`waiting`), or the server step failed before: the whole server step runs, then the compaction or clear.
+//   'server'  the install is done (`waiting`) and the row lists the session as behind, or the server step failed before and the row does not say that the session runs the versions it must
+//             (no verdict counts: the server that failed may be why the row cannot be read): the whole server step runs, then the compaction or clear.
 //   'compact' the server step passed and the compaction or clear failed: only that, reported `compact` again.
 export type ReadyAction = 'none' | 'install' | 'server' | 'compact'
 
-export function readyAction(run: UpdateRun | null, outdated: boolean): ReadyAction {
+export function readyAction(run: UpdateRun | null, behind: boolean | null): ReadyAction {
   if (run === null || run.step === 'done' || run.busy) return 'none'
   if (run.step === 'update') return run.failed !== null ? 'install' : 'none'
   if (run.step === 'compact') return run.failed !== null ? 'compact' : 'none'
-  // waiting, or server (failed): only a session still listed as behind has a server to replace
-  if (!outdated) return 'none'
-  return run.step === 'waiting' || run.failed !== null ? 'server' : 'none'
+  if (run.step === 'waiting') return behind === true ? 'server' : 'none'
+  return run.failed !== null && behind !== false ? 'server' : 'none'
 }
 
 // What a step's failure means, judged from the session's state now (`behind`: its own row read, `behindOf`) and whether the failure is one no automatic step can get past

@@ -21,7 +21,7 @@ watch_out_for:
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385]
+  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385, CP-387]
   plans: [PLAN-169]
 ---
 
@@ -178,11 +178,14 @@ first, then the compaction or clear runs. It is used at the three places the plu
 acts on a ready: `startReadyCompaction` for a `/compact` and for a clear the agent
 chose, and `runReset` for the ready list's clear.
 
-It acts only when the session's own row still lists it as behind (`readyAction`):
+It reads the session's own row first, and `readyAction` decides:
 
 - a failed `update` starts the install again at once (the compaction or clear runs alone and
   reports nothing);
-- `waiting` or a failed `server` runs the whole server step;
+- `waiting` runs the whole server step when the row lists the session as behind;
+- a failed `server` runs the whole server step again unless the row says that the session
+  runs the versions it must. A row that could not be read counts as no verdict and the step
+  runs: the server that failed may be why the read got no answer (CP-387);
 - a failed `compact` runs only the compaction (reported `compact` again);
 - an install still running, or not loaded yet, means the compaction or clear runs
   alone.
@@ -231,6 +234,15 @@ parts, in order.
    `restart_notice` whose description starts exactly `@50arms/platform-mcp <version>.
    ` with the row's version. Only that marker counts as proof that the server
    switched.
+
+**A server that never answers (CP-387).** It is UNVERIFIED whether Claude Code ends a
+call that gets no answer, so the plugin puts a limit of its own on every read the step
+waits for: `STEP_READ_TIMEOUT_MS` (20 s) on each read of the session's own row
+(`readOwnRow`: before the step, in the checks, and when a failure is judged) and on the
+tool list. A read that comes too late is no verdict. The step then ends as failed with
+the reason kept on the run and nothing reported failed, the compaction or clear runs,
+and the next ready runs the whole step again. The version to reach is kept on the run
+(`minimum`), since that ready may not be able to read the row.
 
 ## Step `compact`
 
@@ -443,7 +455,8 @@ Anything new goes into the launcher.
 - `50arms/tests/session-update.test.tsx` (pure), `plugin-update.test.mjs` (the install
   script).
 - `50arms/tests/session-update-hooks.test.tsx` (the kit: `d.world.processes['node
-  <script file>']` answers each script, `noticeDescription`, `clientVersions`; a
+  <script file>']` answers each script, `noticeDescription`, `clientVersions`,
+  `apiHangs` for a server that answers no call; a
   session the stream refuses: `d.relay.server.stopped`,
   `d.world.bundle.events['session.update_ready']`).
 - `compaction-control.test.tsx` (the release of the ready answer, pure),
