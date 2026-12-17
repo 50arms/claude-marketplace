@@ -154,6 +154,10 @@ export const movedText = (card: string, path: string): string =>
 export const wentOnText = (card: string, cause: string): string =>
   `The plugin could not put this session in ${card}'s worktree (${cause}). Its edits and sub-agent starts go on where it stands, and the plugin does not try again there. Work in ${card}'s worktree by its full path, or enter it with EnterWorktree once that is possible.`
 
+// told when the session was taken out of the worktree (`from`) and stands in `to`: its relative paths and plain git commands act on another checkout from here on
+export const leftText = (card: string, from: string, to: string): string =>
+  `The plugin took this session out of ${card}'s worktree, because the session let go of ${card} or its work is over. This session now stands in ${to}, which other sessions may use too: a relative path, and a git command that names no folder, act there and say nothing of ${card}. The worktree it left is ${from}, which this move did not change. Clean up and check ${card}'s work by that full path, for example with git -C "${from}" status.`
+
 // told when taking the session out of the worktree failed: the one call to make
 export const leaveFailedText = (card: string, cause: string): string =>
   `The plugin could not take this session out of ${card}'s worktree (${cause}). Call ExitWorktree with action keep when you are done there; nothing is lost.`
