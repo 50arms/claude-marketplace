@@ -6,8 +6,8 @@
 // update-plugins.sh, this proves the bump is actually LIVE on this
 // machine rather than assuming a zero exit from update-plugins.sh means
 // so. It reads this machine's installed_plugins.json + plugin cache
-// directly and compares every live row against the version just
-// published.
+// directly and compares every row a session loads against the version
+// just published.
 //
 // Rules (no silent defaults, no read-time fallbacks — every shape
 // question is either satisfied or an error):
@@ -18,11 +18,15 @@
 //   - a user-scope row is REQUIRED. No user-scope row among the plugin's
 //     entries is an ERROR.
 //   - a row's `projectPath`, when present, is checked with
-//     fs.lstatSync in a try/catch (not fs.existsSync, which follows
-//     symlinks/junctions and can misreport a dangling one) — a path
-//     that no longer exists on disk is SKIPPED, not failed.
-//   - every row whose projectPath exists (or has none, i.e. user scope)
-//     must have `version === expected`.
+//     fs.lstatSync (not fs.existsSync, which follows symlinks/junctions
+//     and can misreport a dangling one) — a path that no longer exists
+//     on disk is SKIPPED, not failed.
+//   - every row Claude Code loads for some session must have
+//     `version === expected`: the user row, and for each project folder
+//     that exists, the row `loadedRow` picks for it (CP-352). The update
+//     command never reaches any other row (a git worktree's own, behind
+//     an earlier row that applies there), so such a row keeps its old
+//     version: it is named as SKIPPED, not failed.
 //   - the newest version directory under <cacheRoot>/<plugin> must also
 //     equal `expected`.
 //
@@ -36,6 +40,7 @@
 
 import fs from "fs";
 import path from "path";
+import { loadedRow } from "../50arms/scripts/lib/plugin-update.mjs";
 import { compareVersions } from "./lib/marketplace.mjs";
 
 const RED = "\x1b[0;31m";
@@ -51,6 +56,15 @@ function info(msg) {
 }
 function ok(msg) {
   process.stdout.write(`${GREEN}${msg}${NC}\n`);
+}
+
+/** Whether the row's project folder is there (a user row has none). lstat, so a dangling link still counts as there. */
+function folderExists(row) {
+  return !row.projectPath || fs.lstatSync(row.projectPath, { throwIfNoEntry: false }) !== undefined;
+}
+
+function labelOf(row) {
+  return row.scope === "user" ? "user" : `${row.scope} @ ${row.projectPath ? path.basename(row.projectPath) : "?"}`;
 }
 
 function main() {
@@ -125,23 +139,19 @@ function main() {
     failed = true;
   }
 
-  for (const entry of entries) {
-    const label =
-      entry.scope === "user"
-        ? "user"
-        : `${entry.scope} @ ${entry.projectPath ? path.basename(entry.projectPath) : "?"}`;
+  const loaded = new Set(
+    entries.filter(folderExists).map((entry) => (entry.projectPath ? loadedRow(entries, entry.projectPath) : entry))
+  );
 
-    if (entry.projectPath) {
-      let exists = true;
-      try {
-        fs.lstatSync(entry.projectPath);
-      } catch {
-        exists = false;
-      }
-      if (!exists) {
-        info(`  ${plugin} [${label}]: SKIPPED (project path missing: ${entry.projectPath})`);
-        continue;
-      }
+  for (const entry of entries) {
+    const label = labelOf(entry);
+
+    if (!loaded.has(entry)) {
+      const why = folderExists(entry)
+        ? `at v${entry.version}, never loaded: a session there loads the [${labelOf(loadedRow(entries, entry.projectPath))}] row`
+        : `project path missing: ${entry.projectPath}`;
+      info(`  ${plugin} [${label}]: SKIPPED (${why})`);
+      continue;
     }
 
     if (entry.version === expected) {

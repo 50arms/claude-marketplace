@@ -186,8 +186,11 @@ record never leaves every session on the old plugin:
    and the desktop app disables Claude Code's own plugin auto-update, so a push alone leaves
    every project on the old version, silently.
 4. Verify, with `scripts/verify-delivery.mjs`, that every installed plugin of the marketplace
-   is recorded at the version the landed commit carries in every install row and its newest
-   cached version is that one.
+   is recorded at the version the landed commit carries in every install row a session loads,
+   and its newest cached version is that one. Which rows those are is the rule of `loadedRow`
+   ("The row a session loads" in `topic.update-in-place`). `plugin update` never reaches any
+   other row, such as a git worktree's own, so the check names it with its version and does
+   not fail on it (CP-352).
 5. Fast-forward the worktree that has `main` checked out to the landed commit, failing when
    none has, and naming the live check when one has it out. That worktree is the operator's
    preview folder `.claude/worktrees/preview`, which `CLAUDE_CODE_PLUGIN_DIRS` loads and
