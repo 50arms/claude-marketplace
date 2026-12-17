@@ -293,7 +293,7 @@ nothing to carry the briefing. So `classic.SessionStart` detaches `resumeAfterCo
   after its warning line.
 - A turn that began while the reads ran is the person's: the built briefing goes into that
   running turn as a note by the relay's one note path (`appendTrackedNote`, shared with
-  `issueEvent`, so a turn that ends with no tool result after it still tells the briefing once
+  `issueLine`, so a turn that ends with no tool result after it still tells the briefing once
   as a prompt), and no prompt queues. A refused note puts the start back for the next tool
   result.
 - A prompt the session refuses is a toast and the start goes back.
