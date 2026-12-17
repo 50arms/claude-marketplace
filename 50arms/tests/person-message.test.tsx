@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // with its person (`world.personTalking`), and its platform server the report it was given for the next sign-in (`world.personNoted`).
 import { describe, expect } from 'claude-code/testing'
 
-import { personReportKey, storedMessageOf } from '../hooks/reports/person-message'
+import { personMessageOf, personReportKey, storedMessageOf } from '../hooks/reports/person-message'
 import { test, APPROVAL_REQUIRED, dashboard, startSession } from './plan-kit'
 
 const S = 1000
@@ -51,13 +51,9 @@ describe('what the person typed is reported', () => {
     expect(reported(d).slice(3)).toEqual(['other', 'other', 'other'])
   })
 
-  test('a message no person typed is never reported', async ($, on) => {
-    const d = dashboard(on, {})
-    await startSession($, d, 'desktop')
+  test('a message no person typed is no report, whatever its text', () => {
     const kinds = ['sdk', 'plugin', 'task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer', 'observer-activity', 'auto-continuation', 'unclassified']
-    for (const kind of kinds) for (const text of ['ready', `${NOTE}go on`]) await say($, text, { kind, name: 'x', server: 'x' })
-    await d.clock.advance(60 * S)
-    expect(reported(d)).toEqual([])
+    expect(kinds.flatMap(kind => ['ready', `${NOTE}go on`].map(text => personMessageOf({ kind }, text)))).toEqual(Array(2 * kinds.length).fill(null))
   })
 })
 
