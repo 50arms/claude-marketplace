@@ -81,7 +81,7 @@ itself, or an error.
 | an install failed | 7 tries ("The install"), then an error |
 | the app did not load the plugin | 5 asks ("Loading the installed plugin"), then an error |
 | the dashboard did not take a report the session depends on, whatever the reason: `waiting`, which makes it order the compaction, or the failure of a step with no try left | the report is owed from the write that moves the run there (`unreported`), and is sent again after growing waits, at most 15 minutes, until it is taken (`untilReported`), also after a reload; a `waiting` refused because the `update` report was lost is sent after that one again |
-| the notice of a refused session was not told (no bundle, a prompt not taken, a reload on the way), or its 4 hour pause runs | the notice counts as told only once its prompt has entered, and the idle check runs while one is owed (`owesNotice`) |
+| the notice of a refused session was not told (no bundle, a prompt not taken, a reload on the way), or its 4 hour pause runs | the notice counts as told only once Claude Code's prompt call was made, is owed again when that call is refused, and the idle check runs while one is owed (`owesNotice`) |
 | the server step or the compaction failed, and the row lists the session behind | back to `waiting` through the install; 50 Arms orders the compaction |
 | the server step or the compaction failed, and the row could not be read | 6 tries of the session's own ("A server that never answers"), then an error |
 | the plugin reloads | "Reload" below |
@@ -344,8 +344,14 @@ tells the agent only that its events are delayed, and the relay asks again on it
   (`tellHeldStop`).
 - A session under no compaction handshake (its control file says `control: null`) is
   told the notice like any other (CP-343: its ready is answered with a release too).
-- A text the bundle cannot be read for is a toast and the claim is given back;
-  `syncCompaction` tries again at every turn and idle check.
+- **When it counts as told:** once Claude Code's prompt call was made, as the relay counts
+  an event (`topic.plan-event-relay`), never when that call settles, which it may not do
+  after a reload. Until then the notice on its way is held in the module's memory, so a
+  reload before the call finds it still owed. A text the bundle cannot be read for, or a
+  refused call, leaves it owed with no toast, and `syncCompaction` tries again at every turn
+  and idle check.
+- Each install that reaches `waiting` owes a notice of its own, whatever the agent was told
+  before (an earlier version's notice, or the server's own words after a failed install).
 - A stop with no update to start (a session that is not the desktop's, one whose row says it
   runs the versions it must, or one whose update ended in an error) is told in the server's
   own words.
@@ -385,7 +391,9 @@ one or revert the plugin release.
   versions already (`updateIsComing`). Every message, the hold lines and the stale server
   line too, also asks the session's tool list (`isUpdating`): one that names a server at
   the version to reach proves that nothing is left to apply, and needs no answer of the
-  server.
+  server. The list names no plugin version, so for an update that only the plugin's
+  required version started, the session's row alone can tell: the relay reads it at the
+  server's first answer.
 - These are the hold lines `plugin_outdated`, `stale_mcp` and `relay_broken`
   (`HOLD_FIXES`), `staleMcpLine`, the unreadable compaction file of an older server, a
   queued event the plugin cannot read, the server's stops `credential_mismatch` and
@@ -418,7 +426,8 @@ with the run a load finds (its task died with the old module), by its step:
   never started, starts now (`startOwedAct`);
 - at `compact`, the step is continued, not failed: the compaction or clear starts if it had
   not, and the step is judged by what it comes back with;
-- at `waiting`, nothing, unless its report is still owed;
+- at `waiting`, nothing, unless its report is still owed, or the server step had just taken
+  the run: then a ready's claim runs the whole update again (below);
 - a step that failed waits on for the session's own next try.
 
 **The ready's compaction is owed from the claim on (CP-389).** The release is spent

@@ -945,6 +945,13 @@ describe('a reload in the middle of an update, and a clear that ended the proces
       expect(d.compactRuns).toHaveLength(1)
     })
 
+    test('while the server step had just taken the waiting update, the whole update and the compaction run, once', async ($, on) => {
+      const d = await reloaded($, on, RUN({ step: 'waiting', busy: true, how: 'compact' }), CLAIM())
+      await compactionComes($, d)
+      expect(progress(d).map((b: any) => b.step)).toEqual(['server', 'compact', 'done'])
+      expect(d.compactRuns).toHaveLength(1)
+    })
+
     test('while the update still installed, the compaction runs once', async ($, on) => {
       const d = await reloaded($, on, RUN({ step: 'update', installed: null, how: null }), CLAIM())
       await d.clock.settle()
@@ -1230,12 +1237,43 @@ describe('a session whose server the event stream refused', () => {
   })
 
   // CP-389: a reload ends the module that carries the notice, and nothing else tells an idle session whose stream is stopped
-  test('the notice counts as told only once its prompt has entered the session', async ($, on) => {
+  test('the notice counts as told only once it was handed to the session', async ($, on) => {
     const d = await refusedSession($, on)
     let enteredByThen = -1
     d.beforeWriteWhere('outdatedStop', (stop: any) => stop?.told === true, async () => void (enteredByThen = noticesTold(d).length))
     await streamStops(d)
     expect(enteredByThen).toBe(1)
+  })
+
+  test('a notice whose prompt Claude Code keeps for later is told once, and the next install\'s is told again in the same idle session', async ($, on) => {
+    let versions = BEHIND as unknown
+    const d = await refusedSession($, on, { stopped: true, versions: () => versions })
+    expect(noticesTold(d)).toHaveLength(1)
+    await d.clock.advance(120_000)
+    expect(noticesTold(d)).toHaveLength(1)
+    // a higher version is required while the update waits, and a connect reads the session's row
+    versions = HIGHER
+    await $.tool.call({ tool: CONNECT_TOOL, target: 'PLAN-23' } as any)
+    await d.clock.settle()
+    expect(progress(d).filter((b: any) => b.step === 'waiting')).toHaveLength(2)
+    expect(noticesTold(d)).toHaveLength(2)
+  })
+
+  test('an idle session whose install had failed for good is told its update is ready once a later install succeeds', async ($, on) => {
+    const ready = { answer: '' }
+    const d = await refusedSession($, on, { stopped: true, installFails: true, versions: () => BEHIND, readyReply: () => ready.answer })
+    await installTriesPass(d)
+    expect(d.relay.told.join('\n')).toContain('events stopped')
+    d.world.processes['node update-for-restart.mjs'] = UPDATED
+    // a ready makes one more try of the install (its release outlasts the hours the tries took on the wall clock)
+    ready.answer = readyAnswer(READY_RELEASE('rel-9', 'compact', d.clock.now() + 24 * 60 * 60_000))
+    await $.turn.start(START)
+    await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
+    await $.turn.complete(TURN)
+    await d.clock.advance(10_000)
+    await d.clock.settle()
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+    expect(noticesTold(d)).toHaveLength(1)
   })
 
   // CP-389: an idle session begins no turn, so nothing told it once the pause had passed
