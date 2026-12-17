@@ -1,4 +1,4 @@
-import type { ReadyJob, ReadyLoop } from '../../types'
+import type { ReadyJob, ReadyLoop, ShellStart } from '../../types'
 import { heldForInput } from '../relay/text'
 
 // A session connected to 50 Arms waits in its team's list of ready agents for its folder's repo unless it holds a card or a plan (DEC-4888: one mode, no ready word). Its sign-in puts it on the list; it is handed work, and after
@@ -13,16 +13,20 @@ export const CLEARED_PATH = '/api/plan-sessions/me/cleared'
 export const READY_TICK_MS = 60_000
 
 export const READY_STOPPED = 'You stopped this session, so it left the ready list. It rejoins when you send it a message.'
-export const READY_SHELL_HOLDS_RESET = 'Ready list: the job is over, and this session clears and rejoins when its background task has ended.'
+// What the model is told once when background tasks hold the clear it agreed to: it is the one that knows whether a task still matters and can stop it. The plugin's own words, since the hold is the plugin's: no event of the bundle is for it.
+export const readyTasksHoldClear = (tasks: string): string =>
+  `Ready list: your job is over and you agreed to the clear, but this session cannot clear and go back on the ready list while a background task started in it still runs. Still running: ${tasks}. Stop each one you no longer need now, with TaskStop and its id. Leave alone one you still need: nothing but you or its own end stops it. Once the last one has ended, this session clears and goes back on the ready list by itself, and you agree to nothing again.`
+// One running background task as that text names it. `start` is undefined for a task whose start was not recorded (it began under a plugin version that kept none).
+export const runningTask = (id: string, start: ShellStart | undefined): string => {
+  if (start === undefined) return `${id} (start time not recorded)`
+  return `${id} (${start.label === null ? '' : `"${start.label}", `}running since ${new Date(start.startedAt).toISOString()})`
+}
 // what the model is told when the sign-in is refused for want of a team agent: the server's own instruction, and the cap that stops it when the refusal names one
 export const readyAgentRefusalNote = (refusal: { instruction: string; cap?: unknown; limit?: unknown; held?: unknown; raised_by?: unknown }): string => {
   const cap = typeof refusal.cap === 'string' ? ` The cap is the ${refusal.cap} cap: ${String(refusal.held)} of ${String(refusal.limit)} agent sessions are in use${typeof refusal.raised_by === 'string' ? `, and ${refusal.raised_by} can raise it` : ''}.` : ''
   return `Ready list: ${refusal.instruction}${cap}`
 }
 export const READY_NO_AGENT_AGAIN = 'No team agent is free for this session, so it is not on the ready list. It joins when one is.'
-// an MCP server older than the plugin never writes the clear file, so 50 Arms' ask to clear never reaches the model and nothing is released: what is off, why, and the fix
-export const READY_RELAY_OLDER =
-  "Ready list: this session's 50 Arms MCP server is older than the plugin, so 50 Arms cannot ask it to clear after a job, and it stays on a finished job instead of rejoining the list. Reconnect the 50 Arms MCP server (/mcp) or start a new session to fix it."
 export const readyRevoked = (by: string) => `This session left the ready list: ${by} revoked its access.`
 export const readyJoined = (repo: string) => `Waiting on the ready list for ${repo}.`
 export const readyRejoined = (repo: string) => `Job finished: this session cleared and is back on the ready list for ${repo}.`
@@ -32,7 +36,7 @@ export const readyFailed = (what: string, why: string) => `Ready list: ${what} f
 export const READY_TITLE_ICON = '✅'
 export const readyTitle = (agentName: string): string => `${READY_TITLE_ICON} ${agentName}: Waiting for job...`
 
-export const joiningLoop = (): ReadyLoop => ({ phase: 'joining', rejoining: false, told: null, agentName: null, agentBlockTold: null })
+export const joiningLoop = (): ReadyLoop => ({ phase: 'joining', rejoining: false, told: null, agentName: null, agentBlockTold: null, tasksHoldTold: null })
 
 // The words a refused command carries when a person's Stop refused it: `remote-cancel` for a command the Stop interrupted, and Claude Code's hold for one issued after it.
 export const stoppedByPerson = (failure: string): boolean => /remote-cancel/i.test(failure) || heldForInput(failure)
@@ -91,8 +95,7 @@ export function serverLoopOf(body: any, route: string): ServerLoop | null {
   if (job?.kind === 'plan' && typeof job.id === 'number') return { repo: loop.repo, job: { kind: 'plan', id: job.id }, ended: loop.ended, releaseId }
   if (job?.kind === 'job' && typeof job.queue_item_id === 'number') return { repo: loop.repo, job: { kind: 'job', queue_item_id: job.queue_item_id }, ended: loop.ended, releaseId }
   if ((job?.kind === 'behavior_policy' || job?.kind === 'behavior_policy_group') && typeof job.id === 'string' && job.id !== '') return { repo: loop.repo, job: { kind: job.kind, id: job.id }, ended: loop.ended, releaseId }
-  // `docs_merge` is the docs merge job's new name and `docs_land` its old one: a dashboard sends the new name only to a plugin that reads it, so both are read alike while servers send either.
-  if ((job?.kind === 'docs_merge' || job?.kind === 'docs_land') && Number.isInteger(job.accept_id)) return { repo: loop.repo, job: { kind: job.kind, accept_id: job.accept_id }, ended: loop.ended, releaseId }
+  if (job?.kind === 'docs_merge' && Number.isInteger(job.accept_id)) return { repo: loop.repo, job: { kind: 'docs_merge', accept_id: job.accept_id }, ended: loop.ended, releaseId }
   throw bad('whose job is not a card, a plan, a queue job, a docs merge job, a behavior policy or a behavior policy group')
 }
 

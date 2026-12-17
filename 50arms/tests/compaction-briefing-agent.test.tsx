@@ -9,7 +9,7 @@ import { COMPACTED_MARK, SUB_BRIEFING, SURFACES, dashboard, startSession, test }
 
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
-const AGENT = { id: 'a1', type: '50arms:worker-sonnet-high', description: 'build the thing', status: 'running' }
+const AGENT = { id: 'a1', type: 'general-purpose', description: 'build the thing', status: 'running' }
 // the line only the main agent's briefing carries (a sub-agent's opens with the same words but names no plan; the running AGENT is listed in the main one, so the whole text is not pinned)
 const MAIN = 'Your plan is PLAN-23 50 Arms plugin.'
 const NAME = `${AGENT.type} ${AGENT.description}`
@@ -72,7 +72,7 @@ for (const surface of SURFACES) {
       const own = (await k.toolResult('a1')).join('\n')
       expect(own).toContain(SUB_BRIEFING('a1', NAME))
       expect(own).toContain('DX-9 In flight card (In Progress)')
-      expect(k.d.world.openRefReads.slice(before)).toEqual([{ plugin_version: expect.any(String), agent_id: 'a1', reply_to_file: true }])
+      expect(k.d.world.openRefReads.slice(before)).toEqual([{ plugin_version: expect.any(String), agent_id: 'a1', reply_to_file: true, conversation: 'a1' }])
     })
 
     test("the main agent's own automatic compaction still briefs the main agent once, and no sub-agent", async ($, on) => {

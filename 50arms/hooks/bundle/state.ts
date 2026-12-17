@@ -2,11 +2,11 @@
 // context's next hook, and the report queue. Its type, its empty value and the rules of what waits, what is being told, what is owed and what is kept; the other rules that change it are in bundle.ts, hold.ts and reports.ts.
 
 import { replacesConversation, startMoment } from '../context/events'
-import { MOMENT_EVENTS, mainContext, rewindTold } from './bundle'
+import { mainContext, rewindTold } from './bundle'
 import { fitDelivery, type Item } from './fit'
 import { NO_HOLDS } from './hold'
 import { EMPTY_QUEUE, enqueueDelivery, type Item as Report } from './reports'
-import type { Behavior, MomentAt, MomentTry, PendingStart, RoleClaim, SessionMoment, Told } from '../../types'
+import type { Behavior, MomentAt, MomentTry, OwedEvent, PendingStart, RoleClaim, Told } from '../../types'
 
 export type { Behavior, MomentTry, RoleClaim }
 
@@ -28,8 +28,11 @@ export const startArrived = (cur: Behavior, start: NonNullable<PendingStart>): B
   const ended = triesPutBack(cur, () => true)
   return { ...(replacesConversation(start.source) ? { ...nothingTold(ended), conversation: ended.conversation + 1 } : ended), pendingStart: start }
 }
-// No role, no policy parts and no once-only text (`emptied`) was told. A role kept for the next hook goes: it is told afresh, whole. What else is kept was counted told and reported, so it is still told
-const nothingTold = (cur: Behavior): Behavior => ({ ...cur, roleTold: null, partsTold: null, emptied: true, kept: keptAs(cur.kept, mainContext, (cur.kept[mainContext] ?? []).filter(i => !i.role)) })
+// What an earlier release left that cannot be read (an event the main conversation owes, a moment with no id) goes with the conversation it was owed to. No role, no policy parts and no once-only text (`emptied`) was told. A role kept for the next hook goes: it is told afresh, whole. What else is kept was counted told and reported, so it is still told
+const nothingTold = (cur: Behavior): Behavior => ({ ...cur, owed: Object.fromEntries(Object.entries(cur.owed).filter(([key]) => key !== mainContext)), owedMoments: cur.owedMoments.filter(o => hasMomentId(o)), roleTold: null, partsTold: null, emptied: true, kept: keptAs(cur.kept, mainContext, (cur.kept[mainContext] ?? []).filter(i => !i.role)) })
+
+// An occurrence a release below 0.20.0 left has no id, so it can never be read.
+export const hasMomentId = (at: { momentId?: unknown }): boolean => typeof at.momentId === 'string' && at.momentId !== ''
 
 // A start made or given back for the next hook: never over one that arrived meanwhile.
 export const startWaits = (cur: Behavior, start: NonNullable<PendingStart>): Behavior => (cur.pendingStart !== null ? cur : { ...cur, pendingStart: start })
@@ -153,51 +156,42 @@ const claimed = (cur: Behavior, claim: RoleClaim | null): Behavior => (claim ===
 const unclaimed = (cur: Behavior, claim: RoleClaim | null): Behavior =>
   claim === null ? cur : { ...cur, ...(claim.role && cur.roleTold === claim.key ? { roleTold: null } : {}), ...(claim.parts && cur.partsTold === claim.key ? { partsTold: null } : {}) }
 
-export const owe = (owed: Record<string, string[]>, key: string, event: string): Record<string, string[]> => {
+// A start event owed once per context, kept as its hook saw it.
+export const owe = (owed: Record<string, OwedEvent[]>, key: string, at: OwedEvent): Record<string, OwedEvent[]> => {
   const list = owed[key] ?? []
-  return list.includes(event) ? owed : { ...owed, [key]: [...list, event] }
+  return list.some(o => o.event === at.event) ? owed : { ...owed, [key]: [...list, at] }
 }
 
 // What a call that tells `event` does with the context's owed start events. `only`: it tells nothing but them (the refusal of the next tool call).
 // Any other call leaves them owed: it has no right to use them up. An owed event the call tells itself is told once, so it leaves the list either way.
 export type OwedTaking = 'none' | 'only'
 
-export const settleOwed = (owed: Record<string, string[]>, key: string, event: string, taking: OwedTaking): { events: string[]; owed: Record<string, string[]> } => {
+export const settleOwed = (owed: Record<string, OwedEvent[]>, key: string, event: string, taking: OwedTaking): { events: OwedEvent[]; owed: Record<string, OwedEvent[]> } => {
   const list = owed[key] ?? []
   const events = taking === 'none' ? [] : list
-  const left = list.filter(o => !events.includes(o) && o !== event)
+  const left = list.filter(o => !events.includes(o) && o.event !== event)
   if (left.length === list.length) return { events, owed }
   const { [key]: _taken, ...rest } = owed
   return { events, owed: left.length === 0 ? rest : { ...rest, [key]: left } }
 }
 
-// The start state an earlier release left in `$.state`: it owed the main conversation's start by the session event it was told as, knew no owed moments, and kept the start to be told (`pendingStart`, with no occurrence id) and the entries kept for a next
-// hook (`overflow`) in values of their own.
-type MomentState = 'pendingStart' | 'owedMoments' | 'telling' | 'kept' | 'conversation' | 'emptied'
-export type EarlierBehavior = Omit<Behavior, MomentState> & Partial<Pick<Behavior, MomentState>>
-export type EarlierPendingStart = Omit<NonNullable<PendingStart>, 'momentId'> | null
+// a value that lacks any of the main conversation's moment fields was not written by this release (a release below 0.20.0 wrote such values), so none of it is read. It is replaced by this release's empty value, in
+// which the main conversation owes UNREADABLE_START, an event no bundle lists: its next tool call holds it with the reason (register.tsx `tellEvent`) and it stays held until the conversation is replaced (`nothingTold`).
+export const UNREADABLE_START = 'state.below_0_20_0'
+const MOMENT_FIELDS = ['pendingStart', 'owedMoments', 'telling', 'kept', 'conversation', 'emptied'] as const
+export const lacksMoments = (v: Behavior): boolean => MOMENT_FIELDS.some(f => (v as Partial<Behavior>)[f] === undefined)
+// ... and what starts the session over, in a session with no update under way
+export const OLD_STATE_FIX = 'start a new session'
+export const HELD_AS_UNREADABLE: Behavior = { ...NO_BEHAVIOR, owed: { [mainContext]: [owedAt(UNREADABLE_START)] } }
 
-const momentOfEvent = (event: string): SessionMoment | null => (Object.keys(MOMENT_EVENTS) as SessionMoment[]).find(m => MOMENT_EVENTS[m] === event) ?? null
+// An owed event with no matcher field and no slot: what a release that kept only the owed event's name knew of it.
+export function owedAt(event: string): OwedEvent {
+  return { event, matchers: {}, extra: {} }
+}
 
-// That state in this release's shape. Each start the main conversation owes by one of the four session events becomes the owed moment it stands for, and the start to be told and the kept entries move in here, each start with an id of its own (`mint`), so every
-// read of it names its occurrence. The earlier release forgot what a compaction or a clear emptied as it told it, so for one still untold it is forgotten here. An owed event of any other kind is kept, and a value with nothing of the earlier release in it comes
-// back as given. After a revert to that release and a release that follows it, the earlier forms stand beside this release's fields, which that release kept as it found them: they are converted all the same, and the start it recorded is the newer one.
-export function startStateOfEarlierRelease(behavior: EarlierBehavior, pending: EarlierPendingStart, overflow: Behavior['kept'], mint: () => string): Behavior {
-  const main = behavior.owed[mainContext] ?? []
-  const moments = main.map(momentOfEvent).filter((m): m is SessionMoment => m !== null)
-  if (behavior.telling !== undefined && moments.length === 0 && pending === null && Object.keys(overflow).length === 0) return behavior as Behavior
-  const left = main.filter(e => momentOfEvent(e) === null)
-  const { [mainContext]: _was, ...rest } = behavior.owed
-  const shaped: Behavior = {
-    ...behavior,
-    owed: left.length === 0 ? rest : { ...rest, [mainContext]: left },
-    pendingStart: behavior.pendingStart ?? null,
-    owedMoments: moments.reduce((acc, moment) => oweMoment(acc, { moment, momentId: mint() }), behavior.owedMoments ?? []),
-    telling: behavior.telling ?? [],
-    kept: { ...behavior.kept, ...overflow },
-    conversation: behavior.conversation ?? 0,
-    emptied: behavior.emptied ?? false,
-  }
-  const told = moments.some(m => m === 'compaction' || m === 'clear') ? nothingTold(shaped) : shaped
-  return pending === null ? told : startArrived(told, { ...pending, momentId: mint() })
+// A value whose owed entries are bare event names was written by a release that kept no matcher field or slot of an owed start. Each is read as that event with none, as that release would have told it; any other value comes back as given.
+export function owedOfEarlierRelease(v: Behavior): Behavior {
+  const lists = Object.entries(v.owed as Record<string, (OwedEvent | string)[]>)
+  if (!lists.some(([, list]) => list.some(o => typeof o === 'string'))) return v
+  return { ...v, owed: Object.fromEntries(lists.map(([key, list]) => [key, list.map(o => (typeof o === 'string' ? owedAt(o) : o))])) }
 }

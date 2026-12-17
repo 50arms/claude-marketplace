@@ -1,5 +1,6 @@
-// the same answer reaches a plan session that accepts a red batch's fix job beside its plan (`POST /api/dispatch-queue/fix-jobs/<card>/accept` answers `{fixJob}`, the connect's shape), which
-// makes no connect. A plan's folder may be another repo's, so that path first proves the folder is the job's repo (`folderIsRepoError`); a connect's folder is the job's repo by the ready list.
+// the same answer reaches a session holding a plan or a card that accepts a queued Job card beside it (`POST /api/dispatch-queue/jobs/<card>/accept` answers `{fixJob}`, the connect's shape, for a fix
+// job), which makes no connect. Its folder may be another repo's, so that path first proves the folder is the job's repo (`folderIsRepoError`); a connect's folder is the job's repo by the ready list.
+// Either way the command runs from the repo's main checkout, so a session standing in a card's worktree gets the job's worktree beside it.
 // A queued fix job a ready session answers its connect message with. 50 Arms asks a ready session to connect to a queued card or plan; the session answers with `session_connect` and the target, and
 // the connect itself binds the session to the job (the hold is on the server, so a reload of this module never releases it). For a fix Job card the connect's answer carries `fixJob`: the repo's own
 // worktree command and the branch and commit to make it for. The plugin runs that command before the model is told the connect's answer, and adds one line to the answer: the worktree's path, or why it
@@ -47,9 +48,12 @@ export function folderIsRepoError(repo: string | null, folder: FolderRepo, repoR
 // Whether the folder is proven to be ANOTHER repo's checkout: its origin and the job repo's registered remote are both known and differ. Every other doubt (no origin, no remote, no repo) is not a proof.
 export const folderIsOtherRepo = (folder: FolderRepo, repoRemote: string | null): boolean => 'origin' in folder && repoRemote !== null && folder.origin.toLowerCase() !== repoRemote.toLowerCase()
 
-// how much of a failed command's output the error quotes
-export const COMMAND_OUTPUT_MAX = 600
-const tail = (text: string) => (text.length > COMMAND_OUTPUT_MAX ? `…${text.slice(-COMMAND_OUTPUT_MAX)}` : text)
+// How much of a failed command's output the error quotes from each end: a command says first why it failed and last the way out, so a long output loses its middle
+export const COMMAND_OUTPUT_END_MAX = 600
+function quotedOutput(text: string): string {
+  const leftOut = text.length - 2 * COMMAND_OUTPUT_END_MAX
+  return leftOut > 0 ? `${text.slice(0, COMMAND_OUTPUT_END_MAX)} [… ${leftOut} characters left out …] ${text.slice(-COMMAND_OUTPUT_END_MAX)}` : text
+}
 
 const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
 
@@ -58,10 +62,10 @@ export function worktreePathOf(argv: readonly string[], run: { exitCode: number;
   const command = argv.join(' ')
   if (run.exitCode !== 0) {
     const output = (run.stderr.trim() !== '' ? run.stderr : run.stdout).trim()
-    return { error: `the worktree command \`${command}\` exited ${run.exitCode}${output === '' ? '' : `: ${tail(output)}`}` }
+    return { error: `the worktree command \`${command}\` exited ${run.exitCode}${output === '' ? '' : `: ${quotedOutput(output)}`}` }
   }
   const last = run.stdout.replace(/\s+$/, '').split(/\r?\n/).at(-1)?.trim() ?? ''
-  if (!isAbsolute(last)) return { error: `the worktree command \`${command}\` printed no worktree path as its last line${last === '' ? '' : ` (it printed: ${tail(last)})`}` }
+  if (!isAbsolute(last)) return { error: `the worktree command \`${command}\` printed no worktree path as its last line${last === '' ? '' : ` (it printed: ${quotedOutput(last)})`}` }
   return { path: last }
 }
 
@@ -70,18 +74,18 @@ export const commandFailed = (argv: readonly string[], message: string) => `the 
 // A queued job is named by the card it is for, never by its queue item number, which no screen shows
 const jobOf = (card: string) => `the queued job for ${card}`
 
-// The line the connect's answer gains when the worktree is ready. A session that holds the card is moved into the worktree by the plugin before it edits a file or starts a sub-agent; a plan session that
-// accepts the job beside its plan is not moved (`moved` false) and works there by the path.
+// The line the connect's answer gains when the worktree is ready. A session that holds the card is moved into the worktree by the plugin before it edits a file or starts a sub-agent; a session that
+// accepts the job beside its plan or card is not moved (`moved` false) and works there by the path.
 export function worktreeReadyLine(card: string, path: string, worktree: Worktree, moved: boolean): string {
   const ready = `The plugin prepared ${jobOf(card)}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}.`
   if (moved) return `${ready} The plugin moves this session there before its first edit or sub-agent start, so edit and start sub-agents as you would in the session's own folder; the move leaves with the card.`
   return `${ready} Work there by its absolute path and \`git -C\`, and never cd into it.`
 }
 
-// The line it gains when the worktree could not be made. A connect's job went back to the queue with the error (the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan keeps the job with the session, which gives it back itself.
-export function worktreeFailedLine(card: string, error: string, how: 'connect' | { accept: string } = 'connect'): string {
+// The line it gains when the worktree could not be made. A connect's job went back to the queue with the error (the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan or card keeps the job with the session, which gives it back itself by `giveBack`, the give-back path of the route it accepted by.
+export function worktreeFailedLine(card: string, error: string, how: 'connect' | { giveBack: string } = 'connect'): string {
   const job = jobOf(card)
-  if (how !== 'connect') return `The plugin could not prepare ${job}'s worktree: ${error}. Do not brief a sub-agent to fix it here. This session still holds the job beside its plan. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry (a repeat accept answers the same job and writes nothing). Otherwise, or when this folder is not the job's repo, give the job back with \`POST /api/dispatch-queue/fix-jobs/${how.accept}/give-back\` through 50arms_api so another session can take it, and tell the person what failed.`
+  if (how !== 'connect') return `The plugin could not prepare ${job}'s worktree: ${error}. Do not brief a sub-agent to fix it here. This session still holds the job beside its plan or card. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry (a repeat accept answers the same job and writes nothing). Otherwise, or when this folder is not the job's repo, give the job back with \`POST ${how.giveBack}\` through 50arms_api so another session can take it, and tell the person what failed.`
   return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin gave the job back to the queue with that error, so this session no longer holds it. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), tell the person so it can be repaired; do not work the job.`
 }
 

@@ -6,7 +6,8 @@ import type { FloorReason, HoldReason } from './floor'
 import type { Hold, Holds, Retell } from '../../types'
 
 export type { Hold, Holds, Retell }
-import { floorText } from './floor'
+import { HOLD_FIXES, floorText } from './floor'
+import { fixFor } from '../update/session-update'
 
 // How long the plugin keeps asking after the first failure before the loading line becomes the hold line.
 export const RETRY_WINDOW_MS = 120_000
@@ -102,11 +103,12 @@ export function release(holds: Holds, key: string): { holds: Holds; ended: Hold 
 export type Phase = 'loading' | 'held'
 export const phaseOf = (hold: Hold, now: number): Phase => (now - hold.since < RETRY_WINDOW_MS ? 'loading' : 'held')
 
-// What a held context is told: the loading line during the retry window, then the hold line of the reason.
-export function holdLine(hold: Hold, now: number): string {
+// What a held context is told: the loading line during the retry window, then the hold line of the reason. `underWay`: the session's update in place is still to be applied (`updateUnderWay`).
+export function holdLine(hold: Hold, now: number, underWay: boolean): string {
   const since = hold.startedAt
   if (phaseOf(hold, now) === 'loading') return floorText('loading', { reason: hold.detail })
-  return floorText(hold.reason as FloorReason, { reason: hold.detail, since, ...hold.values })
+  const fix = HOLD_FIXES[hold.reason]
+  return floorText(hold.reason as FloorReason, { reason: hold.detail, since, ...(fix === undefined ? {} : { fix: fixFor(underWay, fix) }), ...hold.values })
 }
 
 // What a context reads, ahead of the texts it was owed, beside the result of its next tool call once its bundle arrived.

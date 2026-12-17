@@ -6,6 +6,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { CLEAR_MARK_PREFIX, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, compactionClearMarkKey, parseControlFile, usedReleaseKey } from '../hooks/compaction/control'
+import { OUTDATED_SERVER_FIX } from '../hooks/relay/text'
 import { relayLine } from '../hooks/relay/delivery'
 import { CLEARED_MARK, CLEARED_SESSION_ID, CLOCK_START, EVENT_TEXT, OWN_SESSION, RECORD_PATH, SESSION_ID, HOME_DIR, SURFACES, clearedMoment, dashboard, startSession, test } from './plan-kit'
 
@@ -25,8 +26,9 @@ describe('the control file carries the compaction mode (pure)', () => {
     expect(parse(fileText(control({ mode: 'compact' })))).toMatchObject({ kind: 'control', control: { mode: 'compact' } })
   })
 
-  test('a file with no mode is a relay older than the choice: it compacts, as it always did', () => {
-    expect(parse(fileText(control({ mode: undefined })))).toMatchObject({ kind: 'control', control: { mode: 'compact' } })
+  // CP-301: a file with no mode comes from a platform MCP server older than the plugin: unreadable, with the restart as its fix, never read as `compact`
+  test('a file with no mode is bad, with the restart to load the current platform MCP as its fix', () => {
+    expect(parse(fileText(control({ mode: undefined })))).toEqual({ kind: 'bad', reason: "mode missing: this session's platform MCP server is older than this plugin", fix: OUTDATED_SERVER_FIX })
   })
 
   test('a mode that is neither is a file the relay would not have written', () => {
@@ -75,20 +77,20 @@ for (const surface of SURFACES) {
       expect(compactRuns(d)).toEqual([])
     })
 
-    test('mode compact runs /compact and no /clear; a file with no mode does the same', async ($, on) => {
+    test('mode compact runs /compact and no /clear; a file with no mode runs neither', async ($, on) => {
       const d = await started($, on)
       d.world.files[CONTROL_FILE] = READY('compact', 'r1')
       await $.turn.complete(TURN)
       d.world.files[CONTROL_FILE] = READY(undefined, 'r2')
       await $.turn.complete(TURN)
-      expect(compactRuns(d)).toHaveLength(2)
+      expect(compactRuns(d)).toHaveLength(1)
       expect(d.clearRuns).toHaveLength(0)
     })
 
     test('a clear ready while a sub-agent runs compacts instead (never waits and never clears), and spends the release', async ($, on) => {
       on('classic.SubagentStart', () => ({}) as any)
       const d = await started($, on)
-      await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' } as any)
+      await $.classic.SubagentStart({ agent_id: 'a1b2c3', agent_type: 'general-purpose' } as any)
       d.world.files[CONTROL_FILE] = READY('clear')
       await $.turn.complete(TURN)
       await d.clock.settle()

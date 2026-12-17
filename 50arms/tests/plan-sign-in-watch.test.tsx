@@ -27,7 +27,8 @@ describe('a sign-in the model started', () => {
     await startSession($, d, 'desktop')
     await modelAsks($, d)
     // the watch repeats the model's own arguments, and tells nothing while the request is open
-    expect(connectCalls(d)[0].args).toEqual({ target: 'PLAN-23', title: 'PLAN-23: 50 Arms plugin' })
+    // the desktop model connect carries the thread's real title as the app holds it, never the title the model claimed
+    expect(connectCalls(d)[0].args).toEqual({ target: 'PLAN-23', title: 'PLAN-23 Agent mode' })
     await d.clock.advance(45_000)
     expect([...d.relay.told, ...woken(d)]).toEqual([])
     d.world.signIn.approved = true
@@ -209,5 +210,37 @@ describe('a sign-in the model started', () => {
     await d.clock.settle()
     expect(d.toasts).toContain('Sign in was denied.')
     expect([...d.relay.told, ...woken(d)]).toEqual([])
+  })
+})
+
+// CP-314 (dan, 2026-12-14: "this is the agents job, not the operators" and "that message needs to be delivered to the agent, not a toast"): a sign-in that finds no team agent free
+// wakes the model with 50 Arms' own words for it (propose an agent, which a person confirms), and the person is shown no toast
+describe('a sign-in that finds no team agent free', () => {
+  const PROPOSE = 'Propose an agent now.'
+  const NEEDED = JSON.stringify({ state: 'agent_needed', instruction: 'OLD WORDS', policies: [{ key: 'a', text: PROPOSE }] })
+
+  test('a press of Sign in: the model is woken to propose an agent, and no toast is shown', async ($, on) => {
+    const d = dashboard(on, { signedOut: 'signed-out' })
+    await startSession($, d, 'desktop')
+    const band = await $.ui.mount({ plugin: '50arms', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } } as any)
+    d.world.signIn.answer = { text: NEEDED }
+    await band.press({ key: 'sign-in' })
+    await d.clock.settle()
+    await d.clock.advance(45_000)
+    await d.clock.settle()
+    expect(woken(d)).toEqual([relayLine(PROPOSE)])
+    expect(d.toasts).toEqual([])
+  })
+
+  test("the model's own sign-in: the model is woken once to propose an agent, and no toast is shown", async ($, on) => {
+    const d = dashboard(on, { signedOut: 'signed-out' })
+    modelConnect(on)
+    await startSession($, d, 'desktop')
+    await modelAsks($, d)
+    d.world.signIn.answer = { text: NEEDED }
+    await d.clock.advance(45_000)
+    await d.clock.settle()
+    expect(woken(d)).toEqual([relayLine(PROPOSE)])
+    expect(d.toasts).toEqual([])
   })
 })

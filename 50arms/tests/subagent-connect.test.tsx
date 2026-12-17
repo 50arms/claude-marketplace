@@ -9,9 +9,10 @@ import { test, dashboard, startSession } from './plan-kit'
 
 const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
 const API = 'mcp__plugin_50arms_platform__50arms_api'
-const OLD_API = 'mcp__plugin_50arms_platform__danxbot_api'
 const ENGINE = { origin: { plugin: 'engine' } }
-const OWN = { origin: { plugin: '50arms' } }
+// the plugin's own call carries its load's id; a call in the loop of a sub-agent the plugin started carries the plugin's name and no load id (CP-330, EV-1448)
+const OWN = { origin: { plugin: '50arms', pluginId: '50arms@inline' } }
+const STARTED_SUB_AGENT = { origin: { plugin: '50arms' } }
 const connectCalls = (d: any) => d.calls.filter((c: any) => c.tool === 'session_connect')
 const apiConnects = (d: any) => d.calls.filter((c: any) => c.tool === '50arms_api' && /me\/connect/.test(String(c.args.path)))
 
@@ -27,6 +28,11 @@ describe('the refusal (pure)', () => {
   test("a sub-agent's connect that names neither goes through (it only signs in)", () => {
     expect(subagentSessionConnectRefusal({ agentId: 'a1' }, ENGINE)).toBeNull()
     expect(subagentSessionConnectRefusal({ agentId: 'a1', target: '' }, ENGINE)).toBeNull()
+  })
+
+  test("a sub-agent the plugin started is refused as any sub-agent is", () => {
+    expect(subagentSessionConnectRefusal({ agentId: 'a1', target: 'CP-206' }, STARTED_SUB_AGENT)).toBe(SUBAGENT_CONNECT_REFUSAL)
+    expect(subagentApiConnectRefusal({ agentId: 'a1', method: 'POST', path: '/api/plan-sessions/me/connect' }, STARTED_SUB_AGENT)).toBe(SUBAGENT_CONNECT_REFUSAL)
   })
 
   test("the main thread's connect (no agentId) goes through", () => {
@@ -93,11 +99,10 @@ describe('the tool-call hook', () => {
     expect(reached).toHaveLength(1)
   })
 
-  test("a sub-agent's old-named danxbot_api connect and plan hold are denied; its read is not", async ($, on) => {
+  test("a sub-agent's connect and plan hold through 50arms_api are denied, and so is a session_connect naming an assignment", async ($, on) => {
     const d = dashboard(on)
     await startSession($, d, 'desktop')
     for (const path of ['/api/plan-sessions/me/connect', '/api/plan-sessions/me/plan']) {
-      expect((await $.tool.call({ tool: OLD_API, method: 'POST', path, agentId: 'a1' } as any)).deny).toBe(SUBAGENT_CONNECT_REFUSAL)
       expect((await $.tool.call({ tool: API, method: 'POST', path, agentId: 'a1' } as any)).deny).toBe(SUBAGENT_CONNECT_REFUSAL)
     }
     expect((await $.tool.call({ tool: CONNECT, assignment_id: 42, agentId: 'a1' } as any)).deny).toBe(SUBAGENT_CONNECT_REFUSAL)

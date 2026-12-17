@@ -6,21 +6,19 @@
 // process, into the plugin data dir; the package's own built entry point is then run with plain `node`, never a cold
 // `npx -y`). Nothing here runs bash or any shell.
 //
-// WHICH VERSION. Before the server starts, the launcher starts the REFRESH as a DETACHED child
-// (`node dashboard-mcp-server.mjs --run-refresh <recorded version>`, node only, no shell) and waits for it up to START_WAIT_MS
-// (22 s, under Claude Code's 30 s MCP start limit). The refresh records the registry's `latest` and installs it (an install that
-// is already there is skipped), so a session started after a 50 Arms publish runs that publish. The refresh used to start
-// only after the server, so the first session after a publish ran the version the previous refresh had recorded, one release
-// behind; 0.1.300 predates the advisory dedupe by id and repeated a stored pacing message three times. When the refresh settles in
-// time with a new version, that version runs; when it fails, or is not done in time, the RECORDED version runs. A refresh still
-// running at that point goes on in the background: it outlives this launcher (a launcher that exits early no longer kills a
-// refresh, which needs several seconds; the record was stuck three versions behind while only short launchers ran), and the running
-// server is never restarted. The refresh child installs into its own staging directory and leases the version the launcher ran for as
-// long as it runs. A refresh that fails or is stopped appends ONE line to ${CLAUDE_PLUGIN_DATA}/dashboard-mcp/refresh.log (the child holds
-// none of the launcher's stdio); the launcher prints that log to its stderr once the start's wait is over, so a failure is never silent.
-// Then installs no live process runs are pruned (their own line on failure). The launcher leases the version it runs for as long as
-// it runs, so another session's prune never removes it. The launcher exits when the server does, without waiting for a refresh still
-// running in the background.
+// WHICH VERSION. The server starts at once on the RECORDED version (installed first if it is not; with no record at all, the registry's
+// `latest` is resolved, installed and recorded first, since there is nothing else to run). It never waits for a newer release: Claude Code
+// gives the server 30 s to connect, and a network install has no bound that fits inside it, so the first session after a publish once lost
+// its 50 Arms tools to a start that waited on the install. Beside the server the launcher starts the REFRESH as a DETACHED child
+// (`node dashboard-mcp-server.mjs --run-refresh <recorded version>`, node only, no shell), which records the registry's `latest` and
+// installs it (an install that is already there is skipped): the next start runs what it recorded, and the running server is never
+// restarted. The refresh outlives this launcher (a launcher that exits early never kills a refresh, which needs several seconds; the
+// record was stuck three versions behind while only short launchers ran). It installs into its own staging directory and leases the
+// version the launcher ran for as long as it runs. A refresh that fails or is stopped appends ONE line to
+// ${CLAUDE_PLUGIN_DATA}/dashboard-mcp/refresh.log (the child holds none of the launcher's stdio); the next launcher prints that log to its
+// stderr at its start, so a failure is never silent. Then installs no live process runs are pruned (their own line on failure). The
+// launcher leases the version it runs for as long as it runs, so another session's prune never removes it. The launcher exits when the
+// server does, without waiting for a refresh still running in the background.
 //
 // WHICH DASHBOARD (`dashboardUrl`, chosen PER SESSION FOLDER, never machine-wide). The folder's own
 // `.claude/settings.local.json` (gitignored: the session's own switch) or `.claude/settings.json` `env.DANXBOT_DASHBOARD_URL`
@@ -42,14 +40,11 @@ import {
   DEFAULT_DIST_TAG,
   DIST_TAG_ENV,
   isDistTagName,
-  dataDirOf,
   drainRefreshLog,
-  installedBin,
   keptLine,
   leaseVersion,
   oneLine,
   pruneInstalls,
-  recordedVersionOrNull,
   refreshInstall,
   startVersion,
   appendRefreshLog,
@@ -71,15 +66,6 @@ export function pluginVersion(manifestPath = PLUGIN_MANIFEST) {
   if (!/^\d+\.\d+\.\d+/.test(version ?? "")) throw new Error(`${manifestPath} has no valid version: ${JSON.stringify(version ?? null)}`);
   return version;
 }
-
-/**
- * how long a start waits for the refresh (the registry check and the install of a newer version) before it starts the recorded
- * one. Under Claude Code's 30 s MCP start limit; a first install after a publish took ~18 s on this machine with three sessions installing
- * at once, so a slower one is finished by the background refresh and adopted at the next start.
- */
-export const START_WAIT_MS = 22_000;
-/** The tests' seam, like `DASHBOARD_MCP_REGISTRY_TIMEOUT_MS`: bounds the start's wait so a hang test does not wait START_WAIT_MS out. */
-export const START_WAIT_ENV = "DASHBOARD_MCP_START_WAIT_MS";
 
 /** The per-folder settings files a session's dashboard can be named in: the gitignored local one wins over the committed one. */
 export const FOLDER_SETTINGS_FILES = [".claude/settings.local.json", ".claude/settings.json"];
@@ -216,12 +202,11 @@ function sameDashboard(a, b) {
 }
 
 /**
- * the refresh, run as a detached child started with the recorded version, waited for up to `waitMs`. Resolves `true`
- * when the child recorded a version (exit 0), `false` when it failed, could not start, or was not done in time (it then goes on in the
- * background: unref'd, never stopped here). A failure to start writes its one line to `stderr` now; any other failure's line is in
- * refresh.log, which the caller drains once this has settled.
+ * Starts the refresh as a detached child for the recorded version and never waits for it: it is `unref`ed at once and goes on in the
+ * background. Returns the child, or undefined when it could not be spawned. A failure to start writes its one line to `stderr`; any other
+ * failure's line goes to refresh.log, which the next start drains.
  */
-async function refreshBeforeStart(recorded, { env, spawnFn, stderr, waitMs, timers, tag }) {
+function startRefresh(recorded, { env, spawnFn, stderr, tag }) {
   const refreshFailed = (err) => stderr.write(`${PREFIX} ${keptLine(`could not start the refresh: ${oneLine(err.message)}`, recorded)}\n`);
   let child;
   try {
@@ -229,33 +214,22 @@ async function refreshBeforeStart(recorded, { env, spawnFn, stderr, waitMs, time
     child = spawnFn(process.execPath, [SELF, REFRESH_FLAG, recorded, tag], { env, detached: true, stdio: "ignore", windowsHide: true });
   } catch (err) {
     refreshFailed(err);
-    return { child: undefined, ok: false };
+    return undefined;
   }
-  const outcome = await new Promise((resolve) => {
-    const timer = timers.setTimeout(() => resolve(false), waitMs);
-    const settle = (value) => {
-      timers.clearTimeout(timer);
-      resolve(value);
-    };
-    child.on("exit", (code) => settle(code === 0));
-    child.on("error", (err) => {
-      refreshFailed(err);
-      settle(false);
-    });
-  });
+  child.on("error", refreshFailed);
   child.unref?.();
-  return { child, ok: outcome };
+  return child;
 }
 
 /**
- * Starts the server on the registry's `latest` when the refresh settles in time, else on the recorded version. `onServer(run)`
- * is called as soon as the server process is spawned, before anything else can happen to it. Returns `run`: `{child, version, release,
+ * Starts the server at once on the recorded version and the refresh beside it, never waiting for the refresh. `onServer(run)` is called
+ * as soon as the server process is spawned, before anything else can happen to it. Returns `run`: `{child, version, release,
  * refreshChild}`. `release` ends the lease on `version` (the exit calls it). `refreshChild` is the detached refresh process (`unref`ed:
- * it outlives this launcher). Throws when the server cannot start (no dashboard URL, no version, a failed install). Seams: `spawnFn`
- * (npm, the server and the refresh child), `fetchFn` (the registry), `stderr`, `startWaitMs` (else START_WAIT_ENV), `timers` ({setTimeout, clearTimeout}: the start's wait, so a test fires it at a chosen moment), and `installVersion`'s
+ * it outlives this launcher), or null when it could not be spawned. Throws when the server cannot start (no dashboard URL, no version, a
+ * failed install). Seams: `spawnFn` (npm, the server and the refresh child), `fetchFn` (the registry), `stderr`, and `installVersion`'s
  * `npm` / `installTimeoutMs`.
  */
-export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fetch, stderr = process.stderr, onServer = () => {}, startWaitMs, timers = { setTimeout, clearTimeout }, cwd = process.cwd(), ...installOptions } = {}) {
+export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fetch, stderr = process.stderr, onServer = () => {}, cwd = process.cwd(), ...installOptions } = {}) {
   const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
   const choice = dashboardChoice(env, projectDir);
   const { url, source } = choice;
@@ -268,10 +242,9 @@ export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fet
   // otherwise empty or one line, and a trace must not break that.
   if (env.DANXBOT_DASHBOARD_TRACE) stderr.write(`${PREFIX} dashboard ${url} from ${source}; project dir ${projectDir} (from ${env.CLAUDE_PROJECT_DIR ? "CLAUDE_PROJECT_DIR" : "the working directory"})
 `);
-  const waitMs = startWaitMs ?? (Number(env[START_WAIT_ENV]) > 0 ? Number(env[START_WAIT_ENV]) : START_WAIT_MS);
   const { tag, source: tagSource } = distTagChoice(env, projectDir);
   const options = { env, spawnFn, fetchFn, tag, ...installOptions };
-  // the recorded version, installed (or, with no record, resolved from the registry and recorded): what a start falls back to
+  // the recorded version, installed (or, with no record, resolved from the registry and recorded): the version this start runs
   let started;
   try {
     started = await startVersion(options);
@@ -279,18 +252,16 @@ export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fet
     // a tag the folder names that the registry does not hold fails the start, naming where the tag came from, never falling back to `latest`
     throw new Error(tag === DEFAULT_DIST_TAG ? err.message : `dist-tag ${tag} (named by ${tagSource}): ${err.message}`);
   }
-  const { child: refreshChild, ok: refreshed } = await refreshBeforeStart(started.version, { env, spawnFn, stderr, waitMs, timers, tag });
-  // what a refresh could not say itself (it holds no stderr of ours) is printed here, after the version is known to start, so a
-  // failure is never silent. A refresh still running in the background writes its line later, and the next start prints it.
+  const refreshChild = startRefresh(started.version, { env, spawnFn, stderr, tag });
+  // what an earlier refresh could not say itself (it holds no stderr of ours) is printed here, after the version is known to start, so
+  // a failure is never silent. This start's own refresh writes its line later, and the next start prints it.
   try {
     const earlier = drainRefreshLog(env);
     if (earlier !== "") stderr.write(earlier.endsWith("\n") ? earlier : `${earlier}\n`);
   } catch (err) {
     stderr.write(`${PREFIX} could not read the refresh's log (${oneLine(err.message)})\n`);
   }
-  // the refresh installs the newer version before it records it, so a recorded version other than the one started is installed
-  const latest = refreshed ? recordedVersionOrNull(env, tag) : null;
-  const { version, bin } = latest !== null && latest !== started.version ? { version: latest, bin: installedBin(dataDirOf(env), latest) } : started;
+  const { version, bin } = started;
   const serverEnv = { ...env, DANXBOT_DASHBOARD_URL: url, [PLUGIN_VERSION_ENV]: pluginVersion() };
   // A dispatch's credential declaration (it often names the LOCAL dev dashboard) must never reach the hosted one.
   delete serverEnv.DANX_DASHBOARD_CREDENTIAL;
@@ -331,8 +302,7 @@ export async function runRefresh(version, { env = process.env, stderr = process.
  * The detached child's whole life: one refresh for `version`, stopped cleanly (npm killed, stage removed, one line) by SIGINT / SIGTERM, then
  * the exit code (0 recorded, 1 failed or stopped). Seams: `proc` (the signal source) and `exit`, plus `runRefresh`'s own.
  */
-// No tag means `latest`, as for a folder that names none: a launcher older than the tag keeps refreshing `latest` through this child.
-export async function runRefreshProcess(version, tag = DEFAULT_DIST_TAG, { proc = process, exit = (code) => process.exit(code), env = process.env, ...refreshOptions } = {}) {
+export async function runRefreshProcess(version, tag, { proc = process, exit = (code) => process.exit(code), env = process.env, ...refreshOptions } = {}) {
   // our stderr is ignored: the failure line is appended to refresh.log, and the next launcher prints it
   const stderr = {
     write: (text) => {
@@ -348,7 +318,7 @@ export async function runRefreshProcess(version, tag = DEFAULT_DIST_TAG, { proc 
     return exit(1);
   }
   if (!isDistTagName(tag)) {
-    stderr.write(`${PREFIX} ${oneLine(`the refresh was started without a valid dist-tag (${JSON.stringify(tag)})`)}
+    stderr.write(`${PREFIX} ${oneLine(`the refresh was started without a valid dist-tag (${JSON.stringify(tag ?? null)}): the launcher that started it is older than this plugin; the next start of the server runs the current one`)}
 `);
     return exit(1);
   }

@@ -4,12 +4,12 @@ import "./run-tests-with-npm-test.generated"
 // `session.after_compaction` texts (CP-146); the plugin fills the slots (plan, cards, sub-agents, owed comments, git), and the kit's stand-in text names them.
 import { describe, expect } from 'claude-code/testing'
 
-import { relayLine, repeatLine } from '../hooks/relay/delivery'
+import { relayLine, unreadNotesLine } from '../hooks/relay/delivery'
 import { CLEARED_SESSION_ID, COMPACTED_MARK, EVENT_TEXT, SESSION_ID, SURFACES, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
-const AGENT = { id: 'a1', type: '50arms:worker-sonnet-high', description: 'build the thing', status: 'running' }
+const AGENT = { id: 'a1', type: 'general-purpose', description: 'build the thing', status: 'running' }
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
 const START = { prompt: 'go', turnId: 't1' } as any
 const COMPACT = { source: 'compact', cwd: '/work', session_id: 'sess-own', transcript_path: '/work/main.jsonl' }
@@ -45,7 +45,7 @@ for (const surface of SURFACES) {
       // the values the plugin filled into the bundle's slots
       expect(prompt).toContain('Your plan is PLAN-23 50 Arms plugin.')
       expect(prompt).toContain('Open cards on your plan: 1 open: DX-9')
-      expect(prompt).toContain('a1 (50arms:worker-sonnet-high) build the thing')
+      expect(prompt).toContain('a1 (general-purpose) build the thing')
       expect(prompt).toContain('(branch main)')
       expect((await $.prompt.submit({ text: 'next' })).context).toHaveLength(1)
       expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)
@@ -231,7 +231,7 @@ for (const surface of SURFACES) {
       expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)
     })
 
-    test('a turn that began during the reads and ends with no further tool result tells the briefing once as a prompt, not stranded', async ($, on) => {
+    test('a turn that began during the reads and ends with no further tool result wakes the session to read the briefing note, never telling it twice', async ($, on) => {
       const d = await started($, on)
       d.world.contextDelayMs = 1_000
       await restartMain($)
@@ -241,9 +241,9 @@ for (const surface of SURFACES) {
       expect(d.relay.told.filter((t: string) => t.includes(COMPACTED_MARK))).toHaveLength(1)
       await $.turn.complete(TURN)
       await d.clock.settle()
-      expect(resumes(d)).toHaveLength(1)
-      expect(resumes(d)[0]).toContain(repeatLine('').trim())
-      expect(resumes(d)[0]).toContain(COMPACTED_MARK)
+      expect(d.relay.submitted).toEqual([unreadNotesLine(1)])
+      expect(resumes(d)).toEqual([])
+      expect(d.relay.told.filter((t: string) => t.includes(COMPACTED_MARK))).toHaveLength(1)
     })
 
     test('a refused note puts the start back, but never over a newer start that arrived meanwhile', async ($, on) => {

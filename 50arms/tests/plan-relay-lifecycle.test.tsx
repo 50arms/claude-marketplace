@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { WAIT_MS } from '../hooks/relay/config'
-import { test, SURFACES, answerPlanConnect, dashboard, startSession } from './plan-kit'
+import { test, SESSION_ROOT, SURFACES, answerPlanConnect, dashboard, startSession } from './plan-kit'
 
 const answer = (body: unknown) => ({ value: { content: [{ type: 'text', text: JSON.stringify(body) }], isError: false } })
 
@@ -23,8 +23,8 @@ for (const surface of SURFACES) {
       await $.tool.call({ tool: 'mcp__plugin_50arms_platform__session_connect', target: 'PLAN-24' } as any)
       await d.clock.settle()
       expect(d.relay.calls).toEqual([
-        { plan_id: 23, cursor: null, timeout_ms: WAIT_MS },
-        { plan_id: 24, cursor: null, timeout_ms: WAIT_MS },
+        { plan_id: 23, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT },
+        { plan_id: 24, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT },
       ])
 
       release()

@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { errText } from '../hooks/plan/load'
-import { STALE_MCP_LINE, isStaleMcpRefusal } from '../hooks/relay/refusal'
+import { isStaleMcpRefusal, staleMcpLine } from '../hooks/relay/refusal'
 import { TOAST_ERROR_MAX } from '../hooks/plan/config'
 import { RETRY_WINDOW_MS } from '../hooks/bundle/hold'
 import { test, SURFACES, answerReportEvents, activityRows, dashboard, firstPrompt, startSession } from './plan-kit'
@@ -12,7 +12,8 @@ import { test, SURFACES, answerReportEvents, activityRows, dashboard, firstPromp
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
 const said = (r: any): string => [...(typeof r?.deny === 'string' ? [r.deny] : []), ...((r?.context ?? []) as string[])].join('\n\n')
 
-const START = { agent_id: 'a1b2c3', agent_type: '50arms:worker-sonnet-high' }
+const STALE_MCP_LINE = staleMcpLine(false)
+const START = { agent_id: 'a1b2c3', agent_type: 'general-purpose' }
 
 for (const surface of SURFACES) {
   describe(`hook reports carry the background key, on ${surface}`, () => {
@@ -101,8 +102,8 @@ describe('which refusal is an MCP older than the plugin', () => {
     expect(isStaleMcpRefusal('MCP error -32603: the background report could not be written')).toBe(false)
   })
 
-  test('the sentence stays whole behind the plan-load toast prefix, the longest this failure reaches', () => {
-    expect(`Plan load failed: ${STALE_MCP_LINE}`.length).toBeLessThanOrEqual(TOAST_ERROR_MAX)
+  test('the sentence stays whole behind the plan-load toast prefix, the longest this failure reaches, whichever fix it names', () => {
+    for (const underWay of [false, true]) expect(`Plan load failed: ${staleMcpLine(underWay)}`.length).toBeLessThanOrEqual(TOAST_ERROR_MAX)
   })
 
   test('a failure marked as a sentence is shown as it is; any other keeps its status prefix', () => {

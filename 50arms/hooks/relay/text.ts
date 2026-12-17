@@ -35,19 +35,15 @@ export const heldForInput = (failure: string) => /nobody has sent input since/i.
 export const HELD_FOR_INPUT_NOTICE = 'Plan events are waiting: this session was stopped, and Claude Code holds them until you send it a message. Send any message here to resume it.'
 export const HELD_FOR_INPUT_BAND = 'Events waiting: send any message to resume this session.'
 
-// the older-release case: the session's dashboard server has no plan_events_wait tool
-export const OLD_SERVER_DETAIL = "this session's dashboard MCP server has no plan_events_wait tool"
-export const OLD_SERVER_FIX = 'restart the session so its dashboard server starts at its latest release; a repo that pins its own dashboard server must update it to the release that adds plan_events_wait'
+// The session's platform MCP server is older than this plugin: an event answer lacks a field the plugin requires, or the server refused an argument the
+// plugin sends. The relay stops with the update step; it never goes on without what it requires.
+export const outdatedServerDetail = (what: string) => `this session's platform MCP server is older than this plugin (${what})`
+export const OUTDATED_SERVER_FIX = 'restart the session to load the current platform MCP'
+// ... and when that server refused a call of the plugin's: a plugin release sent what no released server takes yet, or the server is an old one
+export const STALE_MCP_FIX = 'revert the plugin release, or restart the session'
 
-// the same older-release case, seen from the answer: its records carry no `urgent` flag, which a server older than the release that adds it
-// never sends
-export const NO_URGENT_DETAIL = "this session's dashboard MCP server answers events with no urgent flag, so it is older than this plugin needs"
-export const NO_URGENT_FIX = 'restart the session so its dashboard server starts at its latest release'
-
-// the same older-release case for the `acks` list, seen from the answer, and from a queued event a previous plugin version kept without one
-export const NO_ACKS_DETAIL = "this session's dashboard MCP server answers events with no acks list, so it is older than this plugin needs"
-export const NO_ACKS_FIX = NO_URGENT_FIX
-export const STALE_PENDING_DETAIL = 'events queued by an older version of this plugin are still waiting and carry no acks list, so they cannot be delivered'
+// a queued event this plugin kept is not in the shape it stores: it cannot be delivered
+export const STALE_PENDING_DETAIL = 'a queued event this plugin kept is not in the shape it stores, so it cannot be delivered'
 export const STALE_PENDING_FIX = 'restart the session so the plugin starts with an empty queue; the server then resumes from the stored cursor, so every event past it is sent again'
 
 // The relay's own loop hit an error nothing above anticipated: it stops for that plan until something asks for it again.

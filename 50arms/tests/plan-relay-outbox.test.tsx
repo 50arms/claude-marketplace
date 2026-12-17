@@ -334,7 +334,7 @@ for (const surface of SURFACES) {
       d.relay.push({ cursor: 'c1', text: 'critical pacing stop', urgent: true })
       await d.clock.settle()
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
-      expect(d.toasts.filter((t: string) => t.startsWith('Plan event delivered'))).toHaveLength(1)
+      expect(d.toasts.filter((t: string) => t.startsWith('A note was delivered'))).toHaveLength(1)
       expect(d.relay.told).toEqual(['[50 Arms plan event] critical pacing stop'])
       expect(pendingWrites(d).at(-1)).toEqual([])
       expect(relayPhase(d)).not.toBe('retrying')

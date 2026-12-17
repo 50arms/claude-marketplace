@@ -42,9 +42,11 @@ server or long-running process for this repo.
   changed; the landing runner runs it before the merge and commits what it changed) and
   `make deliver LANDED_BRANCH=main` (brings this machine onto the landed commit; the runner
   runs it after the merge). A builder runs none of them to ship a change.
+- `make live-check CARD=<CARD-ID>` runs a card's pushed plugin in every desktop session on
+  the machine; `make live-check-end` puts `main` back (CLAUDE.md, "Live-checking a plugin change").
 - `npm run land -- ID=<CARD-ID> TITLE='<commit title>' RETRO_FILE=<retro json>`
   — the only way a card reaches `main`: registers the pushed `card/<CARD-ID>` with the
-  landing runner, which checks the batch (`.danxbot/config/landing.json`) and moves
+  landing runner, which runs the landing checks on the batch and moves
   `main` itself. Prints `STACKED <sha> landing` on success. `npm run lock-done` and
   `npm run add-worktree` are the install's other agent commands, from the same script.
 

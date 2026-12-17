@@ -8,13 +8,14 @@ import { toolName } from '../hooks/plan/config'
 import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
 import { namesThread, ownServerCheck, raisedByPlugin, renameScope } from '../hooks/relay/refusal'
 import { BACKOFF_MS } from '../hooks/relay/config'
+import { register } from '../hooks/register'
 import { blockedOrigin, optionDashboardUrl } from '../hooks/plan/origin'
 import { test, bandSilent, relayPhase, bandLabelOf, CLASSIFIER_REFUSAL, DASHBOARD_URL, SURFACES, dashboard, footerText, forceRefresh, linksOf, mountIndicator, startSession } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, bodyColumns: 100 } } as any
 const text = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).join(' | ')
 const ENGINE_WORDS = `50 Arms: $.mcp.call(plugin:50arms:platform, plan_events_wait) refused: ${CLASSIFIER_REFUSAL}`
-const LOUD = /^\[50 Arms plan event\] events delayed: events are NOT reaching this session: .*auto mode classifier gave no verdict.*Fix: .*mcp__plugin_50arms_platform__\*.*it then resumes on its own \(restart if not\)\.$/
+const LOUD = /^\[50 Arms plan event\] events delayed: events are NOT reaching this session: .*auto mode classifier gave no verdict.*Fix: .*mcp__plugin_50arms_platform__\*.*it then resumes on its own\.$/
 const NAMES_START = /add the allow rule \S+ to permissions\.allow in ~\/\.claude\/settings\.json once the person says yes \(or the person adds it themselves\)/
 const NOT_THE_FIX = /\b(update[ds]?|updating|reinstall(ing)?)\b(?!( the plugin)? does not)/i
 
@@ -22,7 +23,7 @@ const NOT_THE_FIX = /\b(update[ds]?|updating|reinstall(ing)?)\b(?!( the plugin)?
 const LEFT = JSON.stringify({ ok: true, status: 200, body: { session: { planId: null }, agent: { id: 7, name: 'Katya' } } })
 const MODEL_CONNECTED = JSON.stringify({ ok: true, status: 200, body: { session: { planId: 23, planName: 'Plan twenty-three' } } })
 // DX-4982: the words the person reads, whole, and nothing of the engine's raw refusal in them
-const SAID = "Auto mode blocks 50 Arms. Have Claude add mcp__plugin_50arms_platform__* to permissions.allow; it clears by itself, else restart."
+const SAID = "Auto mode blocks 50 Arms. Have Claude add mcp__plugin_50arms_platform__* to permissions.allow; it clears by itself."
 const RAW = /\$\.mcp\.call|refused:|classifier gave no verdict|Sign in failed|Disconnected/
 
 for (const surface of SURFACES) {
@@ -233,6 +234,15 @@ describe('the plugin ships the permission its own calls need', () => {
     expect((await ownServerCheck({ tool: 'mcp__plugin_other_server__plan_events_wait' }, nextOf('50arms', 'ask'))).reason).toBe('engine')
   })
 
+  // CP-330 (EV-1448): the host names the plugin on a call in the loop of a sub-agent the plugin started, with no load id; that is the sub-agent's model's call
+  test("a sub-agent the plugin started keeps the engine's verdict on the plugin's own server and the pane tools; the plugin's own call in a sub-agent's loop is still allowed", async () => {
+    const startedSubAgent = (engine: 'allow' | 'ask' | 'deny') => Object.assign(async () => ({ decision: engine, reason: 'engine' }), { origin: { plugin: '50arms' } }) as any
+    const pluginsOwn = Object.assign(async () => ({ decision: 'ask', reason: 'engine' }), { origin: { plugin: '50arms', pluginId: '50arms@inline' } }) as any
+    expect((await ownServerCheck({ tool: own, agentId: 'a1' }, startedSubAgent('ask'))).reason).toBe('engine')
+    expect((await ownServerCheck({ tool: 'mcp__Claude_Browser__navigate', agentId: 'a1' }, startedSubAgent('ask'))).reason).toBe('engine')
+    expect((await ownServerCheck({ tool: own, agentId: 'a1' }, pluginsOwn)).decision).toBe('allow')
+  })
+
   // DX-5093: the three pane tools the plan-tab keepalive calls, raised by this plugin only
   test("the keepalive's three Browser pane tools are allowed for a call the plugin raised, and no other pane tool is", async () => {
     for (const tool of ['tabs_context', 'tabs_create', 'navigate']) {
@@ -246,9 +256,32 @@ describe('the plugin ships the permission its own calls need', () => {
 
 describe('raisedByPlugin (DX-4857)', () => {
   test('the engine is not a plugin; 50 Arms and any other plugin are', () => {
-    expect(raisedByPlugin({ plugin: 'engine' })).toBe(false)
-    expect(raisedByPlugin({ plugin: '50arms' })).toBe(true)
-    expect(raisedByPlugin({ plugin: 'someone-else' })).toBe(true)
+    expect(raisedByPlugin({ plugin: 'engine' }, {})).toBe(false)
+    expect(raisedByPlugin({ plugin: '50arms' }, {})).toBe(true)
+    expect(raisedByPlugin({ plugin: 'someone-else' }, {})).toBe(true)
+  })
+
+  // CP-330 (EV-1448)
+  test("a call in the loop of a sub-agent a plugin started is that sub-agent's own; the plugin's own call (its load id) is the plugin's in any loop", () => {
+    expect(raisedByPlugin({ plugin: '50arms' }, { agentId: 'a1' })).toBe(false)
+    expect(raisedByPlugin({ plugin: '50arms', pluginId: '50arms@inline' }, { agentId: 'a1' })).toBe(true)
+    expect(raisedByPlugin({ plugin: '50arms', pluginId: '50arms@inline' }, {})).toBe(true)
+  })
+})
+
+// CP-384: the host stamps the plugin's name, and no load id, on a call in the loop of a sub-agent the plugin started. The kit stamps its own origin on every call, so the handler the plugin
+// registers is called with that one.
+describe('a 50arms_api call of a sub-agent the plugin started', () => {
+  test('its answer reaches the sub-agent as it came', async ($, on) => {
+    dashboard(on)
+    let onApi: any = null
+    register(((event: string, ...rest: any[]) => {
+      if (event === 'tool.call' && rest[0]?.tool === 'mcp__plugin_50arms_platform__50arms_api') onApi = rest[1]
+      return { catch: () => undefined }
+    }) as any, {} as any)
+    const ran = { result: {}, text: JSON.stringify({ ok: true, status: 200, body: { id: 'CP-1' } }), isError: false }
+    const next = Object.assign(async () => ran, { origin: { plugin: '50arms', tier: 'user' } })
+    expect(await onApi($, { tool: 'mcp__plugin_50arms_platform__50arms_api', agentId: 'a1', method: 'GET', path: '/api/issues/CP-1' }, next)).toEqual(ran)
   })
 })
 
@@ -256,30 +289,29 @@ describe('which rename of the session title takes the title lock (CP-94)', () =>
   const ENGINE = { plugin: 'engine' }
   const OWN_ID = 'local_own-session'
   test("a call the plugin raised is the plugin's, which already holds the lock, whatever session it names", () => {
-    expect(renameScope({ plugin: '50arms' }, 'self', [OWN_ID])).toBe('plugin')
-    expect(renameScope({ plugin: '50arms' }, 'local_other', [OWN_ID])).toBe('plugin')
+    expect(renameScope({ plugin: '50arms' }, { session_id: 'self' }, [OWN_ID])).toBe('plugin')
+    expect(renameScope({ plugin: '50arms' }, { session_id: 'local_other' }, [OWN_ID])).toBe('plugin')
   })
 
   test("the model's rename of 'self' or of this session's own desktop id is this session's", () => {
-    expect(renameScope(ENGINE, 'self', [OWN_ID])).toBe('own')
-    expect(renameScope(ENGINE, OWN_ID, [OWN_ID])).toBe('own')
-    expect(renameScope(ENGINE, 'self', [null])).toBe('own')
+    expect(renameScope(ENGINE, { session_id: 'self' }, [OWN_ID])).toBe('own')
+    expect(renameScope(ENGINE, { session_id: OWN_ID }, [OWN_ID])).toBe('own')
+    expect(renameScope(ENGINE, { session_id: 'self' }, [null])).toBe('own')
   })
 
   test("the model's rename of another session, or one naming no session, is no concern of this session's title", () => {
-    expect(renameScope(ENGINE, 'local_other', [OWN_ID])).toBe('other')
-    expect(renameScope(ENGINE, undefined, [OWN_ID])).toBe('other')
-    expect(renameScope(ENGINE, '', [''])).toBe('other')
-    expect(renameScope(ENGINE, 'local_other', [null])).toBe('other')
+    expect(renameScope(ENGINE, { session_id: 'local_other' }, [OWN_ID])).toBe('other')
+    expect(renameScope(ENGINE, { session_id: undefined }, [OWN_ID])).toBe('other')
+    expect(renameScope(ENGINE, { session_id: '' }, [''])).toBe('other')
+    expect(renameScope(ENGINE, { session_id: 'local_other' }, [null])).toBe('other')
   })
 })
 
 describe('which calls make the plugin name the thread (CP-94)', () => {
   test("a call the model made names it, unless it is a leave; a call the plugin raised never does", () => {
     expect(namesThread({ plugin: 'engine' }, {})).toBe(true)
-    expect(namesThread({ plugin: 'engine' })).toBe(true)
     expect(namesThread({ plugin: 'engine' }, { disconnect: true })).toBe(false)
     expect(namesThread({ plugin: '50arms' }, {})).toBe(false)
-    expect(namesThread({ plugin: '50arms' })).toBe(false)
+    expect(namesThread({ plugin: '50arms' }, { agentId: 'a1' })).toBe(true)
   })
 })

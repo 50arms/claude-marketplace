@@ -13,13 +13,15 @@ const call = (id: string, name: string, input: object, extra: object = {}) => ({
 const result = (id: string, text: string, extra: object = {}) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] }, ...extra })
 const say = (text: string) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
 const notice = (id: string) => ({ type: 'user', message: { content: [{ type: 'text', text: `<task-notification><tool-use-id>${id}</tool-use-id><status>completed</status></task-notification>` }] } })
+// the line Claude Code writes as it asks the model for the sub-agent's next message
+const request = { type: 'api-request', agentId: 'a1', querySource: 'agent:builtin:Explore' }
 const queued = (prompt: string) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt } })
 const LAUNCH = (id: string) => `Command running in background with ID: ${id}. Output is being written to: ${OUT(id)}`
 const MOVED = (id: string) => `Command did not complete within its 120s timeout and was moved to the background (ID: ${id}). Output is being written to: ${OUT(id)}. You will be notified when it completes.`
 
-const decide = (lines: any[], extra: { existing?: Map<string, number>; counts?: Counts; stopHookActive?: boolean; agentId?: string } = {}) => {
+const decide = (lines: any[], extra: { existing?: Set<string>; counts?: Counts; stopHookActive?: boolean; agentId?: string } = {}) => {
   const texts = lines.map(l => JSON.stringify(l))
-  return bgWaitVerdict({ lines, texts, agentId: 'a1', sessionId: 's1', stopHookActive: false, existing: new Map(), counts: {}, ...extra })
+  return bgWaitVerdict({ lines, texts, agentId: 'a1', sessionId: 's1', stopHookActive: false, existing: new Set(), counts: {}, ...extra })
 }
 const kind = (lines: any[], extra = {}) => decide(lines, extra).verdict.kind
 const reason = (lines: any[], extra = {}) => {
@@ -40,6 +42,15 @@ describe('background Bash runs', () => {
     expect(kind([...started, queued('<task-notification><task-id>b1</task-id></task-notification>'), say('done')])).toBe('pass')
     expect(kind([...started, call('t3', 'TaskStop', { task_id: 'b1' })])).toBe('pass')
     expect(reason([...started, say('waiting'), notice('t1')])).toMatch(/b1/)
+  })
+
+  // CP-373: the check can read the file before the last message is written to it; the model request made after the notice is there already.
+  test('a notice the model was asked to answer closes the run while the answer is not in the transcript yet', () => {
+    expect(kind([...started, request, say('report'), notice('t1'), request])).toBe('pass')
+  })
+
+  test('a notice that landed after the last model request leaves the run open', () => {
+    expect(reason([...started, request, notice('t1')])).toMatch(/b1/)
   })
 
   test('the wording of the agent plays no role: a final message saying it waited, or saying it did not, decides nothing', () => {
@@ -98,22 +109,41 @@ describe('background Bash runs', () => {
 
   describe('a moved run counts only with the harness vouching', () => {
     const lines = (extra: object, text = MOVED('m1')) => [call('t1', 'Bash', { command: 'sleep 999' }, { timestamp: '2026-11-26T10:00:00.000Z' }), result('t1', text, extra)]
-    const CALL = Date.parse('2026-11-26T10:00:00.000Z')
+    const HERE = { existing: new Set([OUT('m1')]) }
+    const ranFor = (seconds: number, input: object = {}) => [
+      call('t1', 'Bash', { command: 'python3 -', ...input }, { timestamp: '2026-11-26T10:00:00.000Z' }),
+      result('t1', MOVED('m1'), { timestamp: new Date(Date.parse('2026-11-26T10:00:00.000Z') + seconds * 1000).toISOString() }),
+    ]
 
     test("its toolUseResult.backgroundTaskId, equal to the message's id, vouches; a different id, an empty object or a string does not", () => {
       expect(reason(lines({ toolUseResult: { backgroundTaskId: 'm1' } }))).toMatch(/m1/)
       expect(kind(lines({ toolUseResult: { backgroundTaskId: 'other' } }))).toBe('pass')
       expect(kind(lines({ toolUseResult: {} }))).toBe('pass')
       // a string toolUseResult (an error result) beside a quoted message naming an existing file is no run
-      expect(kind(lines({ toolUseResult: 'Error: boom' }), { existing: new Map([[OUT('m1'), CALL + 1000]]) })).toBe('pass')
+      expect(kind(lines({ toolUseResult: 'Error: boom' }), HERE)).toBe('pass')
     })
 
-    test('with no toolUseResult the output file must exist and have been written at or after the call: an older file named by a quote is no run', () => {
-      expect(movedOutputPaths(lines({}))).toEqual([OUT('m1')])
-      expect(reason(lines({}), { existing: new Map([[OUT('m1'), CALL + 5]]) })).toMatch(/m1/)
-      expect(reason(lines({}), { existing: new Map([[OUT('m1'), CALL]]) })).toMatch(/m1/)
-      expect(kind(lines({}), { existing: new Map([[OUT('m1'), CALL - 1]]) })).toBe('pass')
-      expect(kind(lines({}))).toBe('pass')
+    test('with no toolUseResult, a call that lasted its limit and whose output file exists on this host is a run', () => {
+      expect(reason(ranFor(120), HERE)).toMatch(/m1/)
+    })
+
+    test("with no toolUseResult, a message naming a file this host does not have only quotes another machine's run", () => {
+      expect(kind(ranFor(121))).toBe('pass')
+    })
+
+    test("with no toolUseResult, a call that ended before the message's limit, or before the longer limit it asked for, only quotes an older run", () => {
+      expect(kind(ranFor(119), HERE)).toBe('pass')
+      expect(kind(ranFor(300, { timeout: 600_000 }), HERE)).toBe('pass')
+    })
+
+    test('a call that asked for more than the longest limit is a run once it lasted that limit', () => {
+      const [asked, moved] = ranFor(600, { timeout: 900_000 })
+      const text = MOVED('m1').replace('120s', '600s')
+      expect(reason([asked, { ...moved, ...result('t1', text) }], HERE)).toMatch(/m1/)
+    })
+
+    test('a transcript with no readable times counts the run, so a lost run is never let through', () => {
+      expect(reason(lines({}), HERE)).toMatch(/m1/)
     })
 
     test('a path without the harness shape is no run, whatever the file', () => {
@@ -223,18 +253,24 @@ for (const surface of SURFACES) {
       expect(mine()[1]).toContain('/work/gone.jsonl')
     })
 
-    test("a desktop sub-agent's moved run (its transcript lines carry no toolUseResult) is refused when its output file was written after the call, and passes for a quote of an older run", async ($, on) => {
+    // the real times of a run that was left behind: the result came 120.7 s after the call, and the empty output file is 2.9 s older than the call
+    const silentRun = JSONL([
+      call('t1', 'Bash', { command: 'python3 -' }, { timestamp: '2026-12-17T01:23:41.949Z' }),
+      result('t1', MOVED('m1'), { timestamp: '2026-12-17T01:25:42.633Z' }),
+    ])
+
+    test("a desktop sub-agent's moved run that printed nothing is refused, though its output file is older than the call", async ($, on) => {
       const d = await started($, on)
-      const at = '2026-11-26T10:00:00.000Z'
-      d.world.files['/work/agent.jsonl'] = JSONL([call('t1', 'Bash', { command: 'sleep 999' }, { timestamp: at }), result('t1', MOVED('m1'))])
-      const stop = () => $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' })
-      // no such output file on this host: the message is a quote
-      expect((await stop())?.block).toBeUndefined()
-      d.world.files[OUT('m1')] = 'running'
-      d.world.fileTimes[OUT('m1')] = Date.parse(at) - 1000
-      expect((await stop())?.block).toBeUndefined()
-      d.world.fileTimes[OUT('m1')] = Date.parse(at) + 1000
-      expect((await stop())?.block).toMatch(/m1/)
+      d.world.files['/work/agent.jsonl'] = silentRun
+      d.world.files[OUT('m1')] = ''
+      d.world.fileTimes[OUT('m1')] = Date.parse('2026-12-17T01:23:39.071Z')
+      expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' }))?.block).toMatch(/m1/)
+    })
+
+    test('a moved-run message whose output file is not on this host lets the stop go', async ($, on) => {
+      const d = await started($, on)
+      d.world.files['/work/agent.jsonl'] = silentRun
+      expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' }))?.block).toBeUndefined()
     })
 
     test('the third refusal in a row is the last: the next stop goes through with a toast naming the run left behind', async ($, on) => {

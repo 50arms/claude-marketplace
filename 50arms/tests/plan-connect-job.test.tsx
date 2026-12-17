@@ -4,7 +4,8 @@ import "./run-tests-with-npm-test.generated"
 // answer, and the answer gains one line, the path or why no worktree could be made (once per job and error). A `message` dispatch gets no worktree and no building text.
 import { describe, expect } from 'claude-code/testing'
 
-import { folderIsOtherRepo, folderIsRepoError, jobPlanOf } from '../hooks/ready/connect-job'
+import { mainCheckoutOf } from '../hooks/builder/worktree'
+import { COMMAND_OUTPUT_END_MAX, folderIsOtherRepo, folderIsRepoError, jobPlanOf, worktreePathOf } from '../hooks/ready/connect-job'
 import { fromPending, StalePendingError } from '../hooks/relay/outbox'
 import { test, SURFACES, dashboard, startSession } from './plan-kit'
 
@@ -29,6 +30,8 @@ const FIX_JOB = {
 const BUILD = { purpose: 'build', context: null }
 
 const makeRuns = (d: any) => d.runCalls.filter((argv: string[]) => argv[0] === 'make')
+// CP-344: the folder each worktree command ran in (the kit's main checkout is `/work`; the session stands in its worktree `/work/.claude/worktrees/kit`)
+const makeFolders = (d: any) => d.runFolders.filter((r: any) => r.argv[0] === 'make').map((r: any) => r.cwd)
 const said = (r: any): string => ((r?.context ?? []) as string[]).join('\n')
 // no route of the deleted take and leave is called
 const queueCalls = (d: any) => d.api.filter((a: any) => String(a.path).startsWith('/api/dispatch-queue/'))
@@ -42,6 +45,17 @@ const connect = async ($: any, d: any) => {
   await d.clock.settle()
   return r
 }
+
+describe('how much of a failed worktree command the error quotes', () => {
+  const errorOf = (stderr: string) => (worktreePathOf(['make'], { exitCode: 2, stdout: '', stderr }) as { error: string }).error
+  const start = 'a'.repeat(COMMAND_OUTPUT_END_MAX)
+  const end = 'z'.repeat(COMMAND_OUTPUT_END_MAX)
+
+  test('output up to both ends\' length is quoted whole, and of a longer one only the two ends', () => {
+    expect(errorOf(start + end)).toBe(`the worktree command \`make\` exited 2: ${start}${end}`)
+    expect(errorOf(`${start}${'m'.repeat(50_000)}${end}`)).toBe(`the worktree command \`make\` exited 2: ${start} [… 50000 characters left out …] ${end}`)
+  })
+})
 
 describe('what a connect answer asks the plugin to prepare', () => {
   test('a fix job names its worktree and command, filled with its branch and commit', () => {
@@ -88,6 +102,89 @@ for (const surface of SURFACES) {
       expect(said(r)).toContain(WORKTREE_PATH)
       expect(said(r)).toContain('on landing-fix at abc123')
       expect(queueCalls(d)).toEqual([])
+    })
+
+    test('a session standing in a card worktree runs the command from the repo main checkout, never inside that worktree', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['make'] = { stdout: `${WORKTREE_PATH}\n` }
+      await startSession($, d, surface)
+      await connect($, d)
+      expect(makeFolders(d)).toEqual(['/work'])
+    })
+
+    test('a repo whose main checkout git cannot name runs no command; the job goes back with why', async ($, on) => {
+      const d = dashboard(on)
+      answersConnects(on, d)
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: FIX_JOB }
+      d.world.processes['git'] = (argv: string[]) => (argv[1] === 'worktree' ? { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } : { stdout: '' })
+      await startSession($, d, surface)
+      const r = await connect($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toContain('fatal: not a git repository')
+      expect(giveBacks(d)).toEqual([expect.objectContaining({ body: { worktree_error: expect.stringContaining('fatal: not a git repository') } })])
+    })
+
+    describe('the repo command runs under the right bash with the session environment', () => {
+      const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
+      const bashJob = (d: any) => {
+        d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, worktree_command: ['bash', 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH={branch}'] } }
+        d.world.processes[GIT_BASH] = { stdout: `${WORKTREE_PATH}\n` }
+        d.world.processes['bash'] = { stdout: `${WORKTREE_PATH}\n` }
+      }
+      const onWindows = (d: any) => {
+        d.setEnv('SystemDrive', 'C:')
+        d.setEnv('ProgramFiles', 'C:\\Program Files')
+      }
+
+      test('Windows with a Git bash: it runs by its path, with the session variables', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        onWindows(d)
+        d.world.files['/Program Files/Git/bin/bash.exe'] = 'x'
+        await startSession($, d, surface)
+        const r = await connect($, d)
+        const at = d.runCalls.findIndex((argv: string[]) => argv[0] === GIT_BASH)
+        expect(d.runCalls[at]).toEqual([GIT_BASH, 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH=landing-fix'])
+        expect(d.runEnvs[at].CLAUDE_CODE_SESSION_ID).toBe(d.world.sessionId)
+        expect(said(r)).toContain(WORKTREE_PATH)
+      })
+
+      test('Windows with no Git bash: nothing runs and the failure names where it looked', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        onWindows(d)
+        await startSession($, d, surface)
+        const r = await connect($, d)
+        expect(d.runCalls.filter((argv: string[]) => argv[0] === 'bash' || argv[0] === GIT_BASH)).toEqual([])
+        expect(said(r)).toContain("Git for Windows' bash")
+        expect(said(r)).toContain('C:\\Program Files\\Git\\bin\\bash.exe')
+      })
+
+      test('a host that is not Windows runs bash as given, still with the session variables', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        await startSession($, d, surface)
+        await connect($, d)
+        const at = d.runCalls.findIndex((argv: string[]) => argv[0] === 'bash')
+        expect(at).toBeGreaterThan(-1)
+        expect(d.runEnvs[at].CLAUDE_CODE_SESSION_ID).toBe(d.world.sessionId)
+      })
+
+      test('a hookEnv that rejects is a named failure and no run', async ($, on) => {
+        const d = dashboard(on)
+        answersConnects(on, d)
+        bashJob(d)
+        d.hookEnvFails()
+        await startSession($, d, surface)
+        const r = await connect($, d)
+        expect(d.runCalls.filter((argv: string[]) => argv[0] === 'bash')).toEqual([])
+        expect(said(r)).toContain('plugin data folder')
+      })
     })
 
     test('a connect answer with no fix job runs no command and adds nothing', async ($, on) => {
@@ -210,8 +307,10 @@ for (const surface of SURFACES) {
   })
 }
 
-// CP-218 (DX-9096): a plan session accepts a red batch's fix job beside its plan; the answer is `{fixJob}` like a connect's, and the plugin prepares the worktree the same way, in the job's repo only
-const ACCEPT = { tool: 'mcp__plugin_50arms_platform__50arms_api', method: 'POST', path: `/api/dispatch-queue/fix-jobs/${CARD}/accept` } as any
+// CP-218 (DX-9096), CP-344: a session holding a plan or a card accepts a queued Job card beside it on the general accept route; for a fix job the answer is `{fixJob}` like a connect's, and the plugin
+// prepares the worktree the same way, in the job's repo only, from its main checkout
+const ACCEPT = { tool: 'mcp__plugin_50arms_platform__50arms_api', method: 'POST', path: `/api/dispatch-queue/jobs/${CARD}/accept` } as any
+const GIVE_BACK = `/api/dispatch-queue/jobs/${CARD}/give-back`
 const answersAccept = (on: any, answer: { ok: boolean; status: number; body: any }) =>
   on('tool.call', { tool: ACCEPT.tool }, () => ({ result: {}, text: JSON.stringify(answer), isError: !answer.ok }) as any)
 const accept = async ($: any, d: any) => {
@@ -220,10 +319,26 @@ const accept = async ($: any, d: any) => {
   return r
 }
 const OK_ACCEPT = { ok: true, status: 200, body: { fixJob: FIX_JOB } }
+// the main checkout `/work` is a clone of `origin`: git's worktree list names it, its origin is asked there
+const inRepo = (d: any, origin: { stdout: string; exitCode?: number; stderr?: string }) => {
+  d.world.processes['git'] = (argv: string[], cwd: string | undefined) =>
+    argv[1] === 'worktree' ? { stdout: 'worktree /work\nHEAD abc\nbranch refs/heads/main\n\nworktree /work/.claude/worktrees/kit\nHEAD def\nbranch refs/heads/card/DX-77\n' } : argv[1] === 'remote' && cwd === '/work' ? origin : { exitCode: 2, stdout: '', stderr: `unexpected git ${argv.join(' ')} in ${cwd}` }
+}
 const inJobRepo = (d: any) => {
   d.world.repos = [{ name: 'danxbot', github_remote: { owner: 'Flytedesk', repo: 'danxbot' } }]
-  d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/danxbot.git' }
+  inRepo(d, { stdout: 'https://github.com/Flytedesk/danxbot.git' })
 }
+
+describe('the repo main checkout git names (pure)', () => {
+  test('the first worktree listed is the main checkout, from a linked worktree too', () => {
+    expect(mainCheckoutOf({ exitCode: 0, stdout: 'worktree C:/r\r\nHEAD a\r\nbranch refs/heads/main\r\n\r\nworktree C:/r/.claude/worktrees/X-1\r\nHEAD b\r\n', stderr: '' })).toEqual({ path: 'C:/r' })
+  })
+  test('a bare repo, an empty list and a git that fails are each the reason, never a path', () => {
+    expect(mainCheckoutOf({ exitCode: 0, stdout: 'worktree /r.git\nbare\n', stderr: '' })).toEqual({ error: expect.stringContaining('bare') })
+    expect(mainCheckoutOf({ exitCode: 0, stdout: '', stderr: '' })).toEqual({ error: expect.stringContaining('no main checkout') })
+    expect(mainCheckoutOf({ exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' })).toEqual({ error: expect.stringContaining('fatal: not a git repository') })
+  })
+})
 
 describe('whether a folder is the job repo checkout (pure)', () => {
   test('only the repo whose remote is the folder origin passes; every other case is the reason', () => {
@@ -240,8 +355,8 @@ describe('whether a folder is the job repo checkout (pure)', () => {
 })
 
 for (const surface of SURFACES) {
-  describe(`a plan session accepting a fix job beside its plan on ${surface}`, () => {
-    test('the accept answer gains the worktree path after the filled command runs in the job repo checkout', async ($, on) => {
+  describe(`a session accepting a queued job beside its plan or card on ${surface}`, () => {
+    test('the accept answer gains the worktree path after the filled command runs in the job repo main checkout', async ($, on) => {
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
       inJobRepo(d)
@@ -251,8 +366,31 @@ ${WORKTREE_PATH}
       await startSession($, d, surface)
       const r = await accept($, d)
       expect(d.runCalls).toContainEqual(['make', 'add-worktree', 'BRANCH=landing-fix', 'AT=abc123'])
+      expect(makeFolders(d)).toEqual(['/work'])
       expect(said(r)).toContain(WORKTREE_PATH)
       expect(said(r)).toContain('on landing-fix at abc123')
+    })
+
+    test('a job of another kind answers no fixJob: nothing runs and nothing is added', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, { ok: true, status: 200, body: {} })
+      inJobRepo(d)
+      await startSession($, d, surface)
+      const r = await accept($, d)
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toBe('')
+    })
+
+    test('an accept on the older fix-job route is prepared the same way and gives back on that route', async ($, on) => {
+      const d = dashboard(on)
+      answersAccept(on, OK_ACCEPT)
+      inJobRepo(d)
+      inRepo(d, { stdout: 'https://github.com/Flytedesk/other-repo.git' })
+      await startSession($, d, surface)
+      const r = await $.tool.call({ ...ACCEPT, path: `/api/dispatch-queue/fix-jobs/${CARD}/accept` })
+      await d.clock.settle()
+      expect(said(r)).toContain('gave the job back')
+      expect(d.api.filter((a: any) => a.method === 'POST' && String(a.path).endsWith('/give-back')).map((a: any) => a.path)).toEqual([`/api/dispatch-queue/fix-jobs/${CARD}/give-back`])
     })
 
     test('a failing command is one failure line naming its exit; the accept stands', async ($, on) => {
@@ -264,7 +402,7 @@ ${WORKTREE_PATH}
       const r = await accept($, d)
       expect(said(r)).toContain('exited 2')
       expect(said(r)).toContain('fatal: origin has no commit abc123')
-      expect(said(r)).toContain(`POST /api/dispatch-queue/fix-jobs/${CARD}/give-back`)
+      expect(said(r)).toContain(`POST ${GIVE_BACK}`)
       expect(said(r)).toContain('accept the job again')
       expect(said(await accept($, d))).toBe('')
     })
@@ -283,14 +421,14 @@ ${WORKTREE_PATH}
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
       inJobRepo(d)
-      d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/other-repo.git' }
+      inRepo(d, { stdout: 'https://github.com/Flytedesk/other-repo.git' })
       await startSession($, d, surface)
       const r = await accept($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('Flytedesk/other-repo, not the danxbot checkout')
       expect(said(r)).toContain('gave the job back')
       expect(said(r)).not.toContain('POST /api/dispatch-queue')
-      expect(d.api.filter((a: any) => a.method === 'POST' && a.path === `/api/dispatch-queue/fix-jobs/${CARD}/give-back`)).toHaveLength(1)
+      expect(d.api.filter((a: any) => a.method === 'POST' && a.path === GIVE_BACK)).toHaveLength(1)
       expect(said(await accept($, d))).toBe('')
     })
 
@@ -298,7 +436,7 @@ ${WORKTREE_PATH}
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
       inJobRepo(d)
-      d.world.processes['git'] = { stdout: 'https://github.com/Flytedesk/other-repo.git' }
+      inRepo(d, { stdout: 'https://github.com/Flytedesk/other-repo.git' })
       d.world.fixJobGiveBack = { status: 409, body: { error: 'not_holder' } }
       await startSession($, d, surface)
       const r = await accept($, d)
@@ -312,12 +450,12 @@ ${WORKTREE_PATH}
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
       inJobRepo(d)
-      d.world.processes['git'] = { exitCode: 2, stdout: '', stderr: 'fatal: no origin' }
+      inRepo(d, { exitCode: 2, stdout: '', stderr: 'fatal: no origin' })
       await startSession($, d, surface)
       const r = await accept($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('it has no origin remote')
-      expect(said(r)).toContain(`fix-jobs/${CARD}/give-back`)
+      expect(said(r)).toContain(GIVE_BACK)
       expect(d.api.filter((a: any) => String(a.path).endsWith('/give-back'))).toEqual([])
     })
 

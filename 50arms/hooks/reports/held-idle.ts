@@ -15,42 +15,45 @@ export function detailPath(planId: number): string {
 }
 
 // The sub-agents' briefs. A running sub-agent of the session that was briefed on a card is working it, even before it has
-// claimed it or between its tool calls, when the dashboard shows no activity on the card. The plugin sees a spawn's prompt (`agent.spawn`) but
-// not which agent id it gets, so each admitted spawn's card ids wait in `pending` (oldest first) and the next sub-agent start takes the oldest.
-export const BRIEF_PENDING_TTL_MS = 5 * 60_000
+// claimed it or between its tool calls, when the dashboard shows no activity on the card. The spawn's answer names the new agent's id, so its brief is kept under that id at once:
+// the engine may raise the agent's start before the spawn answers, so the start never has to match a brief to an agent.
 // `resumed` holds the cards named by each agent's latest SendMessage resume: a resume is no spawn, so its cards join the agent's brief here, replaced by the next resume.
-export type Briefs = { pending: { ids: string[]; at: number }[]; byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
-export const NO_BRIEFS: Briefs = { pending: [], byAgent: {}, resumed: {} }
+export type Briefs = { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
+export const NO_BRIEFS: Briefs = { byAgent: {}, resumed: {} }
 
-const CARD_ID = new RegExp(String.raw`\b${CARD_REF.source}`, 'gu')
+const CARD_SHAPED = new RegExp(String.raw`\b${CARD_REF.source}`, 'gu')
+// The refs 50 Arms gives its other records, which a brief names beside its cards and which are never a card: 50 Arms reserves each of these prefixes, so no board's cards take one.
+// A plan, a plan record (goal, rule, caveat), a problem, a solution, a decision record, a design, an Evidence record, a behavior policy, rule or group (catalog or custom), feedback, a comment,
+// a board, a checklist item and a delivery batch (`DLVR-BTCH-<n>`, read as its `BTCH-<n>`). Leaving them out here spares the read below for a brief that names nothing else.
+const RECORD_REF = /^(?:PLAN|GOAL|RULE|CAV|PBLM|SLN|DEC|DSGN|EV|BP|BPC|BPR|BPRC|BPG|BPGC|FB|CMNT|BRD|CHK|DLVR|BTCH)-\d+$/u
 
-// The card ids a brief names, each once.
-export function cardIdsIn(text: unknown): string[] {
-  return typeof text === 'string' ? [...new Set(text.match(CARD_ID) ?? [])] : []
+// The refs a brief names that may be cards, each once. A technical term (`UTF-8`) has the same shape, and only 50 Arms knows which are cards. The Stop checks read them as they are, since they only
+// look up in them cards 50 Arms answered; whatever names them as cards, or lets them replace cards, asks first (`BRIEFED_CARDS_PATH`).
+export function cardShapedRefsIn(text: unknown): string[] {
+  return typeof text === 'string' ? [...new Set((text.match(CARD_SHAPED) ?? []).filter(ref => !RECORD_REF.test(ref)))] : []
 }
 
-function fresh(b: Briefs, now: number): Briefs['pending'] {
-  return b.pending.filter(p => now - p.at < BRIEF_PENDING_TTL_MS)
+// The read that says which refs are cards: it answers a row for each ref that is a card of the team, whatever its board, type or status, and lists every other one in `not_found`.
+export const BRIEFED_CARDS_PATH = '/api/issues/batch'
+// The longest a hook waits for that read before it goes on without it.
+export const BRIEFED_CARDS_DEADLINE_MS = 3_000
+
+// The cards among `refs`, in the brief's order, from that read's body.
+export function cardsAmong(refs: readonly string[], body: unknown): Read<string[]> {
+  const rows = (body as { issues?: unknown } | null)?.issues
+  if (!Array.isArray(rows) || !rows.every(row => typeof row?.id === 'string')) return { ok: false, reason: `bad_response: GET ${BRIEFED_CARDS_PATH} answered no list of cards` }
+  const cards = new Set(rows.map(row => row.id))
+  return { ok: true, value: refs.filter(ref => cards.has(ref)) }
 }
 
-// A spawn the engine admitted, briefed with `prompt`.
-export function briefSpawned(b: Briefs, prompt: unknown, now: number): Briefs {
-  return { ...b, pending: [...fresh(b, now), { ids: cardIdsIn(prompt), at: now }] }
+// A spawn the engine admitted for agent `agentId`, briefed with `prompt`: its cards join that agent's brief (a resume's spawn adds its message's cards to the brief it has).
+export function briefSpawned(b: Briefs, agentId: string, prompt: unknown): Briefs {
+  return { ...b, byAgent: { ...b.byAgent, [agentId]: [...new Set([...(b.byAgent[agentId] ?? []), ...cardShapedRefsIn(prompt)])] } }
 }
 
-// A SendMessage to `to`: the agent resumes on the cards its message names, which replace those of its earlier resume. A message naming no card changes nothing.
-export function briefResumed(b: Briefs, to: string, message: unknown): Briefs {
-  const ids = cardIdsIn(message)
+// A SendMessage to `to`: the agent resumes on the cards its message names (`ids`), which replace those of its earlier resume. A message naming no card changes nothing.
+export function briefResumed(b: Briefs, to: string, ids: string[]): Briefs {
   return ids.length === 0 ? b : { ...b, resumed: { ...b.resumed, [to]: ids } }
-}
-
-// A sub-agent started: it takes the oldest unclaimed brief (none: a resumed agent keeps the brief it had, any other was briefed on no card the plugin saw). An agent a SendMessage resumed takes no
-// pending brief: that one is another spawn's.
-export function briefClaimed(b: Briefs, agentId: string, now: number): Briefs {
-  const live = fresh(b, now)
-  const resumed = b.resumed?.[agentId] !== undefined || b.byAgent[agentId] !== undefined
-  const [first, ...rest] = resumed ? [undefined, ...live] : live
-  return { ...b, pending: resumed ? live : rest, byAgent: { ...b.byAgent, [agentId]: first?.ids ?? b.byAgent[agentId] ?? [] } }
 }
 
 // A sub-agent ended.
@@ -68,17 +71,17 @@ export const NO_RECENT: RecentBriefs = []
 
 // The ended sub-agent `agentId`'s brief joins the recent ones (older ones fall away).
 export function briefRecent(recent: RecentBriefs, b: Briefs, agentId: string, now: number): RecentBriefs {
-  return [...recent.filter(r => now - r.at < RECENT_BRIEF_MS), { ids: cardsOf(b, agentId), at: now }]
+  return [...recent.filter(r => now - r.at < RECENT_BRIEF_MS), { ids: briefRefsOf(b, agentId), at: now }]
 }
 
-// The cards an agent works: its brief and the cards of its latest resume.
-export function cardsOf(b: Briefs, agentId: string): string[] {
+// The card-shaped refs of an agent's brief and of its latest resume.
+export function briefRefsOf(b: Briefs, agentId: string): string[] {
   return [...new Set([...(b.byAgent[agentId] ?? []), ...(b.resumed?.[agentId] ?? [])])]
 }
 
 // The card ids a still-running sub-agent was briefed on. `waiting` are agents that are not running but still work (a background agent waiting on its own background task keeps its brief until its final notice).
 export function briefedCards(b: Briefs, running: readonly string[], waiting: readonly string[] = []): Set<string> {
-  return new Set([...running, ...waiting].flatMap(id => cardsOf(b, id)))
+  return new Set([...running, ...waiting].flatMap(id => briefRefsOf(b, id)))
 }
 
 // The cards the held-idle check counts as worked: those of a running sub-agent, and those of one that ended in the last few minutes. Only this check has the grace window.

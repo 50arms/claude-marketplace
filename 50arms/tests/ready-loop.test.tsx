@@ -2,15 +2,15 @@ import "./run-tests-with-npm-test.generated"
 // CP-43 / CP-220 (PLAN-116 "The agent queue", DX-9227 DEC-4888): a session connected to 50 Arms waits on its team's list of ready agents for its folder's repo unless it holds a card or a plan: the dashboard puts it there at its sign-in,
 // with no word and no call of the plugin's. After its plan or card work the session clears by handshake (DEC-359: 50 Arms asks, the session wraps up and agrees, 50 Arms releases the clear) and reports that its clear ran
 // (`POST /api/plan-sessions/me/cleared`, DEC-4961), which puts it back on the list. A person's Stop takes it off the list and says so, and its next message starts the loop again.
-import { describe, expect } from 'claude-code/testing'
+import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_RELAY_OLDER, READY_SHELL_HOLDS_RESET, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
+import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
-import { NO_AGENT, signInStep } from '../hooks/plan/sign-in'
+import { AGENT_LIMIT_TOAST, noAgentInstruction, signInStep } from '../hooks/plan/sign-in'
 import { connectToolOutcome, isSignedOut, textOutcome, toolOutcome } from '../hooks/plan/mcp'
-import { answerEngineClear, engineClears, test, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, DASHBOARD_URL, REVOKER, dashboard, forceRefresh, leaveSession, startSession } from './plan-kit'
+import { answerEngineClear, engineClears, makeTest, test, SESSION_ID, HOME_DIR, OWN_SESSION, APPROVAL_PENDING, APPROVAL_REQUIRED, DASHBOARD_URL, REVOKER, dashboard, forceRefresh, leaveSession, startSession } from './plan-kit'
 
 const AGENT = { id: 6, name: 'Tendai', avatar_url: null }
 const REPO = 'acme-app'
@@ -18,6 +18,18 @@ const TURN = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason
 const CARD = { id: 'DX-77', title: 'A held card' }
 // the route whose answer carries the server's ready loop on every look
 const ME = 'GET /api/plan-sessions/me'
+// the engine's answer to a start the plugin makes itself, held a minute of the harness clock (the test engine answers it with no agent id, so the start never completes)
+const heldEngine = {
+  name: 'held-engine',
+  tier: 'append',
+  register(on: any) {
+    on('agent.spawn', async ($: any) => {
+      await $.clock.sleep(60_000)
+      return { model: 'm' }
+    })
+  },
+}
+const testWithHeldEngine = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [heldEngine] }, body))
 
 describe('reading a session row, the ready loop and a clear file', () => {
   test('every GitHub origin form gives the owner and repo; any other host gives none', () => {
@@ -57,11 +69,9 @@ describe('reading a session row, the ready loop and a clear file', () => {
       expect(serverLoopOf({ ready_loop: { repo: REPO, job: { kind, id }, ended: true, release_id: 'r2' } }, ME)).toEqual({ repo: REPO, job: { kind, id }, ended: true, releaseId: 'r2' })
       expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind, id: 7 }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     }
-    for (const kind of ['docs_merge', 'docs_land'] as const) {
-      const docsJob = { kind, accept_id: 41 }
-      expect(serverLoopOf({ ready_loop: { repo: REPO, job: docsJob, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: docsJob, ended: false, releaseId: null })
-      expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind, accept_id: '41' }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
-    }
+    const docsJob = { kind: 'docs_merge', accept_id: 41 }
+    expect(serverLoopOf({ ready_loop: { repo: REPO, job: docsJob, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: docsJob, ended: false, releaseId: null })
+    expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'docs_merge', accept_id: '41' }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     expect(() => serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'lock', id: 9 }, ended: false, release_id: null } }, ME)).toThrow('bad_response')
     expect(serverLoopOf({ ready_loop: { repo: REPO, job: { kind: 'plan', id: 23 }, ended: false, release_id: null } }, ME)).toEqual({ repo: REPO, job: { kind: 'plan', id: 23 }, ended: false, releaseId: null })
     for (const body of [
@@ -115,7 +125,7 @@ describe('reading a session row, the ready loop and a clear file', () => {
   // DEC-405: the platform is 50 Arms. No text names danx.
   // DEC-405: the platform is 50 Arms. No text names danx. No text tells a person to say a word to join: the sign-in joins the list.
   test('nothing the ready loop says to a person or the model says danx or asks for a ready word: every text the loop module defines, and its no-agent words', () => {
-    const texts: string[] = [...Object.values(NO_AGENT)]
+    const texts: string[] = [AGENT_LIMIT_TOAST, noAgentInstruction({ state: 'agent_needed' }), noAgentInstruction({ state: 'agent_limit_reached' })]
     for (const [name, value] of Object.entries(readyLoopModule)) {
       if (typeof value === 'string') texts.push(value)
       // every text builder is named ready*; a job, where one takes one, reads as no job here, and its words are what is checked
@@ -136,13 +146,19 @@ describe('a plan-less session_connect that holds a key', () => {
     expect(signInStep(answer({ state: 'agent_held', agent: AGENT, instruction: 'Use this name.' }))).toEqual({ kind: 'done' })
   })
 
-  test('with no agent to hold it stops and says why in the words of the person', () => {
-    for (const [state, words] of [['agent_needed', 'no team agent exists'], ['agent_limit_reached', 'every team agent is in use']]) {
-      const step: any = signInStep(answer({ state, instruction: 'Tell the person.' }))
-      expect(step.kind).toBe('stop')
-      expect(step.message).toContain(words)
-      expect(step.message).not.toContain(state)
-    }
+  test('with no agent free it is signed in and the session proposes one itself, so there are no words for the person', () => {
+    const refusal = { state: 'agent_needed', instruction: 'Tell the person.' }
+    expect(signInStep(answer(refusal))).toEqual({ kind: 'agent_needed', refusal })
+  })
+
+  test('at the agent session limit it stops, signed in, with the words of the person, since only a person ends another session or raises the limit', () => {
+    const refusal = { state: 'agent_limit_reached', instruction: 'Tell the person.' }
+    expect(signInStep(answer(refusal))).toEqual({ kind: 'stop', message: AGENT_LIMIT_TOAST, signedIn: true, refusal })
+  })
+
+  test("a no-agent answer's policy texts are what the model is told, never its instruction", () => {
+    expect(noAgentInstruction({ state: 'agent_needed', instruction: 'OLD', policies: [{ text: 'A.' }, { text: ' B. ' }] })).toBe('A.\n\nB.')
+    expect(noAgentInstruction({ state: 'agent_needed', instruction: 'OLD' })).not.toContain('OLD')
   })
 })
 
@@ -267,9 +283,10 @@ describe('the ready-agent loop', () => {
     d.world.agentClaim = { state: 'agent_needed' }
     await tick(d)
     await tick(d)
-    expect(d.toasts.filter((t: string) => t.includes('no team agent exists'))).toHaveLength(1)
+    // CP-314: proposing an agent is the session's own job, so the model is told and the person is shown no toast
+    expect(d.toasts.filter((t: string) => t.includes(noAgentInstruction({ state: 'agent_needed' })))).toEqual([])
     // CP-255: an answer with no policies is told in the plugin's own words for its state, once
-    expect(d.relay.submitted.filter((t: string) => t.includes('no team agent exists'))).toHaveLength(1)
+    expect(d.relay.submitted.filter((t: string) => t.includes(noAgentInstruction({ state: 'agent_needed' })))).toHaveLength(1)
     expect(d.calls.filter((c: any) => c.tool === 'session_connect')).toEqual([])
     d.world.agentClaim = null
     await tick(d)
@@ -426,6 +443,37 @@ describe('the ready-agent loop', () => {
       expect(d.world.readyMark).toBe(REPO)
     })
 
+    // CP-315 (EV-1340): a conversation that ends holding a registered sub-agent type must still carry the plugin's state across a /clear. The test engine's handle is plain data with no drop, so dropping the type fails here,
+    // as it did in the real engine when the plugin kept a copy of the handle without its drop: the failed drop threw out of the session end before the carry ran, and the released /clear's report was never sent
+    testWithHeldEngine("a released /clear that ends a conversation holding a registered sub-agent type whose drop is missing or throws still carries the ready loop and sends the clear report", async ($, on) => {
+      answerEngineClear(on)
+      on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
+      on('agent.register', (_$: any, e: any) => ({ value: { agent: `50arms:${e.name}` } }) as any)
+      const d = await started($, on, { stateSteps: true })
+      d.world.routeAnswers['GET /api/agent-profiles/work/instruction'] = { status: 200, body: { instruction: '# The mantra', tools: { builtin: ['Bash'], platform: ['50arms_api'] } } }
+      const running = $.tool.call({ tool: 'Agent', tool_use_id: 'toolu_1', subagent_type: 'general-purpose', prompt: JSON.stringify({ profile: 'work', card: 'CP-200', message: 'Build.' }), description: 'build', model: 'sonnet', effort: 'medium' } as any)
+      await d.clock.settle()
+      // the start answers and its call returns: the type it registered stays until the session ends
+      await d.clock.advance(60_000)
+      await running
+      handCard(d, 'Done')
+      released(d)
+      let release = () => {}
+      d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+      void $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.world.clearsStarted).toBe(1)
+      // the engine's /clear around the held command: the conversation ends $.state is emptied, the next conversation starts
+      void $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+      await d.clock.settle()
+      d.wipeState()
+      d.world.sessionId = `${OWN_SESSION.session_id}-cleared-1`
+      await $.classic.SessionStart({ source: 'clear', cwd: '/work', session_id: d.world.sessionId, transcript_path: '/work/cleared.jsonl' })
+      release()
+      await d.clock.settle()
+      expect(d.world.clearedReports).toEqual(['r1'])
+    })
+
     test("the store keeps the newest sessions' spent clears only, this session's among them", async ($, on) => {
       const d = await started($, on)
       for (let i = 0; i < USED_RELEASE_KEEP + 5; i++) d.stored.set(`${CLEAR_SPENT_PREFIX}old-${i}`, { releaseId: 'r', at: 100 + i })
@@ -452,24 +500,61 @@ describe('the ready-agent loop', () => {
       expect(d.clearRuns).toHaveLength(1)
     })
 
-    test('a background shell holds the clear until a Stop no longer lists it, and keeps the session on its work', async ($, on) => {
-      on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+    test('background tasks hold an agreed clear: the agent is told once which and since when, and the clear and the rejoin follow by themselves once a Stop lists none of them', async ($, on) => {
+      const running = (id: string) => ({ id, status: 'running', type: 'shell' })
+      on('tool.call', { tool: 'Bash' }, (_$: any, e: any) => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: e.command }, text: 'running' }) as any)
       on('classic.Stop', () => ({}) as any)
       const d = await started($, on)
-      await $.tool.call({ tool: 'Bash', command: 'sleep 100', run_in_background: true, description: 'sleep' } as any)
+      const told = () => d.relay.submitted.filter((t: string) => t.includes('bg1') || t.includes('bg2'))
+      const firstStart = new Date(d.clock.now()).toISOString()
+      await $.tool.call({ tool: 'Bash', command: 'bg1', run_in_background: true, description: 'Wait for the server' } as any)
+      await d.clock.advance(5_000)
+      const secondStart = new Date(d.clock.now()).toISOString()
+      await $.tool.call({ tool: 'Bash', command: 'bg2', run_in_background: true } as any)
       handCard(d, 'Done')
       released(d)
       await turnEnds($, d)
       await tick(d)
       expect(d.clearRuns).toEqual([])
-      expect(d.toasts.filter((t: string) => t === READY_SHELL_HOLDS_RESET)).toHaveLength(1)
       expect(d.world.card).toEqual(CARD)
-      await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'bg1', status: 'running', type: 'shell' }] } as any)
+      expect(told()).toHaveLength(1)
+      for (const part of ['bg1', 'Wait for the server', firstStart, 'bg2', secondStart, 'TaskStop']) expect(told()[0]).toContain(part)
+      // one of the two ended: the other still holds the clear, and nothing is told again
+      await $.classic.Stop({ stop_hook_active: false, background_tasks: [running('bg2')] } as any)
+      await turnEnds($, d)
       await tick(d)
       expect(d.clearRuns).toEqual([])
+      expect(told()).toHaveLength(1)
       await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
-      await tick(d)
+      await turnEnds($, d)
       expect(d.clearRuns).toHaveLength(1)
+      expect(d.world.clearedReports).toEqual(['r1'])
+      expect(d.world.readyMark).toBe(REPO)
+    })
+
+    // CP-241: a session with an update waiting replaces its server before the ready list's own clear, and the clear then reports the update's last steps
+    test("the ready list's clear with an update waiting replaces the server first, then clears, and the update is reported done", async ($, on) => {
+      const d = await started($, on, { env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
+      const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
+      Object.defineProperty(d.world, 'clientVersions', { get: () => (d.runCalls.some((argv: string[]) => String(argv[1]).endsWith('end-own-server.mjs')) ? { ...BEHIND, outdated: false, mcp: { version: '0.1.648', required: '0.1.648' } } : BEHIND), configurable: true })
+      d.world.noticeDescription = '@50arms/platform-mcp 0.1.648. Tells the agent about an update.'
+      const out = (o: object) => ({ exitCode: 0, stdout: `${JSON.stringify(o)}
+` })
+      d.world.processes['node update-for-restart.mjs'] = out({ step: 'update', ok: true, detail: 'x', installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })
+      d.world.processes['node check-reload.mjs'] = out({ ok: true, version: '0.18.0' })
+      d.world.processes['node check-server-start.mjs'] = out({ ok: true, version: '0.1.648', folder: '/plugin' })
+      d.world.processes['node end-own-server.mjs'] = out({ ok: true, pid: 321 })
+      handCard(d, 'Done')
+      // the update is installed and loaded, so it waits, before 50 Arms releases the clear
+      await turnEnds($, d)
+      released(d)
+      await turnEnds($, d)
+      await tick(d)
+      await tick(d)
+      const steps = d.api.filter((a: any) => a.method === 'POST' && a.path === '/api/session-restart-progress').map((a: any) => a.body.step)
+      expect(steps).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
+      expect(d.clearRuns).toHaveLength(1)
+      expect(d.world.clearedReports).toEqual(['r1'])
     })
 
     test('a /clear that fails keeps the session off the list, since it would report itself back holding its last job, and it tries again', async ($, on) => {
@@ -506,37 +591,6 @@ describe('the ready-agent loop', () => {
       expect(d.world.clearedReports).toEqual([])
       expect(d.toasts).not.toContain(readyRejoined(REPO))
       expect(readyWrites(d)).toEqual([])
-    })
-  })
-
-  describe("an MCP server older than the clear handshake (it writes no clear file, so 50 Arms' ask and release never come)", () => {
-    const compactionFileAt = `${HOME_DIR}/.config/danxbot/compaction/${SESSION_ID}.json`
-    const olderTold = (d: any) => d.toasts.filter((t: string) => t === READY_RELAY_OLDER).length
-    const looks = (d: any) => d.world.fsExists.filter((p: string) => p === clearFileAt(SESSION_ID)).length
-
-    test('the first look that finds no clear file tells nothing; the second, on the ended job the session holds, tells once what is off and how to fix it, and the session keeps its work', async ($, on) => {
-      const d = await started($, on, { olderRelay: true })
-      expect(d.world.files[compactionFileAt]).toBeDefined()
-      expect(olderTold(d)).toBe(0)
-      handCard(d, 'Done')
-      await turnEnds($, d)
-      for (let i = 0; i < 30 && looks(d) < 2; i++) await tick(d)
-      expect(olderTold(d)).toBe(1)
-      for (let i = 0; i < 10; i++) await tick(d)
-      expect(olderTold(d)).toBe(1)
-      expect(d.world.card).toEqual(CARD)
-      // a reconnect brings a current server, whose file and release then clear and report as ever
-      released(d)
-      await tick(d)
-      expect(d.clearRuns).toHaveLength(1)
-      expect(d.world.readyMark).toBe(REPO)
-    })
-
-    test('a current server, whose clear file holds no release yet, is no older one: nothing is told', async ($, on) => {
-      const d = await started($, on)
-      handCard(d, 'In Progress')
-      for (let i = 0; i < 4; i++) await tick(d)
-      expect(olderTold(d)).toBe(0)
     })
   })
 
@@ -640,7 +694,7 @@ describe('the ready-agent loop', () => {
     })
   })
 
-  describe('a process that starts again, and a child started by ready-all', () => {
+  describe('a process that starts again, and a child started by a launch grant', () => {
     test('a resumed session that is still signed in is in the loop by the dashboards state alone: no judge prompt reaches the model, and no word is asked for', async ($, on) => {
       const d = dashboard(on, { connected: false })
       on('turn.complete', () => ({ text: 'done' }) as any)

@@ -1,5 +1,6 @@
 import { ERROR_BODY_MAX } from '../plan/config'
 import { mcpText } from '../plan/mcp'
+import { detailFor } from '../update/session-update'
 
 import type { SessionMoment } from '../../types'
 
@@ -80,8 +81,8 @@ function asRestartNoticeAnswer(value: unknown): RestartNoticeAnswer | null {
 }
 
 // What the model is told of one `restart_notice` result. A stop is a failure carrying the server's reason, detail and fix; an error result,
-// text that is not JSON and an answer of no known shape are failures too, never quiet.
-export function restartNoticeText(result: { content?: { type: string; text?: string }[]; isError?: boolean } | null | undefined): Told {
+// text that is not JSON and an answer of no known shape are failures too, never quiet. `underWay`: the session's update in place is still to be applied, so no fix in it is a restart.
+export function restartNoticeText(result: { content?: { type: string; text?: string }[]; isError?: boolean } | null | undefined, underWay: boolean): Told {
   const text = mcpText(result)
   if (result?.isError) return { kind: 'failed', reason: `error: ${text.slice(0, ERROR_BODY_MAX)}` }
   let parsed: unknown
@@ -92,7 +93,7 @@ export function restartNoticeText(result: { content?: { type: string; text?: str
   }
   const answer = asRestartNoticeAnswer(parsed)
   if (answer === null) return { kind: 'failed', reason: 'bad_response: restart_notice answered neither a notice, null nor a stop' }
-  if ('stopped' in answer) return { kind: 'failed', reason: `${answer.stopped.reason}: ${answer.stopped.detail}. ${answer.stopped.fix}` }
+  if ('stopped' in answer) return { kind: 'failed', reason: `${answer.stopped.reason}: ${detailFor(underWay, answer.stopped.detail)}. ${answer.stopped.fix}` }
   return answer.notice === null ? { kind: 'nothing' } : { kind: 'text', text: answer.notice }
 }
 

@@ -13,6 +13,9 @@ export const RELAY_TOOL = 'plan_events_wait'
 // plugin reload ends fast on the server.
 export const WAIT_MS = 20_000
 
+// The dashboard counts a session's calls at most once a minute, so only a call made at least this long after the one before it is sure to be counted (the minute, and a margin for the way there).
+export const COUNTED_AGAIN_MS = 65_000
+
 // The wait before a retry of a failed call, one schedule for every failure (the last step repeats). The server keeps heartbeating the
 // dashboard for 40 s after the last call it saw (HEARTBEAT_ACTIVITY_WINDOW_MS in the MCP server's relay)
 // and a pending call counts as activity, so the longest gap between two calls is the
@@ -32,11 +35,11 @@ export const RELAY_READ_DEADLINE_MS = 8_000
 export const RELAY_START_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000, 60_000, 60_000, 60_000] as const
 
 // the server's tool list is dynamic (it changes at sign-in, at a permission grant and at a key loss, and the engine refetches it a while
-// after), so "the plugin server lists tools, none is plan_events_wait" on ONE failed wait proves nothing. A wait failing so is an old pinned
-// server only once it has failed so this many times in a row, over at least this long (longer than a refetch), with the session still signed in
-// and on its plan.
-export const OLD_SERVER_AFTER_FAILURES = 3
-export const OLD_SERVER_AFTER_MS = 8_000
+// after), so "the plugin server lists tools, none is plan_events_wait" on ONE failed wait proves nothing. A wait failing so is judged (the
+// dashboard is asked whether the session is still signed in and on the run's plan) only once it has failed so this many times in a row, over at
+// least this long (longer than a refetch).
+export const TOOL_GONE_AFTER_FAILURES = 3
+export const TOOL_GONE_AFTER_MS = 8_000
 
 // the stall watch. The loop makes a step at least every WAIT_MS + the longest backoff + the server's turnaround; a run that has made none
 // for RELAY_STALL_MS is stuck on a call that never settles, and is told to the person and the session and started again. Checked every

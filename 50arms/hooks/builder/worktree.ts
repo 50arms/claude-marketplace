@@ -35,14 +35,43 @@ export function cardFormOf(repo: string, row: unknown): CardForm {
   return { kind: 'declared', repo, template: declared, remote: isText(remote?.owner) && isText(remote?.repo) ? `${remote.owner}/${remote.repo}` : null }
 }
 
+// On a Windows host a bare `bash` on the PATH can be WSL's (System32\\bash.exe), which has another home folder and none of the machine's records, so the repo's command runs under Git for Windows' own bash, named by
+// path. The folders are the ones the environment names (never a user's own path): the Program Files folders, then a per-user install under the local app data folder.
+export type WindowsEnv = { ProgramFiles?: string; programFilesX86?: string; LOCALAPPDATA?: string }
+export function gitBashCandidates(env: WindowsEnv): string[] {
+  const under = (root: string | undefined, ...rest: string[]) => (isText(root) ? [[root.replace(/[\\/]+$/, ''), ...rest].join('\\')] : [])
+  return [...under(env.ProgramFiles, 'Git', 'bin', 'bash.exe'), ...under(env.programFilesX86, 'Git', 'bin', 'bash.exe'), ...under(env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe')]
+}
+
+// The argument list to run: a first word of exactly `bash` on a Windows host (`windows`) becomes Git for Windows' bash (`found`, the first candidate that exists, null for none); every other list, and every other host, runs as given.
+// None found is the failure, never the bare `bash`.
+export function worktreeProgram(argv: readonly string[], windows: boolean, candidates: readonly string[], found: string | null): { argv: string[] } | { error: string } {
+  if (!windows || argv[0] !== 'bash') return { argv: [...argv] }
+  if (found === null) {
+    return { error: `the repo's worktree command starts with bash, which needs Git for Windows' bash on this machine, and none was found (looked in ${candidates.length === 0 ? 'no folder: ProgramFiles, ProgramFiles(x86) and LOCALAPPDATA are not set' : candidates.join(', ')})` }
+  }
+  return { argv: [found, ...argv.slice(1)] }
+}
+
 export const cardArgv = (template: readonly string[], card: string): string[] => template.map(arg => arg.replaceAll('{card}', card))
 
 // What the session holds and where it works on it, in `$.state` so a module reload keeps it. `card`: the card 50 Arms last answered the session holds, so a load that could not read it changes nothing (no record: it
 // answered none, or that the session's key has ended). `job`: the worktree a fix job's connect prepared. `tree`: the card's worktree by its path, as the repo's command gave it or a step found the session in it. `stays`: another
 // folder the check settled on after a failure. `last`: what the check's last decision did, until a step finds the session in the card's worktree or the session moves itself; `shut`: it refused, and the app then refused the
-// session its way out.
-export type CardWorktree = { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null }
-export const heldCard = (card: string): CardWorktree => ({ card, job: null, tree: null, stays: null, last: null })
+// session its way out. `ended`: the card's work is over (a transition answered it Done or Cancelled), so the session has left its worktree and the check moves it there no more, while it still holds the card until it, or the
+// ready loop's clear, lets go of it.
+export type CardWorktree = { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }
+export const heldCard = (card: string): CardWorktree => ({ card, job: null, tree: null, stays: null, last: null, ended: false })
+
+// The card states in which a card's work is over
+const ENDED_STATUSES: readonly string[] = ['Done', 'Cancelled']
+
+// What a transition's answer says of the card it moved (`POST /api/issues/<card>/transition` answers the card's row as `issue`): its id, and whether its work is over. An answer with no such row is a failure, never a guess.
+export function movedCardOf(body: unknown): { card: string; ended: boolean } {
+  const issue = (body as { issue?: { id?: unknown; status?: unknown } } | null)?.issue
+  if (!isText(issue?.id) || !isText(issue?.status)) throw new Error('bad_response: the transition answered no card id or status')
+  return { card: issue.id, ended: ENDED_STATUSES.includes(issue.status) }
+}
 
 // Where the session stands, from ONE git call: `git rev-parse --path-format=absolute --git-dir --git-common-dir --show-toplevel --abbrev-ref HEAD`. The first two differ in a linked worktree and are equal in a
 // main checkout. The branch is `HEAD` while it is detached (a rebase, a checkout of a commit): then there is none. Git that cannot answer (no checkout, no git, a repo with no commit) is `unknown`, never a guess.
@@ -58,9 +87,27 @@ export function standingOf(run: { exitCode: number; stdout: string; stderr: stri
   return gitDir === common ? { kind: 'main', top } : { kind: 'linked', top, branch: head === 'HEAD' ? null : head }
 }
 
+// The repo's main checkout, from ONE git call run anywhere in the repo, a linked worktree included: `git worktree list --porcelain` lists the main worktree first. A job's worktree is made from there, so a
+// session standing in a card's worktree gets the job's worktree beside that worktree, never inside it. A bare repo has no main checkout, and git that cannot answer is the error, never a guess.
+export const MAIN_CHECKOUT_QUESTION = ['git', 'worktree', 'list', '--porcelain'] as const
+export function mainCheckoutOf(run: { exitCode: number; stdout: string; stderr: string }): { path: string } | { error: string } {
+  if (run.exitCode !== 0) return { error: `git could not list the repo's worktrees (it exited ${run.exitCode}${run.stderr.trim() === '' ? '' : `: ${run.stderr.trim().slice(0, 200)}`})` }
+  const first = run.stdout.split(/\r?\n\r?\n/)[0].split(/\r?\n/).map(l => l.trim())
+  const path = first[0]?.startsWith('worktree ') ? first[0].slice('worktree '.length).trim() : ''
+  if (path === '') return { error: "git listed no main checkout of this session's repo" }
+  if (first.includes('bare')) return { error: `this session's repo at ${path} is bare, so it has no main checkout to make a worktree from` }
+  return { path }
+}
+
 // The same folder as text: paths differ in slashes and case on Windows. Two texts this cannot match cost one more decision, never a refusal for ever (guard.ts, row 4).
 const plain = (path: string) => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
 export const sameFolder = (a: string, b: string): boolean => plain(a) === plain(b)
+
+// A file path below `folder`, in the same spelling as `sameFolder`. A path with a `.` or `..` part is never below it: such a path can climb out of the folder it names first.
+export const isBelowFolder = (path: string, folder: string): boolean => {
+  const file = plain(path)
+  return !file.split('/').some(part => part === '.' || part === '..') && file.startsWith(`${plain(folder)}/`)
+}
 
 const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
 
@@ -72,14 +119,20 @@ export const otherCardOf = (standing: Standing, card: string): string | null => 
 }
 
 const isFolder = (standing: Standing, folder: string | null): boolean => folder !== null && sameFolder(folder, standing.top)
+const isNamedFor = (folder: string, card: string): boolean => plain(folder).split('/').at(-1) === card.toLowerCase()
 
 // THE question of the check: is this folder the card's worktree? A worktree on the card's branch or named after the card, and, whatever it is called and whatever branch is checked out there, a fix job's own and the path the repo's
 // command gave.
 export const isCardsWorktree = (standing: Standing, { card, job, tree }: CardWorktree): boolean =>
-  standing.kind === 'linked' && (isFolder(standing, job) || isFolder(standing, tree) || standing.branch === `card/${card}` || plain(standing.top).split('/').at(-1) === card.toLowerCase())
+  standing.kind === 'linked' && (isFolder(standing, job) || isFolder(standing, tree) || standing.branch === `card/${card}` || isNamedFor(standing.top, card))
 
 // Where the session may work on its card: there, or in the folder the check settled on.
 export const isRightPlace = (standing: Standing, record: CardWorktree): boolean => isCardsWorktree(standing, record) || isFolder(standing, record.stays)
+
+// Whether the session, whose own folder is `root` and of which git answered `standing`, stands where it was put for its card, so it leaves that place when the card ends or is let go. The folder decides by its path too: the
+// repo's clean-up of a finished card can remove the worktree but not the folder the session holds, and git in that folder then answers the checkout around it.
+export const standsInCardsPlace = (root: string, standing: Standing, record: CardWorktree): boolean =>
+  [record.job, record.tree, record.stays].some(folder => folder !== null && sameFolder(folder, root)) || isNamedFor(root, record.card) || isRightPlace(standing, record)
 
 // The only places a step is ever refused for a worktree: a repo's main checkout and another card's branch. From both the app lets the session enter a worktree of the same repo.
 export const isRefusable = (standing: Standing, card: string): boolean => standing.kind === 'main' || otherCardOf(standing, card) !== null
@@ -100,6 +153,10 @@ export const movedText = (card: string, path: string): string =>
 // told once, when a step goes on although the session is not in its card's worktree
 export const wentOnText = (card: string, cause: string): string =>
   `The plugin could not put this session in ${card}'s worktree (${cause}). Its edits and sub-agent starts go on where it stands, and the plugin does not try again there. Work in ${card}'s worktree by its full path, or enter it with EnterWorktree once that is possible.`
+
+// told when the session was taken out of the worktree (`from`) and stands in `to`: its relative paths and plain git commands act on another checkout from here on
+export const leftText = (card: string, from: string, to: string): string =>
+  `The plugin took this session out of ${card}'s worktree, because the session let go of ${card} or its work is over. This session now stands in ${to}, which other sessions may use too: a relative path, and a git command that names no folder, act there and say nothing of ${card}. The worktree it left is ${from}, which this move did not change. Clean up and check ${card}'s work by that full path, for example with git -C "${from}" status.`
 
 // told when taking the session out of the worktree failed: the one call to make
 export const leaveFailedText = (card: string, cause: string): string =>

@@ -8,9 +8,10 @@ import { BundleShapeError, bundleFileOf, bundleQuery, changeSignalOf, compareVer
 import { startMoment } from '../hooks/context/events'
 import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
-import { REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
+import { HOLD_FIXES, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, leavesReadyList, phaseOf, holdLine, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
-import { settleOwed } from '../hooks/bundle/state'
+import { NO_BEHAVIOR, owe, owedAt, owedOfEarlierRelease, settleOwed } from '../hooks/bundle/state'
+import type { Behavior } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, bandLine, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
@@ -25,7 +26,7 @@ const attachment = (id: number, text: string, over: Partial<BundleAttachment> = 
   SECTIONS[sectionId] = section(text)
   return { attachment_id: id, mechanism: 'plugin.context', frequency: 'every', matcher: null, section_ids: [sectionId], ...over }
 }
-const MECHANISMS: BundleMechanism[] = [{ mechanism: 'plugin.context', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }, { mechanism: 'plugin.subagent_start', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }, { mechanism: 'plugin.stop_block', cap: null, over_cap_pointer: null }]
+const MECHANISMS: BundleMechanism[] = [{ mechanism: 'plugin.context', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', sub_agent: null }, { mechanism: 'plugin.subagent_start', cap: 100, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', sub_agent: null }, { mechanism: 'plugin.stop_block', cap: null, over_cap_pointer: null, sub_agent: null }]
 const event = (key: string, attachments: BundleAttachment[], over: Partial<BundleEvent> = {}): BundleEvent => ({
   event: key,
   matchers: [],
@@ -40,7 +41,7 @@ const bundle = (events: BundleEvent[], version = V1, mechanisms = MECHANISMS): B
 const moment = (key: string, over = {}) => ({ event: key, matchers: {}, slots: {}, card: null as string | null, mechanisms: null as readonly string[] | null, ...over })
 
 describe('reading a bundle answer', () => {
-  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p' }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
+  const body = { version: V1, min_plugin_version: '0.17.169', floor_lines_plugin_version: null, sections: { s1: section('hello') }, mechanisms: [{ mechanism: 'plugin.context', cap: 10000, over_cap_pointer: 'p', sub_agent: null }], events: [{ event: 'session.start', matchers: [], hook_slots: ['disk_free'], mechanism_keys: ['plugin.context'], attachments: [{ attachment_id: 7, mechanism: 'plugin.context', frequency: 'once_per_session', matcher: null, section_ids: ['s1'] }], computed: [], reads: [] }] }
 
   test('reads a bundle', () => {
     const r = readBundleBody(body)
@@ -52,16 +53,16 @@ describe('reading a bundle answer', () => {
     }
   })
 
-  // DX-8589: the plugin context's own cap and pointer for a sub-agent's first context; a bundle served before it has none
-  test("reads a mechanism's sub_agent cap and pointer, none when it is absent or null, and refuses one with no count", () => {
+  // DX-8589: the plugin context's own cap and pointer for a sub-agent's first context; CP-301: a mechanism without the key is a shape error, never read as none
+  test("reads a mechanism's sub_agent cap and pointer, none when it is null, and refuses one that is absent or has no count", () => {
     const withSub = (sub: unknown) => ({ ...body, mechanisms: [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, ...(sub === undefined ? {} : { sub_agent: sub }) }] })
     const read = (sub: unknown) => {
       const r = readBundleBody(withSub(sub))
       return r.kind === 'bundle' ? r.bundle.mechanisms[0]?.sub_agent : 'not a bundle'
     }
     expect(read({ cap: 10_000, over_cap_pointer: 'p' })).toEqual({ cap: 10_000, over_cap_pointer: 'p' })
-    expect(read(undefined)).toBeNull()
     expect(read(null)).toBeNull()
+    expect(() => readBundleBody(withSub(undefined))).toThrow(/has no sub_agent/)
     expect(() => readBundleBody(withSub({ over_cap_pointer: 'p' }))).toThrow(/sub_agent.cap is not a count/)
   })
 
@@ -190,15 +191,31 @@ describe('when a held bundle may be used', () => {
 })
 
 describe('owed start events', () => {
-  const owed = { main: ['session.start', 'session.after_compaction'], a1: ['subagent.start'] }
+  const START = owedAt('session.start')
+  const COMPACTED = owedAt('session.after_compaction')
+  const SUB_START = { event: 'subagent.start', matchers: { profile: 'general-purpose' }, extra: { sub_agent_id: 'a1' } }
+  const owed = { main: [START, COMPACTED], a1: [SUB_START] }
 
   test('the refusal of a tool call tells only them, any other call leaves them owed', () => {
-    expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: ['session.start', 'session.after_compaction'], owed: { a1: ['subagent.start'] } })
+    expect(settleOwed(owed, 'main', 'tool.before', 'only')).toEqual({ events: [START, COMPACTED], owed: { a1: [SUB_START] } })
     expect(settleOwed(owed, 'main', 'turn.stop', 'none')).toEqual({ events: [], owed })
   })
 
   test('an owed event a call tells itself is told once: it leaves the list and is not told again with the owed ones', () => {
-    expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: ['session.after_compaction'], a1: ['subagent.start'] } })
+    expect(settleOwed(owed, 'main', 'session.start', 'none')).toEqual({ events: [], owed: { main: [COMPACTED], a1: [SUB_START] } })
+  })
+
+  // CP-335: an owed start keeps the moment its hook saw, so it is told later as it fired
+  test('an event is owed once per context, as its first hook saw it', () => {
+    expect(owe(owed, 'a1', { ...SUB_START, matchers: { profile: 'fork' } })).toBe(owed)
+    expect(owe({}, 'a1', SUB_START)).toEqual({ a1: [SUB_START] })
+  })
+
+  test('owed entries an earlier release kept as bare event names are read as those events with no matcher field or slot; a value of this release comes back as given', () => {
+    const earlier = { ...NO_BEHAVIOR, owed: { a1: ['subagent.start'] } } as unknown as Behavior
+    expect(owedOfEarlierRelease(earlier).owed).toEqual({ a1: [owedAt('subagent.start')] })
+    const current = { ...NO_BEHAVIOR, owed }
+    expect(owedOfEarlierRelease(current)).toBe(current)
   })
 })
 
@@ -208,6 +225,15 @@ describe('matching and slots', () => {
     expect(globMatches('mcp__*__50arms_api', 'mcp__plugin_50arms_platform__50arms_api')).toBe(true)
     expect(globMatches('git p?sh*', 'git push origin')).toBe(true)
     expect(globMatches('a.b', 'axb')).toBe(false)
+  })
+
+  // CP-335: a leading `!` negates the glob after it, so a matcher can name every value but one
+  test('globs: a leading ! holds for every value the rest does not match', () => {
+    expect(globMatches('!fork', 'fork')).toBe(false)
+    expect(globMatches('!fork', 'general-purpose')).toBe(true)
+    expect(globMatches('!fork', '')).toBe(true)
+    expect(globMatches('!f*', 'fork')).toBe(false)
+    expect(globMatches('a!b', 'a!b')).toBe(true)
   })
 
   test('a matcher holds when every field it names matches; none matches every call', () => {
@@ -404,10 +430,10 @@ describe('holds', () => {
   test('a value the plugin does not know is left out of the hold line, so the line names it unknown', () => {
     const notConnected = failureOf(fail({ serverNotConnected: true }))
     expect(notConnected.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', notConnected, 0).main!, RETRY_WINDOW_MS)).toContain('[unreachable_since unknown]')
+    expect(holdLine(holdOn({}, 'main', notConnected, 0).main!, RETRY_WINDOW_MS, false)).toContain('[unreachable_since unknown]')
     const noNeed = failureOf(fail({ status: 426, body: {} }))
     expect(noNeed.values).toEqual({})
-    expect(holdLine(holdOn({}, 'main', noNeed, 0).main!, RETRY_WINDOW_MS)).toContain('[need_version unknown]')
+    expect(holdLine(holdOn({}, 'main', noNeed, 0).main!, RETRY_WINDOW_MS, false)).toContain('[need_version unknown]')
     expect(failureOf(fail({ status: 503, body: { error: 'dashboard_unreachable' } })).values).toEqual({})
   })
 
@@ -424,14 +450,21 @@ describe('holds', () => {
     expect(failureOf(fail({ status: 503, body: { error: 'dashboard_unreachable' }, relayDown: { why: null } })).reason).toBe('dashboard_unreachable')
   })
 
+  test('with no update of the session under way, each hold line a newer plugin or server ends names what the person does', () => {
+    const fixOf = (over: object) => holdLine(holdOn({}, 'main', failureOf(fail(over)), 0).main!, RETRY_WINDOW_MS, false).split('The fix: ')[1]
+    expect(fixOf({ status: 426, body: { plugin: { need: '1.0.0' } } })).toBe(`${HOLD_FIXES.plugin_outdated}.`)
+    expect(fixOf({ status: 500, relayDown: { why: null } })).toBe(`${HOLD_FIXES.relay_broken}.`)
+    expect(fixOf({ staleMcp: true })).toBe(`${HOLD_FIXES.stale_mcp}.`)
+  })
+
   test('the loading line for the first 2 minutes, then the hold line naming the reason and since when', () => {
     const f = failureOf(fail({ status: 426, body: { plugin: { need: '0.17.200' } } }))
     const holds = holdOn({}, 'main', f, 1_000)
     const hold = holds.main!
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS - 1)).toBe('loading')
-    expect(holdLine(hold, 1_000 + 30_000)).toContain('loading')
+    expect(holdLine(hold, 1_000 + 30_000, false)).toContain('loading')
     expect(phaseOf(hold, 1_000 + RETRY_WINDOW_MS)).toBe('held')
-    const line = holdLine(hold, 1_000 + RETRY_WINDOW_MS)
+    const line = holdLine(hold, 1_000 + RETRY_WINDOW_MS, false)
     expect(line).toContain('0.17.200')
     expect(line).toContain(new Date(1_000).toISOString())
   })
@@ -608,14 +641,14 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
 
   test("the per-entry limit is the mechanism's cap, and never above what was measured whole (99,000)", () => {
     const big = 'q'.repeat(120_000)
-    const high = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 500_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const high = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 500_000, over_cap_pointer: null, sub_agent: null }, ...MECHANISMS.slice(1)])
     expect(entriesOf(high, decide(high, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
-    const none = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: null, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const none = bundle([event('session.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: null, over_cap_pointer: null, sub_agent: null }, ...MECHANISMS.slice(1)])
     expect(entriesOf(none, decide(none, moment('session.start'), {}).deliveries).map(e => [...e.text].length)).toEqual([99_000, 21_000])
   })
 
   // DX-8589: a sub-agent's first context keeps the settings-hook 10,000 with a pointer (`sub_agent`), every other entry of the mechanism is split within its 99,000
-  test("a sub-agent's first context uses the mechanism's sub_agent cap and pointer; every other hook, and a bundle with no sub_agent, splits", () => {
+  test("a sub-agent's first context uses the mechanism's sub_agent cap and pointer; every other hook, and a mechanism whose sub_agent is null, splits", () => {
     const big = 'q'.repeat(30_000)
     const POINTER = 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.'
     const served = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: POINTER } }, ...MECHANISMS.slice(1)])
@@ -626,8 +659,8 @@ describe('the plugin context mechanism splits an entry over its cap (CP-197)', (
     // a sub_agent with no pointer is split within its own cap
     const split = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: null } }, ...MECHANISMS.slice(1)])
     expect(entriesOf(split, decide(split, moment('subagent.start'), {}).deliveries, true).map(e => [...e.text].length)).toEqual([10_000, 10_000, 10_000])
-    // today's bundle (no sub_agent): a sub-agent's first context is split within the mechanism's cap, as before
-    const today = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 10_000, over_cap_pointer: POINTER }, ...MECHANISMS.slice(1)])
+    // a mechanism whose sub_agent is null: a sub-agent's first context is split within the mechanism's cap
+    const today = bundle([event('subagent.start', [attachment(1, big)])], V1, [{ mechanism: 'plugin.context', cap: 10_000, over_cap_pointer: POINTER, sub_agent: null }, ...MECHANISMS.slice(1)])
     expect(entriesOf(today, decide(today, moment('subagent.start'), {}).deliveries, true).every(e => e.overCap === null && [...e.text].length <= 10_000)).toBe(true)
   })
 
@@ -706,7 +739,7 @@ describe('the role a connect reply carries (CP-197)', () => {
   })
 
   test('texts of their own group are never joined with another text of their mechanism, so the role and each part are split on their own', () => {
-    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null }, ...MECHANISMS.slice(1)])
+    const b = bundle([event('session.bind', [])], V1, [{ mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: null }, ...MECHANISMS.slice(1)])
     const own = ['role', 'part1', 'part2'].map((key, place) => ({ computed: { key, mechanism: 'plugin.context', frequency: 'every', text: 'x'.repeat(100_000), chars: 100_000, rules: [] }, place }))
     const entries = entriesOf(b, decide(b, moment('session.bind'), {}, [], own).deliveries)
     expect(entries.map(e => [...e.text].length)).toEqual([99_000, 1_000, 99_000, 1_000, 99_000, 1_000])

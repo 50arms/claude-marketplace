@@ -1,6 +1,6 @@
 import "../../50arms/tests/designated-test-container.mjs";
 // CP-194: the bump command (scripts/bump.mjs, `make bump RELEASE_SIZE=<size>`) over scratch repositories: it raises each plugin the batch changed by the size, changes
-// nothing else, leaves a batch that changed no plugin alone, and refuses a dirty tree or an unknown size.
+// nothing else, leaves a batch that changed no plugin alone, never lands a version main already carried (CP-288), and refuses a dirty tree or an unknown size.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -88,6 +88,35 @@ test("a plugin whose manifest the batch already raised is left, so a second run 
   git(dir, "commit", "-qam", "release");
   assert.deepEqual(bump(dir, "patch"), []);
   assert.equal(versionIn(dir, "a"), "1.2.4");
+});
+
+/** Puts plugin `a` at `version` in one commit on main, as a landed batch does, and stands on the card branch at it. */
+function landOnMain(dir, version) {
+  git(dir, "switch", "-q", "main");
+  fs.writeFileSync(path.join(dir, "a", ".claude-plugin", "plugin.json"), manifest(version));
+  git(dir, "commit", "-qam", `release ${version}`);
+  git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(dir, "switch", "-q", "-C", "card/X");
+}
+
+test("a changed plugin whose version at the batch's head is below main's is raised above main's, and a second run changes nothing", () => {
+  const dir = scratch();
+  landOnMain(dir, "1.3.0");
+  fs.writeFileSync(path.join(dir, "a", ".claude-plugin", "plugin.json"), manifest("1.2.3"));
+  fs.writeFileSync(path.join(dir, "a", "file.txt"), "two\n");
+  git(dir, "commit", "-qam", "a fix that puts the old version back");
+  assert.deepEqual(bump(dir, "patch"), [{ plugin: "a", from: "1.2.3", to: "1.3.1" }]);
+  git(dir, "commit", "-qam", "release");
+  assert.deepEqual(bump(dir, "patch"), []);
+  assert.equal(versionIn(dir, "a"), "1.3.1");
+});
+
+test("after main itself fell back to a lower version, the next release is above the highest main ever carried", () => {
+  const dir = scratch();
+  for (const version of ["1.9.0", "1.10.0", "1.9.0"]) landOnMain(dir, version);
+  fs.writeFileSync(path.join(dir, "a", "file.txt"), "two\n");
+  git(dir, "commit", "-qam", "change a");
+  assert.deepEqual(bump(dir, "minor"), [{ plugin: "a", from: "1.9.0", to: "1.11.0" }]);
 });
 
 test("the merge base is the base: what main gained since the card branched is not the card's change", () => {

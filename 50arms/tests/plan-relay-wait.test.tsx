@@ -6,25 +6,25 @@ import { describe, expect } from 'claude-code/testing'
 import { waitArgs } from '../hooks/relay/answer'
 import { CURSOR_KEEP, CURSOR_PREFIX, MIN_ROUND_MS, WAIT_MS } from '../hooks/relay/config'
 import { toolName } from '../hooks/plan/config'
-import { test, CLOCK_START, SURFACES, answerPlanConnect, dashboard, forceRefresh, startSession } from './plan-kit'
+import { test, SESSION_ROOT, CLOCK_START, SURFACES, answerPlanConnect, dashboard, forceRefresh, startSession } from './plan-kit'
 
 const KEY = `${CURSOR_PREFIX}sess-own`
 const answer = (body: unknown) => ({ value: { content: [{ type: 'text', text: JSON.stringify(body) }], isError: false } })
 const empty = () => answer({ events: [] })
 
 describe('the arguments of one call', () => {
-  test('the plan, the cursor, the wait and the transcript path when one is known', () => {
-    expect(waitArgs(23, 'c5', 'C:\\p\\sess.jsonl')).toEqual({ plan_id: 23, cursor: 'c5', timeout_ms: WAIT_MS, transcript_path: 'C:\\p\\sess.jsonl' })
+  test('the plan, the cursor, the wait, the transcript path when one is known and the folder the session stands in', () => {
+    expect(waitArgs(23, 'c5', 'C:\\p\\sess.jsonl', SESSION_ROOT)).toEqual({ plan_id: 23, cursor: 'c5', timeout_ms: WAIT_MS, transcript_path: 'C:\\p\\sess.jsonl', session_root: SESSION_ROOT })
   })
 
-  test('no transcript path: no transcript_path key at all; a first call has a null cursor', () => {
-    const args = waitArgs(23, null, null)
-    expect(args).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS })
+  test('no transcript path: no key at all; the folder is always named; a first call has a null cursor', () => {
+    const args = waitArgs(23, null, null, SESSION_ROOT)
+    expect(args).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT })
     expect('transcript_path' in args).toBe(false)
   })
 
   test('an opaque cursor goes as it is', () => {
-    expect(waitArgs(23, 'opaque/7=', null).cursor).toBe('opaque/7=')
+    expect(waitArgs(23, 'opaque/7=', null, SESSION_ROOT).cursor).toBe('opaque/7=')
   })
 })
 
@@ -183,7 +183,7 @@ for (const surface of SURFACES) {
       on('classic.SessionStart', () => ({}) as any)
       await $.classic.SessionStart({ source: 'startup', session_title: 'PLAN-23', transcript_path: 'C:\p\sess-own.jsonl' } as any)
       await startSession($, d, surface)
-      expect(d.relay.calls[0]).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, transcript_path: 'C:\p\sess-own.jsonl' })
+      expect(d.relay.calls[0]).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, transcript_path: 'C:\p\sess-own.jsonl', session_root: SESSION_ROOT })
     })
 
     test('the backoff starts over after a success: a failure after a good wait waits the first step again', async ($, on) => {

@@ -18,6 +18,13 @@ export type SpawnedAgent = {
   direct: boolean
   /** The agent that spawned it (`null` for the main loop): the engine's final notice of a background parent says it had no live background child left. */
   parent: string | null
+  /**
+   * A SendMessage to it that it has not taken yet. The engine hands a message to a running agent with its next tool result, and resumes an agent that ends first with it, so an end signal while one waits is no
+   * end: the run goes on, and its real end comes after.
+   */
+  messageWaiting: boolean
+  /** Its current run's end was handled (its context and brief ended, its finish named): another end signal of the same run (a report and a task notice, or a notice sent again) ends nothing more. */
+  runEnded: boolean
 }
 export type SpawnedAgents = Record<string, SpawnedAgent>
 
@@ -36,6 +43,18 @@ export function spawnedAfter(cur: SpawnedAgents, id: string, agent: SpawnedAgent
   const cut = ids.length - SPAWNED_KEPT
   return { agents: Object.fromEntries(ids.slice(cut).map(k => [k, next[k] as SpawnedAgent])), evicted: ids.slice(0, cut) }
 }
+
+/** A SendMessage to the agent: it waits for the agent's next tool result or its resume. */
+export const messageQueued = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: true })
+
+/** The agent's tool result after the message was sent carried it: the run goes on with it, and the run's next end is its end. */
+export const messageTaken = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false })
+
+/** The agent started a run (its first, or a resume, which takes any message that waited): the run has not ended. */
+export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: false })
+
+/** Whether an end signal ends the agent's run now: not while a message waits for it (the engine resumes it with that message), and once per run. */
+export const endsRun = (agent: SpawnedAgent): boolean => !agent.messageWaiting && !agent.runEnded
 
 /**
  * The agents under `id` that ended with it, for a background `id` whose final task notice arrived: the engine sends that notice only when the agent
@@ -71,11 +90,14 @@ export function announcedBy(agent: SpawnedAgent | undefined): 'notice' | 'stop' 
   return agent.background ? 'notice' : 'stop'
 }
 
-/** A finished sub-agent named by its description and id, and by the cards its brief named. */
-export function finishedAgentLabel(id: string, agent: SpawnedAgent, cards: readonly string[]): string {
+/**
+ * A finished sub-agent named by its description and id, and by the cards its brief named. `unread`: why 50 Arms could not say which of the
+ * brief's refs are cards; `cards` is then every ref that could be one, and the label says so.
+ */
+export function finishedAgentLabel(id: string, agent: SpawnedAgent, cards: readonly string[], unread: string | null = null): string {
   const words = agent.description.replace(/\s+/g, ' ').trim()
   const label = words === '' ? id : `"${words.length > DESCRIPTION_MAX ? `${words.slice(0, DESCRIPTION_MAX)}…` : words}" (${id})`
-  return cards.length === 0 ? label : `${label} (its brief named ${cards.join(', ')})`
+  return cards.length === 0 ? label : `${label} (its brief named ${cards.join(', ')}${unread === null ? '' : `; 50 Arms could not say which of them are cards: ${unread}`})`
 }
 
 /** A call that writes a plan or a card (the session's own, through 50arms_api). */

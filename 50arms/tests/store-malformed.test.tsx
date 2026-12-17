@@ -57,6 +57,7 @@ function fakeHost(initial: string | null, hooks: { failFirstRun?: boolean; rewri
     },
     write: async (path, text) => void (writes.push(path), files.set(path, text)),
     now: async () => NOW,
+    sleep: async () => {},
     toast: text => void toasts.push(text),
   }
   const backups = () => [...files.keys()].filter(f => f.startsWith(`${STORE}.malformed-`))
@@ -191,7 +192,8 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       expect(d.toasts.filter(t => t.startsWith('Plan load failed:'))).toHaveLength(1)
       expect(d.toasts.filter(t => t.includes('was damaged'))).toHaveLength(0)
-      expect(d.world.files).toEqual(before)
+      // the session's root file is the one thing a start writes beside the store (the platform server's start script reads it)
+      expect(Object.fromEntries(Object.entries(d.world.files).filter(([file]) => !file.includes('/session-roots/')))).toEqual(before)
     })
   })
 }

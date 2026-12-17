@@ -1,4 +1,4 @@
-import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
+import { isBelowFolder, isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
 
 // The worktree check of a card session. It decides for the main conversation of a session that holds a card, just before it starts a sub-agent and just before it edits a file (Edit, Write, NotebookEdit). It reads
 // the card the session holds, never one named in a brief, and never a path a call names or a Bash command.
@@ -6,12 +6,13 @@ import { isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, ref
 // THE RULE: no fault leaves a session unable to edit or to start a sub-agent, and none lets it work in a shared checkout because it asked twice. A refusal names a way out the session takes by itself, without 50 Arms; it
 // stands until the session has taken that way out, or the app has shown it does not work. The first row that fits decides.
 // "Told": one line to the session. "Settled": the folder is remembered, so later steps there go on and nothing is tried again for this card, until a step finds the session in its card's worktree or it moves itself.
-//  1. no card is known to be held (a key 50 Arms ended holds none), or the plugin's own state cannot be read: goes on;
+//  1. no card is known to be held (a key 50 Arms ended holds none), the card's work is over (Done or Cancelled), or the plugin's own state cannot be read: goes on;
 //  2. the card's worktree (`isCardsWorktree`, the one question every row asks of a folder) or a settled folder: goes on, with no read of 50 Arms;
 //  3. git cannot say where the session is: goes on, told, settled;
 //  4. the app accepted the plugin's move at the last decision, the session has not moved itself since (`noteOwnMove`) and git does not show it there: goes on, told, settled;
 //  5. a Job card with no worktree, or a repo that declares no command: goes on, untouched;
-//  6. the worktree is made and the app accepts the move: a start goes on, so the sub-agent begins there; an edit is refused once, to be repeated there;
+//  6. the worktree is made and the app accepts the move, asked from the session's own folder (a shell elsewhere is sent back there first): a start goes on, so the sub-agent begins there; an edit whose path is not below
+//     the worktree is refused once, to be repeated there, and one below it is made;
 //  7. the move failed in a worktree that is not on another card's branch: goes on, told, settled;
 //  8. the move failed because the folder is proven to be another repo's, and the app refuses a worktree of another repo: goes on, told, settled;
 //  9. the move failed in a main checkout or on another card's branch, and since the refusal the app has refused the session's OWN EnterWorktree into the card's worktree, asked from the session's own folder
@@ -28,6 +29,10 @@ export type CheckEnv = {
   standing: () => Promise<Standing>
   // the card's worktree, made from the checkout `top` by the command its repo declares; null: none is wanted (row 5). Throws when 50 Arms cannot be read
   worktree: (card: string, top: string) => Promise<{ path: string } | { error: string; isOtherRepo: boolean } | null>
+  // where the shell stood when this step began, and the session's own folder (its project root, which a shell's `cd` does not move)
+  folders: () => Promise<{ shell: string; root: string }>
+  // the shell's own `cd` into `folder`, through the engine's Bash: null when it ran, else why not
+  cd: (folder: string) => Promise<{ error: string } | null>
   // the engine's own EnterWorktree: null when the session is in, else why not
   enter: (path: string) => Promise<{ error: string } | null>
   tell: (text: string) => Promise<void>
@@ -62,6 +67,12 @@ async function decide(env: CheckEnv, record: CardWorktree): Promise<Verdict> {
   if ('error' in made) return failed(env, record, standing, made.error, made.isOtherRepo)
   // known before the move is tried, so that the app's refusal of this very path counts whatever the repo calls its worktrees
   await env.remember(card, { tree: made.path })
+  // the app judges EnterWorktree from the shell's folder and never enters the one the shell is in, so the move is asked from the session's own folder
+  const { shell, root } = await env.folders()
+  if (!sameFolder(shell, root)) {
+    const back = await env.cd(root)
+    if (back !== null) return failed(env, record, standing, `the shell could not go back to ${root} before the move into ${made.path}: ${back.error}`)
+  }
   const refused = await env.enter(made.path)
   if (refused !== null) return failed(env, record, standing, `the move into ${made.path} failed: ${refused.error}`)
   await env.remember(card, { stays: null, last: 'moved' })
@@ -111,7 +122,7 @@ export async function faultVerdict(env: CheckEnv, fault: string): Promise<Verdic
   let card: string | null = null
   try {
     const record = await env.record()
-    if (record === null) return { go: true }
+    if (record === null || record.ended) return { go: true }
     card = record.card
     const standing = await env.standing()
     return isRightPlace(standing, record) ? { go: true } : await failed(env, record, standing, fault)
@@ -139,9 +150,15 @@ async function share(env: CheckEnv, record: CardWorktree, mine: Shared): Promise
   }
 }
 
-export async function worktreeCheck(env: CheckEnv, step: 'start' | 'edit'): Promise<Verdict> {
+// A sub-agent start, or an edit with the file path it names (null: it names none)
+export type Step = 'start' | { edit: string | null }
+
+// On the step that moved the session an edit is refused once, since its path was chosen before the move and may name the shared copy; one whose path is below the worktree it was moved into cannot, so it is made.
+const refusedByMove = (step: Step, moved: string): boolean => step !== 'start' && (step.edit === null || !isBelowFolder(step.edit, moved))
+
+export async function worktreeCheck(env: CheckEnv, step: Step): Promise<Verdict> {
   const record = await env.record()
-  if (record === null) return { go: true }
+  if (record === null || record.ended) return { go: true }
   const now = await env.now()
   // nothing is awaited between this look and the new decision's place in `shared`
   const other = shared !== null && shared.card === record.card && (shared.endedAt === null || now - shared.endedAt < SAME_MESSAGE_MS) ? shared : null
@@ -155,5 +172,5 @@ export async function worktreeCheck(env: CheckEnv, step: 'start' | 'edit'): Prom
     mine.run = share(env, record, mine)
     verdict = (await mine.run) ?? { go: true }
   }
-  return step === 'edit' && verdict.go && verdict.moved !== undefined ? { go: false, deny: movedText(record.card, verdict.moved) } : verdict
+  return verdict.go && verdict.moved !== undefined && refusedByMove(step, verdict.moved) ? { go: false, deny: movedText(record.card, verdict.moved) } : verdict
 }
