@@ -1,7 +1,7 @@
 import "../../50arms/tests/designated-test-container.mjs";
 // CP-194: the delivery command (scripts/deliver.mjs, `make deliver LANDED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
-// five steps fails the command with its own message; a failed step 1 or 2 stops everything, a failed records step (3, 4) still lets the main worktree (5) move, and the
-// command fails naming every failed step. A complete run leaves the marketplace clone, the records and the main worktree on the landed commit.
+// six steps fails the command with its own message; a failed step 1 or 2 stops everything, a failed records step (3, 4) still lets the main worktree (5) and the repo's
+// main folder (6) move, and the command fails naming every failed step. A complete run leaves the marketplace clone, the records and the main worktree on the landed commit.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -44,7 +44,9 @@ function world({ delivered = false, clone = true, installedVersion = "1.0.0" } =
   if (clone) git(base, "clone", "-q", origin, path.join(config, "plugins", "marketplaces", "mk"));
   // the landed commit: a bump, pushed
   fs.writeFileSync(path.join(work, "a", ".claude-plugin", "plugin.json"), manifest("1.0.1"));
-  git(work, "commit", "-qam", "v1.0.1");
+  fs.writeFileSync(path.join(work, "a", "added.txt"), "landed\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-qm", "v1.0.1");
   git(work, "push", "-q", "origin", "main");
   const landed = git(work, "rev-parse", "HEAD");
   // `work` becomes the landing checkout, detached on the landed commit; `preview` is a second worktree holding main at the commit before
@@ -60,6 +62,20 @@ function world({ delivered = false, clone = true, installedVersion = "1.0.0" } =
   record(delivered ? "1.0.1" : installedVersion);
   return { work, preview, config, landed, record, env: { CLAUDE_CONFIG_DIR: config } };
 }
+
+/**
+ * A world delivered from a checkout of its own, as the landing runner's is, so the repo's main folder (`main`, the worktree git lists first) is a folder the delivery has to move:
+ * it stands one commit behind the landed one, on a bare commit.
+ */
+function worldWithMainFolderBehind(options = { delivered: true }) {
+  const w = world(options);
+  const landing = path.join(path.dirname(w.work), "landing");
+  git(w.work, "worktree", "add", "-q", "--detach", landing, w.landed);
+  git(w.work, "checkout", "-q", "--detach", "HEAD~1");
+  return { ...w, main: w.work, work: landing };
+}
+
+const headOf = (dir) => git(dir, "rev-parse", "HEAD");
 
 const quiet = async (fn) => {
   const log = console.log;
@@ -189,6 +205,71 @@ test("step 5 names the live check that has the folder and how it ends", async ()
   git(w.work, "worktree", "lock", "--reason", liveCheckLock("CP-7"), w.preview);
   git(w.preview, "checkout", "-q", "--detach");
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: a live check of CP-7 has .*make live-check-end/);
+});
+
+test("step 6 moves the repo's main folder, on a bare commit, to the landed commit", async () => {
+  const w = worldWithMainFolderBehind();
+  await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
+  assert.equal(headOf(w.main), w.landed);
+  assert.equal(fs.readFileSync(path.join(w.main, "a", "added.txt"), "utf8"), "landed\n");
+});
+
+test("step 6 moves the main folder's branch with it when the folder is on one", async () => {
+  const w = worldWithMainFolderBehind();
+  git(w.main, "switch", "-q", "-c", "card/x");
+  await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
+  assert.equal(headOf(w.main), w.landed);
+  assert.equal(git(w.main, "branch", "--show-current"), "card/x");
+});
+
+test("step 6 leaves a main folder with a changed tracked file untouched and says so, after the live plugin folder moved", async () => {
+  const w = worldWithMainFolderBehind();
+  const before = headOf(w.main);
+  const marketplace = path.join(w.main, ".claude-plugin", "marketplace.json");
+  fs.appendFileSync(marketplace, "\n");
+  const edited = fs.readFileSync(marketplace, "utf8");
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 6 \(main folder\) failed: .*changed tracked files.*\n.*marketplace\.json/);
+  assert.equal(headOf(w.main), before);
+  assert.equal(fs.readFileSync(marketplace, "utf8"), edited);
+  assert.equal(headOf(w.preview), w.landed);
+});
+
+test("step 6 leaves a main folder on a commit that is not on main untouched and says so", async () => {
+  const w = worldWithMainFolderBehind();
+  git(w.main, "commit", "-q", "--allow-empty", "-m", "only here");
+  const own = headOf(w.main);
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 6 \(main folder\) failed: .*is not on main/);
+  assert.equal(headOf(w.main), own);
+});
+
+for (const ignored of [false, true]) {
+  test(`step 6 never overwrites an ${ignored ? "ignored" : "untracked"} file of the main folder that the landed commit carries`, async () => {
+    const w = worldWithMainFolderBehind();
+    const before = headOf(w.main);
+    if (ignored) fs.appendFileSync(path.join(w.main, ".git", "info", "exclude"), "added.txt\n");
+    fs.writeFileSync(path.join(w.main, "a", "added.txt"), "mine\n");
+    await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 6 \(main folder\) failed: [^]*added\.txt/);
+    assert.equal(headOf(w.main), before);
+    assert.equal(fs.readFileSync(path.join(w.main, "a", "added.txt"), "utf8"), "mine\n");
+  });
+}
+
+test("step 6 leaves a main folder that already stands on a newer commit of main alone", async () => {
+  const w = worldWithMainFolderBehind();
+  git(w.main, "checkout", "-q", "--detach", w.landed);
+  git(w.main, "commit", "-q", "--allow-empty", "-m", "landed later");
+  git(w.main, "push", "-q", "origin", "HEAD:main");
+  const newer = headOf(w.main);
+  await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
+  assert.equal(headOf(w.main), newer);
+});
+
+test("the main folder still moves when a live check holds the live plugin folder", async () => {
+  const w = worldWithMainFolderBehind();
+  git(w.main, "worktree", "lock", "--reason", liveCheckLock("CP-7"), w.preview);
+  git(w.preview, "checkout", "-q", "--detach");
+  await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /^Error: delivery step 5 \(preview\) failed: a live check of CP-7 has [^\n]*$/);
+  assert.equal(headOf(w.main), w.landed);
 });
 
 test("gitBash: Git for Windows' bash by path on Windows, failing loudly naming where it looked; bash elsewhere", () => {
