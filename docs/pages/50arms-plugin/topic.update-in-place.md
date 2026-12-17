@@ -15,12 +15,13 @@ rules:
   - "End the session's own server and no other: proveOwnServer is the one proof, checked right before the end, and the end is SIGKILL on every system."
   - "After a failed or skipped update the compaction or clear reports nothing, and whatever goes wrong the compaction or clear still runs."
   - "Never take a second way after a failed check (PLAN-169 RULE-3)."
+  - "While an update is under way no message says to restart the session, start a new one or revert the plugin release: a fix that a newer plugin or a new server brings is named through fixFor."
 watch_out_for:
-  - "The whole update in real desktop sessions is UNVERIFIED live (card items 101833 and 101834), and so is a failed start after the check passed (Claude Code may keep a failed start of a stdio server, EV-759)."
+  - "UNVERIFIED live: an update at a clear, the recovery from a plugin load the app missed, and a failed start after the check passed (Claude Code may keep a failed start of a stdio server, EV-759). The update at a compaction ran whole in live sessions (EV-1031, EV-1591)."
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343, CP-367]
+  cards: [CP-241, CP-307, CP-343, CP-367, CP-378]
   plans: [PLAN-169]
 ---
 
@@ -248,6 +249,33 @@ sub-agent's ready).
 - After a passed server step the relay starts again for the new server
   (`resumeRelayAfterReplace`).
 
+## What a message names as the fix while an update is under way (CP-378)
+
+A running session updates in place and in no other way (PLAN-169 RULE-3). So while an
+update is under way no message of the plugin says to restart the session, start a new
+one or revert the plugin release.
+
+- **Under way** (`updateUnderWay`): the install runs, the update waits for the next
+  compaction, or the server is being replaced. A failed install is not under way.
+- A message whose fix is a newer plugin or a new server takes its fix from
+  `fixFor(underWay, fix)`: `UPDATE_FIX` ("this session's update is applied at its next
+  compaction") while one is under way, else `fix`. In `register.tsx`, `fixNow` asks the
+  run inside an `update`, so an update another hook started since is seen.
+- These are the hold lines `plugin_outdated`, `stale_mcp` and `relay_broken`
+  (`HOLD_FIXES`), `staleMcpLine`, the unreadable compaction file of an older server, a
+  queued event the plugin cannot read, the server's stops `credential_mismatch` and
+  `relay_failed` (`SERVER_RESTART_REASONS`), and a state a release below 0.20.0 left.
+- An event relay stopped for an outdated server, by the server or by the plugin's own
+  check (`relay/answer.ts`), is `MCP_OUTDATED_REASON`: the agent gets the notice above,
+  and the band names `UPDATE_FIX`.
+- **The update really is the fix.** The kept event queue the plugin cannot read is
+  dropped as the old server ends (`resumeRelayAfterReplace`; the new one sends every
+  event past the stored cursor again), and what a release below 0.20.0 left unreadable
+  goes with the conversation the compaction replaces (`nothingTold`).
+- A message the update does not help names its own fix in every session: the start-up
+  lines (`STARTUP_FAILURE_LINE`) and the auto mode block (`BLOCKED_LINE`,
+  `CLASSIFIER_FIX`).
+
 ## Reload
 
 The desktop reloads the plugin into every session about 7 s after any new version is
@@ -294,10 +322,24 @@ writer}`), is how the fixed start entry finds the plugin folder the session runs
 - The proof walk is best effort ("do your best to restart the MCP server for the
   targeted session"): it never ends a server that is not a descendant of the
   session's engine.
-- UNVERIFIED live (card item 101833 and 101834): the whole update in real desktop
-  sessions; a failed start after the check passed (Claude Code may keep a failed
-  start of a stdio server, EV-759). Never a second way after a failed check (PLAN-169
-  RULE-3).
+
+### What ran live, and what has not
+
+The whole update at a compaction ran in live desktop sessions, each going on as the
+same agent on the same plan, with nobody asked:
+
+- EV-1031: platform MCP 0.1.738 and plugin 0.17.202 to 0.1.763 and 0.20.1, every step
+  from `update` to `done` in 4 min 57 s.
+- EV-1591: a session below the event stream's floor, platform MCP 0.1.811 to 0.1.821
+  and plugin 0.26.0, `done` after 155 s, never told to restart or reconnect.
+
+UNVERIFIED live, since no record shows it:
+
+- An update at a clear, the agent's own or the ready list's (EV-1031 ran the
+  compaction only).
+- The recovery from a plugin load the app missed (CP-367).
+- A failed start after the check passed (Claude Code may keep a failed start of a
+  stdio server, EV-759). Never a second way after a failed check (PLAN-169 RULE-3).
 
 ## The platform server's start entry never changes (CP-241, DEC-5395)
 

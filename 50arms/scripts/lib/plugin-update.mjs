@@ -1,6 +1,6 @@
-// Restart update step: the update step of an outdated session's restart. Before a session forks itself onto newer versions, the newest
-// 50arms plugin and the newest `@50arms/platform-mcp` are installed, so the fork's MCP start finds them installed and recorded
-// (the launcher starts the recorded version). A failed update stops the restart: no fork starts on old versions.
+// The install step of a session's update in place. Before an outdated session replaces its platform MCP server, the newest 50arms plugin and
+// the newest `@50arms/platform-mcp` are installed, so the server's next start finds them installed and recorded (the launcher starts the
+// recorded version). The session goes on working meanwhile, and a failed install leaves it on the versions it runs.
 //
 // PLATFORM MCP. `refreshInstall` (lib/dashboard-mcp-package.mjs): the registry's `latest`, installed with npm's cache revalidated
 // (`--prefer-online`), then recorded. The same function the launcher's detached refresh runs.
@@ -13,8 +13,8 @@
 // pid) in every environment `$.process.hookEnv` answers, and `CLAUDE_CODE_EXECPATH` in none (measured on 2.1.335), so the path is
 // asked of the operating system (`executableOfPid`), never guessed from an install folder.
 //
-// The outcome is one record, the first step of the restart's progress: `{step: "update", ok, detail, installed}`. It never throws:
-// a failure is `ok: false` with its reason in `detail`, and the caller starts no fork.
+// The outcome is one record, the first step of the update's progress: `{step: "update", ok, detail, installed}`. It never throws:
+// a failure is `ok: false` with its reason in `detail`, and the caller calls no update ready.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -125,7 +125,7 @@ async function updatePlugin(install, { env, spawnFn, claude, timeoutMs }) {
 
 /**
  * The update step. `ok: true` with what is installed (`installed.platform_mcp`, `installed.plugin`: the versions, or `skipped`), or
- * `ok: false` with the reason: then the caller must not fork. Seams: `spawnFn` (the `claude` commands and npm), `claude` (its path; else `env.CLAUDE_PID`'s program, `exeOfPid` the seam),
+ * `ok: false` with the reason: then no update is ready to be applied. Seams: `spawnFn` (the `claude` commands and npm), `claude` (its path; else `env.CLAUDE_PID`'s program, `exeOfPid` the seam),
  * `root` (the plugin folder), plus `refreshInstall`'s own (`fetchFn`, `npm`, `installTimeoutMs`).
  */
 export async function updateForRestart({ env = process.env, spawnFn = spawn, claude, exeOfPid = executableOfPid, root = env.CLAUDE_PLUGIN_ROOT ?? SELF_ROOT, cliTimeoutMs = CLAUDE_CLI_TIMEOUT_MS, ...installOptions } = {}) {

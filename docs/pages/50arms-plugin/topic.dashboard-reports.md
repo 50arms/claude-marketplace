@@ -16,7 +16,7 @@ rules:
   - "A call refused for the unknown background key is made once and never retried without the key (DX-5062)."
   - "A hand-set mark never counts as working a card: only what the session itself does counts."
 watch_out_for:
-  - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one STALE_MCP_LINE sentence, never a retry."
+  - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
   cards: [CP-103, DX-4235, DX-4534, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-7127]
@@ -120,14 +120,15 @@ The plugin pins no MCP version (see the page on the platform MCP's version). A 5
 Arms MCP from before the DX-5033 release refuses the unknown `background` key.
 
 - That call is made once, never retried without the key (DX-5062), and fails with
-  one sentence, `STALE_MCP_LINE` (`hooks/relay/refusal.ts`), that names the fix
-  (revert the plugin release, or restart the session) and is short enough to stay
-  whole in every toast this failure reaches.
+  one sentence, `staleMcpLine` (`hooks/relay/refusal.ts`), that names the fix
+  (revert the plugin release, or restart the session; the update in place while one is
+  under way, `topic.update-in-place`) and is short enough to stay whole in every toast
+  this failure reaches.
 - `api()` marks it `sentence` so `errText` adds no `mcp:` before it, as for a
   classifier refusal.
 - It also marks it `staleMcp`: a bundle fetch refused so holds its context as
   `stale_mcp`, whose hold line (told once, every tool still running) names the same
-  two fixes.
+  fix.
 - Nothing the held session runs can clear it: the desktop app's connector reconnect
   re-dials only a failed server, and a stale one still answers, so the plugin asks
   for no reconnect and exempts no recovery tool.

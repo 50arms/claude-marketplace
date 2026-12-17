@@ -17,7 +17,7 @@ rules:
 watch_out_for:
   - "A try changes state only while it is in telling, and only inside the write that asks for it. A failed read, a refused write and the 8-second deadline all give the occurrence back as owed."
   - "A hook's read answers the state as it stood when the hook began, plus its own writes. Anything that depends on what another hook wrote since must be asked inside an update, which runs again when another write landed first."
-  - "A state left by a release below 0.20.0 can hold the main conversation. The hold names the reason and the moment stays owed, so the session is told why."
+  - "A state left by a release below 0.20.0 can hold the main conversation. The hold names the reason and the moment stays owed until the conversation is replaced, so the session is told why."
 provenance:
   cards: [CP-236, CP-237, DX-9142, DX-8624]
   plans: [PLAN-151]
@@ -160,7 +160,8 @@ and no hold starts while nobody knows whether the session is signed in.
 
 A release below 0.20.0 can leave a state that the current module cannot read
 (CP-237, PLAN-151 comment 31877). Three things hold the main conversation, each
-with its reason, and each stays owed:
+with its reason, and each stays owed until a compaction or a clear replaces the
+conversation (`nothingTold`, CP-378):
 
 - a start the main conversation owes by an event the bundle does not list
   (`tellEvent`);

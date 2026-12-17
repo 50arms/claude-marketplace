@@ -35,6 +35,7 @@
 // so a change to the margin moves every gate. Pinned by the same literal in this plugin's tests and in the relay's own tests.
 
 import type { ReadyRelease } from '../../types'
+import { OUTDATED_SERVER_FIX } from '../relay/text'
 
 // Refusal (section 565 "Refusals" of the event-system plan): a PreCompact refusal the compaction handshake decides (the control file), and it fails open with no dashboard, so it stays code.
 export const HELD_REASON = '[50 ARMS] automatic compaction is held: your agent compacts the session when it says ready'
@@ -74,7 +75,7 @@ export type ModelValves = Record<string, number>
 const MODEL_ID = /^claude-[a-z]+-\S+$/
 
 // `absent`: no file (the relay has not written one yet). `control: null`: the session is not under the handshake.
-export type ControlFile = { kind: 'absent' } | { kind: 'control'; control: GateControl | null } | { kind: 'bad'; reason: string }
+export type ControlFile = { kind: 'absent' } | { kind: 'control'; control: GateControl | null } | { kind: 'bad'; reason: string; fix?: string }
 
 // The spent main-agent releases are kept in $.store, one record per RELEASE, never keyed by the engine id: a clear that ends the process leaves a new process with a new engine id and an empty $.state, and the relay's file may
 // still hold the same release (the dashboard re-sends it until it expires), which must read as spent. The key is `<host id>:<release id>` when the session has a host id (`CLAUDE_CODE_HOST_SESSION_ID`: the desktop's own session
@@ -127,7 +128,7 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isI
 
 // The file's text (`null`: no file) as a control, for session `sessionId`. Anything the relay would not have written is `bad` with the reason, and so is a file
 // written for another session (the relay names the session in the file: a leftover must not hold a different one). A control that lacks a field this plugin requires
-// was written by a platform MCP server older than this plugin: `bad`, naming the update step, never read with a default.
+// was written by a platform MCP server older than this plugin: `bad` with the `fix`, never read with a default.
 export function parseControlFile(text: string | null, sessionId: string): ControlFile {
   if (text === null) return { kind: 'absent' }
   let parsed: unknown
@@ -146,7 +147,7 @@ export function parseControlFile(text: string | null, sessionId: string): Contro
   const release = releaseProblem(c)
   if (release !== null) return { kind: 'bad', reason: release }
   const missing = (['mode', 'agents', 'valves'] as const).filter(field => c[field] === undefined)
-  if (missing.length > 0) return { kind: 'bad', reason: `${missing.join(', ')} missing: this session's platform MCP server is older than this plugin; restart the session to load the current platform MCP` }
+  if (missing.length > 0) return { kind: 'bad', reason: `${missing.join(', ')} missing: this session's platform MCP server is older than this plugin`, fix: OUTDATED_SERVER_FIX }
   if (c.mode !== 'compact' && c.mode !== 'clear') return { kind: 'bad', reason: 'mode must be "compact" or "clear"' }
   const agents = parseAgents(c.agents)
   if (typeof agents === 'string') return { kind: 'bad', reason: agents }
