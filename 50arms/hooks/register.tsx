@@ -96,7 +96,8 @@ import { AGENT_LIMIT_TOAST, NO_AGENT_STATES, noAgentInstruction, signInStep } fr
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
-import { CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
+import { isCountedCall } from './relay/counted-call'
+import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -266,7 +267,10 @@ const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
 // the held idle-only record, with what the session held as it came (`holds`, the role key): it names that job, so it is submitted only while the session's row still holds the same (submitHeldNudge)
 const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as HeldNudge | null)
-type HeldNudge = { planId: number | null; text: string; holds: string }
+// `countsFrom`: a call of the session made from then on is one the dashboard is sure to count after it decided the nudge (dropOutdatedNudge)
+type HeldNudge = { planId: number | null; text: string; holds: string; countsFrom: number }
+// when the session or a sub-agent of it last called 50 Arms (the call's start, then its answer), the plugin's own calls left out; null before the first
+const lastModelCallAt = atom({ plugin: '50arms', key: 'lastModelCallAt' } as const, null as number | null)
 // the worktree failures of a connected fix job already told to the model (ready/connect-job.ts): a repeat of the same job's identical failure adds no line to its connect answer
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
@@ -352,6 +356,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     spawnedAgents: read($, spawnedAgents),
     relayOutbox: read($, relayOutbox),
     heldNudge: read($, heldNudge),
+    lastModelCallAt: read($, lastModelCallAt),
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
     sessionUpdate: read($, sessionUpdate),
@@ -427,6 +432,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, spawnedAgents, () => carried.spawnedAgents),
     update($, relayOutbox, () => carried.relayOutbox),
     update($, heldNudge, () => carried.heldNudge),
+    update($, lastModelCallAt, () => carried.lastModelCallAt),
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
     update($, sessionUpdate, () => carried.sessionUpdate),
@@ -523,8 +529,12 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
 async function onConversationStamp($: any, e: any, next: any) {
   if (!namedBeside(next.origin, e)) return next(ownCallStamped(e))
   const path = await writeCallStatement($, e, next.origin)
+  const startedAt = await $.clock.now()
+  await update($, lastModelCallAt, () => startedAt)
   try {
-    return await next(e)
+    const ran = await next(e)
+    await dropOutdatedNudge($, e, startedAt, answerOf(ran).ok)
+    return ran
   } finally {
     if (path !== null) detach($, 'Removing a 50 Arms call\'s conversation file', $.fs.remove(path))
   }
@@ -3040,7 +3050,18 @@ let idleSinceLastWait = false
 async function holdNudge($: any, next: Queued): Promise<void> {
   idleSinceLastWait = false
   const holds = await roleKeyNow($)
-  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text, holds }))
+  const now = await $.clock.now()
+  // the calls before this process's first are not known, so one can have been made just now
+  const lastCallAt = (await read($, lastModelCallAt)) ?? now
+  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text, holds, countsFrom: Math.max(now, lastCallAt + COUNTED_AGAIN_MS) }))
+}
+
+// The session worked while the nudge was held, so what it says is outdated: the dashboard decides a new one by itself once the session has stopped again. It does so for a held queued job only after a
+// call it counted since the nudge, and it counts a session's calls at most once a minute, so only a call it is sure to have counted drops the nudge: any other leaves it to be judged as before.
+async function dropOutdatedNudge($: any, e: any, startedAt: number, isAccepted: boolean): Promise<void> {
+  const answeredAt = await $.clock.now()
+  await update($, lastModelCallAt, () => answeredAt)
+  if (isCountedCall(e, isAccepted)) await update($, heldNudge, cur => (cur !== null && startedAt >= cur.countsFrom ? null : cur))
 }
 
 // Anything of the session at work besides its main turn: a sub-agent, a background command, or a sub-agent that stopped with a command of its own still running (its finish is still to come).
@@ -3048,8 +3069,8 @@ async function isWorkRunning($: any): Promise<boolean> {
   return (await read($, runningAgents)).length > 0 || (await read($, readyShells)).length > 0 || (await read($, heldNotices)).length > 0
 }
 
-// The held nudge, looked at as a wait of the relay ends with no event (delivery.ts, `idleOnlyStep`, says why then). It is out of `heldNudge` before its prompt is submitted, so nothing submits it twice; a
-// refused one is held again, unless a newer one came.
+// The held nudge, looked at as a wait of the relay ends with no event (delivery.ts, `idleOnlyStep`, says why then). It stays in `heldNudge` until its prompt is submitted
+// (submitHeldNudge), so a call the session makes meanwhile still drops it.
 async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
   const held = await read($, heldNudge)
   if (held === null) return
@@ -3061,21 +3082,31 @@ async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
     return
   }
   idleSinceLastWait = false
-  await update($, heldNudge, () => null)
   // a move to another plan leaves the nudge of the one before behind, as it does the outbox's events
   if (step === 'deliver' && held.planId === run.planId) detach($, 'Plan event delivery', submitHeldNudge($, held))
+  else await takeHeldNudge($, held)
+}
+
+// Takes `nudge` out of `heldNudge`; false when it is no longer the one held (the session's call dropped it, or a newer one came), so nothing submits a nudge twice.
+async function takeHeldNudge($: any, nudge: HeldNudge): Promise<boolean> {
+  let isTaken = false
+  await update($, heldNudge, cur => {
+    isTaken = cur !== null && cur.text === nudge.text && cur.countsFrom === nudge.countsFrom
+    return isTaken ? null : cur
+  })
+  return isTaken
 }
 
 async function submitHeldNudge($: any, nudge: HeldNudge): Promise<void> {
   // the record names the job the session held as it came, and the session can have let go of it since (a give-back, a leave, the clear that ended it), the record carried across a /clear with the
   // rest of the state: the dashboard's row, read now, decides. A read that does not answer keeps it for the next idle wait; a session that no longer holds what it held drops it
   const now = await sessionPlan($)
-  if (now.kind === 'unreachable' || now.kind === 'failed') {
-    await update($, heldNudge, cur => cur ?? nudge)
-    if (now.kind === 'failed') $.ui.toast(`Nudge not delivered, tried again: ${now.reason}`.slice(0, TOAST_ERROR_MAX))
-    return
-  }
-  if (!('roleKey' in now) || now.roleKey === 'none' || now.roleKey !== nudge.holds) return
+  if (now.kind === 'unreachable') return
+  if (now.kind === 'failed') return $.ui.toast(`Nudge not delivered, tried again: ${now.reason}`.slice(0, TOAST_ERROR_MAX))
+  const isStillHeld = 'roleKey' in now && now.roleKey !== 'none' && now.roleKey === nudge.holds
+  // a turn that began during the read would put the prompt behind it, out of the plugin's reach: the nudge waits for that turn's end and is judged again
+  if (isStillHeld && (await read($, turn)).isRunning) return
+  if (!(await takeHeldNudge($, nudge)) || !isStillHeld) return
   const failure = await submitEvent(relayLine(nudge.text))
   if (failure === null) return
   await update($, heldNudge, cur => cur ?? nudge)

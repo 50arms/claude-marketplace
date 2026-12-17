@@ -22,7 +22,7 @@ watch_out_for:
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377]
   plans: [PLAN-151]
 ---
 
@@ -217,6 +217,21 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   and no turn started, then drops it when `runningAgents`, `readyShells` or `heldNotices`
   holds anything (the dashboard decides a new one after the session's next call), else
   submits it.
+- **A nudge the session's own work outdated is dropped (CP-377).** A nudge held through a
+  turn in which the session, or a sub-agent of it, calls 50 Arms says something that is no
+  longer true ("no call for 106 minutes"), and the dashboard decides a new one by itself
+  once the session has stopped again. So the innermost hook of every call to the platform
+  server (`onConversationStamp`, through `dropOutdatedNudge`) takes it out of `heldNudge`.
+- **Only a call the dashboard is sure to have counted drops it.** The dashboard sends the
+  queued-job nudge again only after a call it counted since the last one, it counts a
+  session's calls at most once a minute, and it does not count every route. A nudge dropped
+  for an uncounted call would never come again. So the call must be accepted, be on the
+  list in `hooks/relay/counted-call.ts`, and start no earlier than `countsFrom`:
+  `COUNTED_AGAIN_MS` after the last call made before the nudge came (`lastModelCallAt`).
+  Any other call leaves the nudge held, to be judged as above.
+- The nudge stays in `heldNudge` while `submitHeldNudge` reads what the session holds, and
+  is taken out only as its prompt is submitted. A turn that starts during that read keeps
+  it held, so it never queues behind a turn that can outdate it.
 - **Why a whole wait, and why never earlier:** a submitted prompt is out of the plugin's
   reach (the engine does not run the plugin's own `prompt.submit` hook on it, EV-1145), and
   prompts already queued at a turn's end enter one per wait, up to 20 s later (EV-1149),
