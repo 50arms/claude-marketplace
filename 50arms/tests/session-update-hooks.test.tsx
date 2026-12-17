@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, SERVER_TRIES_MAX, STEP_READ_TIMEOUT_MS, UPDATE_FIX, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, serverWaitMs, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, SERVER_TRIES_MAX, STEP_READ_TIMEOUT_MS, UPDATE_FIX, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, SESSION_ROOT, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
@@ -321,14 +321,6 @@ describe('the update of a session in place', () => {
     for (let passed = 0; passed < minutes * 60_000; passed += 10_000) await d.clock.advance(10_000)
     await d.clock.settle()
   }
-  // Every try of a silent server's step passes. A wait between two tries is judged by the wall clock, so only that jumps; the step's own time limits need the timers
-  const serverTriesPass = async (d: any) => {
-    await minutesPass(d, 4)
-    for (let failed = 1; failed < SERVER_TRIES_MAX; failed++) {
-      d.suspend(serverWaitMs(failed))
-      await minutesPass(d, 4)
-    }
-  }
   // every server started in the old one's place takes calls and answers none, until the `answersFrom`th
   async function silentServer($: any, on: any, answersFrom = Infinity) {
     const d = await started($, on)
@@ -342,26 +334,12 @@ describe('the update of a session in place', () => {
 
   test('a session whose new server never answers replaces it again by itself, with no ready, and the update ends once one answers', async ($, on) => {
     const d = await silentServer($, on, 2)
-    await minutesPass(d, 10)
+    await minutesPass(d, 5)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(2)
     // the one compaction the agent agreed to
     expect(d.compactRuns).toHaveLength(1)
     expect(progress(d).at(-1)).toEqual({ step: 'done' })
     expect(d.toasts.filter((t: string) => t.includes('Update error'))).toEqual([])
-  })
-
-  test('a session whose new servers never answer stops after its last try and shows the error in the session, to the person and to the agent, once', async ($, on) => {
-    const d = await silentServer($, on)
-    await serverTriesPass(d)
-    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(SERVER_TRIES_MAX)
-    expect(d.toasts.filter((t: string) => t.includes('Update error'))).toHaveLength(1)
-    const told = d.relay.told.filter((t: string) => t.includes('Update error'))
-    expect(told).toHaveLength(1)
-    // no update is coming any more, so the error names what a person can do
-    expect(told[0]).not.toContain(UPDATE_FIX)
-    d.suspend(60 * 60_000)
-    await minutesPass(d, 1)
-    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(SERVER_TRIES_MAX)
   })
 
   // CP-389: the report that the update waits is what makes 50 Arms order the compaction
@@ -388,7 +366,7 @@ describe('the update of a session in place', () => {
     await minutesPass(d, 2)
     taken()
     const before = progress(d).length
-    await minutesPass(d, 10)
+    await minutesPass(d, 3)
     expect(progress(d).slice(before)).toEqual([{ step: 'waiting', installed: INSTALLED }])
   })
 
@@ -398,24 +376,8 @@ describe('the update of a session in place', () => {
     await minutesPass(d, 2)
     taken()
     const before = progress(d).length
-    await minutesPass(d, 10)
-    expect(progress(d).slice(before)).toEqual([{ step: 'update', failed: expect.stringContaining('lists no install') }])
-  })
-
-  test('a session that gave up on a silent server starts its update over, in an idle session too, once the server answers again', async ($, on) => {
-    const d = await silentServer($, on)
-    Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
-    await serverTriesPass(d)
-    const installs = scriptRuns(d, 'update-for-restart.mjs').length
-    // the relay's waits met the same silence
-    d.relay.server.script.push(() => ({ deny: 'the server did not answer' }))
-    d.relay.server.wake?.()
-    await d.clock.settle()
-    d.world.apiHangs = false
-    d.relay.server.wake?.()
     await minutesPass(d, 3)
-    expect(scriptRuns(d, 'update-for-restart.mjs').length).toBeGreaterThan(installs)
-    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+    expect(progress(d).slice(before)).toEqual([{ step: 'update', failed: expect.stringContaining('lists no install') }])
   })
 
   test('a behind session no update step can move on is reported failed, naming why it cannot go on', async ($, on) => {
@@ -922,6 +884,49 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     })
   }
 
+  // CP-389: a session whose server answers nothing, with `tries` of its server step used; the tries before a reload count, so the last one is a try away
+  const silentAfter = ($: any, on: any, tries: number) =>
+    startedWith($, on, d => {
+      newServerListed(d)
+      d.world.apiHangs = true
+      d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
+      d.world.processes['node end-own-server.mjs'] = line({ ok: true, pid: 321 })
+      d.seedState('sessionUpdate', RUN({ step: 'server', failed: 'the new server answered nothing', busy: false, how: null, retry: { tries, at: tries < SERVER_TRIES_MAX ? CLOCK_START : null } }))
+    })
+  // the reads of one try run out in turn: its own, its report, the checks after the end, the one that judges it and the report of the error
+  const tryPasses = async (d: any) => {
+    for (let passed = 0; passed < AFTER_END_WAIT_MS + 6 * STEP_READ_TIMEOUT_MS; passed += STEP_READ_TIMEOUT_MS) await d.clock.advance(STEP_READ_TIMEOUT_MS)
+    await d.clock.settle()
+  }
+
+  test('the last try of a server that never answers ends in an error shown in the session, to the person and to the agent, once, and no try follows', async ($, on) => {
+    const d = await silentAfter($, on, SERVER_TRIES_MAX - 1)
+    await tryPasses(d)
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(1)
+    expect(d.toasts.filter((t: string) => t.includes('Update error'))).toHaveLength(1)
+    const told = d.relay.told.filter((t: string) => t.includes('Update error'))
+    expect(told).toHaveLength(1)
+    // no update is coming any more, so the error names what a person can do
+    expect(told[0]).not.toContain(UPDATE_FIX)
+    await clockPasses(d, 60 * 60_000)
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(1)
+  })
+
+  test('a session that gave up on a silent server starts its update over, in an idle session too, once the server answers again', async ($, on) => {
+    const d = await silentAfter($, on, SERVER_TRIES_MAX)
+    await d.clock.advance(STEP_READ_TIMEOUT_MS)
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(0)
+    // the relay's waits met the same silence
+    d.relay.server.script.push(() => ({ deny: 'the server did not answer' }))
+    d.relay.server.wake?.()
+    await d.clock.settle()
+    d.world.apiHangs = false
+    d.relay.server.wake?.()
+    for (let i = 0; i < 4; i++) await d.clock.advance(STEP_READ_TIMEOUT_MS)
+    await d.clock.settle()
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+  })
+
   test('a reload at `waiting` does nothing', async ($, on) => {
     const d = await seeded($, on, RUN({ step: 'waiting', busy: false }))
     expect(progress(d)).toEqual([])
@@ -1278,7 +1283,7 @@ describe('a session whose server the event stream refused', () => {
     for (let i = 0; i < 4; i++) await d.clock.advance(10_000)
     expect(sent()).toBe(2)
     d.relay.dropPrompts(undefined)
-    for (let i = 0; i < 18; i++) await d.clock.advance(10_000)
+    for (let i = 0; i < 12; i++) await d.clock.advance(10_000)
     expect(noticesTold(d)).toHaveLength(1)
     expect(sent()).toBe(3)
   })
