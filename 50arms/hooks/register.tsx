@@ -128,6 +128,8 @@ import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
 import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, NO_RECENT, briefEnded, briefRecent, briefRefsOf, briefResumed, briefSpawned, briefedCards, cardShapedRefsIn, cardsAmong, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
 import type { Briefs, HeldCard, Read, RecentBriefs } from './reports/held-idle'
 import { PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
+import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, isReturnToReady, personNotToldLine, personMessageOf, personReportEnded, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
+import type { PersonReport } from './reports/person-message'
 import type { PauseRead } from './reports/pause'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 
@@ -366,6 +368,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     leavesOwed: read($, leavesOwed),
     behavior: read($, behavior),
     permissionPrompts: read($, permissionPrompts),
+    personReport: read($, personReport),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
 }
@@ -442,6 +445,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, leavesOwed, () => carried.leavesOwed),
     update($, behavior, () => carried.behavior),
     update($, permissionPrompts, () => carried.permissionPrompts),
+    update($, personReport, () => carried.personReport),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
@@ -755,6 +759,8 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   // a watch that stopped on an error is not started again by every load: each restart would toast the failure again
   if (loaded.phase === 'signed-out' && !(await registrationRecentlyStopped($))) detach($, 'Machine registration', watchRegistration($))
   else if (loaded.phase === 'ready') await abortRegistrationWatch($)
+  // what the person typed before the sign-in, or while the dashboard could not be reached, is reported now that the session is signed in
+  if (loaded.phase === 'ready') detach($, PERSON_TASK, sendPersonReport($))
   // the session waits on the ready list from its sign-in on: the loop that clears it after a job starts with it
   await ensureReadyLoop($)
 }
@@ -2147,6 +2153,9 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
     let args: object = watch.args
     try {
       for (;;) {
+        // on every round: the platform server may have restarted since the last one and lost the report it held
+        await reportBeforeSignIn($)
+        if (ended()) return
         const round = await watchCall($, args, ended, err => toastCallFailedAndReload($, 'Sign in failed', err))
         args = waiting
         if (round === null) return
@@ -3449,6 +3458,8 @@ async function onSessionStart($: any, e: any, next: any) {
   // a reload starts with no ready-list ticker; a session still in the loop needs it again, and no sign-in watch survives it
   stopReadyTicker()
   if ((await read($, readyLoop)) !== null) startReadyTicker($)
+  // a report the session's last process still owed, and one a reload's lost timer was to send again
+  detach($, PERSON_TASK, restorePersonReport($))
   // a reload empties the update's tasks; a step that was cut off fails, or starts again (resumeUpdate)
   await resumeUpdate($)
   // a new session starts with no pacing state (never the previous session's last good answer) and reads the verdict now; later reads are a sub-agent start when the cache is a minute old, and every spawn
@@ -4087,6 +4098,8 @@ async function withRealTitle($: any, e: any, origin: { plugin: string }): Promis
 async function onSessionConnect($: any, e: any, next: any) {
   // the plugin's own read of the machine's registration (watchRegistration) is no connect of the model's
   if (e.registration_only === true) return next(e)
+  // the model's call itself is never changed, so the report it must carry is named to the server just before it
+  if (!raisedByPlugin(next.origin, e)) await reportBeforeSignIn($)
   const target = connectTargetOf(e.target)
   // every connect's answer passes here first, the model's and the plugin's own (its title re-connect, Sign in, the band's), before the view refresh it starts: what it named is noted for the role key (`noteHeld`)
   const noting = Object.assign(async (x: any) => {
@@ -4340,6 +4353,7 @@ async function onAckCall($: any, e: any, next: any) {
   const id = ackedEventId(e.method, e.path)
   if (id !== null && answer.ok) await update($, ackInFlight, cur => clearInFlight(cur, [id]))
   if (!raisedByPlugin(next.origin)) await noteReadyAnswer($, e, answer)
+  if (!raisedByPlugin(next.origin, e)) await endReportOnReturn($, e, answer.ok)
   const withName = named === null ? ran : withNamedNote(ran, named)
   const told = shown === null ? withName : withPermissionNote(withName, shown)
   const accepted = jobAcceptOf(e)
@@ -4860,6 +4874,8 @@ async function wslHome($: any): Promise<string | null> {
 async function onPromptStamp($: any, e: any, next: any) {
   const held = await holdInterimNotice($, e)
   if (held !== null) return { drop: held }
+  // runs beside the reads below, and is over, or past its wait, before the prompt enters: no queued work finds the session free in the turn its person starts
+  const reporting = reportTyped($, e)
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts detached, so it never holds the prompt
   readyStopped = false
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
@@ -4873,6 +4889,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   // the stamp is the plugin's own line, no bundle text. It comes first, and it is no item of `hookTells`: kept for a later hook it would tell the wrong time
   const stamp = await timeLine($)
   const told = await hookTells($, budget, MAIN_KEY, async () => ({ items: await promptItems($, e, budget) }))
+  await reporting
   let entered = false
   try {
     const r = await next({ ...e, context: [...(e.context ?? []), stamp, ...told.items.map(i => i.text)] })
@@ -5621,6 +5638,119 @@ const endAgentPrompts = ($: any, agentId: unknown): Promise<void> => endPrompts(
 async function endAllPrompts($: any): Promise<void> {
   await update($, permissionPrompts, cur => allEnded(cur))
   detach($, 'Reporting that no permission prompt is open', syncPrompts($, true))
+}
+
+// ---- what the session's person typed is reported to 50 Arms (hooks/reports/person-message.ts) ----------------------------------------------------------------------
+const personReport = atom({ plugin: '50arms', key: 'personReport' } as const, NO_PERSON_REPORT as PersonReport)
+const PERSON_TASK = 'Reporting what you wrote'
+// a task name of its own: a failure toasts once until the same task succeeds, and the sends beside it succeed
+const NAMING_TASK = 'Keeping this session off the ready list'
+let personRetry: { cancel(): void } | null = null
+// the sends and their stored copies, one after another: what was typed last is told last
+let personSends: Promise<unknown> = Promise.resolve()
+
+// as it stands now, asked inside an `update`: a `read` answers what stood as the hook began
+const personReportNow = ($: any): Promise<PersonReport> => update($, personReport, cur => cur)
+
+// A prompt the person typed is reported before it enters the session, or goes on being sent once PERSON_REPORT_WAIT_MS is over. Never throws: a fault of the report is told, and never the prompt's.
+async function reportTyped($: any, e: any): Promise<void> {
+  const message = personMessageOf(e.origin, e.text)
+  if (message === null) return
+  const sent = update($, personReport, cur => personTyped(cur, message)).then(() => sendPersonReport($))
+  detach($, PERSON_TASK, sent)
+  const signedOut = await withinDeadline($, PERSON_REPORT_WAIT_MS, sent.catch(() => false), () => false)
+  // a sign-in that waits for its approval was asked for before this message
+  if (message === 'other' && signedOut && (await read($, signInRequest)) !== null) detach($, NAMING_TASK, namePersonWrote($))
+}
+
+// True when the report is still owed because the session has no key (`postPersonReport`).
+function sendPersonReport($: any): Promise<boolean> {
+  const sent = personSends.then(() => postPersonReport($))
+  const kept = sent.then(() => keepPersonReport($))
+  personSends = kept.catch(() => {})
+  detach($, 'Keeping the report of what you wrote', kept)
+  return sent
+}
+
+// One send of the report owed now. A signed-out session keeps it for its sign-in (the load that follows sends it); any other failure is sent again until 50 Arms takes it or a newer message replaces it.
+// Answers whether it was kept for a sign-in: only then may the platform server be given it too (`namePersonWrote`).
+async function postPersonReport($: any): Promise<boolean> {
+  const { owed, seq } = await personReportNow($)
+  if (owed === null) return false
+  personRetry?.cancel()
+  personRetry = null
+  const r = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'POST', PERSON_MESSAGE_PATH, { body: { message: owed } }), (): Api => ({ ok: false, status: 0, body: { error: 'the dashboard did not answer in time' }, sentence: true }))
+  if (r.ok) {
+    await update($, personReport, cur => personReportTaken(cur, seq))
+    return false
+  }
+  if (isSignedOut(r) || outcomeRevokedBy(r) !== null) return true
+  // a server that is not connected is already shown by the band's start-up line
+  const tells = r.unreachable !== true
+  let first = false
+  const after = await update($, personReport, cur => {
+    first = tells && cur.seq === seq && !cur.told
+    return { ...personReportRefused(cur, seq), told: cur.told || first }
+  })
+  // toast: the person wrote and 50 Arms has not heard it, so queued work may still reach their conversation; nothing else on screen says so
+  if (first) $.ui.toast(personNotToldLine(owed, errText(r)).slice(0, FAILURE_TOAST_MAX))
+  if (after.seq === seq) personRetry = $.clock.after(retryDelay(after.tries), () => detach($, PERSON_TASK, sendPersonReport($)))
+  return false
+}
+
+// The agent put the session back on the ready list on its person's word, so a report that they wrote before it is over: sent again now, it would take the session off the list.
+async function endReportOnReturn($: any, e: any, ok: boolean): Promise<void> {
+  if (!ok || !isReturnToReady(e.method, e.path)) return
+  await update($, personReport, personReportEnded)
+  await sendPersonReport($)
+}
+
+// The copy of an owed report a desktop session's next process finds (its processes share the host's session id); written and deleted only when it changes.
+async function keepPersonReport($: any): Promise<void> {
+  const { owed, saved } = await personReportNow($)
+  if (owed === saved) return
+  const host = await hostSessionId($)
+  if (host === null) return
+  if (owed === null) await storeOp($, { op: 'delete', key: personReportKey(host) })
+  else await storeOp($, { op: 'set', key: personReportKey(host), value: { message: owed, at: await $.clock.now() } })
+  await update($, personReport, cur => ({ ...cur, saved: owed }))
+  if (owed !== null) detach($, 'Cleaning up old reports of what you wrote', pruneSessionRecords($, PERSON_REPORT_PREFIX))
+}
+
+async function restorePersonReport($: any): Promise<void> {
+  const host = await hostSessionId($)
+  const message = host === null ? null : storedMessageOf(await storeOp($, { op: 'get', key: personReportKey(host) }))
+  if (message !== null) await update($, personReport, cur => personReportRestored(cur, message))
+  await sendPersonReport($)
+}
+
+// Before a sign-in: a report 50 Arms could not be told yet rides it, so the sign-in never puts the session on the ready list. Nothing is named once the wait is over: the sign-in is then on its way.
+async function reportBeforeSignIn($: any): Promise<void> {
+  if ((await personReportNow($)).owed !== 'other') return
+  const signedOut = await withinDeadline($, PERSON_REPORT_WAIT_MS, sendPersonReport($).catch(() => false), () => false)
+  if (!signedOut) return
+  const named = namePersonWrote($)
+  detach($, NAMING_TASK, named)
+  await withinDeadline($, PERSON_REPORT_WAIT_MS, named.catch(() => {}), () => undefined)
+}
+
+// The platform server keeps `person_wrote` in its memory and gives it to the session's next connect, however much later, so only a session with no key names it: in any other it would mark a session as talking whose person has since typed
+// `ready`. `registration_only` makes this call ask for no access of its own; on a machine nobody linked yet no sign-in can come, and the call would hold the server's access queue.
+async function namePersonWrote($: any): Promise<void> {
+  if ((await read($, machineRegistration)) !== null) return
+  let failed: Api
+  try {
+    const r = await $.mcp.call(SERVER, 'session_connect', { registration_only: true, person_wrote: true })
+    if (r.isError !== true) return
+    failed = await failedCall($, { message: mcpText(r) })
+    // an error answer of the call itself, such as a registration it could not read: the server noted the report before it
+    if (failed.staleMcp !== true) return
+  } catch (err: any) {
+    failed = await failedCall($, err)
+    // a server that is not connected is already shown by the band's start-up line
+    if (failed.unreachable === true) return
+  }
+  throw new Error(errText(failed))
 }
 
 async function onSubagentStop($: any, e: any, next: any) {

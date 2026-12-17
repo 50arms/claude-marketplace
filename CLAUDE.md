@@ -70,7 +70,7 @@ Read `topic.card-worktree-and-subagents`.
 Read `topic.card-worktree-and-subagents`.
 
 ## The ready-agent loop (CP-43)
-- Never write the ready mark or call `PUT`/`DELETE /api/plan-sessions/me/ready`: the dashboard marks a session at sign-in; add no `ready` word and no rule of your own for when a job has ended (`ended` is the dashboard's verdict).
+- Never write the ready mark or call `PUT`/`DELETE /api/plan-sessions/me/ready`: the dashboard marks a session at sign-in; report a typed `ready` but never join or leave the list on it, and add no rule of your own for when a job has ended (`ended` is the dashboard's verdict).
 - Run the clear as `/clear` alone, once per `releaseId`, and spend the release in `$.store` only after `$.session.id()` changed; never start it while a turn, sub-agent or background shell runs, and never report it from a session that left the loop.
 - `leaveReady` ends only the plugin's loop and sends nothing; never leave the list from the loop.
 - Never take or hand back a queued job in the plugin: the model's own `session_connect` takes it; a fix job's worktree is made by `withJobWorktree` from the repo's main checkout, never inside a card's worktree.
@@ -84,6 +84,7 @@ Read `topic.ready-loop`.
 - Post every owed close before a leave or move to another plan, in one call bounded by `LEAVE_CLOSE_DEADLINE_MS`.
 - Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `staleMcpLine`.
 - Count only what the session itself does as working a card, never a mark set by hand.
+- Tell what a person typed by the prompt's origin (`composer`, `bridge`), never by its text, and never send the words (CP-366).
 Read `topic.dashboard-reports`.
 
 ## An open permission prompt is reported, or refused with the bundle's text (CP-292)

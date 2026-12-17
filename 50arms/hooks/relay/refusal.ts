@@ -69,7 +69,8 @@ export function classifierRefusal(message: string): Refusal | null {
 // `conversation`: the conversation the call is made for, when not the main one (api() sends it only where the running server takes it)
 export type ApiExtra = { query?: object; body?: object; board?: number; reply_to_file?: boolean; conversation?: string }
 const API_EXTRA_KEYS: Record<keyof ApiExtra, true> = { query: true, body: true, board: true, reply_to_file: true, conversation: true }
-const API_CALL_KEYS: readonly string[] = ['method', 'path', 'background', ...Object.keys(API_EXTRA_KEYS)]
+// and `person_wrote`, the key with which the plugin names its person's message on a `session_connect` of its own
+const API_CALL_KEYS: readonly string[] = ['method', 'path', 'background', ...Object.keys(API_EXTRA_KEYS), 'person_wrote']
 
 // A 50 Arms MCP from before a release that added a key the hooks send with a 50arms_api call (`background`, `reply_to_file`, ...) refuses that key (a strict schema:
 // MCP error -32602, `unrecognized_keys`, `keys: ["reply_to_file"]`). The call is not retried without the key (one path); the failure is `staleMcpLine`,
