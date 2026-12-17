@@ -7,7 +7,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
-import { CLOCK_START, HOME_DIR, OWN_SESSION, bundleEvent, dashboard, startSession, test } from './plan-kit'
+import { CLOCK_START, HOME_DIR, OWN_SESSION, SESSION_ROOT, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
 const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -116,6 +116,13 @@ describe('the update of a session in place', () => {
     expect(d.relay.submitted).toEqual([])
     expect(scriptRuns(d, 'check-server-start.mjs')).toHaveLength(0)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(0)
+  })
+
+  // CP-385: Claude Code picks the install a session loads by its project folder, wherever its shell stands
+  test('with the shell in another folder, the install and the reload check are made for the project folder', async ($, on) => {
+    const d = await started($, on, 'desktop', {}, d => (d.world.cwd = '/elsewhere'))
+    expect(scriptRuns(d, 'update-for-restart.mjs').map((argv: string[]) => argv[2])).toEqual([SESSION_ROOT])
+    expect(scriptRuns(d, 'check-reload.mjs').map((argv: string[]) => argv[3])).toEqual([SESSION_ROOT])
   })
 
   test('the same release again installs nothing more', async ($, on) => {

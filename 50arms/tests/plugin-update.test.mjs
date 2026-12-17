@@ -10,6 +10,7 @@ import path from "node:path";
 import { installedBin, recordedVersionOrNull } from "../scripts/lib/dashboard-mcp-package.mjs";
 import { executableOfPid, pluginInstallOf, updateForRestart } from "../scripts/lib/plugin-update.mjs";
 import { REGISTRY_BASE_URL_ENV, startFakeRegistry } from "./fixtures/fake-registry.mjs";
+import { layRepo } from "./fixtures/git-folders.mjs";
 
 const CLAUDE = "/opt/claude";
 const NPM = { command: "npm", args: [] };
@@ -75,7 +76,7 @@ function fakeSpawn({ failClaudeOn = null, staleCache = false } = {}) {
   return { spawnFn, calls, claude: () => calls.filter((c) => c.command === CLAUDE) };
 }
 
-const run = (spawn) => updateForRestart({ env, root, claude: CLAUDE, spawnFn: spawn.spawnFn, npm: NPM });
+const run = (spawn, projectDir = appDir) => updateForRestart({ env, root, projectDir, claude: CLAUDE, spawnFn: spawn.spawnFn, npm: NPM });
 
 describe("updateForRestart", () => {
   test("a marketplace install: the marketplace copy and the plugin in every scope are updated with the right arguments, then the newest platform MCP is installed and recorded", async () => {
@@ -91,7 +92,7 @@ describe("updateForRestart", () => {
     );
     assert.equal(outcome.ok, true);
     assert.equal(outcome.step, "update");
-    assert.deepEqual(outcome.installed, { platform_mcp: "0.1.648", plugin: "0.17.9, 0.17.9" });
+    assert.deepEqual(outcome.installed, { platform_mcp: "0.1.648", plugin: "0.17.9" });
     assert.match(outcome.detail, /platform MCP 0\.1\.648 installed and recorded; plugin 50arms@50arms updated to/);
     assert.equal(existsSync(installedBin(dataDir, "0.1.648")), true, "the fork's MCP start finds it installed");
     assert.equal(recordedVersionOrNull(env), "0.1.648", "and recorded");
@@ -104,8 +105,27 @@ describe("updateForRestart", () => {
     const outcome = await run(spawn);
     assert.equal(outcome.ok, true, outcome.detail);
     assert.deepEqual(spawn.claude().slice(1).map((c) => [c.args.at(-1), c.options.cwd]), [["user", undefined], ["project", appDir]]);
-    assert.deepEqual(outcome.installed, { platform_mcp: "0.1.648", plugin: "0.17.9, 0.17.9" });
+    assert.deepEqual(outcome.installed, { platform_mcp: "0.1.648", plugin: "0.17.9" });
     assert.match(outcome.detail, /left out .*removed-worktree/);
+  });
+
+  // CP-385: in a repository with several rows the command updates the first one, whichever folder it runs in, and answers the others current (EV-1960)
+  test("a row the command answered current but left on an old version is named as left behind, never reported as installed", async () => {
+    const { main, worktree } = layRepo(dir);
+    recordInstalls([USER_ROW, { scope: "project", projectPath: main, version: "0.17.9" }, { scope: "project", projectPath: worktree, version: "0.16.0" }]);
+    const outcome = await run(fakeSpawn(), worktree);
+    assert.equal(outcome.ok, true, outcome.detail);
+    assert.equal(outcome.installed.plugin, "0.17.9");
+    assert.ok(outcome.detail.includes(`left behind by Claude Code's update command, and loaded by no session: ${worktree} (0.16.0)`), outcome.detail);
+  });
+
+  test("a removed worktree's row that this session loads is updated from the session's own folder", async () => {
+    const { main } = layRepo(dir);
+    recordInstalls([{ scope: "project", projectPath: path.join(main, "removed-worktree"), version: "0.17.9" }]);
+    const spawn = fakeSpawn();
+    const outcome = await run(spawn, main);
+    assert.equal(outcome.ok, true, outcome.detail);
+    assert.deepEqual(spawn.claude().slice(1).map((c) => [c.args.at(-1), c.options.cwd]), [["project", main]]);
   });
 
   test("a record that lists no install of the plugin is a failure no later try changes; a failed command is not", async () => {
@@ -119,7 +139,7 @@ describe("updateForRestart", () => {
     const folder = path.join(dir, "preview", "50arms");
     mkdirSync(folder, { recursive: true });
     const spawn = fakeSpawn();
-    const outcome = await updateForRestart({ env, root: folder, claude: CLAUDE, spawnFn: spawn.spawnFn, npm: NPM });
+    const outcome = await updateForRestart({ env, root: folder, projectDir: appDir, claude: CLAUDE, spawnFn: spawn.spawnFn, npm: NPM });
     assert.equal(spawn.claude().length, 0);
     assert.equal(outcome.ok, true);
     assert.equal(outcome.installed.plugin, "skipped");
@@ -166,7 +186,7 @@ describe("updateForRestart", () => {
     const spawn = fakeSpawn();
     const asked = [];
     const exeOfPid = async (pid) => (asked.push(pid), CLAUDE);
-    const outcome = await updateForRestart({ env: hookEnv(), root, exeOfPid, spawnFn: spawn.spawnFn, npm: NPM });
+    const outcome = await updateForRestart({ env: hookEnv(), root, projectDir: appDir, exeOfPid, spawnFn: spawn.spawnFn, npm: NPM });
     assert.deepEqual(asked, [4242]);
     assert.equal(outcome.ok, true);
     assert.equal(spawn.claude().length, 3);
@@ -175,7 +195,7 @@ describe("updateForRestart", () => {
   test("with no CLAUDE_PID the step fails loudly naming it, and nothing is forked", async () => {
     const { CLAUDE_PID: _gone, ...noPid } = hookEnv();
     const spawn = fakeSpawn();
-    const outcome = await updateForRestart({ env: noPid, root, spawnFn: spawn.spawnFn, npm: NPM });
+    const outcome = await updateForRestart({ env: noPid, root, projectDir: appDir, spawnFn: spawn.spawnFn, npm: NPM });
     assert.equal(outcome.ok, false);
     assert.match(outcome.detail, /updating the plugin failed: CLAUDE_PID is unset, so the claude that runs this session cannot be found/);
     assert.equal(spawn.calls.length, 0);
@@ -187,7 +207,7 @@ describe("updateForRestart", () => {
       [async () => "/usr/bin/node", /process 4242 runs \/usr\/bin\/node, not a claude program/],
     ]) {
       const spawn = fakeSpawn();
-      const outcome = await updateForRestart({ env: hookEnv(), root, exeOfPid, spawnFn: spawn.spawnFn, npm: NPM });
+      const outcome = await updateForRestart({ env: hookEnv(), root, projectDir: appDir, exeOfPid, spawnFn: spawn.spawnFn, npm: NPM });
       assert.equal(outcome.ok, false);
       assert.match(outcome.detail, expected);
       assert.equal(spawn.calls.length, 0);

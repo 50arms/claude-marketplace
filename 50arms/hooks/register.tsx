@@ -1167,11 +1167,11 @@ async function finishInstall($: any, release: string): Promise<void> {
   await noteUpdateReady($)
 }
 
-// Whether this session runs the installed plugin now (`pending`: not yet). A check that failed for a reason that may pass is made again (LOAD_CHECKS_MAX).
+// Whether this session runs the installed plugin now (`pending`: not yet), asked for its project folder, which decides the install Claude Code loads: its shell can stand anywhere. A check that failed for a reason that may pass is made again (LOAD_CHECKS_MAX).
 async function pluginLoaded($: any): Promise<ScriptOutcome> {
   const root = String($.plugin.root)
   for (let checks = 1; ; checks++) {
-    const loaded = await runUpdateScript($, [`${root}/scripts/check-reload.mjs`, root, await $.session.cwd()], await $.process.hookEnv(), RELOAD_CHECK_TIMEOUT_MS, 'the reload check')
+    const loaded = await runUpdateScript($, [`${root}/scripts/check-reload.mjs`, root, await $.session.root()], await $.process.hookEnv(), RELOAD_CHECK_TIMEOUT_MS, 'the reload check')
     if (loaded.ok || loaded.pending !== undefined || loaded.final || checks >= LOAD_CHECKS_MAX) return loaded
     await $.clock.sleep(LOAD_TICK_MS)
   }
@@ -1228,7 +1228,7 @@ async function untilLoadMissed($: any, until: number): Promise<void> {
 async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> {
   try {
     const env = await $.process.hookEnv()
-    const r = await $.process.run(['node', `${$.plugin.root}/scripts/update-for-restart.mjs`, await $.session.cwd()], { env, timeoutMs: UPDATE_TIMEOUT_MS })
+    const r = await $.process.run(['node', `${$.plugin.root}/scripts/update-for-restart.mjs`, await $.session.root()], { env, timeoutMs: UPDATE_TIMEOUT_MS })
     return installOutcomeOf(r.exitCode, r.stdout)
   } catch (err) {
     return { ok: false, reason: `the update step could not run: ${errMessage(err)}` }

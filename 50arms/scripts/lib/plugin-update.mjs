@@ -8,7 +8,7 @@
 // PLUGIN. Installed from a marketplace, the plugin's folder is `<claude dir>/plugins/cache/<marketplace>/<plugin>/<version>`: the
 // marketplace copy is updated (`claude plugin marketplace update <marketplace>`), then the plugin in every scope it is installed in
 // (`claude plugin update <plugin>@<marketplace> --scope <scope>`, run in the project folder for a project scope; a scope whose
-// folder no longer exists is left out). Run from any other folder (a plugin folder named to Claude Code, which hot-reloads it) there is nothing installed to update: the step is skipped and
+// folder no longer exists is left out). What counts as installed is the row this session loads (`loadedRow`); a row the command left behind is named in the outcome. Run from any other folder (a plugin folder named to Claude Code, which hot-reloads it) there is nothing installed to update: the step is skipped and
 // says so. The `claude` that runs is the one running this session: the program of process `CLAUDE_PID`. The engine puts `CLAUDE_PID` (its own
 // pid) in every environment `$.process.hookEnv` answers, and `CLAUDE_CODE_EXECPATH` in none (measured on 2.1.335), so the path is
 // asked of the operating system (`executableOfPid`), never guessed from an install folder.
@@ -61,6 +61,45 @@ export function installedScopes(install) {
   const entries = record?.plugins?.[install.key];
   if (!Array.isArray(entries) || entries.length === 0) throw new NotInstalledError(`${file} lists no install of ${install.key}`);
   return entries.map((e) => ({ scope: e.scope, projectPath: e.projectPath, version: e.version }));
+}
+
+const same = (a, b) => path.resolve(a) === path.resolve(b);
+
+/**
+ * The git repository a folder belongs to, as the real path of its shared git folder (a linked worktree's is its main checkout's), or null outside one (a worktree whose main checkout is gone is in none). Read from the files
+ * git lays down, up from the folder, because a folder that no longer exists still belongs to the repository around it and no command starts in it.
+ */
+function repositoryOf(folder) {
+  for (let dir = path.resolve(folder); ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, ".git");
+    const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) return fs.realpathSync.native(dotGit);
+    if (stat?.isFile()) {
+      const gitDir = path.resolve(dir, fs.readFileSync(dotGit, "utf8").replace(/^gitdir:/, "").trim());
+      const common = path.join(gitDir, "commondir");
+      // a submodule has no commondir: its git folder is its own
+      const shared = fs.existsSync(common) ? path.resolve(gitDir, fs.readFileSync(common, "utf8").trim()) : gitDir;
+      return fs.existsSync(shared) ? fs.realpathSync.native(shared) : null;
+    }
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/**
+ * The row Claude Code loads for a session of project folder `projectDir` (measured on 2.1.347, not documented): the first one, in the record's order, that is the person's or belongs to the same
+ * git repository; outside a repository, only the very folder counts. Its update command picks the row it updates the same way within the scope it is given, so a later row of
+ * a repository (a worktree's own) is neither updated nor loaded. Undefined when no row applies.
+ */
+export function loadedRow(rows, projectDir) {
+  const repository = repositoryOf(projectDir);
+  return rows.find((s) => s.projectPath === undefined || same(s.projectPath, projectDir) || (repository !== null && repositoryOf(s.projectPath) === repository));
+}
+
+/** `loadedRow` of the record as it stands now. Throws when the record cannot be read or no row applies. */
+export function loadedInstall(install, projectDir) {
+  const row = loadedRow(installedScopes(install), projectDir);
+  if (row === undefined) throw new NotInstalledError(`${install.key} is installed in no scope that covers ${projectDir}`);
+  return row;
 }
 
 /** `<command> <args>`, output captured. Resolves the combined output on exit 0; rejects with one line otherwise (or on a timeout / a failed start). */
@@ -120,25 +159,34 @@ async function claudeOf(env, { spawnFn, exeOfPid, timeoutMs }) {
 const folderExists = (s) => s.projectPath === undefined || fs.existsSync(s.projectPath);
 
 /**
- * Updates the marketplace copy, then the plugin in each scope whose folder exists. Returns the plugin's installed versions, one per such scope (`versions`), and the
- * folders left out because they no longer exist (`missing`).
+ * Updates the marketplace copy, then the plugin in each scope whose folder exists. The row this session loads is updated from the session's own folder, so it is reached also when its own folder is gone.
+ * Returns the version this session loads now (`version`), the folders left out because they no longer exist (`missing`), and the rows the update command answered for without updating them (`behind`).
  */
-async function updatePlugin(install, { env, spawnFn, claude, timeoutMs }) {
+async function updatePlugin(install, { projectDir, env, spawnFn, claude, timeoutMs }) {
   await runCommand(claude, ["plugin", "marketplace", "update", install.marketplace], { spawnFn, env, timeoutMs });
-  for (const s of installedScopes(install).filter(folderExists)) {
+  const before = installedScopes(install);
+  const own = loadedRow(before, projectDir);
+  const missing = [];
+  for (const s of before) {
+    if (s !== own && !folderExists(s)) {
+      missing.push(s.projectPath);
+      continue;
+    }
     const args = ["plugin", "update", install.key, "--scope", s.scope];
-    await runCommand(claude, args, { spawnFn, env, cwd: s.projectPath, timeoutMs });
+    await runCommand(claude, args, { spawnFn, env, cwd: folderExists(s) ? s.projectPath : projectDir, timeoutMs });
   }
-  const scopes = installedScopes(install);
-  return { versions: scopes.filter(folderExists).map((s) => s.version), missing: scopes.filter((s) => !folderExists(s)).map((s) => s.projectPath) };
+  const { version } = loadedInstall(install, projectDir);
+  const rows = installedScopes(install);
+  const behind = rows.filter((s) => s.projectPath !== undefined && folderExists(s) && loadedRow(rows, s.projectPath).version !== s.version);
+  return { version, missing, behind };
 }
 
 /**
  * The update step. `ok: true` with what is installed (`installed.platform_mcp`, `installed.plugin`: the versions, or `skipped`), or
- * `ok: false` with the reason: then no update is ready to be applied. Seams: `spawnFn` (the `claude` commands and npm), `claude` (its path; else `env.CLAUDE_PID`'s program, `exeOfPid` the seam),
+ * `ok: false` with the reason: then no update is ready to be applied. `projectDir` is the session's project folder. Seams: `spawnFn` (the `claude` commands and npm), `claude` (its path; else `env.CLAUDE_PID`'s program, `exeOfPid` the seam),
  * `root` (the plugin folder), plus `refreshInstall`'s own (`fetchFn`, `npm`, `installTimeoutMs`).
  */
-export async function updateForRestart({ env = process.env, spawnFn = spawn, claude, exeOfPid = executableOfPid, root = env.CLAUDE_PLUGIN_ROOT ?? SELF_ROOT, cliTimeoutMs = CLAUDE_CLI_TIMEOUT_MS, ...installOptions } = {}) {
+export async function updateForRestart({ projectDir, env = process.env, spawnFn = spawn, claude, exeOfPid = executableOfPid, root = env.CLAUDE_PLUGIN_ROOT ?? SELF_ROOT, cliTimeoutMs = CLAUDE_CLI_TIMEOUT_MS, ...installOptions } = {}) {
   const installed = { platform_mcp: null, plugin: null };
   const fail = (what, err) => ({ step: UPDATE_STEP, ok: false, detail: oneLine(`${what} failed: ${err.message}`), installed, ...(err instanceof NotInstalledError ? { final: true } : {}) });
   const install = pluginInstallOf(root);
@@ -149,9 +197,13 @@ export async function updateForRestart({ env = process.env, spawnFn = spawn, cla
   } else {
     try {
       claude ??= await claudeOf(env, { spawnFn, exeOfPid, timeoutMs: cliTimeoutMs });
-      const { versions, missing } = await updatePlugin(install, { env, spawnFn, claude, timeoutMs: cliTimeoutMs });
-      installed.plugin = versions.join(", ");
-      pluginNote = `plugin ${install.key} updated to ${installed.plugin}${missing.length > 0 ? `, left out where the project folder no longer exists: ${missing.join(", ")}` : ""}`;
+      const { version, missing, behind } = await updatePlugin(install, { projectDir, env, spawnFn, claude, timeoutMs: cliTimeoutMs });
+      installed.plugin = version;
+      pluginNote = [
+        `plugin ${install.key} updated to ${version}`,
+        ...(missing.length > 0 ? [`left out where the project folder no longer exists: ${missing.join(", ")}`] : []),
+        ...(behind.length > 0 ? [`left behind by Claude Code's update command, and loaded by no session: ${behind.map((s) => `${s.projectPath} (${s.version})`).join(", ")}`] : []),
+      ].join(", ");
     } catch (err) {
       return fail("updating the plugin", err);
     }
