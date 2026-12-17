@@ -32,8 +32,8 @@ describe('the delivery decision', () => {
   // DX-7976: Claude Code keeps a note the turn did not read and adds it beside the next prompt (a live transcript showed the note and a prompt
   // repeating its text reach the model in one message), so the prompt that wakes the session points at the notes and carries none of their text
   test('the prompt for unread notes points at them by count, with the marker, and repeats no note text', () => {
-    expect(unreadNotesLine(1)).toBe('[50 Arms plan event] The last turn ended before it read the urgent note added above in this conversation: read it now and act on it.')
-    expect(unreadNotesLine(2)).toBe('[50 Arms plan event] The last turn ended before it read the 2 urgent notes added above in this conversation: read them now and act on them.')
+    expect(unreadNotesLine(1)).toBe('[50 Arms plan event] The last turn ended before it read the note added above in this conversation: read it now and act on it.')
+    expect(unreadNotesLine(2)).toBe('[50 Arms plan event] The last turn ended before it read the 2 notes added above in this conversation: read them now and act on them.')
   })
 })
 
@@ -150,7 +150,7 @@ for (const surface of SURFACES) {
       await $.turn.start(START)
       d.relay.push({ cursor: 'c5', text: 'critical pacing stop', urgent: true })
       await d.clock.settle()
-      expect(turnOf(d)).toEqual({ isRunning: true, pending: ['critical pacing stop'] })
+      expect(turnOf(d)).toEqual({ isRunning: true, pending: [relayLine('critical pacing stop')] })
       await $.turn.complete(TURN)
       await d.clock.settle()
       expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(1) }])
@@ -213,7 +213,7 @@ for (const surface of SURFACES) {
       await $.turn.complete(TURN)
       await d.clock.settle()
       expect(attempts).toBe(1)
-      expect(d.toasts.filter(t => t.startsWith('Unread plan events: the session was not woken to read them: the session did not take the event: busy'))).toHaveLength(1)
+      expect(d.toasts.filter(t => t.startsWith('Unread notes: the session was not woken to read them: the session did not take the event: busy'))).toHaveLength(1)
       expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
     })
 

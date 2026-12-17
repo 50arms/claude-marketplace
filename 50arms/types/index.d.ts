@@ -101,7 +101,7 @@ export type PacingVerdict = { level: PacingLevel; budget: number | null; resetsA
 // a `request_permission` request the band counts until it is decided. No expiry clock (the claim decides it).
 export type PermissionRequest = { url: string; code: string; publicId: string; permissions: string[] }
 
-// the main loop's turn as the delivery of an urgent event needs it: whether a turn is running now, and the texts of the urgent notes
+// the main loop's turn as the delivery of an urgent event or a sub-agent's report needs it: whether a turn is running now, and the texts of the notes
 // appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts).
 export type TurnState = { isRunning: boolean; pending: string[] }
 

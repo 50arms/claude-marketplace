@@ -100,7 +100,7 @@ import { CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted, type DeliveryMode } from './relay/delivery'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
@@ -2743,27 +2743,31 @@ async function appendNote($: any, line: string): Promise<string | null> {
 // `$.prompt.submit` settles only when the queued prompt enters the session (after the running turn), so a caller that must not wait for that (the
 // relay's pump, relay/outbox.ts) issues the next event while `done` is still out.
 async function issueEvent($: any, text: string, urgent: boolean): Promise<SubmitCall> {
-  if (deliveryMode(urgent, (await read($, turn)).isRunning) === 'prompt') return handToCourier(relayLine(text))
-  return { done: appendTrackedNote($, text) }
+  return issueLine($, relayLine(text), deliveryMode(urgent, (await read($, turn)).isRunning))
+}
+
+// One line into the session, as a prompt or as a note in the running turn. Resolves as soon as the engine call has been made, as `issueEvent` does.
+async function issueLine($: any, line: string, mode: DeliveryMode): Promise<SubmitCall> {
+  return mode === 'prompt' ? handToCourier(line) : { done: appendTrackedNote($, line) }
 }
 
 // A note into the running turn, and the turn atom told of it (noteAppended): a turn that ends with no tool result after the note sends one prompt that
-// points at it (pointAtNotes), so no note is stranded. The one place a note is appended for an event (issueEvent, and the resume briefing of a turn that began during its reads).
-async function appendTrackedNote($: any, text: string): Promise<string | null> {
-  const failure = await appendNote($, relayLine(text))
+// points at it (pointAtNotes), so no note is stranded. The one place a note the turn must read is appended (issueLine, and the resume briefing of a turn that began during its reads).
+async function appendTrackedNote($: any, line: string): Promise<string | null> {
+  const failure = await appendNote($, line)
   if (failure !== null) return failure
   // the note is in the turn from here: a bookkeeping failure after it is a toast, never a failed delivery (a retry would append the note again)
   try {
     // `prompt` is set inside the updater, which sees the turn as it is when the write happens
     let prompt = null as string | null
     await update($, turn, cur => {
-      const appended = noteAppended(cur, text)
+      const appended = noteAppended(cur, line)
       prompt = appended.prompt
       return appended.turn
     })
     if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
   } catch (err: any) {
-    $.ui.toast(`Plan event delivered, but the turn's record failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
+    $.ui.toast(`A note was delivered, but the turn's record failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
   }
   return null
 }
@@ -2773,7 +2777,7 @@ async function appendTrackedNote($: any, text: string): Promise<string | null> {
 // found them: a prompt the session did not take is a toast (the notes are still in the conversation, read with the next prompt).
 async function pointAtNotes($: any, line: string): Promise<void> {
   const failure = await submitEvent(line)
-  if (failure !== null) $.ui.toast(`Unread plan events: the session was not woken to read them: ${failure}`.slice(0, TOAST_ERROR_MAX))
+  if (failure !== null) $.ui.toast(`Unread notes: the session was not woken to read them: ${failure}`.slice(0, TOAST_ERROR_MAX))
 }
 
 // the outbox (relay/outbox.ts says why the poll loop does not deliver). The records of one answer are queued in the order the server sent them
@@ -5289,7 +5293,7 @@ async function resumeAfterCompaction($: any): Promise<void> {
   // asked of the newest value: the person may have started a turn while this read
   if ((await update($, turn, cur => cur)).isRunning) {
     // by the relay's one note path, so a turn that ends with no tool result after it still wakes the session to read the briefing
-    if ((await appendTrackedNote($, resume.text)) !== null) await refused()
+    if ((await appendTrackedNote($, relayLine(resume.text))) !== null) await refused()
     return
   }
   const failure = await submitEvent(relayLine(resume.text))
@@ -5587,9 +5591,12 @@ function deliverOwnReports($: any): Promise<void> {
             await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
             continue
           }
-          // the call is made here (the prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
+          // a running turn reads the report as a note, beside its next tool result: the engine keeps a prompt until that turn ends, and would then start another for work already done. An idle session is woken by a prompt.
+          // Whether a turn runs is asked of the newest state: a `read` shows it as the hook that raised the report began.
+          const mode = deliveryMode(true, (await update($, turn, cur => cur)).isRunning)
+          // the call is made here (a prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
           // tells it again and its refusal goes unwatched: the one repeat, as the relay's after a reload between its call and its cursor write.
-          const { done } = await handToCourier(to === null ? owed.notice : endedCallerNotice(to, owed.notice))
+          const { done } = await issueLine($, to === null ? owed.notice : endedCallerNotice(to, owed.notice), mode)
           await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
           void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, owed, failure))).catch(err => lostOwnReport($, owed, err))
         } catch (err: any) {
@@ -7901,7 +7908,7 @@ export const register: Register = (on, options) => {
       return received.next
     })
     if (first) {
-      // the finish is recorded before the report is told, so the report's prompt carries the `Finished:` line as a task notice's does
+      // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
         await finishOwnStart($, report.agentId)
       } catch (err: any) {

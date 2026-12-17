@@ -1018,6 +1018,35 @@ for (const surface of SURFACES) {
       expect(owed(d)).toEqual({})
     })
 
+    // CP-364: the engine keeps a submitted prompt until the running turn ends, so a report sent as one came up to 22 minutes late and started a turn of its own
+    test('a report that arrives in a running turn is read in that turn, whole, and starts no turn after it', async ($, on) => {
+      on('tool.call', { tool: 'Bash' }, () => ({ result: 'ok' }) as any)
+      const d = await started($, on)
+      await $.turn.start({ turnId: 't1' } as any)
+      await reportOf($)
+      await d.clock.settle()
+      expect(d.relay.told).toEqual([NOTICE])
+      expect(owed(d)).toEqual({})
+      await $.tool.call({ tool: 'Bash', command: 'true', tool_use_id: 'toolu_1' } as any)
+      await $.turn.complete({ reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any)
+      await d.clock.settle()
+      expect(d.relay.submitted).toEqual([])
+    })
+
+    test('a report the running turn refuses is told again until it is delivered, not lost', async ($, on) => {
+      const d = await started($, on)
+      await $.turn.start({ turnId: 't1' } as any)
+      d.relay.rejectAppends('append refused')
+      await reportOf($)
+      await d.clock.settle()
+      expect(d.relay.told).toEqual([])
+      expect(owed(d)['a1']).toMatchObject({ notice: REPORT })
+      d.relay.acceptAppends()
+      await d.clock.advance(60_000)
+      expect(d.relay.told).toEqual([NOTICE])
+      expect(owed(d)).toEqual({})
+    })
+
     test('a report owed when the plugin reloads is told by the reloaded plugin', async ($, on) => {
       const d = await started($, on, { owed: owedRecord({ notice: REPORT }) })
       await d.clock.settle()
