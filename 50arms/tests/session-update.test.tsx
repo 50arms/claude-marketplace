@@ -85,8 +85,8 @@ describe('which answer starts an update', () => {
 describe('the asks for a missed load', () => {
   test('each ask is followed by twice the wait of the one before it, and the waits last the whole time together', () => {
     const waits = Array.from({ length: LOAD_ASKS_MAX }, (_, i) => loadWaitEnds({ version: '0.18.2', asks: i + 1, askedAt: 0 }))
-    for (let i = 1; i < waits.length; i++) expect(waits[i]! / waits[i - 1]!).toBeCloseTo(2)
-    expect(waits.reduce((sum, wait) => sum + wait, 0)).toBeCloseTo(LOAD_WAITS_TOTAL_MS)
+    for (let i = 1; i < waits.length; i++) expect(waits[i]! / waits[i - 1]!).toBe(2)
+    expect(Math.round(waits.reduce((sum, wait) => sum + wait, 0))).toBe(LOAD_WAITS_TOTAL_MS)
   })
 })
 
