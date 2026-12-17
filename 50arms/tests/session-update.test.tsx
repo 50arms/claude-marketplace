@@ -20,6 +20,7 @@ import {
   isFileSegment,
   loadWaitEnds,
   newRun,
+  SERVER_TRIES_MAX,
   outdatedSignalOf,
   parseRootFile,
   pointerPath,
@@ -81,6 +82,16 @@ describe('which answer starts an update', () => {
     for (const step of ['update', 'server', 'compact'] as const) expect(startsUpdate(run({ step, busy: true }), higher, true)).toBe(false)
     expect(startsUpdate(run({ step: 'server', failed: 'x' }), higher, true)).toBe(true)
   })
+
+  // CP-389
+  test('a run that gave up on a silent server starts over when a row read lists the session behind after all, and its last compaction still counts; one with a try to come does not', () => {
+    const gaveUp = run({ step: 'server', failed: 'x', retry: { tries: SERVER_TRIES_MAX, at: null }, tried: { installed: null, at: 5 } })
+    expect(startsUpdate(gaveUp, release, true)).toBe(true)
+    expect(newRun(release, gaveUp).tried).toEqual({ installed: null, at: 5 })
+    expect(startsUpdate(run({ step: 'server', failed: 'x', retry: { tries: 1, at: 5 } }), release, true)).toBe(false)
+    // a step stopped by what no try changes is no silent server
+    expect(startsUpdate(run({ step: 'server', failed: 'x', retry: { tries: 1, at: null } }), release, true)).toBe(false)
+  })
 })
 
 describe('the asks for a missed load', () => {
@@ -107,13 +118,13 @@ describe('the plugin\'s own order to compact for a waiting update', () => {
 })
 
 describe('whether an update is under way, so a message names it as the fix', () => {
-  test('while it installs, waits for the next compaction or replaces the server, a replacement the next ready tries again included', () => {
-    for (const over of [{ step: 'update' }, { step: 'update', failed: 'npm exited 1', retry: { tries: 1, at: 5 } }, { step: 'waiting' }, { step: 'waiting', busy: true }, { step: 'server' }, { step: 'server', failed: 'no new server' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(true)
+  test('while it installs, waits for the next compaction or replaces the server, a step the session tries again by itself included', () => {
+    for (const over of [{ step: 'update' }, { step: 'update', failed: 'npm exited 1', retry: { tries: 1, at: 5 } }, { step: 'waiting' }, { step: 'waiting', busy: true }, { step: 'server' }, { step: 'server', failed: 'no new server', retry: { tries: 1, at: 5 } }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(true)
   })
 
-  test('not with no update, after an install that failed with no try left, or once the server is replaced', () => {
+  test('not with no update, after an install or a replacement that failed with no try left, or once the server is replaced', () => {
     expect(updateUnderWay(null)).toBe(false)
-    for (const over of [{ step: 'update', failed: 'npm exited 1', retry: { tries: 7, at: null } }, { step: 'compact' }, { step: 'done' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(false)
+    for (const over of [{ step: 'update', failed: 'npm exited 1', retry: { tries: 7, at: null } }, { step: 'server', failed: 'no new server', retry: { tries: 6, at: null } }, { step: 'compact' }, { step: 'done' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(false)
   })
 })
 
@@ -155,28 +166,28 @@ describe('what a ready does with the run', () => {
 // CP-357 (PLAN-169 RULE-4): a failure is judged from the session's state now; only a behind session no automatic step can move on has an error
 describe('what a step\'s failure means', () => {
   test('a session that runs the versions it must has no error: the update ends `done` by the reports the route takes from the step', () => {
-    expect(failureOutcome('compact', false, false)).toEqual({ kind: 'current', report: ['done'] })
-    expect(failureOutcome('server', false, false)).toEqual({ kind: 'current', report: ['compact', 'done'] })
-    expect(failureOutcome('update', false, false)).toEqual({ kind: 'current', report: ['update'] })
-    expect(failureOutcome('waiting', false, false)).toEqual({ kind: 'current', report: [] })
+    expect(failureOutcome('compact', false, false, true)).toEqual({ kind: 'current', report: ['done'] })
+    expect(failureOutcome('server', false, false, true)).toEqual({ kind: 'current', report: ['compact', 'done'] })
+    expect(failureOutcome('update', false, false, true)).toEqual({ kind: 'current', report: ['update'] })
+    expect(failureOutcome('waiting', false, false, true)).toEqual({ kind: 'current', report: [] })
     // a blocker for the next try means nothing once the session runs the versions it must
-    expect(failureOutcome('server', false, true)).toEqual({ kind: 'current', report: ['compact', 'done'] })
+    expect(failureOutcome('server', false, true, false)).toEqual({ kind: 'current', report: ['compact', 'done'] })
   })
 
   test('a behind session whose server or compaction step failed goes back to `waiting` for its next compaction, with no error', () => {
-    expect(failureOutcome('server', true, false)).toEqual({ kind: 'retry' })
-    expect(failureOutcome('compact', true, false)).toEqual({ kind: 'retry' })
+    expect(failureOutcome('server', true, false, true)).toEqual({ kind: 'retry' })
+    expect(failureOutcome('compact', true, false, true)).toEqual({ kind: 'retry' })
   })
 
   test('a failed install, a failure at `waiting`, or a failure judged with no row verdict waits for its next try, with no error', () => {
-    expect(failureOutcome('update', true, false)).toEqual({ kind: 'wait' })
-    expect(failureOutcome('waiting', true, false)).toEqual({ kind: 'wait' })
-    expect(failureOutcome('compact', null, false)).toEqual({ kind: 'wait' })
+    expect(failureOutcome('update', true, false, true)).toEqual({ kind: 'wait' })
+    expect(failureOutcome('waiting', true, false, true)).toEqual({ kind: 'wait' })
+    expect(failureOutcome('compact', null, false, true)).toEqual({ kind: 'wait' })
   })
 
   test('only a session that is behind (or not known to be current) and that no automatic step can move on is an error', () => {
-    expect(failureOutcome('server', true, true)).toEqual({ kind: 'error' })
-    expect(failureOutcome('server', null, true)).toEqual({ kind: 'error' })
+    expect(failureOutcome('server', true, true, false)).toEqual({ kind: 'error' })
+    expect(failureOutcome('server', null, true, false)).toEqual({ kind: 'error' })
   })
 
   test('a row read saying the session runs current versions ends an update holding a failure, never one a step is working on or one with no failure', () => {
@@ -184,7 +195,8 @@ describe('what a step\'s failure means', () => {
     expect(currentEnd(run({ step: 'server', failed: 'x' }))).toEqual(['compact', 'done'])
     expect(currentEnd(run({ step: 'update', failed: 'x' }))).toEqual(['update'])
     expect(currentEnd(run({ step: 'compact', failed: 'x', busy: true }))).toBeNull()
-    expect(currentEnd(run({ step: 'waiting' }))).toBeNull()
+    // CP-389: the session came up on the versions it must run some other way, so no compaction is left to update it
+    expect(currentEnd(run({ step: 'waiting' }))).toEqual([])
     expect(currentEnd(run({ step: 'done' }))).toBeNull()
     expect(currentEnd(null)).toBeNull()
   })
@@ -203,6 +215,9 @@ describe('the progress reports', () => {
     expect(progressOutcomeOf('waiting', null, true, 200, {}).kind).toBe('recorded')
     expect(progressOutcomeOf('waiting', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'waiting' } }).kind).toBe('already')
     expect(progressOutcomeOf('waiting', 'why', false, 409, { error: 'restart_out_of_order', message_values: { last: 'waiting' } }).kind).toBe('refused')
+    // CP-389: `waiting` after a lost `update` report, and an answer that never came or that a restarting dashboard gave, are not final
+    expect(progressOutcomeOf('waiting', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'none' } }).kind).toBe('update_missing')
+    for (const status of [0, 502, 503]) expect(progressOutcomeOf('waiting', null, false, status, {}).kind).toBe('unanswered')
     expect(progressOutcomeOf('server', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'update' } }).kind).toBe('refused')
   })
 })

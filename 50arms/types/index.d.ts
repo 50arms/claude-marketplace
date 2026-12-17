@@ -331,11 +331,13 @@ export type UpdateRun = {
   // how often the desktop app was asked again to load the plugin version installed, and when last (epoch ms); null before the first ask. Kept here, not in a module: each ask
   // reloads the module. An ask for another version starts the count over
   load: { version: string; asks: number; askedAt: number } | null
-  // the installs of step `update` that failed in a row, and when the session makes the next try by itself (epoch ms; null when none is to come); null before the first failure. Kept here,
-  // not in a module: the install of another session reloads the module
+  // how often in a row the step failed (an install; a server step or a compaction whose failure the silent server left unjudged), and when the session makes the next try by itself (epoch ms;
+  // null when none is to come); null before the first failure. Kept here, not in a module: the install of another session reloads the module
   retry: { tries: number; at: number | null } | null
   // the last compaction or clear a ready started while the update waited or its server step had failed: what was installed then, and when (epoch ms); null before
   tried: { installed: UpdateRun['installed']; at: number } | null
+  // the dashboard has not taken the report that the update waits, which is what makes it order the compaction: it is sent again until it is taken
+  unreported: boolean
   minimum: string | null
   busy: boolean
   before: UpdateHold | null
@@ -350,6 +352,9 @@ export type UpdateRun = {
 
 // A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs (hooks/compaction/control.ts).
 export type ReadyRelease = { releaseId: string; untilMs: number; mode: 'compact' | 'clear' }
+
+// The release the plugin claimed to start a compaction or clear with, what it starts, and whether that was started: a reload in between finds it owed and starts it.
+export type ClaimedRelease = { releaseId: string; how: 'compact' | 'clear'; started: boolean }
 
 // The event relay stopped because the session's platform MCP server is below the dashboard's event stream floor: the server's own detail and fix, and whether the agent was told something for it.
 export type OutdatedStop = { detail: string; fix: string; told: boolean }
@@ -434,7 +439,7 @@ declare module 'claude-code' {
       // what the engine's release says about `session.compact`, read once per process: 'unread' until first asked, then 'runs' (a release from 2.1.299), 'older', or 'unreadable' (the call threw or named no release).
       engineCompact: 'unread' | 'runs' | 'older' | 'unreadable'
       // the release the plugin claimed to start a compaction with (one compare-and-set, so a ready starts once)
-      claimedRelease: string | null
+      claimedRelease: ClaimedRelease | null
       // a compaction clear is running, so the clear start it raises resumes the cleared conversation (carried across the clear; a reload keeps it).
       compactionClear: string[] | null
       // this process has already seen a session start; a /clear carries it, so only a new process's first start reads as one.

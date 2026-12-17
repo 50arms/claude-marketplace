@@ -43,8 +43,8 @@ function recordInstalls(rows) {
   writeFileSync(path.join(dir, "home", "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "50arms@50arms": rows } }));
 }
 
-/** One spawn for both processes: `claude` commands are recorded (and fail when `failClaudeOn` matches their joined args), npm lays down its package. */
-function fakeSpawn({ failClaudeOn = null, staleCache = false } = {}) {
+/** One spawn for both processes: `claude` commands are recorded (and fail when `failClaudeOn` matches their joined args, or when they run in `failClaudeIn`), npm lays down its package. */
+function fakeSpawn({ failClaudeOn = null, failClaudeIn = null, staleCache = false } = {}) {
   const calls = [];
   const spawnFn = (command, args, options) => {
     calls.push({ command, args, options });
@@ -56,7 +56,7 @@ function fakeSpawn({ failClaudeOn = null, staleCache = false } = {}) {
       // a process cannot start in a folder that does not exist
       if (options.cwd !== undefined && !existsSync(options.cwd)) return child.emit("error", new Error(`spawn ${command} ENOENT`));
       if (command === CLAUDE) {
-        if (failClaudeOn && args.join(" ").includes(failClaudeOn)) {
+        if ((failClaudeOn && args.join(" ").includes(failClaudeOn)) || (failClaudeIn && options.cwd === failClaudeIn)) {
           child.stderr.emit("data", "Error: could not reach the marketplace\n");
           return child.emit("close", 1, null);
         }
@@ -162,10 +162,32 @@ describe("updateForRestart", () => {
     assert.equal(recordedVersionOrNull(env), null);
   });
 
-  test("a failed plugin update in one scope fails the step", async () => {
-    const outcome = await run(fakeSpawn({ failClaudeOn: "--scope project" }));
+  test("a failed update of the row this session loads fails the step, naming the command", async () => {
+    const outcome = await run(fakeSpawn({ failClaudeOn: "--scope user" }));
     assert.equal(outcome.ok, false);
-    assert.match(outcome.detail, /claude plugin update 50arms@50arms --scope project exited 1/);
+    assert.match(outcome.detail, /claude plugin update 50arms@50arms --scope user exited 1/);
+  });
+
+  // CP-389: the first row that failed ended the install of every session on the computer, at every try
+  test("an update that fails for another project's row, the first in the record, is named and keeps neither the session's plugin nor the platform MCP from being installed", async () => {
+    const other = path.join(dir, "other-project");
+    mkdirSync(other);
+    recordInstalls([{ scope: "project", projectPath: other, version: "0.16.0" }, { scope: "project", projectPath: appDir, version: "0.17.9" }]);
+    const spawn = fakeSpawn({ failClaudeIn: other });
+    const outcome = await run(spawn);
+    assert.equal(outcome.ok, true, outcome.detail);
+    assert.deepEqual(outcome.installed, { platform_mcp: "0.1.648", plugin: "0.17.9" });
+    assert.equal(recordedVersionOrNull(env), "0.1.648");
+    assert.ok(spawn.claude().some((c) => c.options.cwd === appDir), "the session's own row was updated");
+    assert.ok(outcome.detail.includes(`not updated for another project, whose own sessions try again: ${other} (`), outcome.detail);
+  });
+
+  test("another project's rows take no more than their window: the rest are left to their own sessions", async () => {
+    const spawn = fakeSpawn();
+    const outcome = await updateForRestart({ env, root, projectDir: appDir, claude: CLAUDE, spawnFn: spawn.spawnFn, npm: NPM, otherRowsWindowMs: 0 });
+    assert.equal(outcome.ok, true, outcome.detail);
+    assert.ok(!spawn.claude().some((c) => c.options.cwd === appDir));
+    assert.ok(outcome.detail.includes(`left to their own sessions, since the rows before them took too long: ${appDir}`), outcome.detail);
   });
 
   test("a failed platform MCP install fails the step with npm's reason, and records nothing", async () => {
