@@ -85,8 +85,8 @@ A marketplace install rewrites Claude Code's record of installed plugins
 local session one reload about 7 s after its content changed, held back while the
 session's turn runs (EV-796). The new server starts from the plugin folder the
 session runs, so a compaction before the reload cannot do the update. `waiting`
-makes 50 Arms order a compaction on every turn, so a session reported `waiting`
-too early compacts again and again for nothing.
+makes 50 Arms order a compaction, so a session reported `waiting` too early compacts
+for nothing.
 
 `finishInstall` therefore asks `check-reload.mjs` first: the plugin version the
 session runs (its own manifest) must be the installed version of the scopes covering
@@ -100,13 +100,18 @@ its folder. A plugin folder always passes.
   `untilLoadMissed` counts it as missed once the session was idle for
   `LOAD_IDLE_MS`, or ended `LOAD_TURN_ENDS` turns, after `LOAD_SETTLE_MS`. Then
   `ask-reload.mjs` gives the plugin's own entries a new `lastUpdated`, which changes
-  the record, and the app reloads every open session on the computer. The run counts
-  the asks (`loadAsks`), because each ask reloads the module. A hook has no
+  the record, and the app reloads every open session on the computer. The wait
+  after each ask is twice the one before it, about 6, 12, 23, 46 and 93 minutes, 3
+  hours in all (`loadWaitEnds`). The run keeps the version asked for, the number of
+  asks and the time of the last (`load`), because each ask reloads the module; a
+  version installed meanwhile starts over. A higher release takes the run over during
+  this wait (`startsUpdate`), which no other busy step allows. A hook has no
   other way: `/reload-plugins` is refused in the app's sessions, and a changed plugin
   option reloads the old folder.
-- **It still does not load** after `LOAD_ASKS_MAX` asks: `update` is reported failed,
+- **It still does not load** after `LOAD_ASKS_MAX` (5) asks: `update` is reported failed,
   naming both versions, and the toast shows it. The session is never ordered to
-  compact. The next ready installs again, and a reload that comes late goes on to
+  compact. The next ready installs again, which asks again only for a newer version,
+  and a reload that comes late goes on to
   `waiting` (`resumeGivenUpLoad`).
 
 The plugin version the dashboard shows for a session is the one its *server* was
@@ -210,6 +215,11 @@ and, while the update is installing or waiting, holds that text back.
   (`heldRelease`).
 - The text says it comes again on every turn. A ready the dashboard refused before it
   had asked (EV-1483: `409 compaction_not_enabled`) must not use it up.
+- **A compaction that left the update waiting** ends the notice for the same installed
+  versions for `UPDATE_ORDER_PAUSE_MS` (4 hours), or until others are installed
+  (`updateOrderDue`; the run's `tried`, written as the compaction starts). The
+  dashboard holds its own order back by the same rule. Without it a session whose
+  server step keeps failing would compact on every turn (CP-367).
 - The plugin's own prompt arms nothing, so the notice never starts a turn that tells
   it again.
 - The relay stopped again (a connect or a load started it again) is the same stop and

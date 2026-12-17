@@ -56,10 +56,10 @@ describe("reloadCame", () => {
     assert.deepEqual(reloadCame(install("0.18.0"), "/work"), { ok: true, version: "0.18.0" });
   });
 
-  test("a newer installed version is not loaded yet: not a failure, pending", () => {
+  test("a newer installed version is not loaded yet: not a failure, and named as pending", () => {
     const outcome = reloadCame(install("0.18.2"), "/work");
     assert.equal(outcome.ok, false);
-    assert.equal(outcome.pending, true);
+    assert.equal(outcome.pending, "0.18.2");
     assert.match(outcome.reason, /runs plugin 0.18.0, but 0.18.2 is installed at user scope/);
   });
 

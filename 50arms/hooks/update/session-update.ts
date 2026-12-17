@@ -40,6 +40,15 @@ export const MCP_OUTDATED_REASON = 'mcp_outdated'
 // Whether the install finished and the update waits for the session's next compaction: the one state a notice that it is ready is told in.
 export const updateWaits = (run: UpdateRun | null): boolean => run !== null && run.step === 'waiting' && run.failed === null && !run.busy
 
+// Whether the plugin may order the agent to compact for the waiting update: not for UPDATE_ORDER_PAUSE_MS after a compaction that left the same installed versions waiting, or a session
+// whose update cannot go through would compact on every turn. The dashboard holds its own order back the same way.
+export function updateOrderDue(run: UpdateRun | null, now: number): boolean {
+  if (run === null || !updateWaits(run)) return false
+  const tried = run.tried
+  if (!tried || now >= tried.at + UPDATE_ORDER_PAUSE_MS) return true
+  return tried.installed?.plugin !== run.installed?.plugin || tried.installed?.platform_mcp !== run.installed?.platform_mcp
+}
+
 // Whether the install is still on its way (running, not failed): an event stream stop met now holds its restart advice back, since the install ends in `waiting`.
 export const updateInstalling = (run: UpdateRun | null): boolean => run !== null && run.step === 'update' && run.failed === null
 
@@ -60,16 +69,25 @@ export const RELOAD_CHECK_TIMEOUT_MS = 30_000
 export const START_CHECK_TIMEOUT_MS = 90_000
 // The wait for the desktop app to load the installed plugin into this session, seen from the module of the version before it. The app sends its reload about 7 s after the install
 // (LOAD_SETTLE_MS), and holds it while a turn runs. So it is missed once the session was idle for LOAD_IDLE_MS, or ended LOAD_TURN_ENDS turns, after that; the app is then asked
-// again, up to LOAD_ASKS_MAX times.
+// again, up to LOAD_ASKS_MAX times. The wait after each ask is twice the one before, and together they last LOAD_WAITS_TOTAL_MS.
 export const LOAD_SETTLE_MS = 10_000
 export const LOAD_TICK_MS = 15_000
 export const LOAD_IDLE_MS = 60_000
 export const LOAD_TURN_ENDS = 2
-export const LOAD_ASKS_MAX = 3
+export const LOAD_ASKS_MAX = 5
+export const LOAD_WAITS_TOTAL_MS = 3 * 60 * 60_000
 
 // Whether the app's reload is missed: `idleMs` is how long the session stood idle, and `turnEnds` how many main-loop turns ended, since the app was due to send it.
 export const loadMissed = (idleMs: number, turnEnds: number): boolean => idleMs >= LOAD_IDLE_MS || turnEnds >= LOAD_TURN_ENDS
+
+// The asks made for the installed plugin version `version`: null when there was none, the asks for an earlier version included.
+export const loadAsksFor = (run: UpdateRun, version: string): UpdateRun['load'] => (run.load?.version === version ? run.load : null)
+
+// When the wait after the last ask ends (epoch ms): at once when there was none.
+export const loadWaitEnds = (load: UpdateRun['load']): number => (load === null ? 0 : load.askedAt + (LOAD_WAITS_TOTAL_MS * 2 ** (load.asks - 1)) / (2 ** LOAD_ASKS_MAX - 1))
 export const END_TIMEOUT_MS = 30_000
+// How long after a compaction that left the update waiting the plugin orders no other one for the same installed versions, as the dashboard does for the sessions its event stream serves.
+export const UPDATE_ORDER_PAUSE_MS = 4 * 60 * 60_000
 // after the end: the first own call and the tool list are tried until this long has passed, every AFTER_END_POLL_MS
 export const AFTER_END_WAIT_MS = 60_000
 export const AFTER_END_POLL_MS = 2_000
@@ -150,14 +168,16 @@ function belowFloorOf(raw: unknown): BehindClient | null | undefined {
 
 // Whether this release starts an update: on a desktop session only (a headless dispatch ends by itself and is never updated), once per release (a higher floor while the
 // session waits is a new release and starts again), never while any step of the run under way is working (busy): one owner per step. The next row read after the step ends starts it.
+// A run that only waits for the app to load its plugin works on nothing, and can wait for hours: the new release takes it over, and that wait ends at its next write (updateOwned).
 export function startsUpdate(run: UpdateRun | null, release: OutdatedRelease, desktopHosted: boolean): boolean {
   if (!desktopHosted) return false
   if (run === null) return true
-  return run.release !== release.key && !run.busy
+  const waitsForLoad = run.step === 'update' && run.installed !== null
+  return run.release !== release.key && (!run.busy || waitsForLoad)
 }
 
 export function newRun(release: OutdatedRelease): UpdateRun {
-  return { release: release.key, step: 'update', failed: null, installed: null, loadAsks: 0, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
+  return { release: release.key, step: 'update', failed: null, installed: null, load: null, tried: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
 }
 
 // The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.
@@ -268,8 +288,8 @@ export function toolListCheck(tools: unknown, minimum: string): { ok: true } | {
 }
 
 // A script's outcome, from its exit code and the one JSON line it prints last (`{ok: true, ...}` or `{ok: false, reason}`).
-// `pending`: the installed plugin is not loaded into the session yet (check-reload.mjs), which is no failure by itself.
-export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: boolean }
+// `pending`: the plugin version that is installed but not loaded into the session yet (check-reload.mjs), which is no failure by itself.
+export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: string }
 
 export function scriptOutcomeOf(what: string, exitCode: number, stdout: string): ScriptOutcome {
   const line = stdout.split(/\r?\n/).filter(l => l.trim() !== '').at(-1) ?? ''
@@ -280,7 +300,7 @@ export function scriptOutcomeOf(what: string, exitCode: number, stdout: string):
     return { ok: false, reason: `${what} printed no outcome line (exit ${exitCode}): ${line.slice(0, 200) || 'no output'}` }
   }
   if (!isObject(parsed) || typeof parsed.ok !== 'boolean') return { ok: false, reason: `${what} printed an outcome with no ok (exit ${exitCode})` }
-  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, ...(parsed.pending === true ? { pending: true } : {}) }
+  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, ...(typeof parsed.pending === 'string' ? { pending: parsed.pending } : {}) }
   if (exitCode !== 0) return { ok: false, reason: `${what} exited ${exitCode} after it printed ok` }
   return { ok: true, data: parsed }
 }

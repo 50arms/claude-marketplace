@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, 
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateReplacing, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadMissed, LOAD_ASKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_READY_SLOTS, updateInstalling, updateReplacing, updateWaits, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
 import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1108,7 +1108,7 @@ async function installUpdate($: any, release: string): Promise<void> {
   await reportProgress($, 'update')
   const outcome = await runInstall($)
   if (!outcome.ok) return failStep($, release, outcome.reason)
-  if ((await updateOwned($, release, cur => ({ ...cur, installed: outcome.installed, loadAsks: 0 }))) === null) return
+  if ((await updateOwned($, release, cur => ({ ...cur, installed: outcome.installed }))) === null) return
   await finishInstall($, release)
 }
 
@@ -1131,33 +1131,39 @@ async function pluginLoaded($: any): Promise<ScriptOutcome> {
 }
 
 // Waits until this session runs the installed plugin, the app asked again each time its reload was missed, up to LOAD_ASKS_MAX times: it sends the reload once for an install, so a
-// session that missed it would never get it. Not ok when the plugin cannot be loaded, with why.
+// session that missed it would never get it. A version installed meanwhile has a reload of its own, so its wait and its asks start over. Not ok when the plugin cannot be loaded, with why.
 async function untilLoaded($: any, release: string): Promise<ScriptOutcome> {
+  let missed: string | null = null
   for (;;) {
-    let loaded = await pluginLoaded($)
-    if (loaded.ok || loaded.pending !== true) return loaded
-    await untilLoadMissed($)
-    loaded = await pluginLoaded($)
-    if (loaded.ok || loaded.pending !== true) return loaded
-    let mayAsk = false
-    const run = await updateOwned($, release, cur => {
-      mayAsk = cur.loadAsks < LOAD_ASKS_MAX
-      return mayAsk ? { ...cur, loadAsks: cur.loadAsks + 1 } : cur
-    })
-    if (run === null || !mayAsk) return { ok: false, reason: `The Claude app did not load the installed plugin, asked ${LOAD_ASKS_MAX} more times: ${loaded.reason}` }
+    const loaded = await pluginLoaded($)
+    if (loaded.ok || loaded.pending === undefined) return loaded
+    const version = loaded.pending
+    const run = await updateOwned($, release, cur => cur)
+    if (run === null) return { ok: false, reason: 'another release took the update over' }
+    const load = loadAsksFor(run, version)
+    if (missed !== version) {
+      await untilLoadMissed($, loadWaitEnds(load))
+      missed = version
+      continue
+    }
+    const asks = load?.asks ?? 0
+    if (asks >= LOAD_ASKS_MAX) return { ok: false, reason: `The Claude app did not load the installed plugin, asked ${asks} more times: ${loaded.reason}` }
+    const askedAt = await $.clock.now()
+    if ((await updateOwned($, release, cur => ({ ...cur, load: { version, asks: asks + 1, askedAt } }))) === null) continue
     const root = String($.plugin.root)
     const asked = await runUpdateScript($, [`${root}/scripts/ask-reload.mjs`, root], await $.process.hookEnv(), RELOAD_CHECK_TIMEOUT_MS, 'the ask for a reload')
     if (!asked.ok) return asked
+    missed = null
   }
 }
 
-// Returns once the app's reload is missed (loadMissed). A reload that comes ends this module, and with it this wait. The turn is asked inside an `update`: it is written by other
-// hooks, which a `read` of this one never sees.
-async function untilLoadMissed($: any): Promise<void> {
+// Returns once the app's reload is missed (loadMissed) and the clock has reached `until` (epoch ms). A reload that comes ends this module, and with it this wait. The turn is asked
+// inside an `update`: it is written by other hooks, which a `read` of this one never sees.
+async function untilLoadMissed($: any, until: number): Promise<void> {
   await $.clock.sleep(LOAD_SETTLE_MS)
   const endsBefore = mainTurnEnds
   let idleMs = 0
-  while (!loadMissed(idleMs, mainTurnEnds - endsBefore)) {
+  while (!loadMissed(idleMs, mainTurnEnds - endsBefore) || (await $.clock.now()) < until) {
     await $.clock.sleep(LOAD_TICK_MS)
     const now: TurnState = await update($, turn, cur => cur)
     if (!now.isRunning) idleMs += LOAD_TICK_MS
@@ -1191,12 +1197,12 @@ async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fi
 }
 
 // Once the relay stopped for an outdated server and the update is installed and waiting, the agent is told, with the bundle's own text of the event, that the update is ready and the compaction
-// for it is mandatory (UPDATE_READY_EVENT). Once at the stop, and again once at each main-loop turn the session begins (updateNoticeAtTurn), until a ready is accepted: the claim is one
+// for it is mandatory (UPDATE_READY_EVENT). Once at the stop, and again once at each main-loop turn the session begins (updateNoticeAtTurn), until a ready is accepted; none for a while after a compaction that left the update waiting (updateOrderDue). The claim is one
 // compare-and-set. A text the bundle could not be read for is not told and the claim is given back, so the next compaction sync (every turn end and idle check) tells it once the bundle is
 // current again. No toast: the held context's own hold line already tells the agent, and the idle check runs every few seconds, so a toast per failed try would repeat for as long as the
 // bundle is held.
 async function noteUpdateReady($: any): Promise<void> {
-  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null) return
+  if (!updateOrderDue(await read($, sessionUpdate), await $.clock.now()) || (await read($, heldRelease)) !== null) return
   let claimed = false
   await update($, outdatedStop, cur => {
     claimed = cur !== null && !cur.told
@@ -1215,7 +1221,7 @@ async function noteUpdateReady($: any): Promise<void> {
 // request: the notice is told once more. Its text says it comes again on every turn until the update is applied, and a ready refused because the dashboard had not asked yet (it had
 // no compaction request open) must not use it up. The plugin's own prompt arms nothing, so the notice never starts a turn that tells it again.
 async function updateNoticeAtTurn($: any): Promise<void> {
-  if (!updateWaits(await read($, sessionUpdate)) || (await read($, heldRelease)) !== null) return
+  if (!updateOrderDue(await read($, sessionUpdate), await $.clock.now()) || (await read($, heldRelease)) !== null) return
   await update($, outdatedStop, cur => (cur === null || !cur.told ? cur : { ...cur, told: false }))
   await noteUpdateReady($)
 }
@@ -1377,6 +1383,9 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   let follows = false
   if (release !== null) {
     try {
+      const at = await $.clock.now()
+      // at `update` nothing installed can be applied yet, so this compaction or clear tries nothing
+      await updateOwned($, release, cur => (cur.step === 'update' ? cur : { ...cur, tried: { installed: cur.installed, at } }))
       follows = await updateBeforeAct($, release, how)
     } catch (err) {
       await failStep($, release, errMessage(err)).catch(() => {})

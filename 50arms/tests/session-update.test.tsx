@@ -6,7 +6,10 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
+  LOAD_ASKS_MAX,
+  LOAD_WAITS_TOTAL_MS,
   PROGRESS_FAILED_MAX,
+  UPDATE_ORDER_PAUSE_MS,
   behindOf,
   compareVersions,
   currentEnd,
@@ -15,6 +18,7 @@ import {
   holdOf,
   installOutcomeOf,
   isFileSegment,
+  loadWaitEnds,
   newRun,
   outdatedSignalOf,
   parseRootFile,
@@ -31,6 +35,7 @@ import {
   toolListCheck,
   updateMarkKey,
   updateMarkOf,
+  updateOrderDue,
 } from '../hooks/update/session-update'
 import type { UpdateRun } from '../hooks/update/session-update'
 
@@ -74,6 +79,29 @@ describe('which answer starts an update', () => {
     // one owner per step: no step of the run under way works while another release's run would replace it
     for (const step of ['update', 'server', 'compact'] as const) expect(startsUpdate(run({ step, busy: true }), higher, true)).toBe(false)
     expect(startsUpdate(run({ step: 'server', failed: 'x' }), higher, true)).toBe(true)
+  })
+})
+
+describe('the asks for a missed load', () => {
+  test('each ask is followed by twice the wait of the one before it, and the waits last the whole time together', () => {
+    const waits = Array.from({ length: LOAD_ASKS_MAX }, (_, i) => loadWaitEnds({ version: '0.18.2', asks: i + 1, askedAt: 0 }))
+    for (let i = 1; i < waits.length; i++) expect(waits[i]! / waits[i - 1]!).toBeCloseTo(2)
+    expect(waits.reduce((sum, wait) => sum + wait, 0)).toBeCloseTo(LOAD_WAITS_TOTAL_MS)
+  })
+})
+
+describe('the plugin\'s own order to compact for a waiting update', () => {
+  const installed = { platform_mcp: '0.1.648', plugin: '0.18.2' }
+  const waiting = run({ step: 'waiting', installed, tried: { installed, at: 1000 } })
+
+  test('a compaction that left the update waiting holds it back until the pause has passed', () => {
+    expect(updateOrderDue(waiting, 1000 + UPDATE_ORDER_PAUSE_MS - 1)).toBe(false)
+    expect(updateOrderDue(waiting, 1000 + UPDATE_ORDER_PAUSE_MS)).toBe(true)
+  })
+
+  test('other versions installed since that compaction are ordered at once', () => {
+    expect(updateOrderDue({ ...waiting, installed: { ...installed, plugin: '0.18.3' } }, 2000)).toBe(true)
+    expect(updateOrderDue({ ...waiting, installed: { ...installed, platform_mcp: '0.1.649' } }, 2000)).toBe(true)
   })
 })
 
@@ -193,7 +221,7 @@ describe('the scripts\' outcomes', () => {
   test('the last printed line is the outcome; a failure names its reason or detail', () => {
     expect(scriptOutcomeOf('the check', 0, 'noise\n{"ok":true,"version":"0.1.9"}\n')).toEqual({ ok: true, data: { ok: true, version: '0.1.9' } })
     expect(scriptOutcomeOf('the check', 1, '{"ok":false,"reason":"nope"}')).toEqual({ ok: false, reason: 'nope' })
-    expect(scriptOutcomeOf('the check', 1, '{"ok":false,"pending":true,"reason":"later"}')).toEqual({ ok: false, reason: 'later', pending: true })
+    expect(scriptOutcomeOf('the check', 1, '{"ok":false,"pending":"0.18.2","reason":"later"}')).toEqual({ ok: false, reason: 'later', pending: '0.18.2' })
     expect(scriptOutcomeOf('the check', 0, 'no json')).toMatchObject({ ok: false, reason: expect.stringContaining('printed no outcome line') })
     expect(scriptOutcomeOf('the check', 3, '{"ok":true}')).toMatchObject({ ok: false, reason: expect.stringContaining('exited 3') })
   })
