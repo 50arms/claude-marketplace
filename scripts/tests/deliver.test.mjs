@@ -264,6 +264,15 @@ test("step 6 leaves a main folder that already stands on a newer commit of main 
   assert.equal(headOf(w.main), newer);
 });
 
+test("step 6 succeeds on a main folder that already stands on the landed commit, its changed files kept", async () => {
+  const w = worldWithMainFolderBehind();
+  git(w.main, "checkout", "-q", "--detach", w.landed);
+  const added = path.join(w.main, "a", "added.txt");
+  fs.writeFileSync(added, "edited\n");
+  await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
+  assert.equal(fs.readFileSync(added, "utf8"), "edited\n");
+});
+
 test("the main folder still moves when a live check holds the live plugin folder", async () => {
   const w = worldWithMainFolderBehind();
   git(w.main, "worktree", "lock", "--reason", liveCheckLock("CP-7"), w.preview);
