@@ -639,7 +639,8 @@ export function dashboard(
     // CP-226: the app's start-session server (`ccd_session`): each start's arguments, and the answer a test scripts (default: the session started, as the real tool says it)
     appStart: { calls: [] as any[], answer: undefined as { text: string; isError?: boolean } | undefined },
     // CP-226: answers a test scripts for a dashboard route by `<METHOD> <path>`, served before every other route
-    routeAnswers: {} as Record<string, { status: number; body: unknown }>,
+    // (a function answers by the call's body, null for the kit's own answer)
+    routeAnswers: {} as Record<string, { status: number; body: unknown } | ((body: any) => { status: number; body: unknown } | null)>,
     // CP-226: a 50arms_api call (`<METHOD> <path>`) that the engine rejects before the server answers it, with this message (a thrown call, status 0)
     routeThrows: {} as Record<string, string>,
     // CP-169: the desktop app's connectors server (`ccd_connectors`): each `reconnect_session_connector` call's `server`, in order (a stale-MCP hold asks for none: the reconnect re-dials only a failed server, EV-205)
@@ -803,8 +804,9 @@ export function dashboard(
 
   function route(method: string, path: string, body: any, query: any) {
     if (world.dashboardDown) return reply({ error: 'the dashboard is down' }, 503)
-    const scripted = world.routeAnswers[`${method} ${path}`]
-    if (scripted !== undefined) return reply(scripted.body, scripted.status)
+    const answers = world.routeAnswers[`${method} ${path}`]
+    const scripted = typeof answers === 'function' ? answers(body) : answers
+    if (scripted !== undefined && scripted !== null) return reply(scripted.body, scripted.status)
     if (method === 'GET' && path === '/api/plan-sessions/me') {
       // DX-4233: GET /api/plan-sessions/me answers this as its body, whatever its shape (a string makes the plugin's session read throw)
       if (world.plansBody !== undefined) return reply(world.plansBody)

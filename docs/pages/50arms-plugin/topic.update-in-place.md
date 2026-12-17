@@ -21,7 +21,7 @@ watch_out_for:
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385, CP-387]
+  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385, CP-387, CP-389]
   plans: [PLAN-169]
 ---
 
@@ -39,7 +39,7 @@ conversation, all without replacing the session by a copy of itself.
 No session is started, detached, pinned or archived for an update, and nothing
 waits for running work: sub-agents and background commands go on through it.
 `hooks/update/session-update.ts` is the pure part (the rules, the report bodies,
-the checks, and the names of the root file and the pointer file). Every `$` call
+the checks, the tries, and the names of the root file and the pointer file). Every `$` call
 is in `50arms/hooks/register.tsx` (`noteOutdated` through `onSessionLoad`). The run
 is the `sessionUpdate` atom (`$.state`, carried across a /clear like every atom).
 The scripts are in `50arms/scripts/`.
@@ -62,6 +62,33 @@ plugin's own `api()` call, and the model's `50arms_api` or `session_connect`.
 - Every write of a step lands only on the run of its own release (`updateOwned`), so
   a step whose run was replaced writes and reports nothing.
 - The hooks never call the heartbeat.
+- **A row that says the session runs the versions it must ends the update**
+  (`endCurrentUpdate`, CP-389): one that holds a failure, and one that still waits for a
+  compaction, since the server may have been started again on the new version some other
+  way. The run is dropped, so a later row that lists the session behind starts an update
+  again, at the same floors too. The relay reads that row at a server's first answer, and at
+  its first after a silence, for an update that waits or gave up.
+
+## Every stop has a next try or an error (CP-389)
+
+No place where an update can stop may leave the next try to an event that may never
+come (a ready, a turn, another read of the row). Each has a try the session makes by
+itself, or an error.
+
+| The update stops because | What moves it on |
+|---|---|
+| the event stream refuses the server before any row read named a release | the row is read at once, and again on the relay's backoff until it answers (`stoppedForUpdate`) |
+| an install failed | 7 tries ("The install"), then an error |
+| the app did not load the plugin | 5 asks ("Loading the installed plugin"), then an error |
+| the dashboard did not take a report the session depends on, whatever the reason: `waiting`, which makes it order the compaction, or the failure of a step with no try left | the report is owed from the write that moves the run there (`unreported`), and is sent again after growing waits, at most 15 minutes, until it is taken (`untilReported`), also after a reload; a `waiting` refused because the `update` report was lost is sent after that one again |
+| the notice of a refused session was not told (no bundle, a prompt not taken, a reload on the way), or its 4 hour pause runs | the notice counts as told only once Claude Code's prompt call was made, is owed again when that call is refused, and the idle check runs while one is owed (`owesNotice`) |
+| the server step or the compaction failed, and the row lists the session behind | back to `waiting` through the install; 50 Arms orders the compaction |
+| the server step or the compaction failed, and the row could not be read | 6 tries of the session's own ("A server that never answers"), then an error |
+| the plugin reloads | "Reload" below |
+
+**An error the dashboard cannot show.** When the row could not be read either, the
+error is shown in the session itself, as a toast and as a line to the agent
+(`tellUnreachableError`).
 
 ## The steps and their reports
 
@@ -84,9 +111,13 @@ reported, or that step failed, or a failed step again.
 
 On a marketplace install the plugin is updated in every row of Claude Code's record of
 installed plugins (one for the person, one per project folder that has its own install),
-then the platform MCP is installed. A command cannot start in a folder that does not
-exist, and a removed git worktree leaves its row behind, so a row whose folder is gone is
-left out and named in the script's `detail`; the record itself is not changed.
+and the platform MCP is installed. The order is: the row this session loads, the platform
+MCP, then every other row. Only the first two can fail the install. Another project's row
+whose command fails is named in the script's `detail`, and that project's own sessions
+install it for themselves (CP-389). No other row is begun after `OTHER_ROWS_WINDOW_MS`
+(2 minutes), because the whole script is ended after ten. A command cannot start in a
+folder that does not exist, and a removed git worktree leaves its row behind, so a row
+whose folder is gone is left out and named too; the record itself is not changed.
 
 **The row a session loads (CP-385, EV-1960).** Several rows can apply to one session: the
 person's, the project's, a git worktree's own. Claude Code loads exactly one: the first,
@@ -115,7 +146,7 @@ moves a failed one on. The session tries it again by itself:
   while the session is idle. A ready during a wait installs at once, and its failure
   counts as one of the tries.
 - **A reload keeps them:** the run holds the count and the time of the next try
-  (`retry`, `installDue`), because another session's install reloads the module;
+  (`retry`, `retryDue`), because another session's install reloads the module;
   `resumeUpdate` waits on from there. A failed install with no try left makes one more at
   a reload, since the reload says that an install on this computer just worked.
 - **Until the last try** nothing is reported failed and the update counts as under way
@@ -240,9 +271,24 @@ call that gets no answer, so the plugin puts a limit of its own on every read th
 waits for: `STEP_READ_TIMEOUT_MS` (20 s) on each read of the session's own row
 (`readOwnRow`: before the step, in the checks, and when a failure is judged) and on the
 tool list. A read that comes too late is no verdict. The step then ends as failed with
-the reason kept on the run and nothing reported failed, the compaction or clear runs,
-and the next ready runs the whole step again. The version to reach is kept on the run
-(`minimum`), since that ready may not be able to read the row.
+the reason kept on the run and nothing reported failed, and the compaction or clear runs.
+
+The next ready is a call through that same silent server, so the session tries again by
+itself (`retryStepAt`, CP-389): `SERVER_TRIES_MAX` (6) tries in all, the waits 1, 2, 4, 8
+and 16 minutes (`serverWaitMs`), longer together than the 15 minutes for which Claude Code
+leaves a server that failed to start alone. Each try reads the row first:
+
+- it says the session runs the versions it must: the update ends;
+- it lists the session behind, so the server answers: the failure is judged after all, and
+  the session goes back to `waiting`;
+- no answer: the whole server step runs again (`retryServer`), with no compaction after it,
+  and once it passes the update is `done`. The version to reach is kept on the run
+  (`minimum`).
+
+After the last try the error is shown in the session. A row read that answers after that
+and still lists the session behind starts the update over (`startsUpdate`). A step
+`compact` whose failure could not be judged waits for the same tries, and only its
+judgement is made again. A ready that does get through still runs the step at once.
 
 ## Step `compact`
 
@@ -258,9 +304,9 @@ the new process's first start reports `done` from it (`finishMarkedUpdate`).
 
 ## A session the event stream refuses (CP-307)
 
-The dashboard's event stream serves no platform MCP server below its own floor, and
-that floor can lie above the one that starts the update. So such a session's server
-stops listening: the relay's wait answers `{stopped: {reason: 'mcp_outdated', detail,
+The dashboard's event stream serves no platform MCP server below its own floor. That
+floor is never above the one that starts the update, so every session the stream refuses
+has an update due. Such a session's server stops listening: the relay's wait answers `{stopped: {reason: 'mcp_outdated', detail,
 fix}}`, read into the `stopped` answer's `reason` and never matched on the fix text.
 It then hears neither the request to compact for the update nor the compaction's
 release. The old server's own fix text sends the agent to restart the session or
@@ -270,7 +316,10 @@ session. So the plugin carries both over channels a cut-off server still has.
 ### The notice
 
 `stoppedForUpdate` (in `handleAnswer`) records the stop in the `outdatedStop` atom
-and, while the update is installing or waiting, holds that text back.
+and, while the update is installing or waiting, holds that text back. When no update is
+under way the stop can be the first the session hears of a new version, so it reads the
+session's own row at once, which starts the update (CP-389). A row that cannot be read
+tells the agent only that its events are delayed, and the relay asks again on its backoff.
 
 - `noteUpdateReady` tells the agent the bundle's `session.update_ready`
   (`plugin.prompt`; slots `ready_path` and `notice_label`, `UPDATE_READY_SLOTS`) once
@@ -285,7 +334,8 @@ and, while the update is installing or waiting, holds that text back.
   versions for `UPDATE_ORDER_PAUSE_MS` (4 hours), or until others are installed
   (`updateOrderDue`; the run's `tried`, written as the compaction starts). The
   dashboard holds its own order back by the same rule. Without it a session whose
-  server step keeps failing would compact on every turn (CP-367).
+  server step keeps failing would compact on every turn (CP-367). Once the pause has
+  passed an idle session is told again, once (CP-389).
 - The plugin's own prompt arms nothing, so the notice never starts a turn that tells
   it again.
 - The relay stopped again (a connect or a load started it again) is the same stop and
@@ -294,9 +344,17 @@ and, while the update is installing or waiting, holds that text back.
   (`tellHeldStop`).
 - A session under no compaction handshake (its control file says `control: null`) is
   told the notice like any other (CP-343: its ready is answered with a release too).
-- A text the bundle cannot be read for is a toast and the claim is given back;
-  `syncCompaction` tries again at every turn and idle check.
-- A stop with no update run is told as before.
+- **When it counts as told:** once Claude Code's prompt call was made, as the relay counts
+  an event (`topic.plan-event-relay`), never when that call settles, which it may not do
+  after a reload. Until then the notice on its way is held in the module's memory, so a
+  reload before the call finds it still owed. A text the bundle cannot be read for, or a
+  refused call, leaves it owed with no toast, and `syncCompaction` tries again at every turn
+  and idle check, after a refused call only once a growing wait of 1 to 15 minutes has passed.
+- Each install that reaches `waiting` owes a notice of its own, whatever the agent was told
+  before (an earlier version's notice, or the server's own words after a failed install).
+- A stop with no update to start (a session that is not the desktop's, one whose row says it
+  runs the versions it must, or one whose update ended in an error) is told in the server's
+  own words.
 
 ### The release
 
@@ -322,12 +380,20 @@ update is under way no message of the plugin says to restart the session, start 
 one or revert the plugin release.
 
 - **Under way** (`updateUnderWay`): the install runs, the update waits for the next
-  compaction, or the server is being replaced. A failed install is under way while a try
-  is still to come.
+  compaction, or the server is being replaced. A failed install or replacement is under way
+  while a try is still to come.
 - A message whose fix is a newer plugin or a new server takes its fix from
   `fixFor(underWay, fix)`: `UPDATE_FIX` ("this session's update is applied at its next
   compaction") while one is under way, else `fix`. In `register.tsx`, `fixNow` asks the
   run inside an `update`, so an update another hook started since is seen.
+- **Never a promise with no update left** (CP-389): for an update that waits, `fixNow`
+  first reads the session's row, which ends the update of a session that runs the required
+  versions already (`updateIsComing`). Every message, the hold lines and the stale server
+  line too, also asks the session's tool list (`isUpdating`): one that names a server at
+  the version to reach proves that nothing is left to apply, and needs no answer of the
+  server. The list names no plugin version, so for an update that only the plugin's
+  required version started, the session's row alone can tell: the relay reads it at the
+  server's first answer.
 - These are the hold lines `plugin_outdated`, `stale_mcp` and `relay_broken`
   (`HOLD_FIXES`), `staleMcpLine`, the unreadable compaction file of an older server, a
   queued event the plugin cannot read, the server's stops `credential_mismatch` and
@@ -350,16 +416,27 @@ one or revert the plugin release.
 ## Reload
 
 The desktop reloads the plugin into every session about 7 s after any new version is
-installed, so the hooks module can change between two steps. A load that finds a run
-with `busy` set (its task died with the old module) does this:
+installed, so the hooks module can change between two steps. `resumeUpdate` goes on
+with the run a load finds (its task died with the old module), by its step:
 
 - at `update`, the install runs again (what is installed is skipped), or, when it had
   ended, the step goes on ("Loading the installed plugin"); a failed install waits on for
   its next try ("The install");
 - at `server`, the step fails, and the compaction or clear the ready chose, which was
   never started, starts now (`startOwedAct`);
-- at `compact`, the step is reported failed;
-- at `waiting`, nothing.
+- at `compact`, the step is continued, not failed: the compaction or clear starts if it had
+  not, and the step is judged by what it comes back with;
+- at `waiting`, nothing, unless its report is still owed, or the server step had just taken
+  the run: then a ready's claim runs the whole update again (below);
+- a step that failed waits on for the session's own next try.
+
+**The ready's compaction is owed from the claim on (CP-389).** The release is spent
+before the update's first step marks the run busy, and the row read in between can take
+20 seconds. So the claim itself (`claimedRelease`) says what the release starts (`how`)
+and whether that has started. `resumeClaimedAct` finds a claim not started after a
+reload, whatever the run's step, and runs the update and the compaction or clear as if
+the reload had not come. The claim is marked started right before the command, so it runs
+once. The ready list's clear needs none of this: its release is spent only after it ran.
 
 The run lives under the `sessionUpdate` key; a restart into a copy under the old key
 is never read.
