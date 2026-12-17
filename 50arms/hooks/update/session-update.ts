@@ -90,12 +90,8 @@ export function afterFailedInstall(run: UpdateRun, now: number, stuck: boolean):
   return { tries, at: stuck || tries >= INSTALL_TRIES_MAX ? null : now + installWaitMs(tries) }
 }
 
-// When the session makes the next try of its failed install (epoch ms); null when none is to come. A failed install that counted no try was left by a plugin release that made none by
-// itself: it is due at once.
-export function installDue(run: UpdateRun | null): number | null {
-  if (run === null || run.step !== 'update' || run.failed === null || run.busy) return null
-  return run.retry ? run.retry.at : run.installed === null ? 0 : null
-}
+// When the session makes the next try of its failed install (epoch ms); null when none is to come.
+export const installDue = (run: UpdateRun): number | null => (run.step === 'update' && run.failed !== null && !run.busy ? (run.retry?.at ?? null) : null)
 
 // the checks run by the scripts (each script also bounds itself)
 export const RELOAD_CHECK_TIMEOUT_MS = 30_000

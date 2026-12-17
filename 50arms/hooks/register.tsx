@@ -1307,11 +1307,11 @@ async function retryInstall($: any, due: number | null = null): Promise<void> {
   detach($, UPDATE_TASK, guardUpdate($, release, installUpdate($, release)))
 }
 
-// Waits until the next try of a failed install is due (epoch ms, by the wall clock: a computer's sleep counts) and makes it. Nothing else would: 50 Arms orders the agent to compact only
-// once an install succeeded, so the session would stay behind until a compaction of its own.
-async function retryInstallAt($: any, due: number): Promise<void> {
-  while ((await $.clock.now()) < due) await $.clock.sleep(INSTALL_TICK_MS)
-  await retryInstall($, due)
+// Waits until the next try of a failed install is due (epoch ms, by the wall clock: a computer's sleep counts; null: at once) and makes it. Nothing else would: 50 Arms orders the agent to
+// compact only once an install succeeded, so the session would stay behind until a compaction of its own. A session no longer behind installs nothing: the row read ends its update.
+async function retryInstallAt($: any, due: number | null): Promise<void> {
+  while (due !== null && (await $.clock.now()) < due) await $.clock.sleep(INSTALL_TICK_MS)
+  if ((await rowBehind($)) !== false) await retryInstall($, due)
 }
 
 // The one function that acts on a ready (item 101903), called where the plugin starts a compaction or clear for it: `startReadyCompaction` (both branches) and `runReset`, through
@@ -1552,7 +1552,8 @@ async function finishMarkedUpdate($: any): Promise<void> {
 }
 
 // After a reload of the module (the desktop reloads the plugin into every open session whenever a new plugin version is installed): the run's busy step belonged to the earlier
-// instance. At `update` the install runs again (what is installed is skipped); one that had failed runs when its next try is due; when it had ended, the step goes on from there: this
+// instance. At `update` the install runs again (what is installed is skipped); one that had failed runs when its next try is due, or at once when
+// none was left, since a reload says that an install on this computer just worked; when it had ended, the step goes on from there: this
 // reload is the one it waited for, also when the wait had been given up. At `server` the step's failure is judged (failStep) and the compaction or clear the ready chose,
 // which that instance never started, starts now. At `compact` the reload is no failure: the compaction or clear starts if that instance had not started it, and the step is judged by what it comes back with
 // (resumeCompactStep). At `waiting` there is nothing to do.
@@ -1561,14 +1562,14 @@ async function resumeUpdate($: any): Promise<void> {
   const run = await read($, sessionUpdate)
   if (run === null) return
   updateKnown = true
-  const due = installDue(run)
-  if (due !== null) {
+  if (run.step === 'update' && run.failed !== null && !run.busy) {
+    const due = installDue(run)
+    if (due === null && run.installed !== null) {
+      detach($, UPDATE_TASK, resumeGivenUpLoad($, run.release))
+      return
+    }
     updateDriven = true
     detach($, UPDATE_TASK, retryInstallAt($, due))
-    return
-  }
-  if (run.step === 'update' && run.failed !== null && run.installed !== null && !run.busy) {
-    detach($, UPDATE_TASK, resumeGivenUpLoad($, run.release))
     return
   }
   if (!run.busy) return

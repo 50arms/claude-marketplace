@@ -97,8 +97,8 @@ moves a failed one on. The session tries it again by itself:
   counts as one of the tries.
 - **A reload keeps them:** the run holds the count and the time of the next try
   (`retry`, `installDue`), because another session's install reloads the module;
-  `resumeUpdate` waits on from there. A failed install that counted no try was left by a
-  release that never tried again, and is due at once.
+  `resumeUpdate` waits on from there. A failed install with no try left makes one more at
+  a reload, since the reload says that an install on this computer just worked.
 - **Until the last try** nothing is reported failed and the update counts as under way
   (`updateUnderWay`), so no message says to restart.
 - **The error:** the last try failed, or the script marked the reason `final: true` (the

@@ -604,9 +604,8 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     expect(progress(d).at(-1)).toEqual({ step: 'update', failed: 'npm exited 1' })
   })
 
-  test('an install a release that never tried again left failed is tried as soon as this release is loaded', async ($, on) => {
-    const { retry: _none, ...left } = RUN({ installed: null, how: null, busy: false, failed: 'npm exited 1' })
-    const d = await seeded($, on, left)
+  test('a reload makes one more try of a failed install that had none left: an install on this computer just worked', async ($, on) => {
+    const d = await seeded($, on, RUN({ installed: null, how: null, busy: false, failed: 'npm exited 1', retry: { tries: INSTALL_TRIES_MAX, at: null } }))
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
     expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
   })
