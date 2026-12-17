@@ -2,8 +2,9 @@
 //
 // Why. A session starts its platform MCP server once; after a release raises the floor the dashboard lists the session as behind ("Upgrade required") and refuses that
 // server's calls to a raised endpoint (426 `mcp_outdated`) until the session runs a newer one. The session is updated where it stands, never replaced by a copy:
-//   1. update: the newest plugin and platform MCP are installed in the background (scripts/update-for-restart.mjs); then `waiting` is reported, which is what makes 50 Arms
-//      tell the agent that an update is waiting, and the agent goes on working. Nobody is asked anything.
+//   1. update: the newest plugin and platform MCP are installed in the background (scripts/update-for-restart.mjs), and the desktop app loads the installed plugin into the session;
+//      only then is `waiting` reported, which is what makes 50 Arms order the agent to compact: a compaction before the plugin is loaded cannot do the update. A load the app missed
+//      is asked for again (below, loadMissed). The agent goes on working, and nobody is asked anything.
 //   2. At the agent's next compaction through 50 Arms (its ready), or the clear the agent or the ready list chose: step `server` replaces the session's server, then step
 //      `compact` runs the compaction or clear, and `done` follows once it came back. Whatever goes wrong, the compaction or clear still runs.
 // Every step is reported to the dashboard's progress route (the "Upgrade required" toast shows it). A session that waits for its next compaction shows as `waiting`, however
@@ -57,6 +58,17 @@ export const UPDATE_TIMEOUT_MS = 600_000
 // the checks run by the scripts (each script also bounds itself)
 export const RELOAD_CHECK_TIMEOUT_MS = 30_000
 export const START_CHECK_TIMEOUT_MS = 90_000
+// The wait for the desktop app to load the installed plugin into this session, seen from the module of the version before it. The app sends its reload about 7 s after the install
+// (LOAD_SETTLE_MS), and holds it while a turn runs. So it is missed once the session was idle for LOAD_IDLE_MS, or ended LOAD_TURN_ENDS turns, after that; the app is then asked
+// again, up to LOAD_ASKS_MAX times.
+export const LOAD_SETTLE_MS = 10_000
+export const LOAD_TICK_MS = 15_000
+export const LOAD_IDLE_MS = 60_000
+export const LOAD_TURN_ENDS = 2
+export const LOAD_ASKS_MAX = 3
+
+// Whether the app's reload is missed: `idleMs` is how long the session stood idle, and `turnEnds` how many main-loop turns ended, since the app was due to send it.
+export const loadMissed = (idleMs: number, turnEnds: number): boolean => idleMs >= LOAD_IDLE_MS || turnEnds >= LOAD_TURN_ENDS
 export const END_TIMEOUT_MS = 30_000
 // after the end: the first own call and the tool list are tried until this long has passed, every AFTER_END_POLL_MS
 export const AFTER_END_WAIT_MS = 60_000
@@ -145,7 +157,7 @@ export function startsUpdate(run: UpdateRun | null, release: OutdatedRelease, de
 }
 
 export function newRun(release: OutdatedRelease): UpdateRun {
-  return { release: release.key, step: 'update', failed: null, installed: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
+  return { release: release.key, step: 'update', failed: null, installed: null, loadAsks: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
 }
 
 // The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.
@@ -165,7 +177,7 @@ export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: b
 }
 
 // What a ready does with the update, from the run and whether the session's own row still lists it as behind (`outdated`).
-//   'none'    nothing to update: no run, the update is done, the install still runs (the compaction or clear runs alone and the update waits for the next ready), a run
+//   'none'    nothing to update: no run, the update is done, the install still runs or its plugin is not loaded yet (the compaction or clear runs alone), a run
 //             whose session is no longer behind and whose compaction was not the failure, or a step cut off with no failure recorded yet.
 //   'install' the install failed: it starts again (detached); the compaction or clear runs alone and reports nothing.
 //   'server'  the install is done (`waiting`), or the server step failed before: the whole server step runs, then the compaction or clear.
@@ -256,7 +268,7 @@ export function toolListCheck(tools: unknown, minimum: string): { ok: true } | {
 }
 
 // A script's outcome, from its exit code and the one JSON line it prints last (`{ok: true, ...}` or `{ok: false, reason}`).
-// `pending`: the script says the step is not due yet (the desktop's plugin reload has not come), which is no failure.
+// `pending`: the installed plugin is not loaded into the session yet (check-reload.mjs), which is no failure by itself.
 export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: boolean }
 
 export function scriptOutcomeOf(what: string, exitCode: number, stdout: string): ScriptOutcome {

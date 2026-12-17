@@ -324,6 +324,8 @@ export type UpdateRun = {
   step: UpdateStep
   failed: string | null
   installed: { platform_mcp: string | null; plugin: string | null } | null
+  // how often the desktop app was asked again to load the installed plugin; null until the install of step `update` ended. Kept here, not in a module: each ask reloads the module
+  loadAsks: number | null
   minimum: string | null
   busy: boolean
   before: UpdateHold | null
