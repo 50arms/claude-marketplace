@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, SERVER_TRIES_MAX, STEP_READ_TIMEOUT_MS, UPDATE_FIX, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, SERVER_TRIES_MAX, STEP_READ_TIMEOUT_MS, UPDATE_FIX, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, serverWaitMs, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
 import { CLOCK_START, HOME_DIR, OWN_SESSION, SESSION_ROOT, bundleEvent, dashboard, startSession, test } from './plan-kit'
 
@@ -321,6 +321,14 @@ describe('the update of a session in place', () => {
     for (let passed = 0; passed < minutes * 60_000; passed += 10_000) await d.clock.advance(10_000)
     await d.clock.settle()
   }
+  // Every try of a silent server's step passes. A wait between two tries is judged by the wall clock, so only that jumps; the step's own time limits need the timers
+  const serverTriesPass = async (d: any) => {
+    await minutesPass(d, 4)
+    for (let failed = 1; failed < SERVER_TRIES_MAX; failed++) {
+      d.suspend(serverWaitMs(failed))
+      await minutesPass(d, 4)
+    }
+  }
   // every server started in the old one's place takes calls and answers none, until the `answersFrom`th
   async function silentServer($: any, on: any, answersFrom = Infinity) {
     const d = await started($, on)
@@ -344,14 +352,15 @@ describe('the update of a session in place', () => {
 
   test('a session whose new servers never answer stops after its last try and shows the error in the session, to the person and to the agent, once', async ($, on) => {
     const d = await silentServer($, on)
-    await minutesPass(d, 80)
+    await serverTriesPass(d)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(SERVER_TRIES_MAX)
     expect(d.toasts.filter((t: string) => t.includes('Update error'))).toHaveLength(1)
     const told = d.relay.told.filter((t: string) => t.includes('Update error'))
     expect(told).toHaveLength(1)
     // no update is coming any more, so the error names what a person can do
     expect(told[0]).not.toContain(UPDATE_FIX)
-    await minutesPass(d, 60)
+    d.suspend(60 * 60_000)
+    await minutesPass(d, 1)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(SERVER_TRIES_MAX)
   })
 
@@ -396,7 +405,7 @@ describe('the update of a session in place', () => {
   test('a session that gave up on a silent server starts its update over, in an idle session too, once the server answers again', async ($, on) => {
     const d = await silentServer($, on)
     Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
-    await minutesPass(d, 80)
+    await serverTriesPass(d)
     const installs = scriptRuns(d, 'update-for-restart.mjs').length
     // the relay's waits met the same silence
     d.relay.server.script.push(() => ({ deny: 'the server did not answer' }))
