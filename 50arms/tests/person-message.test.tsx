@@ -185,3 +185,45 @@ describe('a message typed before the sign-in', () => {
     expect(d.world.personTalking).toBe(true)
   })
 })
+
+describe('a report the platform server must not keep', () => {
+  // the server gives what it keeps to the next connect, however much later, so a signed-in session leaves nothing with it
+  test('a signed-in session names nothing to it, also when 50 Arms answers after the connect went out', async ($, on) => {
+    const d = dashboard(on, {})
+    on('tool.call', { tool: CONNECT.tool }, () => ({ result: {}, text: JSON.stringify({ state: 'agent_held' }), isError: false }) as any)
+    await startSession($, d, 'desktop')
+    d.world.reportReplies[ROUTE] = { status: 503, delayMs: 5 * S }
+    const typed = say($, 'one question')
+    await d.clock.advance(3 * S)
+    await typed
+    const connected = $.tool.call(CONNECT)
+    await d.clock.advance(30 * S)
+    await connected
+    expect(notes(d)).toEqual([])
+  })
+
+  test('a message 50 Arms took while a sign-in was still being waited for is not named to it', async ($, on) => {
+    const d = dashboard(on, { signedOut: 'signed-out' })
+    modelConnect(on)
+    await startSession($, d, 'desktop')
+    await $.tool.call(CONNECT)
+    await d.clock.settle()
+    d.world.signedOut = null
+    await say($, 'plan the settings pages')
+    await d.clock.settle()
+    expect(reported(d)).toEqual(['other'])
+    expect(notes(d)).toEqual([])
+  })
+})
+
+test("the agent's accepted return to the ready list ends a report still being sent again", async ($, on) => {
+  const d = dashboard(on, {})
+  on('tool.call', { tool: 'mcp__plugin_50arms_platform__50arms_api' }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { ready: { state: 'ready' } } }), isError: false }) as any)
+  await startSession($, d, 'desktop')
+  d.world.reportReplies[ROUTE] = { status: 503 }
+  await say($, 'that is all, go back on the list')
+  await $.tool.call({ tool: 'mcp__plugin_50arms_platform__50arms_api', method: 'POST', path: '/api/plan-sessions/me/return-to-ready', body: { person_words: 'go back on the list', confidence: 5 } } as any)
+  delete d.world.reportReplies[ROUTE]
+  await d.clock.advance(120 * S)
+  expect(d.world.personTalking).toBe(false)
+})

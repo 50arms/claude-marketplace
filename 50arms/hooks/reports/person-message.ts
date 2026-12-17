@@ -9,6 +9,8 @@ export type { PersonReport }
 export type PersonMessage = NonNullable<PersonReport['owed']>
 
 export const PERSON_MESSAGE_PATH = '/api/plan-sessions/me/person-message'
+// the agent's own call that puts the session back on the ready list, on its person's word
+export const isReturnToReady = (method: unknown, path: unknown): boolean => method === 'POST' && path === '/api/plan-sessions/me/return-to-ready'
 // the longest a typed message, or a sign-in, waits for its report: a dashboard that answers is told before the turn begins, and one that does not holds nobody up
 export const PERSON_REPORT_WAIT_MS = 3_000
 export const PERSON_REPORT_PREFIX = 'person-message:'
@@ -38,6 +40,9 @@ export const personReportRestored = (s: PersonReport, message: PersonMessage): P
 // 50 Arms took the report of message `seq`, or did not: neither touches the report of a message typed meanwhile.
 export const personReportTaken = (s: PersonReport, seq: number): PersonReport => (s.seq === seq ? { ...s, owed: null, tries: 0 } : s)
 export const personReportRefused = (s: PersonReport, seq: number): PersonReport => (s.seq === seq ? { ...s, tries: s.tries + 1 } : s)
+
+// The conversation is over, as the agent told 50 Arms: a report that the person wrote is owed no more.
+export const personReportEnded = (s: PersonReport): PersonReport => (s.owed === 'other' ? { ...s, owed: null, tries: 0 } : s)
 
 // The stored copy's message: what a process that starts after this one finds. Anything unreadable is none.
 export const storedMessageOf = (record: unknown): PersonMessage | null => {

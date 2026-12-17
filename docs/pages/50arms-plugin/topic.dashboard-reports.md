@@ -115,7 +115,8 @@ the list until its person is done). The words themselves are never sent. The pur
 - **Before the turn.** The send runs beside the prompt's other reads, and the prompt
   waits for it at most `PERSON_REPORT_WAIT_MS` (3 s).
 - **Until it is taken.** The newest message is owed until 50 Arms takes it or a later
-  one replaces it. A failure is told once per message and sent again after 5 s, doubling to
+  one replaces it, or until the agent's own return to the ready list is accepted, which is
+  the person's later word (`endReportOnReturn`). A failure is told once per message and sent again after 5 s, doubling to
   60 s. `$.state` keeps the owed report across a reload and a clear, and `$.store` keeps it
   for the next process of the same desktop session (written only when a send left it owed).
 - **Before a sign-in** there is no key to report with. The report waits, and goes out
@@ -124,7 +125,10 @@ the list until its person is done). The words themselves are never sent. The pur
   the sign-in itself carries it and never puts the session on the list. It is a
   `session_connect` of the plugin's with `registration_only` and `person_wrote`
   (`namePersonWrote`): the server keeps it in memory for the next sign-in, loses it on a
-  restart (hence every round), and asks for no access. The model's own call is never
+  restart (hence every round), and asks for no access. Only a report just answered signed
+  out is named: the server hands what it keeps to the next connect, however much later, so
+  a note left by a session that has its key would take it off the list after its person
+  typed `ready`. The model's own call is never
   changed, since that would void auto mode's verdict on the other calls of the response.
 - A platform server too old for `person_wrote` refuses that one call; the person is told
   the fix, the sign-in goes on, and the report follows it.
