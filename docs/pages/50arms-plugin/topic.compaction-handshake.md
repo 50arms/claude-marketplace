@@ -157,11 +157,14 @@ release id, spent once, whichever carries it first).
   a turn or a command hook), or at a 5 s idle check when the release lands after the turn
   already ended. The relay writes the file after the agent's call returned and the plugin
   gets no file-change event, so the check reads a local file. It never runs while a main turn
-  runs, and it is armed only while the control file carries a control, so a session with no
-  handshake pays nothing and the check stops when the control goes.
+  runs, and it is armed only while the control file carries a control, a release the ready
+  call answered is held, or the agent is owed the notice of a waiting update
+  (`topic.update-in-place`), so any other session pays nothing.
 - The plugin spends the release once: one compare-and-set on the `claimedRelease` atom
   before any other await, so a turn end, an idle check and a person's `/compact` racing each
-  other start it exactly once. The spend is kept in `$.store` afterwards.
+  other start it exactly once. The spend is kept in `$.store` afterwards. The claim also says
+  what the release starts and whether that has started, so a reload of the module in between
+  starts it (`resumeClaimedAct`, CP-389).
 - It then queues `$.command.run({ command: 'compact' })`, which the host runs once the
   session is idle. The control carries no instructions, so the command gets no arguments.
 - A release that arrives while the main agent's compaction is running (`mainIsCompacting`)

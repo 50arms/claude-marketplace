@@ -1,12 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, OwedEvent, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import type { DiskFacts, AckInFlight, ClaimedRelease, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, OwedEvent, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailedInstall, installDue, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
-import type { OutdatedSignal, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailure, retryDue, owedReport, owesNotice, updateWaits, serverWaitMs, standsStill, stepsToDone, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import type { OutdatedSignal, ProgressOutcome, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, RoleRead, Told } from './bundle/bundle'
@@ -228,8 +228,9 @@ const sessionCompactSeen = atom({ plugin: '50arms', key: 'sessionCompactSeen' } 
 // release from SESSION_COMPACT_FLOOR), 'older' (an earlier release), or 'unreadable' (the call threw or named no release: not known to run it, and the person is told once, `engineVersionTold`).
 const engineCompact = atom({ plugin: '50arms', key: 'engineCompact' } as const, 'unread' as 'unread' | 'runs' | 'older' | 'unreadable')
 // the release the plugin has claimed to start a compaction with. The claim is one compare-and-set on this atom, made before any other await of the start, so a turn's end, an idle
-// check and a person's own /compact racing each other start (or spend) a ready exactly once.
-const claimedRelease = atom({ plugin: '50arms', key: 'claimedRelease' } as const, null as string | null)
+// check and a person's own /compact racing each other start (or spend) a ready exactly once. The same write says what the release starts and that it has not started: the update before it can
+// take minutes, and a reload of the module in that time finds the compaction the agent agreed to still owed (resumeClaimedAct).
+const claimedRelease = atom({ plugin: '50arms', key: 'claimedRelease' } as const, null as ClaimedRelease | null)
 // the targets the session held, while the plugin's own clear for a session that still holds work (a compaction by clear, a natural-break clear) runs its /clear, null otherwise: the conversation that opens inside it is the one to resume (a person's own /clear, or the ready loop's, is not). $.state, like the ready loop's
 // phase, so a reload of the module at the turn's end cannot lose it
 const compactionClear = atom({ plugin: '50arms', key: 'compactionClear' } as const, null as string[] | null)
@@ -985,6 +986,13 @@ let updateKnown = false
 let mainTurnEnds = 0
 // a row read a refusal asked for is under way: another refusal asks for none
 let rowReadAsked = false
+// the longest wait before an owed report is sent again
+const OWED_REPORT_WAIT_MAX_MS = 15 * 60_000
+const UPDATE_ERROR_MARKER = '[50 ARMS] Update error:'
+// what a person does about a server no try of the session could bring to answer
+const SILENT_SERVER_FIX = 'reconnect the 50 Arms server in /mcp, or restart the session'
+// the event stream refused the session's server as outdated and the versions the session must run are not known yet
+const STOP_UNREAD = "the event stream needs a newer 50 Arms server than this session's, and the session's required versions could not be read yet"
 
 // What a dashboard answer the session got says about its versions (the plugin's own call or the model's; `outdatedSignalOf`). Its own row read naming a
 // release starts the update. A refusal below one endpoint's floor names only that endpoint's floor, so it asks for the row read, which names the floors the
@@ -1001,7 +1009,7 @@ async function noteOutdated($: any, signal: OutdatedSignal | null): Promise<void
   let started = false
   await update($, sessionUpdate, cur => {
     started = startsUpdate(cur, release, desktop)
-    return started ? newRun(release) : cur
+    return started ? newRun(release, cur) : cur
   })
   if (!started) return
   updateDriven = true
@@ -1045,26 +1053,62 @@ async function updateOwned($: any, release: string, change: (cur: UpdateRun) => 
 // order. Each has a time limit: a report that gets no answer holds up nothing.
 let updateReports: Promise<void> = Promise.resolve()
 
+// the last report the dashboard did not take, as told: the session tries again by itself, and the same fault again is not told again
+let reportFaultTold: string | null = null
+
 // One step, or its failure, reported to the dashboard's progress route (the "Upgrade required" toast shows it). A step the session's row already holds is taken as reported;
-// any other refusal is told in a toast and the update carries on: the report shows the operator where it stands, it decides nothing.
-function reportProgress($: any, step: UpdateStep, failed: string | null = null, installed: UpdateRun['installed'] = null): Promise<void> {
+// any other refusal is told in a toast and the update carries on: the report shows the operator where it stands. The two the session depends on are owed until they are taken (reportOwed).
+function reportProgress($: any, step: UpdateStep, failed: string | null = null, installed: UpdateRun['installed'] = null): Promise<ProgressOutcome['kind']> {
   const sent = updateReports.then(async () => {
     const answer = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'POST', PROGRESS_PATH, { body: progressBody(step, failed, installed) }), (): Api => ({ ok: false, status: 0, body: { error: 'the dashboard did not answer the progress report in time' }, sentence: true }))
-    if (progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body).kind === 'refused') $.ui.toast(`50 Arms could not report the update step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX))
+    const { kind } = progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body)
+    const fault = kind === 'refused' ? `50 Arms could not report the update step "${step}" to the dashboard: ${refusalText(answer)}`.slice(0, FAILURE_TOAST_MAX) : null
+    if (fault !== null && fault !== reportFaultTold) $.ui.toast(fault)
+    reportFaultTold = fault
+    return kind
   })
-  updateReports = sent.catch(() => {})
+  updateReports = sent.then(() => {}, () => {})
   return sent
 }
 
-// The session's own row says it runs the versions it must (any row read, the plugin's or the model's): an update that holds a failure has no error any more, and ends `done`
-// with the reports that clear the failure on the dashboard (currentEnd). A run a step is working on is left to that step, which judges its own end.
+// Two reports are owed, not only sent: `waiting` makes 50 Arms order the compaction, and the failure of a step with no try left is the error itself. A dashboard that does not take one, as
+// while a release deploys it or the session's team agent has lapsed, would leave the session with neither, so it stays owed on the run (`at`: UpdateRun.unreported) until it is taken. When the
+// `update` report before a `waiting` was lost, that one is sent again first. True when nothing is owed any more, also because the run stands elsewhere now.
+async function reportOwed($: any, release: string, at: number): Promise<boolean> {
+  const run: UpdateRun | null = await update($, sessionUpdate, cur => cur)
+  const owed = run === null || run.release !== release || run.unreported !== at ? null : owedReport(run)
+  if (owed === null) return true
+  let kind = await reportProgress($, owed.step, owed.failed, owed.installed)
+  if (kind === 'update_missing') {
+    await reportProgress($, 'update')
+    kind = await reportProgress($, owed.step, owed.failed, owed.installed)
+  }
+  if (kind !== 'recorded' && kind !== 'already') return false
+  await updateOwned($, release, cur => (cur.unreported === at ? { ...cur, unreported: null } : cur))
+  return true
+}
+
+// Sends an owed report until it is taken, each wait longer than the one before. `failed`: how often it was sent in vain already.
+async function untilReported($: any, release: string, at: number, failed: number): Promise<void> {
+  for (; ; failed++) {
+    if (failed > 0) await $.clock.sleep(Math.min(serverWaitMs(failed), OWED_REPORT_WAIT_MAX_MS))
+    if (await reportOwed($, release, at)) return
+  }
+}
+
+// The session's own row says it runs the versions it must (any row read, the plugin's or the model's): an update that holds a failure, or still waits for a compaction, is over, with the
+// reports that clear the failure on the dashboard (currentEnd). The run is dropped, not kept as done: a row that lists the session behind later starts an update again, at the same floors
+// too. A run a step is working on is left to that step, which judges its own end. A relay that stopped for the outdated server starts again on the one that runs now.
 async function endCurrentUpdate($: any): Promise<void> {
   let reports: UpdateStep[] | null = null
   await update($, sessionUpdate, cur => {
     reports = currentEnd(cur)
-    return reports === null ? cur : { ...cur!, step: 'done', failed: null, busy: false }
+    return reports === null ? cur : null
   })
-  for (const step of (reports as UpdateStep[] | null) ?? []) await reportProgress($, step)
+  const ended = reports as UpdateStep[] | null
+  if (ended === null) return
+  for (const step of ended) await reportProgress($, step)
+  if ((await update($, outdatedStop, cur => cur)) !== null) await resumeRelayAfterReplace($)
 }
 
 // The session's own row read for judging a failure: behind (true), running the versions it must (false), or no verdict (null: the read failed or got no answer in time, or the row said neither). A throw is
@@ -1081,10 +1125,9 @@ async function rowBehind($: any): Promise<boolean | null> {
 
 // The run's current step failed with `reason`, judged from the session's state now (failureOutcome): only a behind session no automatic step can move on
 // (`stuck`) is reported failed; one that runs the versions it must ends `done`; a behind one at `server` or `compact` goes back to `waiting` through the install, so the next
-// compaction tries again; a failed install waits for its next try (retryInstallAt) until none is left, which is an error too; any other keeps the failure for the next ready
-// (readyAction) and reports nothing. `only`: the judgement lands only while the run is busy at that step,
-// so of two instances judging the same step (a reload) only the one that takes the busy flag writes and reports.
-async function failStep($: any, release: string, reason: string, stuck = false, only: UpdateStep | null = null): Promise<void> {
+// compaction tries again; a failed install, and a step whose failure a silent server left unjudged, waits for the session's own next try (retryStepAt) until none is left, which is an error
+// too. `lands`: the judgement is written only on a run it holds for, so of two that judge the same step (a reload, a ready beside the session's own try) one writes and reports.
+async function failStep($: any, release: string, reason: string, stuck = false, lands: (cur: UpdateRun) => boolean = () => true): Promise<void> {
   const behind = await rowBehind($)
   let step: UpdateStep | null = null
   let outcome: ReturnType<typeof failureOutcome> | null = null
@@ -1095,16 +1138,16 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
     step = null
     outcome = null
     due = null
-    if (cur.step === 'done' || (only !== null && (cur.step !== only || !cur.busy))) return cur
+    if (cur.step === 'done' || !lands(cur)) return cur
     step = cur.step
-    const retry = cur.step === 'update' ? afterFailedInstall(cur, now, stuck) : cur.retry
-    const judged = failureOutcome(cur.step, behind, stuck || (cur.step === 'update' && retry?.at === null))
+    const retry = cur.step === 'waiting' ? cur.retry : afterFailure(cur, now, stuck)
+    const judged = failureOutcome(cur.step, behind, stuck, (retry?.at ?? null) !== null)
     outcome = judged
     if (judged.kind === 'current') return { ...cur, step: 'done', failed: null, busy: false }
     // the install runs again, busy from this very write, so no ready or row read takes the run in between
-    if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, installed: null, busy: true }
-    const kept = { ...cur, failed, busy: false, retry }
-    due = installDue(kept)
+    if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, installed: null, busy: true, retry: null }
+    const kept = { ...cur, failed, busy: false, retry, unreported: judged.kind === 'error' ? now : cur.step === 'waiting' ? cur.unreported : null }
+    due = retryDue(kept)
     return kept
   })
   const at = step as UpdateStep | null
@@ -1120,10 +1163,19 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
     return
   }
   const next = due as number | null
-  if (next !== null) detach($, UPDATE_TASK, retryInstallAt($, next))
+  if (next !== null) detach($, UPDATE_TASK, retryStepAt($, release, next))
   if (judged.kind !== 'error') return
-  await reportProgress($, at, failed)
+  if (behind === null) await tellUnreachableError($, failed)
+  if (!(await reportOwed($, release, now))) detach($, UPDATE_TASK, untilReported($, release, now, 1))
   if (at === 'update') await tellHeldStop($)
+}
+
+// The update cannot go on and the session's own row could not be read, so neither the dashboard nor its "Upgrade required" toast can show the error: the session itself does, to the person
+// (a toast) and to the agent, whose 50 Arms calls get no answer.
+async function tellUnreachableError($: any, reason: string): Promise<void> {
+  const line = `${UPDATE_ERROR_MARKER} this session's update could not be finished, and 50 Arms does not answer through its server: ${reason}. No try of the session is left. Fix: ${await fixNow($, SILENT_SERVER_FIX)}.`
+  $.ui.toast(line.slice(0, FAILURE_TOAST_MAX))
+  await tellModel($, line)
 }
 
 // The run moves on to `step` (not failed), reported.
@@ -1144,11 +1196,31 @@ async function runUpdateScript($: any, args: string[], env: unknown, timeoutMs: 
 }
 
 // Whether the session's update in place is still to be applied (`updateUnderWay`), asked inside an `update`: a `read` answers what stood as the hook began, and an update another hook started since must be seen.
+// One that waits while the session's tool list is already that of a server at the version to reach has nothing left to apply: its server was started again some other way. The list is the
+// host's own, so this asks nothing of a server that may be the very thing at fault.
 async function isUpdating($: any): Promise<boolean> {
-  return updateUnderWay(await update($, sessionUpdate, cur => cur))
+  const run: UpdateRun | null = await update($, sessionUpdate, cur => cur)
+  if (run === null || !updateWaits(run) || run.minimum === null) return updateUnderWay(run)
+  return !toolListCheck(await listedTools($), run.minimum).ok
 }
+
+// The same, with the session's own row read first when an update waits: a row that says the session runs the versions it must ends the update (endCurrentUpdate).
+async function updateIsComing($: any): Promise<boolean> {
+  if (updateWaits(await update($, sessionUpdate, cur => cur))) await rowBehind($)
+  return isUpdating($)
+}
+
+// The session's tool list, or null when it could not be read in time.
+async function listedTools($: any): Promise<unknown> {
+  try {
+    return await withinDeadline<unknown>($, STEP_READ_TIMEOUT_MS, $.tool.list(), () => null)
+  } catch {
+    return null
+  }
+}
+
 // The fix a message names now: `fix`, or the update in place while one is under way
-const fixNow = async ($: any, fix: string): Promise<string> => fixFor(await isUpdating($), fix)
+const fixNow = async ($: any, fix: string): Promise<string> => fixFor(await updateIsComing($), fix)
 
 // Step `update`: the newest plugin and platform MCP are installed (scripts/update-for-restart.mjs, detached from whatever found the release). A failure is the step's: the session
 // tries it again by itself, and a ready does so at once. What was installed is kept on the run: a reload that finds it goes on from there (resumeUpdate).
@@ -1166,10 +1238,15 @@ async function installUpdate($: any, release: string): Promise<void> {
 async function finishInstall($: any, release: string): Promise<void> {
   const loaded = await untilLoaded($, release)
   if (!loaded.ok) return failStep($, release, loaded.reason, true)
-  const run = await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, busy: false, retry: null }))
-  if (run === null) return
-  await reportProgress($, 'waiting', null, run.installed)
+  // whatever the agent was told before, of an earlier install or of one that failed, is not the notice of this one. Before the write that makes a notice due: after it, the idle check may
+  // have told this one already, and it would be told twice
+  await owesNoticeAgain($)
+  const at = await $.clock.now()
+  if ((await updateOwned($, release, cur => ({ ...cur, step: 'waiting', failed: null, busy: false, retry: null, unreported: at }))) === null) return
+  const taken = await reportOwed($, release, at)
   await noteUpdateReady($)
+  await watchOwedNotice($)
+  if (!taken) await untilReported($, release, at, 1)
 }
 
 // Whether this session runs the installed plugin now (`pending`: not yet), asked for its project folder, which decides the install Claude Code loads: its shell can stand anywhere. A check that failed for a reason that may pass is made again (LOAD_CHECKS_MAX).
@@ -1242,39 +1319,71 @@ async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> 
 
 // The event stream refused the session's platform MCP server for being below its floor: the relay stops, and that server cannot hear the dashboard's request to compact for the
 // update, so the plugin tells the agent the update is ready itself (noteUpdateReady). The stop is kept for that, whatever the update's state is now (an install that finishes later
-// tells it then). True when the stop is handled here: the update is installing or waiting, so the server's own words ("restart this session, or reconnect in /mcp") are held back
-// (the one way to update a running session is in place, so no text may send the agent to do that by hand); false leaves the stop's own handling, which tells them. A session under no
+// tells it then). 'updates' when the stop is handled here: the update is installing or waiting, so the server's own words ("restart this session, or reconnect in /mcp") are held back
+// (the one way to update a running session is in place, so no text may send the agent to do that by hand); 'other' leaves the stop's own handling, which tells them. A session under no
 // compaction handshake is told too: its agent's ready is answered with a release like any other's (noteReadyAnswer).
-async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fix: string }): Promise<boolean> {
+// The stop can be the first the session hears of a new version, and an idle session may hear of nothing else: its own row is read at once, which starts the update. 'unread' when that read gave
+// no verdict, or a step of an earlier update still works: the relay asks again on its backoff, so the next try waits for no event.
+async function stoppedForUpdate($: any, run: RelayRun, got: { detail: string; fix: string }): Promise<'updates' | 'unread' | 'other'> {
   // the relay stopped again (a connect or a load started it again) is the same stop: a notice it already claimed is not claimed a second time, which would only enter beside the first
   await update($, outdatedStop, cur => (cur === null ? { detail: got.detail, fix: got.fix, told: false } : { ...cur, detail: got.detail, fix: got.fix }))
-  if (!(await isUpdating($))) return false
-  if (!(await setRelay($, run, 'stopped', UPDATE_FIX))) return true
+  if (!(await updateIsComing($))) {
+    // no session but the desktop's is updated
+    if (!(await read($, desktopHosted))) return 'other'
+    const behind = await rowBehind($)
+    const now: UpdateRun | null = await update($, sessionUpdate, cur => cur)
+    if (!(await isUpdating($))) return behind === null || (behind && now?.busy === true) ? 'unread' : 'other'
+  }
+  if (!(await setRelay($, run, 'stopped', UPDATE_FIX))) return 'updates'
   relayHalted = { planId: run.planId }
   await noteUpdateReady($)
-  return true
+  return 'updates'
 }
 
 // Once the relay stopped for an outdated server and the update is installed and waiting, the agent is told, with the bundle's own text of the event, that the update is ready and the compaction
 // for it is mandatory (UPDATE_READY_EVENT). Once at the stop, and again once at each main-loop turn the session begins (updateNoticeAtTurn), until a ready is accepted; none for a while after a compaction that left the update waiting (updateOrderDue). The claim is one
-// compare-and-set. A text the bundle could not be read for is not told and the claim is given back, so the next compaction sync (every turn end and idle check) tells it once the bundle is
-// current again. No toast: the held context's own hold line already tells the agent, and the idle check runs every few seconds, so a toast per failed try would repeat for as long as the
-// bundle is held.
+// step in this module's memory (noticeOnItsWay), held until Claude Code's prompt call is made; `told` is written then, as the relay counts an event: the call itself can settle as late as the end of a
+// running turn, or never after a reload, while Claude Code keeps the prompt. A reload before the call finds the notice still owed. One that was not told, because the bundle could not be
+// read or the call was refused, is owed again, and the next compaction sync (every turn end and idle check) tells it (the check runs while a notice is owed, owesNotice). No toast: the
+// idle check runs every few seconds, so a toast per failed try would repeat for as long as the cause lasts.
+let noticeOnItsWay = false
+// how often in a row Claude Code refused the notice's prompt, and until when (epoch ms) it is not sent again: each wait is twice the one before
+let noticeRefusals = 0
+let noticeHeldUntil = 0
 async function noteUpdateReady($: any): Promise<void> {
   if (!updateOrderDue(await read($, sessionUpdate), await $.clock.now()) || (await read($, heldRelease)) !== null) return
-  let claimed = false
-  await update($, outdatedStop, cur => {
-    claimed = cur !== null && !cur.told
-    return claimed ? { ...cur!, told: true } : cur
-  })
-  if (!claimed) return
+  const stop = await update($, outdatedStop, cur => cur)
+  if (stop === null || stop.told || noticeOnItsWay || (await $.clock.now()) < noticeHeldUntil) return
+  noticeOnItsWay = true
+  detach($, 'Telling the session its update is ready', tellUpdateReady($).finally(() => void (noticeOnItsWay = false)))
+}
+
+async function tellUpdateReady($: any): Promise<void> {
   const outcome = await tellEvent($, UPDATE_READY_EVENT, null, await hookBudget($, null), { extra: UPDATE_READY_SLOTS, mechanisms: ['plugin.prompt'] })
-  if (outcome.kind === 'texts' && outcome.entries.length > 0) {
-    // into the running turn: the agent must not go on for the rest of a long one before it hears that it has to compact
-    for (const text of outcome.entries) tellModelAwake($, text, { entersTurn: true })
-    return
-  }
+  const texts = outcome.kind === 'texts' ? outcome.entries : []
+  if (texts.length === 0) return owesNoticeAgain($)
+  // into the running turn: the agent must not go on for the rest of a long one before it hears that it has to compact
+  const calls = await Promise.all(texts.map(text => handToCourier(relayLine(text), { entersTurn: true })))
+  await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: true }))
+  detach($, 'Telling the session its update is ready', Promise.all(calls.map(call => call.done)).then(ends => noteNoticeEnd($, ends.some(refused => refused !== null))))
+}
+
+// The notice's prompt entered the session, or was refused: a refused one is owed again, after a wait.
+async function noteNoticeEnd($: any, refused: boolean): Promise<void> {
+  noticeRefusals = refused ? noticeRefusals + 1 : 0
+  noticeHeldUntil = refused ? (await $.clock.now()) + Math.min(serverWaitMs(noticeRefusals), OWED_REPORT_WAIT_MAX_MS) : 0
+  if (refused) await owesNoticeAgain($)
+}
+
+// The notice told before no longer counts, so the next compaction sync tells it when an order is due (updateOrderDue).
+async function owesNoticeAgain($: any): Promise<void> {
   await update($, outdatedStop, cur => (cur === null ? cur : { ...cur, told: false }))
+  await watchOwedNotice($)
+}
+
+// Starts the idle check for a notice still owed: an idle session under no handshake has none running.
+async function watchOwedNotice($: any): Promise<void> {
+  if (owesNotice(await update($, sessionUpdate, cur => cur), await update($, outdatedStop, cur => cur))) syncCompactionTicker($, true)
 }
 
 // A main-loop turn begun by anything but the plugin's own prompt (a person, another session, a finished sub-agent or command) while the stopped stream cannot carry the dashboard's
@@ -1302,7 +1411,7 @@ async function retryInstall($: any, due: number | null = null): Promise<void> {
   let taken: string | null = null
   await update($, sessionUpdate, cur => {
     taken = null
-    if (cur === null || cur.step !== 'update' || cur.failed === null || cur.busy || (due !== null && installDue(cur) !== due)) return cur
+    if (cur === null || cur.step !== 'update' || cur.failed === null || cur.busy || (due !== null && retryDue(cur) !== due)) return cur
     taken = cur.release
     return { ...cur, failed: null, installed: null, busy: true }
   })
@@ -1312,11 +1421,27 @@ async function retryInstall($: any, due: number | null = null): Promise<void> {
   detach($, UPDATE_TASK, guardUpdate($, release, installUpdate($, release)))
 }
 
-// Waits until the next try of a failed install is due (epoch ms, by the wall clock: a computer's sleep counts; null: at once) and makes it. Nothing else would: 50 Arms orders the agent to
-// compact only once an install succeeded, so the session would stay behind until a compaction of its own. A session no longer behind installs nothing: the row read ends its update.
-async function retryInstallAt($: any, due: number | null): Promise<void> {
+// Waits until the session's own next try of its failed step is due (epoch ms, by the wall clock: a computer's sleep counts; null: at once) and makes it. Nothing else would: 50 Arms orders the
+// agent to compact only once an install succeeded, and a ready is a call through the session's own server, which a server that stays silent never carries. A session no longer behind tries
+// nothing: the row read ends its update. A server that answers again lets the failure be judged after all; one that still answers nothing is replaced once more.
+async function retryStepAt($: any, release: string, due: number | null): Promise<void> {
   while (due !== null && (await $.clock.now()) < due) await $.clock.sleep(INSTALL_TICK_MS)
-  if ((await rowBehind($)) !== false) await retryInstall($, due)
+  const behind = await rowBehind($)
+  if (behind === false) return
+  const isDue = (cur: UpdateRun): boolean => cur.failed !== null && !cur.busy && retryDue(cur) === due
+  const run: UpdateRun | null = await update($, sessionUpdate, cur => cur)
+  if (run === null || run.release !== release || !isDue(run)) return
+  if (run.step === 'update') return retryInstall($, due)
+  updateDriven = true
+  if (run.step === 'server' && behind === null) return retryServer($, release)
+  await failStep($, release, run.failed ?? '', false, isDue)
+}
+
+// The server step once more, with no ready and no compaction after it: the compaction of the ready that began it has run. Once it passes the session runs the new version and the update ends.
+async function retryServer($: any, release: string): Promise<void> {
+  if (!(await replaceServer($, release, null, null))) return
+  await updateOwned($, release, cur => ({ ...cur, step: 'done', failed: null, busy: false }))
+  for (const step of stepsToDone('server')) await reportProgress($, step)
 }
 
 // The one function that acts on a ready (item 101903), called where the plugin starts a compaction or clear for it: `startReadyCompaction` (both branches) and `runReset`, through
@@ -1335,7 +1460,7 @@ async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'
     return false
   }
   if (action === 'server' && !(await replaceServer($, release, row.body, how))) return false
-  return takeCompactStep($, release, how)
+  return takeCompactStep($, release, how, action === 'server' ? 'server' : 'failed_compact')
 }
 
 // The new server is the one that serves the event stream: a relay that stopped for the old one starts again as soon as the old one has ended (its stop is no longer true).
@@ -1348,8 +1473,8 @@ async function resumeRelayAfterReplace($: any): Promise<void> {
 }
 
 // Step `server`: the new version is started once as a check, the session's own server alone is ended, and the new one is checked. False when it did not pass (the failure is the
-// step's, judged by failStep). Never throws.
-async function replaceServer($: any, release: string, rowBody: any, how: 'compact' | 'clear'): Promise<boolean> {
+// step's, judged by failStep). `how` is the compaction or clear that follows, null for the session's own try. Never throws.
+async function replaceServer($: any, release: string, rowBody: any, how: 'compact' | 'clear' | null): Promise<boolean> {
   let taken = false
   // kept on the run: a later try whose row cannot be read still knows the version to reach
   const named = releaseOfClientVersions(rowBody)?.mcp?.need ?? (typeof rowBody?.clientVersions?.mcp?.version === 'string' ? rowBody.clientVersions.mcp.version : null)
@@ -1427,10 +1552,16 @@ async function checkNewServer($: any, before: UpdateHold | null, minimum: string
 
 // Step `compact`: reported before the compaction or clear starts. A clear can end the session's process, which takes `$.state` with it, so what the step needs is kept in `$.store`
 // under the desktop session's host id as the clear's own mark is; the new process's first start judges it (finishMarkedUpdate).
-async function takeCompactStep($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
+// `after`: what the step follows. A passed server step holds the run busy itself; a compaction tried again takes it only when no other task (the session's own try) works on it.
+async function takeCompactStep($: any, release: string, how: 'compact' | 'clear', after: 'server' | 'failed_compact'): Promise<boolean> {
   const idBefore = String(await $.session.id())
+  let taken = false
+  await updateOwned($, release, cur => {
+    taken = after === 'server' || (cur.step === 'compact' && !cur.busy)
+    return taken ? { ...cur, step: 'compact', failed: null, busy: true, retry: null, idBefore, how, acted: false, compacted: null } : cur
+  })
+  if (!taken) return false
   updateDriven = true
-  if ((await updateOwned($, release, cur => ({ ...cur, step: 'compact', failed: null, busy: true, idBefore, how, acted: false, compacted: null }))) === null) return false
   await reportProgress($, 'compact')
   const host = how === 'clear' ? await hostSessionId($) : null
   if (host !== null) {
@@ -1457,6 +1588,8 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
       const at = await $.clock.now()
       // at `update` nothing installed can be applied yet, so this compaction or clear tries nothing
       await updateOwned($, release, cur => (cur.step === 'update' ? cur : { ...cur, tried: { installed: cur.installed, at } }))
+      // the notice told before this compaction is not the one that is due when it leaves the update waiting (updateOrderDue)
+      await owesNoticeAgain($)
       follows = await updateBeforeAct($, release, how)
     } catch (err) {
       await failStep($, release, errMessage(err)).catch(() => {})
@@ -1522,7 +1655,7 @@ async function actOutcome($: any, release: string, how: 'compact' | 'clear', idB
 // The end of step `compact`, `done` or judged as a failure (failStep), written and reported only by the one that takes the step's busy flag: the instance that started the act and the
 // one a reload loaded may both judge it, and the step is reported once.
 async function endCompactStep($: any, release: string, failure: string | null): Promise<void> {
-  if (failure !== null) return failStep($, release, failure, false, 'compact')
+  if (failure !== null) return failStep($, release, failure, false, cur => cur.step === 'compact' && cur.busy)
   let owned = false
   await updateOwned($, release, cur => {
     owned = cur.step === 'compact' && cur.busy
@@ -1557,25 +1690,34 @@ async function finishMarkedUpdate($: any): Promise<void> {
   await reportProgress($, 'done')
 }
 
+// Goes on sending the report a run still owes, whose sender the reload ended.
+function resumeOwedReport($: any, run: UpdateRun | null): void {
+  if (run !== null && run.unreported && owedReport(run) !== null) detach($, UPDATE_TASK, untilReported($, run.release, run.unreported, 0))
+}
+
 // After a reload of the module (the desktop reloads the plugin into every open session whenever a new plugin version is installed): the run's busy step belonged to the earlier
 // instance. At `update` the install runs again (what is installed is skipped); one that had failed runs when its next try is due, or at once when
 // none was left, since a reload says that an install on this computer just worked; when it had ended, the step goes on from there: this
-// reload is the one it waited for, also when the wait had been given up. At `server` the step's failure is judged (failStep) and the compaction or clear the ready chose,
+// reload is the one it waited for, also when the wait had been given up. Another step that failed waits on for the session's own next try of it. At `server` the step's failure is judged (failStep) and the compaction or clear the ready chose,
 // which that instance never started, starts now. At `compact` the reload is no failure: the compaction or clear starts if that instance had not started it, and the step is judged by what it comes back with
-// (resumeCompactStep). At `waiting` there is nothing to do.
+// (actOutcome). At `waiting` an owed report goes on being sent. A compaction or clear a ready agreed to and no step had begun is started by resumeClaimedAct.
 async function resumeUpdate($: any): Promise<void> {
   if (updateDriven) return
   const run = await read($, sessionUpdate)
   if (run === null) return
   updateKnown = true
-  if (run.step === 'update' && run.failed !== null && !run.busy) {
-    const due = installDue(run)
-    if (due === null && run.installed !== null) {
+  resumeOwedReport($, run)
+  if (updateWaits(run)) return
+  if (run.failed !== null && !run.busy) {
+    const due = retryDue(run)
+    if (run.step === 'update' && due === null && run.installed !== null) {
       detach($, UPDATE_TASK, resumeGivenUpLoad($, run.release))
       return
     }
+    // a server step with no try left stays an error: a reload of the plugin says nothing about the server
+    if (run.step !== 'update' && due === null && run.retry !== null) return
     updateDriven = true
-    detach($, UPDATE_TASK, retryInstallAt($, due))
+    detach($, UPDATE_TASK, retryStepAt($, run.release, due))
     return
   }
   if (!run.busy) return
@@ -1584,14 +1726,20 @@ async function resumeUpdate($: any): Promise<void> {
     detach($, UPDATE_TASK, guardUpdate($, run.release, run.installed === null ? installUpdate($, run.release) : finishInstall($, run.release)))
     return
   }
-  // the server step set busy and `how` while the run was still at `waiting` (it moves to `server` in its next write): nothing is reported, the agreed compaction or clear starts
+  // the server step set busy and `how` while the run was still at `waiting` (it moves to `server` in its next write), so nothing of it has happened: a ready's claim runs the whole update and its
+  // compaction again (resumeClaimedAct); with no claim (the ready list's clear) what was agreed starts alone
   if (run.step === 'waiting' && run.how !== null) {
-    await updateOwned($, run.release, cur => ({ ...cur, busy: false }))
-    await startOwedAct($, run.how)
+    resumeOwedReport($, await updateOwned($, run.release, cur => ({ ...cur, busy: false })))
+    if ((await update($, claimedRelease, cur => cur))?.started !== false) await startOwedAct($, run.how)
     return
   }
   if (run.step === 'compact' && run.how !== null) {
-    detach($, UPDATE_TASK, resumeCompactStep($, run.release, run.how, run.acted, run.idBefore))
+    const how = run.how
+    if (!run.acted) {
+      await markActed($, run.release)
+      await startOwedAct($, how)
+    }
+    detach($, UPDATE_TASK, finishCompact($, run.release, () => actOutcome($, run.release, how, run.idBefore)))
     return
   }
   await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
@@ -1612,18 +1760,10 @@ async function resumeGivenUpLoad($: any, release: string): Promise<void> {
   await guardUpdate($, release, finishInstall($, release))
 }
 
-// A reload during step `compact`: the compaction or clear the agent agreed to starts if the earlier instance had not started it, and the step ends by what it comes back with.
-async function resumeCompactStep($: any, release: string, how: 'compact' | 'clear', acted: boolean, idBefore: string | null): Promise<void> {
-  if (!acted) {
-    await markActed($, release)
-    await startOwedAct($, how)
-  }
-  await finishCompact($, release, () => actOutcome($, release, how, idBefore))
-}
-
 // The compaction or clear the cut-off server step still owed.
 async function startOwedAct($: any, how: 'compact' | 'clear'): Promise<void> {
   if (clearInProgress || (await mainIsCompacting($))) return
+  await noteActStarted($)
   if (how === 'compact') return detach($, 'Compaction', $.command.run({ command: 'compact' }))
   if (!(await sessionIsIdleForClear($))) return detach($, 'Compaction', $.command.run({ command: 'compact' }))
   clearInProgress = true
@@ -3389,7 +3529,14 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     return { next: 'retry', cursor }
   }
   if (got.kind === 'stopped') {
-    if (got.reason === MCP_OUTDATED_REASON && (await stoppedForUpdate($, run, got))) return { next: 'end', cursor }
+    // what follows can ask the server again, each read with a time limit of its own: the stall watch counts from here
+    run.beat = await $.clock.now()
+    const stop = got.reason === MCP_OUTDATED_REASON ? await stoppedForUpdate($, run, got) : 'other'
+    if (stop === 'updates') return { next: 'end', cursor }
+    if (stop === 'unread') {
+      await relayFailed($, run, 'retrying', STOP_UNREAD, delayedLine(STOP_UNREAD))
+      return { next: 'retry', cursor }
+    }
     const fix = got.reason !== null && SERVER_RESTART_REASONS.includes(got.reason) ? await fixNow($, got.fix) : got.fix
     await relayFailed($, run, 'stopped', fix, stoppedLine(got.detail, fix))
     return { next: 'end', cursor }
@@ -3400,6 +3547,8 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
 
 async function relayLoop($: any, run: RelayRun): Promise<void> {
   let failures = 0
+  // this run has had no answer yet, or none since its last failure
+  let silent = true
   try {
     // the run's first word comes before any await of its own: until then the band would still show the state the last run of this plan left
     await setRelay($, run, 'streaming', null)
@@ -3434,10 +3583,14 @@ async function relayLoop($: any, run: RelayRun): Promise<void> {
       cursor = handled.cursor
       if (handled.next === 'end') return
       if (handled.next === 'again') {
+        // the server's first answer, or its first after a silence, so it may be another one: an update that waited for it or gave up on it is over or can go on, and the session's row says which
+        if (silent && standsStill(await update($, sessionUpdate, cur => cur))) askRowRead($)
+        silent = false
         failures = 0
         continue
       }
       failures++
+      silent = true
       run.beat = await $.clock.now()
       await $.clock.sleep(backoffMs(failures))
     }
@@ -3506,6 +3659,8 @@ async function onSessionStart($: any, e: any, next: any) {
   detach($, PERSON_TASK, restorePersonReport($))
   // a reload empties the update's tasks; a step that was cut off fails, or starts again (resumeUpdate)
   await resumeUpdate($)
+  // and the compaction or clear a ready agreed to runs, when the reload came before it started
+  await resumeClaimedAct($)
   // a new session starts with no pacing state (never the previous session's last good answer) and reads the verdict now; later reads are a sub-agent start when the cache is a minute old, and every spawn
   resetPacing()
   dashboardAnswered = false
@@ -5221,7 +5376,7 @@ async function restartNotice($: any, asked: RestartAsk): Promise<string | null> 
   } else {
     try {
       const answer = await $.mcp.call(SERVER, RESTART_NOTICE_TOOL, asked.args)
-      told = restartNoticeText(answer, await isUpdating($))
+      told = restartNoticeText(answer, await updateIsComing($))
     } catch (err: any) {
       const message = String(err?.message ?? err)
       const refusal = classifierRefusal(message)
@@ -6887,14 +7042,15 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
     const file = await compactionControl($)
     if (file.kind === 'bad') {
       // the control's session id comes from the dashboard, which is not up yet at the start: a fault met before the start-up settled is told, if it holds, by the next read
-      const fault = file.fix === undefined ? file.reason : `${file.reason}; ${await fixNow($, file.fix)}`
+      const { reason, fix } = file
+      const fault = fix === undefined ? reason : `${reason}; ${fixFor(await isUpdating($), fix)}`
       if (compactionFaultTold !== fault && (await startupOf($).settled())) {
-        $.ui.toast(`Compaction control unreadable (${fault}): Claude Code's own automatic compaction applies until it is fixed.`)
+        $.ui.toast(`Compaction control unreadable (${fix === undefined ? reason : `${reason}; ${await fixNow($, fix)}`}): Claude Code's own automatic compaction applies until it is fixed.`)
         compactionFaultTold = fault
       }
     } else compactionFaultTold = null
     await dropExpiredHeldRelease($)
-    syncCompactionTicker($, underHandshake(file) || (await read($, heldRelease)) !== null)
+    syncCompactionTicker($, underHandshake(file) || (await read($, heldRelease)) !== null || owesNotice(await read($, sessionUpdate), await read($, outdatedStop)))
     await armSubAgents($, file)
     await noteUpdateReady($)
     if (start) await startReadyCompaction($, file)
@@ -6906,7 +7062,8 @@ async function syncCompaction($: any, { start }: { start: boolean }): Promise<vo
 // the idle check runs only while the session is under the handshake (its control file carries a control) or holds a release from its ready call's answer: a ready can only come to such a session. A session
 // with no handshake and no release pays nothing; the check stops the moment the control goes (the switch off, the file pruned or unreadable) and no release is held. A ready lands after the sync that read the
 // file, so the check cannot wait for a release to appear in it.
-// A release the answer to the agent's ready call carried also starts the check, since a session with no handshake, or whose event stream stopped, has no control file carrying it.
+// A release the answer to the agent's ready call carried also starts the check, since a session with no handshake, or whose event stream stopped, has no control file carrying it. So does a notice
+// the agent is owed for a stopped stream (owesNotice): its text could not be read, or the pause after a compaction has still to pass.
 function syncCompactionTicker($: any, wanted: boolean): void {
   if (wanted && compactionTicker === null) compactionTicker = $.clock.every(COMPACTION_IDLE_CHECK_MS, () => idleCompactionCheck($))
   else if (!wanted && compactionTicker !== null) {
@@ -6975,28 +7132,57 @@ async function currentRelease($: any, file: ControlFile): Promise<ReadyRelease |
   return waitingRelease(file, held, spent, await $.clock.now())
 }
 
-// The file's unexpired release, if the plugin has not spent it: spent now (kept in $.store, so one release is acted on once however many turns follow) and returned.
-async function spendReadyRelease($: any, file: ControlFile): Promise<string | null> {
+// The file's unexpired release, if the plugin has not spent it: spent now (kept in $.store, so one release is acted on once however many turns follow) and returned. `how` is the compaction or
+// clear the caller starts with it, owed from the claim on until it starts; null when a compaction already under way answers the release, so it starts nothing.
+async function spendReadyRelease($: any, file: ControlFile, how: 'compact' | 'clear' | null): Promise<string | null> {
   // the record names the release and the desktop session (never the engine id, which a clear moves): a clear that ends the process leaves a new process with a new engine id and an empty $.state, whose relay names its file
   // by its own id, while the dashboard keeps sending the same release until it expires. The desktop session's host id is the same in every process of the session, so the release stays spent for it.
   const ready = await currentRelease($, file)
   if (ready === null) return null
   const releaseId = ready.releaseId
-  const key = usedReleaseKey(await hostSessionId($), releaseId)
-  const now = await $.clock.now()
   // the store record outlives this process (claimedRelease below does not): a new process must not start the same release again
   // the claim, one compare-and-set before any further await: of every caller that read the release as waiting, exactly one gets it
   let won = false
   await update($, claimedRelease, cur => {
-    won = cur !== releaseId
-    return won ? releaseId : cur
+    won = cur?.releaseId !== releaseId
+    return won ? { releaseId, how: how ?? 'compact', started: how === null } : cur
   })
   if (!won) return null
-  await storeOp($, { op: 'set', key, value: { releaseId, at: now } })
+  await recordSpent($, releaseId)
+  return releaseId
+}
+
+// The claimed release as spent, in the record that outlives this process.
+async function recordSpent($: any, releaseId: string): Promise<void> {
+  const at = await $.clock.now()
+  await storeOp($, { op: 'set', key: usedReleaseKey(await hostSessionId($), releaseId), value: { releaseId, at } })
   // a release kept from the ready call's answer is spent: a stream frame of the same id arriving later finds the record
   await update($, heldRelease, cur => (cur !== null && cur.releaseId === releaseId ? null : cur))
   detach($, 'Cleaning up old spent compaction releases', pruneReleaseRecords($))
-  return releaseId
+}
+
+// The compaction or clear of the claimed release starts now: a reload from here on finds nothing owed.
+async function noteActStarted($: any): Promise<void> {
+  await update($, claimedRelease, cur => (cur === null || cur.started ? cur : { ...cur, started: true }))
+}
+
+// After a reload of the module: the compaction or clear of a release the earlier instance claimed and had not started runs now, with the update before it, as if the reload had not come. An
+// instance that still works on its claim holds `clearInProgress`, so a session start inside it (a /clear) starts nothing. A claim an earlier plugin version wrote is a plain id: nothing is owed.
+async function resumeClaimedAct($: any): Promise<void> {
+  const claim: ClaimedRelease | null = await update($, claimedRelease, cur => cur)
+  if (claim?.started !== false || clearInProgress) return
+  clearInProgress = true
+  let goesOn = false
+  try {
+    await recordSpent($, claim.releaseId)
+    // a compaction that runs already does what the ready asked for
+    if (await mainIsCompacting($)) return await noteActStarted($)
+    const how = claim.how === 'clear' && (await sessionIsIdleForClear($)) ? 'clear' : 'compact'
+    goesOn = true
+    startClaimedAct($, claim.releaseId, how)
+  } finally {
+    if (!goesOn) clearInProgress = false
+  }
 }
 
 // the agent said ready, so the compaction runs: when no main-loop turn is running (its turn end, or the idle check below) the plugin queues Claude Code's own
@@ -7013,27 +7199,32 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
   // the main agent's compaction is already running, so it has already done what this ready asked for: the release is spent without a second /compact or a /clear, as a person's own /compact
   // spends a waiting ready. A later release acts as usual
   if (await mainIsCompacting($)) {
-    await spendReadyRelease($, file)
+    await spendReadyRelease($, file, null)
     return
   }
-  const clears = (await currentRelease($, file))?.mode === 'clear' && (await sessionIsIdleForClear($))
+  const how = (await currentRelease($, file))?.mode === 'clear' && (await sessionIsIdleForClear($)) ? 'clear' : 'compact'
   // the guard is taken before the release is spent, on both branches: the spend awaits, the update before the compaction or clear takes minutes, and a ready-loop clear or a second released
   // compaction deciding meanwhile must find it held (item 101903). It is held until the compaction or clear has come back.
   if (clearInProgress) return
   clearInProgress = true
   let spent: string | null = null
   try {
-    spent = await spendReadyRelease($, file)
+    spent = await spendReadyRelease($, file, how)
   } finally {
     if (spent === null) clearInProgress = false
   }
-  if (spent === null) return
+  if (spent !== null) startClaimedAct($, spent, how)
+}
+
+// Starts the compaction or clear of the claimed release, the update before it. The caller holds `clearInProgress`.
+function startClaimedAct($: any, releaseId: string, how: 'compact' | 'clear'): void {
   // the guard is given back by the act once its compaction has been started (and has come back) or its clear has ended, not after the update's judgement of it (a compaction queued behind a
   // person's turn would otherwise hold the ready list's clear for minutes); an act that throws before that gives it back here
-  if (!clears) {
+  if (how === 'compact') {
     detach($, 'Compaction', withGuardUntilTaken(taken => actWithUpdate($, 'compact', async () => {
       try {
-        await $.command.run({ command: 'compact' })
+        // one step, the mark first: a reload finds the compaction either owed or started
+        await Promise.all([noteActStarted($), $.command.run({ command: 'compact' })])
       } finally {
         clearInProgress = false
         taken()
@@ -7043,13 +7234,14 @@ async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
     return
   }
   detach($, 'Compaction clear', withGuardUntilTaken(taken => actWithUpdate($, 'clear', async hasRun => {
+    await noteActStarted($)
     // whether nothing runs is judged again when the session has an update run (time may have passed): a turn can have begun, and a clear would end its work, so the agent's choice becomes a compaction, as when it was made
     if (!hasRun || (await sessionIsIdleForClear($))) {
       const holds = await heldTargets($)
       // the guard is given back here once the clear has ended (clearForCompaction neither takes nor frees it)
       taken()
       try {
-        await clearForCompaction($, spent as string, holds)
+        await clearForCompaction($, releaseId, holds)
       } finally {
         clearInProgress = false
       }
@@ -7206,7 +7398,7 @@ async function compactionVerdict($: any, e: any): Promise<Verdict> {
   if (e.trigger === 'manual') {
     // a person's own /compact answers a waiting ready: the plugin must not run a second one at the turn's end (the plugin's own start has spent it already)
     try {
-      await spendReadyRelease($, await compactionControl($))
+      await spendReadyRelease($, await compactionControl($), null)
     } catch (err: any) {
       $.ui.toast(`Compaction handshake could not note the compaction: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
     }

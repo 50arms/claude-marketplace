@@ -76,28 +76,42 @@ const CASES: Case[] = [
 ]
 
 describe('a message met while the session\'s update in place waits', () => {
+  const met = async ($: any, on: any, c: Case, listed?: string) => {
+    // CP-389: `listed` is the server version the session's tool list names once the update waits
+    on('classic.SessionStart', () => ({}) as any)
+    answerReportEvents(on)
+    on('tool.call', () => ({ result: {}, text: 'done' }) as any)
+    const d: any = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' }, stateSteps: true, ...(c.mcp === undefined ? {} : { mcp: c.mcp }), ...(c.connected === undefined ? {} : { connected: c.connected }) } as any)
+    d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
+    d.world.clientVersions = BEHIND
+    d.world.bundle.events[UPDATE_READY_EVENT] = bundleEvent(UPDATE_READY_EVENT, ['Your update is ready.'], { mechanism: 'plugin.prompt' })
+    d.world.processes['node update-for-restart.mjs'] = line({ step: 'update', ok: true, detail: 'installed', installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })
+    d.world.processes['node check-reload.mjs'] = line({ ok: true, version: '0.18.0' })
+    d.world.processes['node session-roots.mjs'] = line({ ok: true, removed: [] })
+    c.before?.(d)
+    await startSession($, d, 'desktop')
+    await d.clock.settle()
+    if (listed !== undefined) d.world.noticeDescription = `@50arms/platform-mcp ${listed}. Tells the agent about an update.`
+    const told = await c.then?.($, d)
+    await d.clock.settle()
+    const lastOf = (key: string) => d.stateWrites.filter((w: any) => w.key === key).at(-1)?.value
+    expect(lastOf('sessionUpdate')).toMatchObject({ step: 'waiting', failed: null })
+    return [typeof told === 'string' ? told : '', ...d.toasts, ...d.relay.told, ...d.relay.submitted, lastOf('relay')?.detail ?? ''].join('\n')
+  }
   for (const c of CASES) {
     test(`${c.message}: it names the update as the fix, and nothing to do by hand`, async ($, on) => {
-      on('classic.SessionStart', () => ({}) as any)
-      answerReportEvents(on)
-      on('tool.call', () => ({ result: {}, text: 'done' }) as any)
-      const d: any = dashboard(on, { entrypoint: 'claude-desktop', env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' }, stateSteps: true, ...(c.mcp === undefined ? {} : { mcp: c.mcp }), ...(c.connected === undefined ? {} : { connected: c.connected }) } as any)
-      d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
-      d.world.clientVersions = BEHIND
-      d.world.bundle.events[UPDATE_READY_EVENT] = bundleEvent(UPDATE_READY_EVENT, ['Your update is ready.'], { mechanism: 'plugin.prompt' })
-      d.world.processes['node update-for-restart.mjs'] = line({ step: 'update', ok: true, detail: 'installed', installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })
-      d.world.processes['node check-reload.mjs'] = line({ ok: true, version: '0.18.0' })
-      d.world.processes['node session-roots.mjs'] = line({ ok: true, removed: [] })
-      c.before?.(d)
-      await startSession($, d, 'desktop')
-      await d.clock.settle()
-      const told = await c.then?.($, d)
-      await d.clock.settle()
-      const lastOf = (key: string) => d.stateWrites.filter((w: any) => w.key === key).at(-1)?.value
-      expect(lastOf('sessionUpdate')).toMatchObject({ step: 'waiting', failed: null })
-      const all = [typeof told === 'string' ? told : '', ...d.toasts, ...d.relay.told, ...d.relay.submitted, lastOf('relay')?.detail ?? ''].join('\n')
+      const all = await met($, on, c)
       expect(all).toContain(APPLIED)
       expect(all).not.toMatch(BY_HAND)
+    })
+  }
+
+  // CP-389: the session's server was started again on the required version some other way, so no update is left to fix what a message names
+  for (const c of CASES.filter(c => ['the relay is down and the check for changed instructions failed', 'the server is too old for a call of the plugin', 'the relay inside the server failed, whose own fix is a restart'].includes(c.message))) {
+    test(`${c.message}, in a session whose server is already the required one: it never names the update as the fix`, async ($, on) => {
+      const all = await met($, on, c, '0.1.648')
+      expect(all).toMatch(BY_HAND)
+      expect(all).not.toContain(APPLIED)
     })
   }
 })
