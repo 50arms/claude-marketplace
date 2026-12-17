@@ -13,6 +13,9 @@ export const RELAY_TOOL = 'plan_events_wait'
 // plugin reload ends fast on the server.
 export const WAIT_MS = 20_000
 
+// The dashboard counts a session's calls at most once a minute, so only a call made at least this long after the one before it is sure to be counted (the minute, and a margin for the way there).
+export const COUNTED_AGAIN_MS = 65_000
+
 // The wait before a retry of a failed call, one schedule for every failure (the last step repeats). The server keeps heartbeating the
 // dashboard for 40 s after the last call it saw (HEARTBEAT_ACTIVITY_WINDOW_MS in the MCP server's relay)
 // and a pending call counts as activity, so the longest gap between two calls is the
