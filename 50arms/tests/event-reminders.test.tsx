@@ -178,11 +178,11 @@ for (const surface of SURFACES) {
       expect(await told(d, 'side_session.turn_end')).toHaveLength(2)
     })
 
-    test('a side-session notice while the bundle cannot be had, in a session owed nothing, is told that its instructions still apply, never the text', async ($, on) => {
+    test('a side-session notice while the bundle cannot be had is told the loading line, never the text', async ($, on) => {
       const d = await started($, on)
       await bundleDown(d)
       const context = ((await $.prompt.submit({ text: NOTE })).context ?? []) as string[]
-      expect(context.join('\n')).toMatch(/still apply/)
+      expect(context.join('\n')).toMatch(/loading/)
       expect(context).not.toContain(SIDE_TEXT)
       await d.clock.advance(RETRY_WINDOW_MS)
     })

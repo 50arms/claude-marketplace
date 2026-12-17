@@ -5248,14 +5248,15 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   if (typeof e.agentId === 'string' && (await read($, spawnedAgents))[e.agentId]?.messageWaiting === true) await updateSpawned($, e.agentId, messageTaken)
   // a call another hook or the person denied still carries the notice
   if (r.deny !== undefined) return { items: notice }
+  // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told.
+  // It is counted before anything else of this result is told, so a held context's line never calls that role owed
+  const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
   // a sub-agent's compaction briefs that sub-agent, in its own tool result
   const briefing = e.agentId === undefined ? null : await takeAgentBriefing($, e.agentId, budget)
   // what the bundle tells at this call: the tool events (matched by the tool, its command and its path) and, for a skill, the skill's own
   const bundled = await toolBundleTexts($, e, budget)
   // a finished sub-agent's reminder to record its result is the MAIN session's, handed with its next action
   const stopped = e.agentId === undefined ? await subagentStopEntries($, budget) : []
-  // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told
-  const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
   const start = e.agentId === undefined ? await noticeStartEntries($, await takeTry($, budget, takeStart), 'tool', MAIN_AGENT, budget) : await noticeStartEntries($, null, 'tool', e.agentId, budget)
   // a connect's result whose role is whole is already large, and how much one result and the plugin's entries may carry together is unmeasured: all of these ride the next hook
   return { items: [...notice, ...connected.notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped)], defers: connected.told }
