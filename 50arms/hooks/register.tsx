@@ -4678,9 +4678,17 @@ async function noteRoleKey($: any, key: string, asked?: { token: string } | null
 async function noteHeld($: any, e: any, target: ConnectTarget | null, ran: any): Promise<void> {
   const answer = answerOf(ran)
   if (!answer.ok) return
-  const named = e.disconnect === true ? (target === null ? null : 'none') : target?.kind === 'card' ? `card:${connectedCardOf(answer) ?? target.ref}` : target?.kind === 'plan' ? `plan:${connectedPlanOf(answer)?.id ?? target.id}` : null
-  if (named === null) return
-  await noteHolding($, named)
+  if (target === null) return
+  await noteHolding($, e.disconnect === true ? 'none' : heldKeyOf(answer, target))
+}
+
+// The role key of what an accepted connect's answer says the session holds, the card or plan its session row will name too: never the target's own kind, since a connect to a plan sign-off Job card leaves the session on the plan and on no card.
+// An answer that names neither leaves only the target to go by.
+function heldKeyOf(answer: ToolOutcome, target: ConnectTarget): string {
+  const card = connectedCardOf(answer)
+  const held = roleKeyOf({ card: card === null ? null : { id: card }, connected: connectedPlanOf(answer) })
+  if (held !== 'none') return held
+  return target.kind === 'card' ? `card:${target.ref}` : `plan:${target.id}`
 }
 
 // what the session holds now, by the role key `key`: noted for the role, and learnt by the tries under way, so none claims a role its read may have answered for what the session held before

@@ -17,7 +17,7 @@ watch_out_for:
   - "After a compaction, a clear or a typed resume the role is told again. A role the next hook cannot fit beside its texts is told alone and the texts wait: a role is deferred once, never starved."
   - "The role key has one source. A hook that runs before the view's refresh lands, or after it failed, must never tell or fetch the role a second time."
 provenance:
-  cards: [CP-197, CP-199, DX-8589, DX-8624, DEC-4042]
+  cards: [CP-197, CP-199, CP-386, DX-8589, DX-8624, DEC-4042]
   plans: [PLAN-151]
 ---
 
@@ -97,9 +97,11 @@ plugin's. The key comes from:
 
 - `connectHeld`, written by `noteHeld` as each connect's answer comes back in
   `onSessionConnect`. `onSessionConnect` runs inside `onToolStamp`. The value is
-  `none` for a leave. A re-connect to what the session already holds (such as
-  the plugin's title re-connect) never touches it, and neither does a sign-in with
-  no target.
+  `none` for a leave. Otherwise it is the card or plan the answer says the session
+  holds (`heldKeyOf`), not the target the call named: a connect to a plan sign-off
+  Job card leaves the session on the plan and on no card. A re-connect to what
+  the session already holds (such as the plugin's title re-connect) never touches
+  it, and neither does a sign-in with no target.
 - or, until the stored view has loaded, what the dashboard's session row said
   when the start was told on it (`sessionContext`, `SessionPlan.roleKey`). That
   row value is used until the first `ready` view load that began after the start
