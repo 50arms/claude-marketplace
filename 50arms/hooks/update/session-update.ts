@@ -157,7 +157,7 @@ export function startsUpdate(run: UpdateRun | null, release: OutdatedRelease, de
 }
 
 export function newRun(release: OutdatedRelease): UpdateRun {
-  return { release: release.key, step: 'update', failed: null, installed: null, loadAsks: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
+  return { release: release.key, step: 'update', failed: null, installed: null, loadAsks: 0, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
 }
 
 // The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.

@@ -93,7 +93,7 @@ session runs (its own manifest) must be the installed version of the scopes cove
 its folder. A plugin folder always passes.
 
 - **The reload comes:** it ends the module that waited. The module it starts finds the
-  run at `update` with its install ended (`loadAsks` set), and `resumeUpdate` goes on
+  run at `update` with its install ended (`installed` set), and `resumeUpdate` goes on
   at `finishInstall` with no second install.
 - **The reload was missed:** the app sends it once per change of the record, and
   installing a version already there changes nothing, so it would never come.

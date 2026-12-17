@@ -33,7 +33,7 @@ const HIGHER = { outdated: true, mcp: { version: '0.1.646', required: '0.1.660' 
 // a refusal below an endpoint's floor: the model's call to the dashboard answers it, and the plugin asks for the session's row, whose floors name the release
 const REFUSED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_outdated', endpoint: 'GET /api/plans/:id', behind: 'mcp', mcp: { have: '0.1.646', need: '0.1.577' }, plugin: null, message: 'update' } })
 // a run the module of an earlier plugin version left in $.state with a step still working
-const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, loadAsks: null, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
+const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, loadAsks: 0, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
 // The ready's compaction has started when the compact command ran; the update's last step then waits for the result `session.compact` settles. The engine raises that event itself, a kit fake's `$` cannot, so the test
 // raises it here, in time (`answer` false leaves the step waiting and the clock where it is).
 const compactionComes = async ($: any, d: any, answer = true) => {
@@ -446,7 +446,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   }
 
   test('a reload at `update` before the install ended installs again (what is installed is skipped)', async ($, on) => {
-    const d = await seeded($, on, RUN({ step: 'update', installed: null, loadAsks: null }))
+    const d = await seeded($, on, RUN({ step: 'update', installed: null }))
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
     expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
   })
@@ -454,7 +454,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   // CP-367: this reload is the one the session waited for
   for (const [state, over] of [['waits for', { busy: true }], ['gave up on', { busy: false, failed: 'the session runs plugin 0.18.0' }]] as const) {
     test(`the reload an installed update ${state} reports it \`waiting\`, with no second install`, async ($, on) => {
-      const d = await seeded($, on, RUN({ step: 'update', how: null, loadAsks: 1, ...over }))
+      const d = await seeded($, on, RUN({ step: 'update', how: null, ...over }))
       expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(0)
       expect(progress(d)).toEqual([{ step: 'waiting', installed: INSTALLED }])
     })

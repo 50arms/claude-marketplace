@@ -1066,7 +1066,7 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
     outcome = judged
     if (judged.kind === 'current') return { ...cur, step: 'done', failed: null, busy: false }
     // the install runs again, busy from this very write, so no ready or row read takes the run in between
-    if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, loadAsks: null, busy: true }
+    if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, installed: null, busy: true }
     return { ...cur, failed, busy: false }
   })
   const at = step as UpdateStep | null
@@ -1141,8 +1141,8 @@ async function untilLoaded($: any, release: string): Promise<ScriptOutcome> {
     if (loaded.ok || loaded.pending !== true) return loaded
     let mayAsk = false
     const run = await updateOwned($, release, cur => {
-      mayAsk = (cur.loadAsks ?? 0) < LOAD_ASKS_MAX
-      return mayAsk ? { ...cur, loadAsks: (cur.loadAsks ?? 0) + 1 } : cur
+      mayAsk = cur.loadAsks < LOAD_ASKS_MAX
+      return mayAsk ? { ...cur, loadAsks: cur.loadAsks + 1 } : cur
     })
     if (run === null || !mayAsk) return { ok: false, reason: `The Claude app did not load the installed plugin, asked ${LOAD_ASKS_MAX} more times: ${loaded.reason}` }
     const root = String($.plugin.root)
@@ -1237,7 +1237,7 @@ async function retryInstall($: any): Promise<void> {
   await update($, sessionUpdate, cur => {
     if (cur === null || cur.step !== 'update' || cur.failed === null || cur.busy) return cur
     taken = cur.release
-    return { ...cur, failed: null, loadAsks: null, busy: true }
+    return { ...cur, failed: null, installed: null, busy: true }
   })
   const release = taken as string | null
   if (release === null) return
@@ -1487,16 +1487,14 @@ async function resumeUpdate($: any): Promise<void> {
   const run = await read($, sessionUpdate)
   if (run === null) return
   updateKnown = true
-  // a run an earlier plugin version wrote has no count: its install runs again
-  const installEnded = typeof run.loadAsks === 'number'
-  if (run.step === 'update' && run.failed !== null && installEnded && !run.busy) {
+  if (run.step === 'update' && run.failed !== null && run.installed !== null && !run.busy) {
     detach($, UPDATE_TASK, resumeGivenUpLoad($, run.release))
     return
   }
   if (!run.busy) return
   updateDriven = true
   if (run.step === 'update') {
-    detach($, UPDATE_TASK, guardUpdate($, run.release, installEnded ? finishInstall($, run.release) : installUpdate($, run.release)))
+    detach($, UPDATE_TASK, guardUpdate($, run.release, run.installed === null ? installUpdate($, run.release) : finishInstall($, run.release)))
     return
   }
   // the server step set busy and `how` while the run was still at `waiting` (it moves to `server` in its next write): nothing is reported, the agreed compaction or clear starts
