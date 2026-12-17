@@ -69,13 +69,13 @@ test("(a) every user + project row at the expected version, cache current → ex
   assert.match(result.stdout, /confirmed installed/);
 });
 
-test("(b) one project-scope row on a stale version → exit 1, output names that row", () => {
+test("(b) a stale project row that sessions in its folder load → exit 1, output names that row", () => {
   const tmp = mkTmpDir("verify-delivery-b-");
   const projectDir = path.join(tmp, "stale-project");
   fs.mkdirSync(projectDir);
   const installedFile = writeInstalledFile(tmp, [
-    { scope: "user", version: "1.2.3" },
     { scope: "project", version: "1.2.2", projectPath: projectDir },
+    { scope: "user", version: "1.2.3" },
   ]);
   const cacheRoot = path.join(tmp, "cache");
   writeCacheTree(cacheRoot, ["1.2.3"]);
@@ -110,4 +110,48 @@ test("(d) the newest cache dir behind the expected version → exit 1", () => {
   const result = run(installedFile, cacheRoot, "1.2.3");
   assert.equal(result.code, 1);
   assert.match(result.stderr, /MISMATCH: expected v1\.2\.3 but newest cache dir/);
+});
+
+// A main checkout and a linked worktree of it, laid out as git lays them down.
+function writeRepoWithWorktree(dir) {
+  const main = path.join(dir, "main-checkout");
+  const worktree = path.join(dir, "card-worktree");
+  const gitDir = path.join(main, ".git", "worktrees", "card-worktree");
+  fs.mkdirSync(gitDir, { recursive: true });
+  fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
+  fs.mkdirSync(worktree);
+  fs.writeFileSync(path.join(worktree, ".git"), `gitdir: ${gitDir}\n`);
+  return { main, worktree };
+}
+
+test("(e) a worktree's own stale row behind its repository's row → named with its version, exit 0", () => {
+  const tmp = mkTmpDir("verify-delivery-e-");
+  const { main, worktree } = writeRepoWithWorktree(tmp);
+  const installedFile = writeInstalledFile(tmp, [
+    { scope: "project", version: "1.2.3", projectPath: main },
+    { scope: "project", version: "1.1.0", projectPath: worktree },
+    { scope: "user", version: "1.2.3" },
+  ]);
+  const cacheRoot = path.join(tmp, "cache");
+  writeCacheTree(cacheRoot, ["1.2.3"]);
+
+  const result = run(installedFile, cacheRoot, "1.2.3");
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /\[project @ card-worktree\]: SKIPPED \(at v1\.1\.0, never loaded: .*\[project @ main-checkout\]/);
+});
+
+test("(f) a worktree's stale row that stands first is what its whole repository loads → exit 1, output names it", () => {
+  const tmp = mkTmpDir("verify-delivery-f-");
+  const { main, worktree } = writeRepoWithWorktree(tmp);
+  const installedFile = writeInstalledFile(tmp, [
+    { scope: "project", version: "1.1.0", projectPath: worktree },
+    { scope: "project", version: "1.2.3", projectPath: main },
+    { scope: "user", version: "1.2.3" },
+  ]);
+  const cacheRoot = path.join(tmp, "cache");
+  writeCacheTree(cacheRoot, ["1.2.3"]);
+
+  const result = run(installedFile, cacheRoot, "1.2.3");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /\[project @ card-worktree\]: expected v1\.2\.3 but installed_plugins\.json shows '1\.1\.0'/);
 });
