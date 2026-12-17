@@ -323,7 +323,13 @@ export type UpdateRun = {
   release: string
   step: UpdateStep
   failed: string | null
+  // null until the install of step `update` ended
   installed: { platform_mcp: string | null; plugin: string | null } | null
+  // how often the desktop app was asked again to load the plugin version installed, and when last (epoch ms); null before the first ask. Kept here, not in a module: each ask
+  // reloads the module. An ask for another version starts the count over
+  load: { version: string; asks: number; askedAt: number } | null
+  // the last compaction or clear a ready started while the update waited or its server step had failed: what was installed then, and when (epoch ms); null before
+  tried: { installed: UpdateRun['installed']; at: number } | null
   minimum: string | null
   busy: boolean
   before: UpdateHold | null

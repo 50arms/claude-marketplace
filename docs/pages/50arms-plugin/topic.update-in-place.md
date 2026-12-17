@@ -2,7 +2,7 @@
 id: topic.update-in-place
 type: Topic
 title: "A desktop session updates in place onto a new version: the update steps, the server step, the root file and the platform server's start entry that never changes"
-summary: "How an open desktop session installs a new plugin and platform MCP server and swaps its own server without being replaced: the trigger, the step names and reports, the ready, the server step's five checks, the compaction step, a session the event stream refuses, reloads, the root file and the fixed start entry."
+summary: "How an open desktop session installs a new plugin and platform MCP server and swaps its own server without being replaced: the trigger, the step names and reports, loading the installed plugin, the ready, the server step's four parts, the compaction step, a session the event stream refuses, reloads, the root file and the fixed start entry."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
@@ -20,7 +20,7 @@ watch_out_for:
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343]
+  cards: [CP-241, CP-307, CP-343, CP-367]
   plans: [PLAN-169]
 ---
 
@@ -71,12 +71,52 @@ reported, or that step failed, or a failed step again.
 
 - `update` installs the newest plugin and platform MCP in the background
   (`scripts/update-for-restart.mjs`, following the session folder's own release tag,
-  `distTagChoice`). A marketplace install rewrites `installed_plugins.json`, which
-  makes the desktop reload the plugin into every open local session about 7 s later.
-- `waiting` carries what the install got (`installed: {platform_mcp, plugin}`), which
+  `distTagChoice`), and then waits until the session runs the installed plugin
+  ("Loading the installed plugin" below).
+- `waiting` is reported only then. It carries what the install got (`installed: {platform_mcp, plugin}`), which
   makes 50 Arms tell the agent. The plugin sends the agent no text of its own, and
   nobody is asked anything. A session that waits for its next compaction shows
   `waiting`, however long that takes, never failed.
+
+## Loading the installed plugin (CP-367)
+
+A marketplace install rewrites Claude Code's record of installed plugins
+(`installed_plugins.json`). The desktop app watches that file and sends every open
+local session one reload about 7 s after its content changed, held back while the
+session's turn runs (EV-796). The new server starts from the plugin folder the
+session runs, so a compaction before the reload cannot do the update. `waiting`
+makes 50 Arms order a compaction, so a session reported `waiting` too early compacts
+for nothing.
+
+`finishInstall` therefore asks `check-reload.mjs` first: the plugin version the
+session runs (its own manifest) must be the installed version of the scopes covering
+its folder. A plugin folder always passes.
+
+- **The reload comes:** it ends the module that waited. The module it starts finds the
+  run at `update` with its install ended (`installed` set), and `resumeUpdate` goes on
+  at `finishInstall` with no second install.
+- **The reload was missed:** the app sends it once per change of the record, and
+  installing a version already there changes nothing, so it would never come.
+  `untilLoadMissed` counts it as missed once the session was idle for
+  `LOAD_IDLE_MS`, or ended `LOAD_TURN_ENDS` turns, after `LOAD_SETTLE_MS`. Then
+  `ask-reload.mjs` gives the plugin's own entries a new `lastUpdated`, which changes
+  the record, and the app reloads every open session on the computer. The wait
+  after each ask is twice the one before it, about 6, 12, 23, 46 and 93 minutes, 3
+  hours in all (`loadWaitEnds`). The run keeps the version asked for, the number of
+  asks and the time of the last (`load`), because each ask reloads the module; a
+  version installed meanwhile starts over. A higher release takes the run over during
+  this wait (`startsUpdate`), which no other busy step allows. A hook has no
+  other way: `/reload-plugins` is refused in the app's sessions, and a changed plugin
+  option reloads the old folder.
+- **It still does not load** after `LOAD_ASKS_MAX` (5) asks: `update` is reported failed,
+  naming both versions, and the toast shows it. The session is never ordered to
+  compact. The next ready installs again, which asks again only for a newer version,
+  and a reload that comes late goes on to
+  `waiting` (`resumeGivenUpLoad`).
+
+The plugin version the dashboard shows for a session is the one its *server* was
+started with, so it stays old until the server is replaced. It does not say which
+plugin version the session's hooks run.
 
 ## At a ready
 
@@ -91,7 +131,8 @@ It acts only when the session's own row still lists it as behind (`readyAction`)
   reports nothing);
 - `waiting` or a failed `server` runs the whole server step;
 - a failed `compact` runs only the compaction (reported `compact` again);
-- an install still running means the compaction or clear runs alone.
+- an install still running, or not loaded yet, means the compaction or clear runs
+  alone.
 
 After a failed or skipped update the compaction or clear reports nothing (no
 `compact`, no `done`): the route would accept them after a failed `server` and the
@@ -109,23 +150,18 @@ so time may have passed and the idle check is made again.
 
 ## Step `server`
 
-Each script is bounded and prints its own JSON outcome line. The step has five
+Each script is bounded and prints its own JSON outcome line. The step has four
 parts, in order.
 
-1. `check-reload.mjs`: on a marketplace install, the plugin version the session runs
-   (its own manifest) must be the installed version of the scopes covering its
-   folder. Otherwise the desktop's reload has not come and nothing is ended. That is
-   not a failure: no report is made, and the next ready tries. A plugin folder always
-   passes.
-2. `check-server-start.mjs`: the start entry itself (manifest command, args and env)
+1. `check-server-start.mjs`: the start entry itself (manifest command, args and env)
    is started once as a check, so the start script, the launcher and the server are
    all checked. It must print this session's plugin folder, answer `initialize` and
    `tools/list`, announce a version at or above the row's floor, and stop cleanly
    when its input closes (waited for until gone). Otherwise the whole tree is ended
    (`taskkill /T /F` or the process group's SIGKILL, because the launcher runs the
    server as its own child) and the step fails.
-3. The root file is written once more (see "The root file" below).
-4. `end-own-server.mjs` ends the session's own server and no other. The pointer file
+2. The root file is written once more (see "The root file" below).
+3. `end-own-server.mjs` ends the session's own server and no other. The pointer file
    `~/.config/danxbot/session-hosts/<CLAUDE_CODE_HOST_SESSION_ID>.json` names the
    server's pid, and `proveOwnServer` (`scripts/lib/own-server.mjs`, the ONE function
    of the proof, checked right before the end) walks that process's parents up,
@@ -136,7 +172,7 @@ parts, in order.
    the step. The end is `SIGKILL` on every system, never SIGTERM or SIGINT: a clean
    stop deletes the pointer file and a cleared session would come back signed out.
    The launcher and any wrapper end by themselves.
-5. `checkNewServer`, tried until `AFTER_END_WAIT_MS`: the plugin's own call gets an
+4. `checkNewServer`, tried until `AFTER_END_WAIT_MS`: the plugin's own call gets an
    answer (Claude Code starts the server again by itself for a call made after the
    old one is gone), the row names the same agent and hold, and `$.tool.list()` has
    `restart_notice` whose description starts exactly `@50arms/platform-mcp <version>.
@@ -179,6 +215,11 @@ and, while the update is installing or waiting, holds that text back.
   (`heldRelease`).
 - The text says it comes again on every turn. A ready the dashboard refused before it
   had asked (EV-1483: `409 compaction_not_enabled`) must not use it up.
+- **A compaction that left the update waiting** ends the notice for the same installed
+  versions for `UPDATE_ORDER_PAUSE_MS` (4 hours), or until others are installed
+  (`updateOrderDue`; the run's `tried`, written as the compaction starts). The
+  dashboard holds its own order back by the same rule. Without it a session whose
+  server step keeps failing would compact on every turn (CP-367).
 - The plugin's own prompt arms nothing, so the notice never starts a turn that tells
   it again.
 - The relay stopped again (a connect or a load started it again) is the same stop and
@@ -213,7 +254,8 @@ The desktop reloads the plugin into every session about 7 s after any new versio
 installed, so the hooks module can change between two steps. A load that finds a run
 with `busy` set (its task died with the old module) does this:
 
-- at `update`, the install runs again (what is installed is skipped);
+- at `update`, the install runs again (what is installed is skipped), or, when it had
+  ended, the step goes on ("Loading the installed plugin");
 - at `server`, the step fails, and the compaction or clear the ready chose, which was
   never started, starts now (`startOwedAct`);
 - at `compact`, the step is reported failed;

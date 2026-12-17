@@ -1,12 +1,13 @@
 import "./designated-test-container.mjs";
-// CP-241: the housekeeping of the session root files (scripts/session-roots.mjs) and the reload check (scripts/check-reload.mjs).
+// CP-241: the housekeeping of the session root files (scripts/session-roots.mjs) the reload check (scripts/check-reload.mjs) and the ask for a reload (scripts/ask-reload.mjs).
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { removeRoots } from "../scripts/session-roots.mjs";
 import { reloadCame } from "../scripts/check-reload.mjs";
+import { askReload } from "../scripts/ask-reload.mjs";
 
 let dir;
 beforeEach(() => {
@@ -55,10 +56,10 @@ describe("reloadCame", () => {
     assert.deepEqual(reloadCame(install("0.18.0"), "/work"), { ok: true, version: "0.18.0" });
   });
 
-  test("a newer installed version is not loaded yet: not a failure, pending", () => {
+  test("a newer installed version is not loaded yet: not a failure, and named as pending", () => {
     const outcome = reloadCame(install("0.18.2"), "/work");
     assert.equal(outcome.ok, false);
-    assert.equal(outcome.pending, true);
+    assert.equal(outcome.pending, "0.18.2");
     assert.match(outcome.reason, /runs plugin 0.18.0, but 0.18.2 is installed at user scope/);
   });
 
@@ -72,5 +73,38 @@ describe("reloadCame", () => {
     mkdirSync(path.join(folder, ".claude-plugin"), { recursive: true });
     writeFileSync(path.join(folder, ".claude-plugin", "plugin.json"), JSON.stringify({ version: "0.20.1" }));
     assert.deepEqual(reloadCame(folder, "/work"), { ok: true, version: "0.20.1" });
+  });
+});
+
+// CP-367: the desktop app reloads every open session's plugins when the record of installed plugins changes, and an install of a version already there changes nothing
+describe("askReload", () => {
+  const NOW = "2026-12-17T01:00:00.000Z";
+  const pluginsDir = () => path.join(dir, "plugins");
+  const registry = () => path.join(pluginsDir(), "installed_plugins.json");
+  const root = () => path.join(pluginsDir(), "cache", "50arms", "50arms", "0.18.0");
+  const entry = (version, over = {}) => ({ scope: "user", version, lastUpdated: "2026-12-16T00:00:00.000Z", ...over });
+  const lay = (record) => {
+    mkdirSync(pluginsDir(), { recursive: true });
+    writeFileSync(registry(), typeof record === "string" ? record : JSON.stringify(record, null, 2));
+  };
+
+  test("the plugin's own entries get a new update time, and nothing else in the record changes", () => {
+    const record = { version: 2, plugins: { "50arms@50arms": [entry("0.18.2"), entry("0.18.2", { scope: "local", projectPath: "/work" })], "other@50arms": [entry("1.0.0")] } };
+    lay(record);
+    assert.deepEqual(askReload(root(), NOW), { ok: true });
+    const expected = structuredClone(record);
+    for (const e of expected.plugins["50arms@50arms"]) e.lastUpdated = NOW;
+    assert.deepEqual(JSON.parse(readFileSync(registry(), "utf8")), expected);
+    assert.deepEqual(readdirSync(pluginsDir()), ["installed_plugins.json"], "no temporary file is left");
+  });
+
+  test("a record that lists no install of the plugin, or cannot be read as one, is left as it is, with the reason", () => {
+    for (const text of [JSON.stringify({ version: 2, plugins: { "other@50arms": [entry("1.0.0")] } }), "{ cut off"]) {
+      lay(text);
+      const outcome = askReload(root(), NOW);
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.reason, /installed_plugins\.json/);
+      assert.equal(readFileSync(registry(), "utf8"), text);
+    }
   });
 });

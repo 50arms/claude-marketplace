@@ -545,6 +545,8 @@ describe('the ready-agent loop', () => {
       d.world.processes['node check-server-start.mjs'] = out({ ok: true, version: '0.1.648', folder: '/plugin' })
       d.world.processes['node end-own-server.mjs'] = out({ ok: true, pid: 321 })
       handCard(d, 'Done')
+      // the update is installed and loaded, so it waits, before 50 Arms releases the clear
+      await turnEnds($, d)
       released(d)
       await turnEnds($, d)
       await tick(d)

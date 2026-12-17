@@ -43,9 +43,12 @@ export function pluginInstallOf(root) {
   return { kind: "marketplace", marketplace, plugin, version, pluginsDir, key: `${plugin}@${marketplace}` };
 }
 
+/** Claude Code's record of installed plugins, for a marketplace install. */
+export const registryFile = (install) => path.join(install.pluginsDir, "installed_plugins.json");
+
 /** The scopes the plugin is installed in, from the plugins dir's `installed_plugins.json`: `[{scope, projectPath?, version}]`. */
 export function installedScopes(install) {
-  const file = path.join(install.pluginsDir, "installed_plugins.json");
+  const file = registryFile(install);
   let record;
   try {
     record = JSON.parse(fs.readFileSync(file, "utf8"));
