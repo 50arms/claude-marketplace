@@ -13,6 +13,8 @@ const call = (id: string, name: string, input: object, extra: object = {}) => ({
 const result = (id: string, text: string, extra: object = {}) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] }, ...extra })
 const say = (text: string) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
 const notice = (id: string) => ({ type: 'user', message: { content: [{ type: 'text', text: `<task-notification><tool-use-id>${id}</tool-use-id><status>completed</status></task-notification>` }] } })
+// the line Claude Code writes as it asks the model for the sub-agent's next message
+const request = { type: 'api-request', agentId: 'a1', querySource: 'agent:builtin:Explore' }
 const queued = (prompt: string) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt } })
 const LAUNCH = (id: string) => `Command running in background with ID: ${id}. Output is being written to: ${OUT(id)}`
 const MOVED = (id: string) => `Command did not complete within its 120s timeout and was moved to the background (ID: ${id}). Output is being written to: ${OUT(id)}. You will be notified when it completes.`
@@ -40,6 +42,15 @@ describe('background Bash runs', () => {
     expect(kind([...started, queued('<task-notification><task-id>b1</task-id></task-notification>'), say('done')])).toBe('pass')
     expect(kind([...started, call('t3', 'TaskStop', { task_id: 'b1' })])).toBe('pass')
     expect(reason([...started, say('waiting'), notice('t1')])).toMatch(/b1/)
+  })
+
+  // CP-373: the check can read the file before the last message is written to it; the model request made after the notice is there already.
+  test('a notice the model was asked to answer closes the run while the answer is not in the transcript yet', () => {
+    expect(kind([...started, request, say('report'), notice('t1'), request])).toBe('pass')
+  })
+
+  test('a notice that landed after the last model request leaves the run open', () => {
+    expect(reason([...started, request, notice('t1')])).toMatch(/b1/)
   })
 
   test('the wording of the agent plays no role: a final message saying it waited, or saying it did not, decides nothing', () => {
