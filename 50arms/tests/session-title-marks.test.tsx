@@ -402,13 +402,16 @@ describe("a 50 Arms title that leaves no room for the mark within the desktop ap
   const onLongTitle = ($: any, on: any) => desktop($, on, 'Dunnock', OLD_TITLE, () => on('tool.call', { tool: CONNECT }, () => cardConnect(LONG_NEEDED)))
   const connect = ($: any) => $.tool.call({ tool: CONNECT, target: 'DX-7061' } as any)
 
-  test('the thread is named with its mark in front, cut to the limit, and the model is told it is named', async ($, on) => {
+  test('the thread is named with its mark in front, cut to the limit', async ($, on) => {
     const d = await onLongTitle($, on)
-    const ran: any = await connect($)
+    await connect($)
     await d.clock.settle()
-    expect(LONG.length).toBe(200)
     expect(d.world.appSession.title).toBe(`${UP}${LONG.slice(0, 196)}…`)
-    expect(JSON.stringify(ran)).toContain(NOT_RENAME)
+  })
+
+  test('the model is told the thread is named', async ($, on) => {
+    await onLongTitle($, on)
+    expect(JSON.stringify(await connect($))).toContain(NOT_RENAME)
   })
 
   test('the second connect sends 50 Arms the exact title it asked for', async ($, on) => {
