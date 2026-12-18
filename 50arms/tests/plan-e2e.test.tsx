@@ -3,6 +3,8 @@ import "./run-tests-with-npm-test.generated"
 // stand-in dashboard MCP server: the band at session start counts the cards that need a person as a link and writes nothing to a card.
 import { describe, expect } from 'claude-code/testing'
 
+import { LISTENER_STARTING_REASON } from '../hooks/plan/config'
+
 import { test, AGENT_NAME, bandSilent, eventsWarned, SURFACES, answerPlanConnect, bandLabelOf, dashboard, expectIndicator, footerText, holdAgent, mountIndicator, linksOf, pressFooter, needsYouBadgeOf, startSession, forceRefresh } from './plan-kit'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false } } as any
@@ -50,6 +52,11 @@ for (const surface of SURFACES) {
       expect(await band.find({ key: 'disconnect' })).toBeUndefined()
       await pressFooter(footer)
       expect(await band.find({ key: 'disconnect' })).toBeDefined()
+
+      // CP-399: a listener the dashboard reads as starting is no warning
+      d.setListener('unattached', LISTENER_STARTING_REASON)
+      await forceRefresh($, d)
+      expect(eventsWarned(d)).toBeNull()
 
       d.setListener('unattached')
       await forceRefresh($, d)

@@ -49,12 +49,13 @@ import { renderFooter } from './plan/footer'
 import type { Handlers } from './plan/handlers'
 import { STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, shownStatus, startupControl } from './plan/startup'
 import type { StartupState } from './plan/startup'
-import { CONNECTED_TITLE_MARK, appTitle, eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, wholeTitle, type TitleActivity } from './plan/words'
+import { CONNECTED_TITLE_MARK, appTitle, eventsReason, eventsWarning, listenerStarting, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, wholeTitle, type TitleActivity } from './plan/words'
 import {
   CALL_ERROR_MAX,
   COMMAND,
   FAILURE_TOAST_MAX,
   EMPTY,
+  LISTENER_STARTING_RECHECK_MS,
   LOAD_DEADLINE_MS,
   LOAD_ORPHAN_WAIT_MS,
   LOCK_STALE_MS,
@@ -495,10 +496,12 @@ let dashboardAnswered = false
 
 // the start-up steps themselves are the `startup` atom (startup.ts). Module state is only what a reload may lose: `sessionUp`: the desktop app has answered a call
 // about this session, so its title sync need not wait. `titleSyncWaiting`: one title sync is already waiting for that, so another request adds nothing (it reads the latest view when it
-// runs). `eventsToastHeld`: one held event-relay toast is already waiting out the grace period.
+// runs). `eventsToastHeld`: one held event-relay toast is already waiting out the grace period. `listenerRecheckHeld`: one reload of a listener that reads as
+// starting is already waiting.
 let sessionUp = false
 let titleSyncWaiting = false
 let eventsToastHeld = false
+let listenerRecheckHeld = false
 
 // One dashboard call through the session's own dashboard MCP server (the plugin's, SERVER, unless a caller names the one its session has: the pacing calls do, liveServer): same credential, same
 // x-danx-session-id header. EVERY call here is the plugin's background work, never the agent's own, so it carries
@@ -6244,6 +6247,8 @@ async function noteEventsWarning($: any): Promise<void> {
   const v: PlanView = await read($, view)
   const relayState: RelayState = await read($, relay)
   const warning = eventsWarning(v, relayState)
+  // a listener still starting is no warning, but a later reading may be one: the plan is loaded again until the reading changes
+  if (listenerStarting(v)) holdListenerRecheck($)
   let changed = false
   await update($, eventsWarned, cur => {
     changed = cur !== warning
@@ -6275,6 +6280,24 @@ function holdEventsToast($: any, left: number): void {
     const relayState: RelayState = await read($, relay)
     const reason = eventsWarning(v, relayState) === null ? null : eventsReason(v, relayState)
     if (reason !== null) $.ui.toast(reason.slice(0, TOAST_ERROR_MAX))
+  })())
+}
+
+// one waiting reload at a time while the dashboard reads the listener as starting. The reload's own events-warning pass holds the next one
+// while the reading still says starting, so the reloads end when the listener comes up or the dashboard's grace ends (a warning, told once).
+function holdListenerRecheck($: any): void {
+  if (listenerRecheckHeld) return
+  listenerRecheckHeld = true
+  detach($, 'Listener recheck', (async () => {
+    try {
+      await $.clock.sleep(LISTENER_STARTING_RECHECK_MS)
+    } catch {
+      // the wait rejects when the plugin's environment is unloaded
+      return
+    } finally {
+      listenerRecheckHeld = false
+    }
+    await refresh($, true)
   })())
 }
 
