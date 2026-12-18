@@ -159,8 +159,8 @@ function moveMainWorktree(root, merged) {
     log(`main worktree ${preview} already holds ${short(merged)}`);
     return;
   }
-  const merged = gitIn(preview, "merge", "--ff-only", merged);
-  if (!merged.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${short(merged)}: ${merged.out || merged.error}`);
+  const forwarded = gitIn(preview, "merge", "--ff-only", merged);
+  if (!forwarded.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${short(merged)}: ${forwarded.out || forwarded.error}`);
   log(`main worktree ${preview} fast-forwarded to ${short(merged)}`);
 }
 
