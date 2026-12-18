@@ -36,23 +36,23 @@ server or long-running process for this repo.
   (`node --test`) then each plugin's function-hook tests (`claude plugin test`) in
   that container (DX-5648). Never run a test file any other way (it refuses).
 - `package.json` exposes `npm test [-- <test files>]` (above).
-- The root `Makefile` holds the repo's landing commands: a target per landing check
+- The root `Makefile` holds the repo's delivery commands: a target per batch check
   (`make frontmatter-lint|general-audience|line-endings|hooks-modules|injection-budget|tests`),
   `make bump RELEASE_SIZE=<patch|minor|major>` (raises the `version` of each plugin the batch
-  changed; the landing runner runs it before the merge and commits what it changed) and
-  `make deliver LANDED_BRANCH=main` (brings this machine onto the landed commit; the runner
+  changed; the delivery runner runs it before the merge and commits what it changed) and
+  `make deliver LANDED_BRANCH=main` (brings this machine onto the merged commit; the runner
   runs it after the merge). A builder runs none of them to ship a change.
 - `make live-check CARD=<CARD-ID>` runs a card's pushed plugin in every desktop session on
   the machine; `make live-check-end` puts `main` back (CLAUDE.md, "Live-checking a plugin change").
-- `npm run land -- ID=<CARD-ID> TITLE='<commit title>' RETRO_FILE=<retro json>`
+- `npm run deliver -- ID=<CARD-ID> TITLE='<commit title>' RETRO_FILE=<retro json>`
   — the only way a card reaches `main`: registers the pushed `card/<CARD-ID>` with the
-  landing runner, which runs the landing checks on the batch and moves
-  `main` itself. Prints `STACKED <sha> landing` on success. `npm run lock-done` and
+  delivery runner, which runs the batch checks on the batch and moves
+  `main` itself. Prints `STACKED <sha> delivering` on success. `npm run batch-fix-done` and
   `npm run add-worktree` are the install's other agent commands, from the same script.
 
 ## The load-bearing rule
 
 The marketplace loader diffs each plugin's `version` field, not commit
 shas. **Any edit to a plugin's `skills/`, `rules/`, or `agents/` files ships only with
-a version bump**, which the landing runner makes (`make bump`) when it lands the batch: a
-builder never bumps by hand. See `.danxbot/config/workflow.md` for the full edit → land sequence.
+a version bump**, which the delivery runner makes (`make bump`) when it merges the batch: a
+builder never bumps by hand. See `.danxbot/config/workflow.md` for the full edit → deliver sequence.

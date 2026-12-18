@@ -175,7 +175,7 @@ for (const surface of SURFACES) {
       await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' })
       await $.classic.SubagentStop({ agent_id: 'a1', agent_type: 'general-purpose', background_tasks: [] })
       await d.clock.advance(RECENT_BRIEF_MS)
-      await $.session.send({ to: 'a1', text: 'land DX-2 now' })
+      await $.session.send({ to: 'a1', text: 'deliver DX-2 now' })
       await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' })
       expect((await $.classic.Stop(STOP)).block).toBe(reason('DX-1'))
     })

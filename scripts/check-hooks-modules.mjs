@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// CP-193: the hooks-module check of the landing runner's batch (`make hooks-modules`). A plugin whose
+// CP-193: the hooks-module check of the delivery runner's batch (`make hooks-modules`). A plugin whose
 // hooks.json declares "modules" ships native function hooks; the engine loads a module whole or not at all and says nothing visible when one fails,
 // so `claude plugin validate <plugin>` runs for each such plugin. The CLI is CLAUDE_BIN when set, else `claude` on PATH, else the Claude desktop app's own CLI
-// (CLAUDE_CODE_EXECPATH of a Claude session, else the newest `claude-code/<version>/<hash>/claude.exe` under the app's data folder): the landing runner's shell has no
+// (CLAUDE_CODE_EXECPATH of a Claude session, else the newest `claude-code/<version>/<hash>/claude.exe` under the app's data folder): the delivery runner's shell has no
 // `claude` on PATH on a machine that only has the desktop app.
 // Exit 0 every module valid, 1 a module is invalid (the tool's own output above says which), 79 the CLI cannot be found: no verdict.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CheckFault, run, exitFor } from "./lib/landing-check.mjs";
+import { CheckFault, run, exitFor } from "./lib/batch-check.mjs";
 import { pluginsWithModules } from "./lib/plugins-with-modules.mjs";
 
 /** Whether `command` can be started at all (its `--version` answers, whatever the answer). */

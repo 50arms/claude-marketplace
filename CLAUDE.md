@@ -2,7 +2,7 @@
 
 Source of truth for the `50arms` marketplace (`50arms/claude-marketplace`, install `50arms@50arms`). Its plugins reach every Claude Code session on this machine and 50 Arms' container workers (through 50 Arms' catalog).
 
-This file holds only the rules for working here. How each part works is on this repo's docs pages, `docs/pages` (start at `system.claude-plugins` and `area.50arms-plugin`): find a page with `docs_search` and `source: {kind: "dir", path: "<checkout>/docs/pages"}`, then `docs_read` it, before you change the part a rule below names. Put new explanation on its page, never here; the injection-budget landing check refuses this file over 30,000 bytes.
+This file holds only the rules for working here. How each part works is on this repo's docs pages, `docs/pages` (start at `system.claude-plugins` and `area.50arms-plugin`): find a page with `docs_search` and `source: {kind: "dir", path: "<checkout>/docs/pages"}`, then `docs_read` it, before you change the part a rule below names. Put new explanation on its page, never here; the injection-budget batch check refuses this file over 30,000 bytes.
 
 ## Agent texts come from the behavior bundle (CP-146)
 - Never add a mantra, start, resume, compaction, sub-agent or briefing text to this repo: 50 Arms owns each one as a behavior policy, and a change to one is made in the app.
@@ -162,16 +162,16 @@ Read `topic.platform-mcp-version`.
 - Never start a turn for a compaction that cannot be shown to be the main agent's, and never touch the main `turn` state from a sub-agent's `turn.start` or `turn.complete`.
 Read `topic.compaction-handshake`.
 
-## Landing a card and a release (CP-193, CP-194)
-- A card reaches `main` only through `npm run land`: never merge a card branch into `main`, never run the finalize script's push, never push to `main` by hand.
-- Never write a check's command anywhere but the root `Makefile`; the landing profile names only targets.
-- No builder runs `make bump`, `make deliver` or `scripts/update-plugins.sh` to ship a change: landing bumps, delivers and verifies.
+## Delivering a card and a release (CP-193, CP-194)
+- A card reaches `main` only through `npm run deliver`: never merge a card branch into `main`, never run the finalize script's push, never push to `main` by hand.
+- Never write a check's command anywhere but the root `Makefile`; the delivery profile names only targets.
+- No builder runs `make bump`, `make deliver` or `scripts/update-plugins.sh` to ship a change: delivery bumps, delivers and verifies.
 - Set the card's release size above `patch` when sessions already running cannot work with the change, and plan the quick revert on the card. No release size waits for the operator.
 - Never test, verify or file AC or problems about the delivered version reaching or loading in a new session.
 - Run `make live-check-end` as soon as a live check is done, a failed one included, and keep a live check short.
-Read `topic.landing-and-release`.
+Read `topic.delivery-and-release`.
 
 ## Shipped files carry no internal names (DX-5786)
 - Everything under `50arms/` except `tests/` names no card, plan or problem id, no path or module of the dashboard repo's source, no internal profile or script, and no internal person or repo; a comment that needs a reason states it in words.
 - Reword a line `scripts/check-general-audience.mjs` fails, never allow-list it; teach it a new file type before shipping one.
-Read `topic.landing-and-release`.
+Read `topic.delivery-and-release`.

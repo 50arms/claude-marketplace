@@ -37,13 +37,13 @@ function world() {
   const preview = path.join(base, "preview");
   git(work, "worktree", "add", "-q", preview, "main");
   /** A batch lands on origin's main while this machine's main stays behind. */
-  const land = () => {
+  const merge = () => {
     git(work, "checkout", "-q", "--detach", main);
-    const landed = commit("landed");
+    const merged = commit("merged");
     git(work, "push", "-q", "origin", "HEAD:main");
-    return landed;
+    return merged;
   };
-  return { work, preview, main, tip, land, head: () => git(preview, "rev-parse", "HEAD"), branch: () => git(preview, "branch", "--show-current") };
+  return { work, preview, main, tip, merge, head: () => git(preview, "rev-parse", "HEAD"), branch: () => git(preview, "branch", "--show-current") };
 }
 
 /** Runs `fn` and answers what it printed. */
@@ -81,12 +81,12 @@ test("ending a live check puts the folder back on main, and the next check can s
   assert.equal(w.head(), w.tip);
 });
 
-test("ending a live check brings main to a batch that landed while it ran", () => {
+test("ending a live check brings main to a batch that merged while it ran", () => {
   const w = world();
   start(w);
-  const landed = w.land();
+  const merged = w.merge();
   end(w);
-  assert.equal(w.head(), landed);
+  assert.equal(w.head(), merged);
   assert.equal(w.branch(), "main");
 });
 
@@ -99,7 +99,7 @@ test("a live check is refused while the live folder has a file of its own, and n
 
 test("a live check is refused while main is not origin's main, and nothing moves", () => {
   const w = world();
-  w.land();
+  w.merge();
   assert.throws(() => start(w), /not at origin's main/);
   assert.equal(w.head(), w.main);
 });

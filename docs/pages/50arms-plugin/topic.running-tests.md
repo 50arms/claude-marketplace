@@ -14,7 +14,7 @@ rules:
   - "Run only the tests a change affects: npm test -- <its test files and their direct dependents>. The whole suite is only for a broad change across many parts of the hooks module."
   - "Every .mjs test file starts with import \"./designated-test-container.mjs\" (from scripts/tests: ../../50arms/tests/designated-test-container.mjs)."
   - "When no test box runs or the box refuses the run, npm test exits non-zero naming the cause: add no fallback and no retry by another route."
-  - "A skill, agent or other prose edit needs no test files: its checks are the frontmatter lint, the general-audience scan and the injection budget, which the landing checks run."
+  - "A skill, agent or other prose edit needs no test files: its checks are the frontmatter lint, the general-audience scan and the injection budget, which the batch checks run."
 watch_out_for:
   - "A host .tsx run fails with a cannot import error for ./run-tests-with-npm-test.generated: that name is a pointer that exists only inside the container, so the fix is npm test -- <file>."
 provenance:
@@ -53,7 +53,7 @@ danxbot repo's `danxbot-test-runner` daemon) admits every test run of every repo
 none competes for the machine outside its queue (dan, DEC-3916).
 
 Before it builds the source archive or starts a container, `npm test` (every mode,
-and as the landing runner's test check runs it) opens one connection to the box's
+and as the delivery runner's test check runs it) opens one connection to the box's
 entry for other repos' runs. The client is `scripts/lib/test-box-client.mjs`, this
 repo's own client of the wire written on the danxbot docs page `topic.testing`, with
 no shared package. The connection names:
@@ -63,9 +63,9 @@ no shared package. The connection names:
   peak, never learned by the box);
 - the checkout's commit and tree;
 - the card the branch `card/<id>` names;
-- the class: `lander-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the landing
+- the class: `lander-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
   runner's check), else `builder`. An agent's shell (`CLAUDE_CODE_SESSION_ID` or
-  `DANX_AGENT_TOKEN`) that asks the landing class is refused before it asks.
+  `DANX_AGENT_TOKEN`) that asks the batch check class is refused before it asks.
 
 It prints the box's wait lines and builds and starts nothing until the box answers
 `granted`.
@@ -96,7 +96,7 @@ retry by another route (DEC-3947).
   dependents>`.
 - A skill, agent or other prose edit needs no test files at all: its checks are the
   frontmatter lint, the general-audience scan and the injection budget, which the
-  landing checks run.
+  batch checks run.
 - The whole suite (`npm test` with no files) is only for a broad change across many
   parts of the hooks module.
 
@@ -115,7 +115,7 @@ retry by another route (DEC-3947).
   test file lacks the import.
 - The plugin test runner (`.tsx` files) gives a test no process, no filesystem and no
   import outside the plugin's folder, so a `.tsx` test cannot refuse itself on a
-  host. Only the container command (and the landing runner's test check, which calls
+  host. Only the container command (and the delivery runner's test check, which calls
   it) runs them; do not call `claude plugin test` yourself. A host `.tsx` run fails
   with a "cannot import" error for `./run-tests-with-npm-test.generated`: that module
   name is the pointer, it exists only inside the container that `npm test` starts, so

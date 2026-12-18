@@ -8,10 +8,10 @@ import { test, answerEngineClear, dashboard, engineClears, forceRefresh, startSe
 const CARD = 'AB-7'
 const REPO = '/work/repo'
 const WORKTREE = `${REPO}/.claude/worktrees/AB-7`
-const JOB_WORKTREE = `${REPO}/.claude/worktrees/landing-fix`
+const JOB_WORKTREE = `${REPO}/.claude/worktrees/batch-fix`
 const OTHER_WORKTREE = `${REPO}/.claude/worktrees/XY-9`
 const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
-const FIX_JOB = { item_id: 41, repo: 'app', worktree: { branch: 'landing-fix', commit: 'abc123' }, worktree_command: ['make', 'add-worktree', 'BRANCH={branch}', 'AT={commit}'] }
+const FIX_JOB = { item_id: 41, repo: 'app', worktree: { branch: 'batch-fix', commit: 'abc123' }, worktree_command: ['make', 'add-worktree', 'BRANCH={branch}', 'AT={commit}'] }
 const PACING = { account: 'a', level: 'on_pace', budget: 9, resets_at: '2026-10-08T12:00:00.000Z', main_agents: 1, sub_agents: 0, reserved_agents: 0, line: 'ok', spend: null, limits: null, worst_limit: null, reason: null }
 
 const spawn = ($: any) => $.agent.spawn({ prompt: 'Build it.', description: 'build', subagentType: 'general-purpose', background: false } as any)
@@ -62,7 +62,7 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
     refusesCd: null as string | null,
     moveShows: true,
     origin: 'git@github.com:Acme/App.git',
-    branches: { [WORKTREE]: 'card/AB-7', [JOB_WORKTREE]: 'landing-fix', [OTHER_WORKTREE]: 'card/XY-9' } as Record<string, string>,
+    branches: { [WORKTREE]: 'card/AB-7', [JOB_WORKTREE]: 'batch-fix', [OTHER_WORKTREE]: 'card/XY-9' } as Record<string, string>,
     claimsWhenMade: [] as number[],
     // the server's answer to the model's own 50arms_api call, by `<method> <path>`
     answers: {} as Record<string, { status: number; body: unknown }>,
@@ -588,7 +588,7 @@ describe('leaving the worktree', () => {
 
   for (const [how, letsGo] of [
     // the landing registration holds the card from then on: the session's row names it no more
-    ['registered for landing', async (_$: any, d: any) => void (d.world.card = null)],
+    ['entered delivery', async (_$: any, d: any) => void (d.world.card = null)],
     ['handed back', async ($: any, d: any, app: any) => {
       answersTransition(app, CARD, 200, { issue: { id: CARD, status: 'ToDo' } })
       await transition($, CARD, 'rollback_pickup')

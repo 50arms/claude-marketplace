@@ -1,6 +1,6 @@
 import "../../50arms/tests/designated-test-container.mjs";
-// CP-193: the landing checks (the Makefile's check targets): the line-ending check, the hooks-module check's no-verdict rule and the test
-// check's scope, with what they share (lib/landing-check.mjs) and the repo's land commands.
+// CP-193: the batch checks (the Makefile's check targets): the line-ending check, the hooks-module check's no-verdict rule and the test
+// check's scope, with what they share (lib/batch-check.mjs) and the repo's delivery commands.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -11,10 +11,10 @@ import { fileURLToPath } from "node:url";
 import { filesWithCrlf, hasCrlf } from "../check-line-endings.mjs";
 import { claudeCommand, desktopCli, validateModules } from "../check-hooks-modules.mjs";
 import { testArgsFor } from "../check-affected-tests.mjs";
-import { batchRange, CheckFailure, CheckFault, exitFor, FAULT_EXIT, noVerdictLines } from "../lib/landing-check.mjs";
+import { batchRange, CheckFailure, CheckFault, exitFor, FAULT_EXIT, noVerdictLines } from "../lib/batch-check.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "landing-checks-"));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "batch-checks-"));
 
 test("hasCrlf: a text file with a CRLF ending, never an LF file or a binary one", () => {
   assert.equal(hasCrlf(Buffer.from("a\r\nb\n")), true);
@@ -88,9 +88,9 @@ test("the test check runs the scope's files, the whole suite for all, and nothin
   assert.equal(testArgsFor({ kind: "none" }), null);
 });
 
-test("package.json: land, lock-done and add-worktree run the one thin script", () => {
+test("package.json: deliver, batch-fix-done and add-worktree run the one thin script", () => {
   const { scripts } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
-  for (const command of ["land", "lock-done", "add-worktree"]) assert.equal(scripts[command], `bash scripts/50arms-command.sh ${command}`);
+  for (const command of ["deliver", "batch-fix-done", "add-worktree"]) assert.equal(scripts[command], `bash scripts/50arms-command.sh ${command}`);
   assert.ok(fs.existsSync(path.join(REPO_ROOT, "scripts", "50arms-command.sh")));
 });
 
@@ -116,7 +116,7 @@ test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anyt
 
 // CP-194 (agent note 85157): a requested change checked in place judges a head against a held head that is not its ancestor, so changedFiles compares the two trees, not a merge base.
 test("changedFiles compares two trees: a base that is not an ancestor of the head names what differs between them", async () => {
-  const { changedFiles } = await import("../lib/landing-check.mjs");
+  const { changedFiles } = await import("../lib/batch-check.mjs");
   const git = (dir, ...args) => {
     const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);

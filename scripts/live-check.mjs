@@ -5,7 +5,7 @@
 //   end           checks it out at main again, brings main to origin's main and proves the folder is clean and equal to it
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { capture } from "./lib/landing-check.mjs";
+import { capture } from "./lib/batch-check.mjs";
 import { liveCheckLock, liveCheckOf, mainWorktreeOf } from "./lib/worktrees.mjs";
 
 const CARD_ID = /^[A-Z][A-Z0-9-]*-[0-9]+$/;
@@ -69,7 +69,7 @@ export function endLiveCheck(root) {
   // CP-277: main first, the proof after it, so no refusal below leaves every session on the card's plugin; the lock comes off last, so a failed end can be run again.
   git(folder, `${folder} cannot be checked out at main`, "checkout", "--quiet", "main");
   fetchBranches(folder, "main");
-  // CP-277: a batch that landed during the check could not move this folder (the delivery's step 5), so ending the check does.
+  // CP-277: a batch that merged during the check could not move this folder (the delivery's step 5), so ending the check does.
   git(folder, `main in ${folder} cannot be brought to origin's main`, "merge", "--quiet", "--ff-only", ORIGIN_MAIN);
   assertAtOriginMain(folder);
   git(root, `the live check's lock on ${folder} cannot be taken off`, "worktree", "unlock", folder);
