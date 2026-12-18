@@ -689,6 +689,18 @@ describe("the launcher process", () => {
     assert.deepEqual(JSON.parse(result.stdout), { server: projectReal, launcher: projectReal });
   });
 
+  test("CP-396: a session project folder that cannot be entered fails the start with ONE stderr line naming it, and starts no server", () => {
+    recordAt("0.1.50");
+    const bin = installedBin(dataDir, "0.1.50");
+    mkdirSync(path.dirname(bin), { recursive: true });
+    writeFileSync(bin, `process.stdout.write("server ran"); process.exit(4);`);
+    const missing = path.join(sessionFolder(), "gone");
+    const result = run({ CLAUDE_PROJECT_DIR: missing });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, `[50 Arms dashboard MCP] cannot move to the session's project folder ${missing} (ENOENT)\n`);
+    assert.equal(result.stdout, "");
+  });
+
   test("a folder whose .mcp.json declares platform still gets the real server: the launcher has no standby mode", () => {
     recordAt("0.1.50");
     const bin = installedBin(dataDir, "0.1.50");

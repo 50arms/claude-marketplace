@@ -357,13 +357,22 @@ function wireServer(run) {
   for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => child.kill(sig));
 }
 
+/** Makes `dir` this process's working directory; a folder that cannot be entered fails the start, naming it. */
+function enterFolder(dir) {
+  try {
+    process.chdir(dir);
+  } catch (err) {
+    throw new Error(`cannot move to the session's project folder ${dir} (${err.code ?? err.message})`);
+  }
+}
+
 /**
  * The launcher process's whole life as the server's parent. It first moves to the session's project folder, before it starts any child, so
  * neither it nor npm, the refresh or the server (each inherits this folder) stands in a card's worktree for the rest of the session.
  */
 async function runServer() {
   try {
-    process.chdir(sessionProjectDir(process.env));
+    enterFolder(sessionProjectDir(process.env));
     await launch({ onServer: wireServer });
   } catch (err) {
     fail(err.message);

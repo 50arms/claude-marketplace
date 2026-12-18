@@ -66,9 +66,11 @@ Done card stayed on disk until the session ended (EV-2011).
 
 The launcher's first step is therefore to move itself to the session's project folder,
 Claude Code's `CLAUDE_PROJECT_DIR`: the folder the session was started in, where Claude
-Code's own process stands. npm, the refresh and the server inherit that folder. No tool
-call depends on the server's own folder: each call carries the folder the session stands
-in (`session_root`), and the relay names it on every wait.
+Code's own process stands. npm, the refresh and the server inherit that folder; a folder
+that cannot be entered fails the start, naming it. A tool call that reads or writes the
+session's files does not act in the server's own folder: it acts in the folder its
+tool-use file names (`session_root`, CP-361), else in the one the relay named on its
+latest wait.
 
 ## The refresh and the install
 
