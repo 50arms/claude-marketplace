@@ -21,8 +21,9 @@ rules:
 watch_out_for:
   - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as staleMcpLine (isStaleMcpRefusal), which holds the session with the line naming the fix."
   - "On Windows a detached refresh child gets a hard terminate, so its npm and stage are left to the next prune."
+  - "Claude Code starts an MCP server in the folder the session stands in, which can be a card's worktree: the launcher moves to CLAUDE_PROJECT_DIR before it starts any child, or a running server keeps a Done card's worktree from being removed on Windows."
 provenance:
-  cards: [CP-221, CP-298, CP-299, CP-301, CP-330, CP-340, DX-4321, DX-5075, DX-5314]
+  cards: [CP-221, CP-298, CP-299, CP-301, CP-330, CP-340, CP-396, DX-4321, DX-5075, DX-5314]
   plans: [PLAN-151]
 ---
 
@@ -52,6 +53,22 @@ child is started with the tag as its last argument.
 The MCP server launcher (`50arms/scripts/dashboard-mcp-server.mjs`, through
 `50arms/scripts/lib/dashboard-mcp-package.mjs`) is the one thing that refreshes and
 installs it.
+
+## The folder the launcher stands in (CP-396)
+
+Claude Code starts a plugin's MCP server in the folder the session stands in at that
+moment. A session the plugin has moved into a card's worktree (a separate checkout under
+`.claude/worktrees/<card id>`) therefore started its launcher and server in that
+worktree whenever its MCP servers restarted (a plugin update restarts them). Moving the
+session out later does not move a running process. On Windows a folder that a running
+process has as its working directory cannot be renamed or removed, so the worktree of a
+Done card stayed on disk until the session ended (EV-2011).
+
+The launcher's first step is therefore to move itself to the session's project folder,
+Claude Code's `CLAUDE_PROJECT_DIR`: the folder the session was started in, where Claude
+Code's own process stands. npm, the refresh and the server inherit that folder. No tool
+call depends on the server's own folder: each call carries the folder the session stands
+in (`session_root`), and the relay names it on every wait.
 
 ## The refresh and the install
 
