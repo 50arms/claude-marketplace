@@ -1,6 +1,6 @@
 import "../../50arms/tests/designated-test-container.mjs";
 // CP-194: the bump command (scripts/bump.mjs, `make bump RELEASE_SIZE=<size>`) over scratch repositories: it raises each plugin the batch changed by the size, changes
-// nothing else, leaves a batch that changed no plugin alone, never lands a version main already carried (CP-288), and refuses a dirty tree or an unknown size.
+// nothing else, leaves a batch that changed no plugin alone, never merges a version main already carried (CP-288), and refuses a dirty tree or an unknown size.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -90,7 +90,7 @@ test("a plugin whose manifest the batch already raised is left, so a second run 
   assert.equal(versionIn(dir, "a"), "1.2.4");
 });
 
-/** Puts plugin `a` at `version` in one commit on main, as a landed batch does, and stands on the card branch at it. */
+/** Puts plugin `a` at `version` in one commit on main, as a merged batch does, and stands on the card branch at it. */
 function landOnMain(dir, version) {
   git(dir, "switch", "-q", "main");
   fs.writeFileSync(path.join(dir, "a", ".claude-plugin", "plugin.json"), manifest(version));
@@ -154,7 +154,7 @@ test("the command line: the size is the first argument, the last line names what
   // the script reads its own repo root, so run a copy of it placed inside the scratch repo
   fs.mkdirSync(path.join(dir, "scripts", "lib"), { recursive: true });
   fs.copyFileSync(BUMP, path.join(dir, "scripts", "bump.mjs"));
-  for (const lib of ["marketplace.mjs", "landing-check.mjs"]) fs.copyFileSync(path.join(path.dirname(BUMP), "lib", lib), path.join(dir, "scripts", "lib", lib));
+  for (const lib of ["marketplace.mjs", "batch-check.mjs"]) fs.copyFileSync(path.join(path.dirname(BUMP), "lib", lib), path.join(dir, "scripts", "lib", lib));
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "carry the script");
   const ok = spawnSync(process.execPath, [path.join(dir, "scripts", "bump.mjs"), "patch"], { cwd: dir, encoding: "utf8" });

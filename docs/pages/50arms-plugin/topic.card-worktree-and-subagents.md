@@ -146,7 +146,7 @@ left. So the moment of the leave is:
 - within the model's own call that ends the card's work (Done, Cancelled) or connects to
   something new, whose result it reads next;
 - at the end of the turn, in the `turn.complete` hook, for a card let go of during a turn
-  (registered for landing, handed back, released by its own disconnect): until then the
+  (entered delivery, handed back, released by its own disconnect): until then the
   session still stands in the worktree (`leavesOwed` in `$.state`);
 - at once when no turn runs, and just before the ready loop's `/clear` (`resetCleared`).
 
@@ -164,7 +164,7 @@ has arrived (`turnBeginning`), never a wait in `turn.start`.
 
 ### Nothing here removes a worktree
 
-The card's gates, a fix round and the landing still use the worktree, and the repo's own
+The card's gates, a fix round and the delivery still use the worktree, and the repo's own
 cleanup removes it. Once the session is in a worktree the app itself refuses a Bash
 command whose folder is the shared checkout, `git -C <shared checkout>` included; the
 plugin refuses no Bash. A rules file written into a worktree does not reach a sub-agent:

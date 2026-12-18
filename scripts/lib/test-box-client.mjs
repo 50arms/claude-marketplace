@@ -20,7 +20,7 @@ export const BOX_RUN_ID_ENV = "TEST_BOX_RUN_ID";
 /** The one command this repo's tests run through, named by every refusal. */
 export const TEST_COMMAND = "npm test [-- <test files>]";
 
-/** The class of the landing runner's check (`BATTERY_POOL_CLASS`), the first in the box's queue, which the landing runner names in `POOL_CLASS_ENV` and an agent's shell never asks (DEC-3906, DEC-4350). */
+/** The class of the delivery runner's check (`BATTERY_POOL_CLASS`), the first in the box's queue, which the delivery runner names in `POOL_CLASS_ENV` and an agent's shell never asks (DEC-3906, DEC-4350). */
 export const BATTERY_CLASS = "lander-battery";
 export const BUILDER_CLASS = "builder";
 export const POOL_CLASS_ENV = "DANXBOT_TEST_POOL_CLASS";
@@ -38,7 +38,7 @@ export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", me
 export class BoxError extends Error {}
 
 /**
- * The class this run queues in: `lander-battery` when the environment names it (the landing runner's check), else `builder`. A run whose environment names an agent's shell and the landing class is refused before it asks, as the box's own
+ * The class this run queues in: `lander-battery` when the environment names it (the delivery runner's check), else `builder`. A run whose environment names an agent's shell and the batch check class is refused before it asks, as the box's own
  * client refuses it (DEC-3906): such a run would jump every builder's place in the one queue.
  */
 export function runClassOf(env) {
@@ -46,7 +46,7 @@ export function runClassOf(env) {
   const named = AGENT_SHELL_ENV_NAMES.filter((name) => (env[name] ?? "") !== "");
   if (named.length > 0)
     throw new BoxError(
-      `refused: this shell is an agent's (${named.join(" and ")} ${named.length === 1 ? "is" : "are"} set) and ${POOL_CLASS_ENV} asks the landing battery's class (${BATTERY_CLASS}), which only the landing runner queues in: an agent that asked it would jump every builder's place in the test box's queue. A builder's run names no class.`,
+      `refused: this shell is an agent's (${named.join(" and ")} ${named.length === 1 ? "is" : "are"} set) and ${POOL_CLASS_ENV} asks the batch check's class (${BATTERY_CLASS}), which only the delivery runner queues in: an agent that asked it would jump every builder's place in the test box's queue. A builder's run names no class.`,
     );
   return BATTERY_CLASS;
 }

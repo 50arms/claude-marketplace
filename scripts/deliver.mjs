@@ -1,23 +1,23 @@
 #!/usr/bin/env node
-// The delivery command (`make deliver LANDED_BRANCH=main`), a command step of the repo's landing profile that runs after the merge, from a checkout of the landed commit
-// (the landing runner's own, off the landing path). It brings THIS machine onto the commit the batch landed, in six steps, each failing with its own message. A failed step 1 or 2
+// The delivery command (`make deliver LANDED_BRANCH=main`), a command step of the repo's delivery profile that runs after the merge, from a checkout of the merged commit
+// (the delivery runner's own, off the merge path). It brings THIS machine onto the commit the batch merged, in six steps, each failing with its own message. A failed step 1 or 2
 // (the commit cannot be read, or origin's main does not carry it) stops everything. Steps 3 and 4 (the installed records), step 5 (the live plugin folder) and step 6 (the repo's
 // main folder) do not depend on each other: a failed step 3 stops step 4, steps 5 and 6 run either way, and the command then fails naming every failed step. It bumps, commits,
-// pushes and tests nothing: the version rode in the landed batch, and the landing checks judged it.
-//   1. read      the landed commit (HEAD of this checkout) and the marketplace's plugins with the versions that commit carries
-//   2. marketplace  refresh this machine's marketplace clone (`<claude dir>/plugins/marketplaces/<name>`) to origin's main and prove it holds the landed commit
+// pushes and tests nothing: the version rode in the merged batch, and the batch checks judged it.
+//   1. read      the merged commit (HEAD of this checkout) and the marketplace's plugins with the versions that commit carries
+//   2. marketplace  refresh this machine's marketplace clone (`<claude dir>/plugins/marketplaces/<name>`) to origin's main and prove it holds the merged commit
 //   3. records   update this machine's installed plugin records (scripts/update-plugins.sh: every project's row of every installed plugin)
-//   4. verify    prove every installed plugin of the marketplace is recorded at the version the landed commit carries, and its newest cached version is that one
-//   5. preview   fast-forward the worktree that has `main` checked out (the operator's live plugin folder) to the landed commit
-//   6. main folder  fast-forward the repo's main folder, whose CLAUDE.md every session opened there loads, to the landed commit; left untouched when that would lose work
+//   4. verify    prove every installed plugin of the marketplace is recorded at the version the merged commit carries, and its newest cached version is that one
+//   5. preview   fast-forward the worktree that has `main` checked out (the operator's live plugin folder) to the merged commit
+//   6. main folder  fast-forward the repo's main folder, whose CLAUDE.md every session opened there loads, to the merged commit; left untouched when that would lose work
 // It runs again safely on a commit it already delivered: every step reads where the machine stands and does only what is missing.
-// Claude CLI: CLAUDE_BIN, else `claude` on PATH, else the desktop app's own (the runner's shell has none on PATH): the same lookup as the hooks-module landing check.
+// Claude CLI: CLAUDE_BIN, else `claude` on PATH, else the desktop app's own (the runner's shell has none on PATH): the same lookup as the hooks-module batch check.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeCommand } from "./check-hooks-modules.mjs";
-import { capture } from "./lib/landing-check.mjs";
+import { capture } from "./lib/batch-check.mjs";
 import { manifestPath, readMarketplace, versionOf } from "./lib/marketplace.mjs";
 import { liveCheckOf, mainFolderOf, mainWorktreeOf } from "./lib/worktrees.mjs";
 
@@ -64,7 +64,7 @@ export function installedPlugins(installedFile, marketplace, names) {
   return names.filter((name) => (rows[`${name}@${marketplace}`] ?? []).length > 0);
 }
 
-// CP-194: the landing runner starts this command from Git Bash, but a bash named bare can resolve to WSL's, so Git for Windows' own is named by path.
+// CP-194: the delivery runner starts this command from Git Bash, but a bash named bare can resolve to WSL's, so Git for Windows' own is named by path.
 const GIT_BASH_PATHS = ["C:/Program Files/Git/bin/bash.exe", "C:/Program Files (x86)/Git/bin/bash.exe"];
 
 /**
@@ -90,10 +90,10 @@ const log = (message) => console.log(message);
 
 const short = (sha) => sha.slice(0, 10);
 
-/** Step 1: the landed commit and the plugins' versions it carries. */
-function readLanded(root) {
+/** Step 1: the merged commit and the plugins' versions it carries. */
+function readMerged(root) {
   const head = gitIn(root, "rev-parse", "HEAD");
-  if (!head.ok) throw new DeliveryFailure("1 (read)", `the landed commit cannot be read in ${root}: ${head.out || head.error}`);
+  if (!head.ok) throw new DeliveryFailure("1 (read)", `the merged commit cannot be read in ${root}: ${head.out || head.error}`);
   let carried;
   try {
     carried = carriedVersions(root);
@@ -101,17 +101,17 @@ function readLanded(root) {
     throw new DeliveryFailure("1 (read)", `the plugins at ${short(head.out)} cannot be read: ${e.message}`);
   }
   log(`delivering ${short(head.out)}: ${carried.plugins.map((p) => `${p.name} ${p.version}`).join(", ")}`);
-  return { landed: head.out, carried };
+  return { merged: head.out, carried };
 }
 
-/** Step 2: this machine's marketplace clone holds the landed commit. */
-function refreshMarketplace(claudeDir, marketplace, landed) {
+/** Step 2: this machine's marketplace clone holds the merged commit. */
+function refreshMarketplace(claudeDir, marketplace, merged) {
   const clone = path.join(claudeDir, "plugins", "marketplaces", marketplace);
   if (!fs.existsSync(path.join(clone, ".git"))) throw new DeliveryFailure("2 (marketplace)", `this machine has no marketplace clone at ${clone}, so no session here can load the new version; add the marketplace (claude plugin marketplace add) and run the delivery again`);
   const pulled = gitIn(clone, "pull", "--ff-only");
   if (!pulled.ok) throw new DeliveryFailure("2 (marketplace)", `${clone} could not be fast-forwarded (git pull --ff-only): ${pulled.out || pulled.error}`);
-  if (!gitIn(clone, "merge-base", "--is-ancestor", landed, "HEAD").ok) throw new DeliveryFailure("2 (marketplace)", `${clone} was fast-forwarded but does not hold the landed commit ${short(landed)}: origin's main does not carry it yet`);
-  log(`marketplace clone ${clone} holds ${short(landed)}`);
+  if (!gitIn(clone, "merge-base", "--is-ancestor", merged, "HEAD").ok) throw new DeliveryFailure("2 (marketplace)", `${clone} was fast-forwarded but does not hold the merged commit ${short(merged)}: origin's main does not carry it yet`);
+  log(`marketplace clone ${clone} holds ${short(merged)}`);
 }
 
 /** Step 3: the installed records are updated by the machine's update script. */
@@ -121,7 +121,7 @@ function updateInstalledRecords(root, env, steps) {
   log("installed plugin records updated");
 }
 
-/** Step 4: every installed plugin of the marketplace runs the version the landed commit carries. */
+/** Step 4: every installed plugin of the marketplace runs the version the merged commit carries. */
 function verifyInstalled(root, claudeDir, carried) {
   const installedFile = path.join(claudeDir, "plugins", "installed_plugins.json");
   let installed;
@@ -146,42 +146,42 @@ function listWorktrees(root, step) {
   return listed.out;
 }
 
-/** Step 5: the worktree that has main checked out (the live plugin folder) is on the landed commit. */
-function moveMainWorktree(root, landed) {
+/** Step 5: the worktree that has main checked out (the live plugin folder) is on the merged commit. */
+function moveMainWorktree(root, merged) {
   const worktrees = listWorktrees(root, "5 (preview)");
   // CP-277: a live check holds the folder on purpose and its end brings main to origin's main, so this failure must not send anyone to check main out under it.
   const check = liveCheckOf(worktrees);
-  if (check !== null) throw new DeliveryFailure("5 (preview)", `a live check of ${check.card} has ${check.path}, so the live plugin folder was not moved to ${short(landed)}; make live-check-end, run when that check is done, moves it, and nothing else of this delivery is left`);
+  if (check !== null) throw new DeliveryFailure("5 (preview)", `a live check of ${check.card} has ${check.path}, so the live plugin folder was not moved to ${short(merged)}; make live-check-end, run when that check is done, moves it, and nothing else of this delivery is left`);
   const preview = mainWorktreeOf(worktrees);
   // CP-194: a delivery that moved nothing must not read as delivered, so no worktree on main is a failure.
-  if (preview === null) throw new DeliveryFailure("5 (preview)", `no worktree of ${root} has main checked out, so the live plugin folder was not moved to ${short(landed)}; check main out in the preview worktree and deliver again`);
-  if (gitIn(preview, "merge-base", "--is-ancestor", landed, "HEAD").ok) {
-    log(`main worktree ${preview} already holds ${short(landed)}`);
+  if (preview === null) throw new DeliveryFailure("5 (preview)", `no worktree of ${root} has main checked out, so the live plugin folder was not moved to ${short(merged)}; check main out in the preview worktree and deliver again`);
+  if (gitIn(preview, "merge-base", "--is-ancestor", merged, "HEAD").ok) {
+    log(`main worktree ${preview} already holds ${short(merged)}`);
     return;
   }
-  const merged = gitIn(preview, "merge", "--ff-only", landed);
-  if (!merged.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${short(landed)}: ${merged.out || merged.error}`);
-  log(`main worktree ${preview} fast-forwarded to ${short(landed)}`);
+  const forwarded = gitIn(preview, "merge", "--ff-only", merged);
+  if (!forwarded.ok) throw new DeliveryFailure("5 (preview)", `${preview} (main) could not be fast-forwarded to ${short(merged)}: ${forwarded.out || forwarded.error}`);
+  log(`main worktree ${preview} fast-forwarded to ${short(merged)}`);
 }
 
 /**
- * Step 6: the repo's main folder is on the landed commit, with the branch it has checked out, if any. People and sessions work in that folder, so anything the move could lose
- * leaves it untouched and fails the step: changed tracked files, a commit main does not carry, an untracked or ignored file the landed commit would overwrite.
+ * Step 6: the repo's main folder is on the merged commit, with the branch it has checked out, if any. People and sessions work in that folder, so anything the move could lose
+ * leaves it untouched and fails the step: changed tracked files, a commit main does not carry, an untracked or ignored file the merged commit would overwrite.
  */
-function moveMainFolder(root, landed) {
+function moveMainFolder(root, merged) {
   const step = "6 (main folder)";
   const folder = mainFolderOf(listWorktrees(root, step));
-  const untouched = (why) => new DeliveryFailure(step, `${folder} was left untouched, so sessions opened there still load older instructions than ${short(landed)}: ${why}`);
+  const untouched = (why) => new DeliveryFailure(step, `${folder} was left untouched, so sessions opened there still load older instructions than ${short(merged)}: ${why}`);
   const at = gitIn(folder, "rev-parse", "HEAD");
   if (!at.ok) throw untouched(`the commit it stands on cannot be read: ${at.out || at.error}`);
-  if (at.out === landed) {
-    log(`main folder ${folder} already stands on ${short(landed)}`);
+  if (at.out === merged) {
+    log(`main folder ${folder} already stands on ${short(merged)}`);
     return;
   }
-  if (!gitIn(folder, "merge-base", "--is-ancestor", at.out, landed).ok) {
+  if (!gitIn(folder, "merge-base", "--is-ancestor", at.out, merged).ok) {
     // a delivery run again after a later one
     if (gitIn(folder, "merge-base", "--is-ancestor", at.out, "refs/remotes/origin/main").ok) {
-      log(`main folder ${folder} is already past ${short(landed)} on main`);
+      log(`main folder ${folder} is already past ${short(merged)} on main`);
       return;
     }
     throw untouched(`the commit it stands on, ${short(at.out)}, is not on main; push it to its card branch, put the folder on origin/main and deliver again`);
@@ -189,32 +189,32 @@ function moveMainFolder(root, landed) {
   const changed = gitIn(folder, "status", "--porcelain", "--untracked-files=no");
   if (!changed.ok) throw untouched(`its changed files cannot be read: ${changed.out || changed.error}`);
   if (changed.stdout.trim() !== "") throw untouched(`it has changed tracked files; commit or undo them and deliver again:\n${changed.stdout.trimEnd()}`);
-  // CP-380: by default git silently overwrites an ignored file the landed commit carries.
-  const moved = gitIn(folder, "merge", "--ff-only", "--no-overwrite-ignore", landed);
+  // CP-380: by default git silently overwrites an ignored file the merged commit carries.
+  const moved = gitIn(folder, "merge", "--ff-only", "--no-overwrite-ignore", merged);
   if (!moved.ok) throw untouched(moved.out || moved.error);
-  log(`main folder ${folder} stands on ${short(landed)}`);
+  log(`main folder ${folder} stands on ${short(merged)}`);
 }
 
 /** Delivers the commit `root` stands on, step by step. `steps.updateRecords` is the tests' seam for the machine's update script. */
 export function deliver(root, env, steps = { updateRecords }) {
   const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  const { landed, carried } = readLanded(root);
-  refreshMarketplace(claudeDir, carried.marketplace, landed);
+  const { merged, carried } = readMerged(root);
+  refreshMarketplace(claudeDir, carried.marketplace, merged);
   // CP-353: every desktop session here loads the live plugin folder, so a stale install record failing verify must not leave them all on the old plugin.
   const failures = [];
   attempt(failures, () => {
     updateInstalledRecords(root, env, steps);
     verifyInstalled(root, claudeDir, carried);
   });
-  attempt(failures, () => moveMainWorktree(root, landed));
-  attempt(failures, () => moveMainFolder(root, landed));
+  attempt(failures, () => moveMainWorktree(root, merged));
+  attempt(failures, () => moveMainFolder(root, merged));
   if (failures.length > 0) throw new DeliveryFailed(failures);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const branch = process.argv[2];
-    if (branch !== "main") throw new Error(`the landed branch must be main, the one the marketplace loads (got ${JSON.stringify(branch ?? "")}); run it as make deliver LANDED_BRANCH=main`);
+    if (branch !== "main") throw new Error(`the merged branch must be main, the one the marketplace loads (got ${JSON.stringify(branch ?? "")}); run it as make deliver LANDED_BRANCH=main`);
     deliver(path.resolve(SCRIPTS, ".."), process.env);
     console.log("delivered");
   } catch (e) {

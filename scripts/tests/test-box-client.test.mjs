@@ -29,19 +29,19 @@ async function withBox(t, options) {
   return box;
 }
 
-test("a run with no landing-class variable queues as a builder's", () => {
+test("a run with no batch-check-class variable queues as a builder's", () => {
   assert.equal(runClassOf({}), "builder");
   assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: "builder" }), "builder");
   assert.equal(runClassOf({ CLAUDE_CODE_SESSION_ID: "s", DANX_AGENT_TOKEN: "t" }), "builder");
 });
 
-test("the landing runner's class is taken from an environment that names no agent's shell", () => {
+test("the delivery runner's class is taken from an environment that names no agent's shell", () => {
   assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS }), BATTERY_CLASS);
   assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS, CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" }), BATTERY_CLASS);
 });
 
 for (const name of AGENT_SHELL_ENV_NAMES) {
-  test(`the landing class from an agent's shell (${name} set) is refused, naming the variable`, () => {
+  test(`the batch check class from an agent's shell (${name} set) is refused, naming the variable`, () => {
     assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS, [name]: "x" }), (error) => error instanceof BoxError && error.message.includes(name) && error.message.includes("refused"));
   });
 }

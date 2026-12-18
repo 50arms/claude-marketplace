@@ -2,7 +2,7 @@
 id: system.claude-plugins
 type: System
 title: "claude-plugins: the 50arms marketplace"
-summary: "The source of the 50arms Claude Code marketplace: the 50arms plugin that connects sessions to 50 Arms, the 50arms-theme plugin, and how a change is tested, landed and delivered."
+summary: "The source of the 50arms Claude Code marketplace: the 50arms plugin that connects sessions to 50 Arms, the 50arms-theme plugin, and how a change is tested, merged and delivered."
 schema_version: 3
 audience: [developer, agent]
 icon: layers

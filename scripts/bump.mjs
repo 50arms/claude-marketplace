@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// The bump command (`make bump RELEASE_SIZE=<patch|minor|major>`), a command step of the repo's landing profile that runs before the merge: the landing
+// The bump command (`make bump RELEASE_SIZE=<patch|minor|major>`), a command step of the repo's delivery profile that runs before the merge: the delivery
 // runner runs it in a clean worktree at the batch's head and commits what it changed into the batch's one release commit, so the version rides in the checked batch.
 // For each plugin whose directory the batch changed (its files between the merge base with origin/main and HEAD) it raises `version` in that plugin's
 // manifest above the highest version origin/main ever carried for it, by the size, and changes nothing else. A batch that changed no plugin's directory changes
 // nothing. A plugin whose manifest version at HEAD is already above that highest one was raised by this batch and is left as it is, so running it again changes nothing.
-// It commits, pushes, tests and validates nothing: the landing checks judge the batch and the runner lands it.
+// It commits, pushes, tests and validates nothing: the batch checks judge the batch and the runner merges it.
 // Exit 0 done (nothing to bump included), 1 refused or failed, with the reason on stderr. The last line it prints names what was raised.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { git } from "./lib/landing-check.mjs";
+import { git } from "./lib/batch-check.mjs";
 import { RELEASE_SIZES, compareVersions, manifestPath, raise, readMarketplace, versionOf } from "./lib/marketplace.mjs";
 
 /** The repo-relative paths that changed between `base` and HEAD, deletions included: a plugin whose files were removed changed too. */

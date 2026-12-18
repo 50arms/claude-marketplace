@@ -12,7 +12,7 @@ declare const setTimeout: (fn: () => void, ms: number) => unknown
 
 const CARD = 'AB-7'
 const WORKTREE = '/work/repo/.claude/worktrees/AB-7'
-const JOB_WORKTREE = '/work/repo/.claude/worktrees/landing-fix'
+const JOB_WORKTREE = '/work/repo/.claude/worktrees/batch-fix'
 const COMMAND = ['make', 'add-worktree', 'ID={card}']
 const DECLARED = { kind: 'declared' as const, repo: 'app', template: COMMAND, remote: 'acme/app' }
 
@@ -43,7 +43,7 @@ describe('where git says the session stands', () => {
     expect(isCardsWorktree(linked(null, 'elsewhere'), HELD)).toBe(false)
     expect(isCardsWorktree(MAIN, { ...HELD, tree: WORKTREE })).toBe(false)
     expect(isCardsWorktree(MAIN, { ...HELD, tree: MAIN.top, job: MAIN.top })).toBe(false)
-    expect(isCardsWorktree(linked('card/XY-9', 'landing-fix'), { ...HELD, job: JOB_WORKTREE })).toBe(true)
+    expect(isCardsWorktree(linked('card/XY-9', 'batch-fix'), { ...HELD, job: JOB_WORKTREE })).toBe(true)
     expect(isCardsWorktree(linked('card/XY-9', 'elsewhere'), { ...HELD, tree: '/work/repo/.claude/worktrees/elsewhere' })).toBe(true)
     const settled = { ...HELD, stays: '/work/repo' }
     expect([isCardsWorktree(MAIN, settled), isRightPlace(MAIN, settled), isRightPlace(MAIN, HELD)]).toEqual([false, true, false])

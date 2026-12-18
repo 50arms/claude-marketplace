@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// CP-193: the line-ending check of the landing runner's batch (`make line-endings`). Fails when a file of the batch (a file the
+// CP-193: the line-ending check of the delivery runner's batch (`make line-endings`). Fails when a file of the batch (a file the
 // range DANX_BATTERY_BASE..DANX_BATTERY_HEAD adds or changes) holds a CRLF line ending, naming each file. CP-135 turned 19 files into about
 // 10,000 diff lines this way, and `50arms/** -text` (.gitattributes) means git never rewrites a plugin file's endings, so only a check refuses it.
-// Exit 0 clean, 1 files with CRLF, 79 the check could not run (lib/landing-check.mjs).
+// Exit 0 clean, 1 files with CRLF, 79 the check could not run (lib/batch-check.mjs).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { batchRange, changedFiles, exitFor } from "./lib/landing-check.mjs";
+import { batchRange, changedFiles, exitFor } from "./lib/batch-check.mjs";
 
 /** A file with a NUL in its first 8000 bytes is binary (git's own rule): its bytes are no line endings. */
 const BINARY_SNIFF_BYTES = 8000;

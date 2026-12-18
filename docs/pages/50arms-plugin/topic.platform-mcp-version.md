@@ -184,4 +184,4 @@ served on a degraded path.**
   people's plugins update themselves, after which an out-of-date plugin breaks loudly
   with its update step.
 - When a running session cannot work with a change, set the release size (see the
-  `topic.landing-and-release`).
+  `topic.delivery-and-release`).

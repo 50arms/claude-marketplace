@@ -306,7 +306,7 @@ describe('a connect answer whose naming is needed (CP-93)', () => {
   })
 
   test("the model's connect is served with the thread's real title, so a thread still titled for an older card is renamed whatever title the model passed (CP-219); the call itself goes out as the model sent it (CP-341)", async ($, on) => {
-    const STALE = 'Dunnock: DX-9163 Fix landing batch 182'
+    const STALE = 'Dunnock: DX-9163 Fix delivery batch 182'
     const sent: unknown[] = []
     const asSent: unknown[] = []
     let world: any = null

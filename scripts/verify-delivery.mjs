@@ -2,7 +2,7 @@
 //
 // Post-delivery check for the delivery command (scripts/deliver.mjs; DX-3057).
 //
-// After the landing runner lands a plugin's version bump and scripts/deliver.mjs runs
+// After the delivery runner merges a plugin's version bump and scripts/deliver.mjs runs
 // update-plugins.sh, this proves the bump is actually LIVE on this
 // machine rather than assuming a zero exit from update-plugins.sh means
 // so. It reads this machine's installed_plugins.json + plugin cache

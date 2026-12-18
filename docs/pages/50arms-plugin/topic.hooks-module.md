@@ -1,8 +1,8 @@
 ---
 id: topic.hooks-module
 type: Topic
-title: "The 50arms plugin's one native hooks module: layout, the $ rule, links in the band, tests, the hooks-modules landing check and the validated Claude Code CLI"
-summary: "How the 50arms plugin's hooks are one function-hook module the engine loads whole or not at all, where each kind of code lives, how band controls open pages, how its tests run, what the hooks-modules landing check needs and which Claude Code CLI version is validated."
+title: "The 50arms plugin's one native hooks module: layout, the $ rule, links in the band, tests, the hooks-modules batch check and the validated Claude Code CLI"
+summary: "How the 50arms plugin's hooks are one function-hook module the engine loads whole or not at all, where each kind of code lives, how band controls open pages, how its tests run, what the hooks-modules batch check needs and which Claude Code CLI version is validated."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
@@ -28,7 +28,7 @@ that the Claude Code engine calls at moments of a session (a prompt, a tool call
 session start, a compaction) and that can read the session and call tools through a
 host object written `$`. The plugin ships its hooks as **one module**, and this page
 explains how that module is laid out, how its band controls open pages, how its tests
-run, what the `hooks-modules` landing check does, and which Claude Code CLI version the
+run, what the `hooks-modules` batch check does, and which Claude Code CLI version the
 plugin is validated on. The relay, the plan tab and the permission check that live in
 this module have their own pages: `topic.plan-event-relay` and
 `topic.plan-tab-and-permissions`.
@@ -41,8 +41,8 @@ plan band, `/50arms-plan`, the relay, the stamp and event text, and the reports.
 
 The engine loads a module whole or not at all, and `claude plugin validate` names a
 module that would fail to load. So no hook runs half-broken beside the others, and the
-`hooks-modules` landing check refuses a batch whose module does not validate (see the
-landing check below).
+`hooks-modules` batch check refuses a batch whose module does not validate (see the
+batch check below).
 
 `50arms/scripts/` holds only:
 
@@ -88,9 +88,9 @@ tool call.
 - `claude plugin validate 50arms` is the loud check: in the desktop app a module that fails
   to load says nothing.
 
-## The `hooks-modules` landing check and the `tests` check
+## The `hooks-modules` batch check and the `tests` check
 
-The `hooks-modules` landing check (`make hooks-modules`) runs `claude plugin validate` for
+The `hooks-modules` batch check (`make hooks-modules`) runs `claude plugin validate` for
 any plugin whose `hooks.json` declares `modules`. The `tests` check runs the affected tests
 (`npm test`). Either failing makes the batch red.
 

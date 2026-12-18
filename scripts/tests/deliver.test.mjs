@@ -1,7 +1,7 @@
 import "../../50arms/tests/designated-test-container.mjs";
 // CP-194: the delivery command (scripts/deliver.mjs, `make deliver LANDED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
 // six steps fails the command with its own message; a failed step 1 or 2 stops everything, a failed records step (3, 4) still lets the main worktree (5) and the repo's
-// main folder (6) move, and the command fails naming every failed step. A complete run leaves the marketplace clone, the records and the main worktree on the landed commit.
+// main folder (6) move, and the command fails naming every failed step. A complete run leaves the marketplace clone, the records and the main worktree on the merged commit.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -22,7 +22,7 @@ const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 const manifest = (version) => `${JSON.stringify({ name: "a", version }, null, 2)}\n`;
 
 /**
- * A world: a bare `origin`, a landing checkout (a worktree of `main`'s repo, standing on the landed commit), a `preview` worktree with main checked out,
+ * A world: a bare `origin`, a batch checkout (a worktree of `main`'s repo, standing on the merged commit), a `preview` worktree with main checked out,
  * a marketplace clone of origin under a scratch Claude config folder, and installed records and a cache at the OLD version unless `delivered`.
  */
 function world({ delivered = false, clone = true, installedVersion = "1.0.0" } = {}) {
@@ -42,15 +42,15 @@ function world({ delivered = false, clone = true, installedVersion = "1.0.0" } =
   git(work, "push", "-q", "origin", "main");
   const config = path.join(base, "claude");
   if (clone) git(base, "clone", "-q", origin, path.join(config, "plugins", "marketplaces", "mk"));
-  // the landed commit: a bump, pushed
+  // the merged commit: a bump, pushed
   fs.writeFileSync(path.join(work, "a", ".claude-plugin", "plugin.json"), manifest("1.0.1"));
-  fs.writeFileSync(path.join(work, "a", "added.txt"), "landed\n");
+  fs.writeFileSync(path.join(work, "a", "added.txt"), "merged\n");
   git(work, "add", "-A");
   git(work, "commit", "-qm", "v1.0.1");
   git(work, "push", "-q", "origin", "main");
-  const landed = git(work, "rev-parse", "HEAD");
-  // `work` becomes the landing checkout, detached on the landed commit; `preview` is a second worktree holding main at the commit before
-  git(work, "checkout", "-q", "--detach", landed);
+  const merged = git(work, "rev-parse", "HEAD");
+  // `work` becomes the batch checkout, detached on the merged commit; `preview` is a second worktree holding main at the commit before
+  git(work, "checkout", "-q", "--detach", merged);
   const preview = path.join(base, "preview");
   git(work, "worktree", "add", "-q", "--detach", preview, "HEAD~1");
   git(preview, "switch", "-q", "-C", "main");
@@ -60,19 +60,19 @@ function world({ delivered = false, clone = true, installedVersion = "1.0.0" } =
     fs.mkdirSync(path.join(config, "plugins", "cache", "mk", "a", version), { recursive: true });
   };
   record(delivered ? "1.0.1" : installedVersion);
-  return { work, preview, config, landed, record, env: { CLAUDE_CONFIG_DIR: config } };
+  return { work, preview, config, merged, record, env: { CLAUDE_CONFIG_DIR: config } };
 }
 
 /**
- * A world delivered from a checkout of its own, as the landing runner's is, so the repo's main folder (`main`, the worktree git lists first) is a folder the delivery has to move:
- * it stands one commit behind the landed one, on a bare commit.
+ * A world delivered from a checkout of its own, as the delivery runner's is, so the repo's main folder (`main`, the worktree git lists first) is a folder the delivery has to move:
+ * it stands one commit behind the merged one, on a bare commit.
  */
 function worldWithMainFolderBehind(options = { delivered: true }) {
   const w = world(options);
-  const landing = path.join(path.dirname(w.work), "landing");
-  git(w.work, "worktree", "add", "-q", "--detach", landing, w.landed);
+  const delivery = path.join(path.dirname(w.work), "delivery");
+  git(w.work, "worktree", "add", "-q", "--detach", delivery, w.merged);
   git(w.work, "checkout", "-q", "--detach", "HEAD~1");
-  return { ...w, main: w.work, work: landing };
+  return { ...w, main: w.work, work: delivery };
 }
 
 const headOf = (dir) => git(dir, "rev-parse", "HEAD");
@@ -107,7 +107,7 @@ test("carriedVersions reads the versions the checkout's manifests carry", () => 
   assert.deepEqual(carriedVersions(w.work), { marketplace: "mk", plugins: [{ name: "a", version: "1.0.1" }] });
 });
 
-test("a complete delivery: the clone holds the landed commit, the records are verified, main's worktree is fast-forwarded", async () => {
+test("a complete delivery: the clone holds the merged commit, the records are verified, main's worktree is fast-forwarded", async () => {
   const w = world();
   await quiet(() =>
     deliver(w.work, w.env, {
@@ -117,8 +117,8 @@ test("a complete delivery: the clone holds the landed commit, the records are ve
       },
     }),
   );
-  assert.equal(git(path.join(w.config, "plugins", "marketplaces", "mk"), "rev-parse", "HEAD"), w.landed);
-  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
+  assert.equal(git(path.join(w.config, "plugins", "marketplaces", "mk"), "rev-parse", "HEAD"), w.merged);
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.merged);
 });
 
 test("a delivery run again on what it delivered changes nothing and still succeeds", async () => {
@@ -126,7 +126,7 @@ test("a delivery run again on what it delivered changes nothing and still succee
   const steps = { updateRecords: () => ok };
   await quiet(() => deliver(w.work, w.env, steps));
   await quiet(() => deliver(w.work, w.env, steps));
-  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.merged);
 });
 
 test("step 2 fails naming the missing marketplace clone, and the records are never touched", async () => {
@@ -137,32 +137,32 @@ test("step 2 fails naming the missing marketplace clone, and the records are nev
     (e) => e instanceof DeliveryFailure && /delivery step 2 \(marketplace\) failed: .*no marketplace clone/.test(e.message),
   );
   assert.equal(touched, false);
-  assert.notEqual(git(w.preview, "rev-parse", "HEAD"), w.landed);
+  assert.notEqual(git(w.preview, "rev-parse", "HEAD"), w.merged);
 });
 
-test("step 2 fails when the clone does not hold the landed commit once fast-forwarded", async () => {
+test("step 2 fails when the clone does not hold the merged commit once fast-forwarded", async () => {
   const w = world();
-  // the landed commit exists locally only: origin does not carry it
+  // the merged commit exists locally only: origin does not carry it
   git(w.work, "commit", "-q", "--allow-empty", "-m", "unpushed");
   await assert.rejects(
     quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })),
-    /delivery step 2 \(marketplace\) failed: .*does not hold the landed commit/,
+    /delivery step 2 \(marketplace\) failed: .*does not hold the merged commit/,
   );
 });
 
-test("step 3 fails with the update script's own output, and the main worktree still moves to the landed commit", async () => {
+test("step 3 fails with the update script's own output, and the main worktree still moves to the merged commit", async () => {
   const w = world();
   await assert.rejects(
     quiet(() => deliver(w.work, w.env, { updateRecords: () => ({ ok: false, out: "no claude CLI" }) })),
     /delivery step 3 \(records\) failed: .*no claude CLI/,
   );
-  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.merged);
 });
 
-test("step 4 fails when the records still name the old version, and the main worktree still moves to the landed commit", async () => {
+test("step 4 fails when the records still name the old version, and the main worktree still moves to the merged commit", async () => {
   const w = world();
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 4 \(verify\) failed: a is not running v1\.0\.1/);
-  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.landed);
+  assert.equal(git(w.preview, "rev-parse", "HEAD"), w.merged);
 });
 
 test("a delivery whose records part and main worktree both fail names both failed steps", async () => {
@@ -183,11 +183,11 @@ test("step 5 fails when main's worktree cannot be fast-forwarded", async () => {
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: .*could not be fast-forwarded/);
 });
 
-test("step 5 leaves a main worktree that is already ahead of the landed commit alone", async () => {
+test("step 5 leaves a main worktree that is already ahead of the merged commit alone", async () => {
   const w = world({ delivered: true });
   git(w.preview, "config", "user.email", "t@example.com");
   git(w.preview, "config", "user.name", "t");
-  git(w.preview, "merge", "-q", "--ff-only", w.landed);
+  git(w.preview, "merge", "-q", "--ff-only", w.merged);
   git(w.preview, "commit", "-q", "--allow-empty", "-m", "newer");
   const newer = git(w.preview, "rev-parse", "HEAD");
   await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
@@ -207,18 +207,18 @@ test("step 5 names the live check that has the folder and how it ends", async ()
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 5 \(preview\) failed: a live check of CP-7 has .*make live-check-end/);
 });
 
-test("step 6 moves the repo's main folder, on a bare commit, to the landed commit", async () => {
+test("step 6 moves the repo's main folder, on a bare commit, to the merged commit", async () => {
   const w = worldWithMainFolderBehind();
   await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
-  assert.equal(headOf(w.main), w.landed);
-  assert.equal(fs.readFileSync(path.join(w.main, "a", "added.txt"), "utf8"), "landed\n");
+  assert.equal(headOf(w.main), w.merged);
+  assert.equal(fs.readFileSync(path.join(w.main, "a", "added.txt"), "utf8"), "merged\n");
 });
 
 test("step 6 moves the main folder's branch with it when the folder is on one", async () => {
   const w = worldWithMainFolderBehind();
   git(w.main, "switch", "-q", "-c", "card/x");
   await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
-  assert.equal(headOf(w.main), w.landed);
+  assert.equal(headOf(w.main), w.merged);
   assert.equal(git(w.main, "branch", "--show-current"), "card/x");
 });
 
@@ -231,7 +231,7 @@ test("step 6 leaves a main folder with a changed tracked file untouched and says
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 6 \(main folder\) failed: .*changed tracked files.*\n.*marketplace\.json/);
   assert.equal(headOf(w.main), before);
   assert.equal(fs.readFileSync(marketplace, "utf8"), edited);
-  assert.equal(headOf(w.preview), w.landed);
+  assert.equal(headOf(w.preview), w.merged);
 });
 
 test("step 6 leaves a main folder on a commit that is not on main untouched and says so", async () => {
@@ -243,7 +243,7 @@ test("step 6 leaves a main folder on a commit that is not on main untouched and 
 });
 
 for (const ignored of [false, true]) {
-  test(`step 6 never overwrites an ${ignored ? "ignored" : "untracked"} file of the main folder that the landed commit carries`, async () => {
+  test(`step 6 never overwrites an ${ignored ? "ignored" : "untracked"} file of the main folder that the merged commit carries`, async () => {
     const w = worldWithMainFolderBehind();
     const before = headOf(w.main);
     if (ignored) fs.appendFileSync(path.join(w.main, ".git", "info", "exclude"), "added.txt\n");
@@ -256,17 +256,17 @@ for (const ignored of [false, true]) {
 
 test("step 6 leaves a main folder that already stands on a newer commit of main alone", async () => {
   const w = worldWithMainFolderBehind();
-  git(w.main, "checkout", "-q", "--detach", w.landed);
-  git(w.main, "commit", "-q", "--allow-empty", "-m", "landed later");
+  git(w.main, "checkout", "-q", "--detach", w.merged);
+  git(w.main, "commit", "-q", "--allow-empty", "-m", "merged later");
   git(w.main, "push", "-q", "origin", "HEAD:main");
   const newer = headOf(w.main);
   await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
   assert.equal(headOf(w.main), newer);
 });
 
-test("step 6 succeeds on a main folder that already stands on the landed commit, its changed files kept", async () => {
+test("step 6 succeeds on a main folder that already stands on the merged commit, its changed files kept", async () => {
   const w = worldWithMainFolderBehind();
-  git(w.main, "checkout", "-q", "--detach", w.landed);
+  git(w.main, "checkout", "-q", "--detach", w.merged);
   const added = path.join(w.main, "a", "added.txt");
   fs.writeFileSync(added, "edited\n");
   await quiet(() => deliver(w.work, w.env, { updateRecords: () => ok }));
@@ -278,7 +278,7 @@ test("the main folder still moves when a live check holds the live plugin folder
   git(w.main, "worktree", "lock", "--reason", liveCheckLock("CP-7"), w.preview);
   git(w.preview, "checkout", "-q", "--detach");
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /^Error: delivery step 5 \(preview\) failed: a live check of CP-7 has [^\n]*$/);
-  assert.equal(headOf(w.main), w.landed);
+  assert.equal(headOf(w.main), w.merged);
 });
 
 test("gitBash: Git for Windows' bash by path on Windows, failing loudly naming where it looked; bash elsewhere", () => {
@@ -293,16 +293,16 @@ test("step 4 fails when none of the marketplace's plugins is installed on this m
   await assert.rejects(quiet(() => deliver(w.work, w.env, { updateRecords: () => ok })), /delivery step 4 \(verify\) failed: none of a is installed from mk/);
 });
 
-test("step 1 fails when the checkout has no landed commit to read", async () => {
+test("step 1 fails when the checkout has no merged commit to read", async () => {
   const w = world();
   await assert.rejects(quiet(() => deliver(tmp("not-a-repo-"), w.env, { updateRecords: () => ok })), /delivery step 1 \(read\) failed/);
 });
 
-test("the command refuses a landed branch other than main and changes nothing", () => {
+test("the command refuses a merged branch other than main and changes nothing", () => {
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "deliver.mjs");
   for (const args of [["feature"], []]) {
     const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /landed branch must be main/);
+    assert.match(r.stderr, /merged branch must be main/);
   }
 });

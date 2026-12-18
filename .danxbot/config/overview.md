@@ -13,7 +13,7 @@ auto-update to whatever VERSION each plugin advertises.
   rules/*.md                    # always-on rule files
   agents/*.md                   # subagent definitions
 .claude-plugin/marketplace.json # declares every plugin dir (source of truth)
-Makefile                        # the landing commands: the six checks, `bump` (before the merge), `deliver` (after it)
+Makefile                        # the delivery commands: the six checks, `bump` (before the merge), `deliver` (after it)
 scripts/bump.mjs, scripts/deliver.mjs   # what `make bump` and `make deliver` run
 ```
 
@@ -29,8 +29,8 @@ edit→bump→ship flow is in `workflow.md`.
 
 This repo is a **host-mode** danxbot connected repo. The worker runs on the
 operator host (`make launch-worker-host BOARD=claude-plugins-main`). A card
-reaches `origin/main` only through `npm run land`: the landing runner, which
+reaches `origin/main` only through `npm run deliver`: the delivery runner, which
 runs on the operator host with the operator's `git@github-newms87` SSH key,
-runs the checks that the steps of the board's landing profile name on the batch
+runs the checks that the steps of the board's delivery profile name on the batch
 and pushes it. There is no Docker worker for this repo (a container would lack the
 SSH key).

@@ -42,5 +42,5 @@ main conversation. The plugin keeps only the text that keeps itself working
 - **Compaction** — the per-agent compaction handshake.
 - **Updates, the store and the platform MCP** — restarting onto a new
   version, the store file, and how the platform MCP's version is chosen.
-- **Testing, landing and release** — the one test container, the landing
+- **Testing, delivery and release** — the one test container, the batch
   checks and how a release reaches this machine.
