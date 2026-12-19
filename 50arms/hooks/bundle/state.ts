@@ -4,7 +4,8 @@
 import { replacesConversation, startMoment } from '../context/events'
 import { mainContext, rewindTold } from './bundle'
 import { fitDelivery, type Item } from './fit'
-import { NO_HOLDS } from './hold'
+import { isLateLine } from './floor'
+import { NO_HOLDS, OWED_ARRIVED } from './hold'
 import { EMPTY_QUEUE, enqueueDelivery, type Item as Report } from './reports'
 import type { Behavior, MomentAt, MomentTry, OwedEvent, PendingStart, RoleClaim, Told } from '../../types'
 
@@ -129,11 +130,20 @@ export function hookTold(cur: Behavior, by: Teller, ids: ReadonlySet<string>, { 
   const own = fresh.filter(i => i.tryId === undefined || tries.some(t => t.id === i.tryId))
   if (by.isStopped()) return { next: keepItems(left, key, own.filter(i => i.lead === true)), items: [], tries, wereKept: [] }
   if (defers) return { next: keepItems(left, key, own), items: [], tries, wereKept: [] }
-  if (!isRead) return { next: left, items: own, tries, wereKept: [] }
-  const before = left.kept[key] ?? []
-  const fitted = fitDelivery(before, own)
-  return { next: { ...left, kept: keptAs(left.kept, key, fitted.keep) }, items: fitted.deliver, tries, wereKept: fitted.deliver.filter(i => before.includes(i)) }
+  if (!isRead) return { next: left, items: oneState(trueNow(left, key, own)), tries, wereKept: [] }
+  const before = trueNow(left, key, left.kept[key] ?? [])
+  const fitted = fitDelivery(before, trueNow(left, key, own))
+  return { next: { ...left, kept: keptAs(left.kept, key, fitted.keep) }, items: oneState(fitted.deliver), tries, wereKept: fitted.deliver.filter(i => before.includes(i)) }
 }
+
+// What one delivery says of a context's instructions is true as it is delivered, whichever hook worded it. A line that says they are late (an earlier hook's kept one too) is left out once the context is no longer held past this delivery
+// (`trueNow`), and a delivery that still says they are late never also says they arrived (`oneState`): the texts that did arrive are told beside the late line alone.
+const trueNow = (cur: Behavior, key: string, items: readonly Item[]): Item[] => (staysHeld(cur, key) ? [...items] : items.filter(i => !isLateLine(i.text)))
+const oneState = (items: Item[]): Item[] => (items.some(i => isLateLine(i.text)) ? items.filter(i => i.text !== OWED_ARRIVED) : items)
+
+// A hold placed for a text that could not be delivered ends once the context owes nothing more: no start event, no moment (one a hook is telling now may still fail) and no text to tell again (register.tsx `releaseWhenDelivered` ends it).
+export const holdEndsDelivered = (cur: Behavior, key: string): boolean => cur.holds[key]?.undelivered === true && !textsWait(cur, key)
+const staysHeld = (cur: Behavior, key: string): boolean => cur.holds[key] !== undefined && !holdEndsDelivered(cur, key)
 
 // The prompt a hook told all this with did not enter: its tries and what had been kept go back as if it had not delivered, and what did not fit of its tries goes, since they are read again. A conversation replaced since is told only what was kept and is no role.
 export function promptRefused(cur: Behavior, by: Teller, { tries, wereKept }: Delivered): Behavior {
