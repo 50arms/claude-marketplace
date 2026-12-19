@@ -53,6 +53,27 @@ for (const surface of SURFACES) {
       expect(later).not.toContain('start moment text')
     })
 
+    test('a start whose reads keep outlasting the hook is told the loading line once and then the hold line, never left with neither', async ($, on) => {
+      const d = await started($, on)
+      await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: OWN_SESSION.session_id, transcript_path: '/work/main.jsonl' })
+      d.world.momentDelayMs = CONTEXT_DEADLINE_MS + 2_000
+      const late = async (call: () => Promise<any>) => {
+        const pending = call()
+        await d.clock.advance(CONTEXT_DEADLINE_MS + 2_000)
+        return await pending
+      }
+      expect(((await late(() => $.prompt.submit({ text: 'hello' }))).context ?? []).join('\n')).toMatch(/are loading/)
+      // the start stays owed and the context held: the next call says nothing new
+      expect(said(await late(() => tool($)))).not.toMatch(LATE)
+      await d.clock.advance(RETRY_WINDOW_MS)
+      expect(said(await late(() => tool($)))).toMatch(/CRITICAL/)
+      d.world.momentDelayMs = 0
+      await d.clock.advance(MIN)
+      const told = said(await tool($))
+      expect(told).toContain('start moment text')
+      expect(told).not.toMatch(LATE)
+    })
+
     test('a delivery whose later moment read fails carries the texts that arrived and the hold line, never the line that says they arrived', async ($, on) => {
       const d = await started($, on)
       await firstPrompt($, 'startup')

@@ -4776,10 +4776,11 @@ async function renderStart($: any, taken: MomentTry, budget: Budget): Promise<St
 }
 
 // A start the plugin could not read for, whatever failed, is owed: only an answer that says the session is signed out drops one. A session known to be signed in (`known`, or by its view) is also held, and told the loading line; any other is told nothing.
+// The hold is one for a text not yet delivered, so a current bundle never ends it while the start is owed: it lasts until the start is told, or reaches the hold line.
 // Null when the try is no longer there.
 async function startUnread($: any, taken: MomentTry, budget: Budget, failure: Failure, known: boolean): Promise<Texts | null> {
   if (!known && !(await signedInWithAgent($))) return (await oweTry($, budget, taken)) ? [] : null
-  const held = await oweHeld($, budget, taken, failure, false)
+  const held = await oweHeld($, budget, taken, failure, true)
   return held === null ? null : asGroups(held.text)
 }
 
