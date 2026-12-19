@@ -1,7 +1,7 @@
 import type { PlanView, RelayState, StatusBreakdown } from '../../types'
 import { CARD_REF } from './card-ref'
 import { STEP_WORDS, type StartupStatus } from './startup'
-import { BAND_CONTROL_CHROME_COLS, BAND_GAP_COLS, BAND_INDICATOR_COLS, BAND_NAME_MIN_COLS, BAND_SPARE_COLS, BRAND, DANGER, NO_AGENT_LABEL, LOAD_FAILED_LABEL, PROBLEM_GLYPH, SUCCESS, WARNING, SIGNED_OUT_LABEL, KEY_REVOKED_FOOTER, NO_EVENT_STATUS, LISTENER_STARTING_REASON, BLOCKED_LABEL, keyRevokedLabel } from './config'
+import { BAND_CONTROL_CHROME_COLS, BAND_GAP_COLS, BAND_INDICATOR_COLS, BAND_NAME_MIN_COLS, BAND_SPARE_COLS, BRAND, DANGER, NO_AGENT_LABEL, LOAD_FAILED_LABEL, PROBLEM_GLYPH, SUCCESS, WARNING, SIGNED_OUT_LABEL, KEY_REVOKED_FOOTER, NO_EVENT_STATUS, BLOCKED_LABEL, keyRevokedLabel } from './config'
 
 // the band badge's label: a warning glyph and the number of plan cards waiting on a person, the same number the plan's Needs You tab
 // shows (cards, not problems), '' for none (the badge is then not drawn). It is a link, not label text: see band.tsx.
@@ -280,7 +280,7 @@ export function eventsWarning(v: PlanView, relay: RelayState): string | null {
 // whether the dashboard reads the connected session's listener as still starting: `unattached` inside its start-up grace, which it says is
 // normal. That is no warning; the plan is loaded again until the reading changes (register.tsx `holdListenerRecheck`).
 export function listenerStarting(v: PlanView): boolean {
-  return v.connected !== null && v.listener?.state === 'unattached' && v.listener.reason === LISTENER_STARTING_REASON
+  return v.connected !== null && v.listener?.state === 'unattached' && v.listener.starting
 }
 
 // the reason behind the events warning, for the one toast the transition into it draws: the relay's own detail when the relay

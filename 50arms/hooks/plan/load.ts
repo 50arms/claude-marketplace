@@ -92,10 +92,10 @@ async function readPlan(call: Call, refreshedAt: string): Promise<PlanView> {
   const session = list.body.session
   const connectedId: number | null = session?.plan_id ?? null
   // an absent or null status is the "no status" line; a present one that is not {state: string,
-  // nextStep: string | null, reason: string | null} cannot be read, so the load fails (never nulled to the no-status line).
+  // nextStep: string | null, starting: boolean} cannot be read, so the load fails (never nulled to the no-status line).
   const listener = readListener(list.body.sessionListenerAttached)
   if (listener === MALFORMED_LISTENER) {
-    return { ...EMPTY, phase: 'load-failed', error: 'GET /api/plan-sessions/me answered a sessionListenerAttached that is not {state: string, nextStep: string | null, reason: string | null}: cannot show the event status' }
+    return { ...EMPTY, phase: 'load-failed', error: 'GET /api/plan-sessions/me answered a sessionListenerAttached that is not {state: string, nextStep: string | null, starting: boolean}: cannot show the event status' }
   }
   // the agent the session signs in as and the card it holds, from the same session row
   const holds = readSessionHolds(session)
@@ -194,8 +194,8 @@ function readListener(raw: any): ListenerStatus | null | typeof MALFORMED_LISTEN
   if (raw === null || raw === undefined) return null
   if (typeof raw !== 'object' || typeof raw.state !== 'string') return MALFORMED_LISTENER
   if (raw.nextStep !== null && typeof raw.nextStep !== 'string') return MALFORMED_LISTENER
-  if (raw.reason !== null && typeof raw.reason !== 'string') return MALFORMED_LISTENER
-  return { state: raw.state, nextStep: raw.nextStep, reason: raw.reason }
+  if (typeof raw.starting !== 'boolean') return MALFORMED_LISTENER
+  return { state: raw.state, nextStep: raw.nextStep, starting: raw.starting }
 }
 
 // The percent of a card's acceptance criteria that pass (rounded), null for a card with none, or the reason the answer cannot be read.

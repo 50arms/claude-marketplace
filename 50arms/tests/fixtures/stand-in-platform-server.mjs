@@ -19,7 +19,7 @@ const orderSection = { label: "rule", kind: "rule", text: UPDATE_ORDER, chars: U
 const ROUTES = {
   "/api/plan-sessions/me": () => ({
     session: { session_id: process.env.CLAUDE_CODE_SESSION_ID, plan_id: null, plan_name: null, card_id: "AB-1", card_title: "A card", agent: { id: 1, name: "Wren" }, ready: null },
-    sessionListenerAttached: { attached: true, state: "healthy", nextStep: null, reason: null },
+    sessionListenerAttached: { attached: true, state: "healthy", nextStep: null, starting: false, reason: null },
     ready_loop: null,
     dashboard_url: "http://127.0.0.1:1",
     ...(UPDATE_ORDER === undefined ? {} : { clientVersions: { outdated: true, mcp: { version: "0.1.1", required: "0.1.2" }, plugin: { version: "0.0.1", required: null } } }),

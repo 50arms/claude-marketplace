@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // server's state otherwise, never silent without a listener. The band draws sign-in, the plan and Disconnect only (the band file's tests).
 import { describe, expect } from 'claude-code/testing'
 
-import { LISTENER_STARTING_REASON, LISTENER_STARTING_RECHECK_MS, NO_EVENT_STATUS } from '../hooks/plan/config'
+import { LISTENER_STARTING_RECHECK_MS, NO_EVENT_STATUS } from '../hooks/plan/config'
 import { EVENTS_TOAST_GRACE_MS } from '../hooks/plan/startup'
 import { test, LISTENER_STATES, eventsWarned, NEXT_STEP, SURFACES, dashboard, footerText, mountIndicator, startSession, forceRefresh } from './plan-kit'
 
@@ -73,8 +73,8 @@ for (const surface of SURFACES) {
       ['a state that is not a string', { attached: true, state: 5, nextStep: null }],
       ['a next step that is neither a string nor null', { attached: true, state: 'stopped', nextStep: 7 }],
       ['no nextStep at all', { attached: true, state: 'stopped' }],
-      ['no reason at all', { attached: true, state: 'stopped', nextStep: null }],
-      ['a reason that is neither a string nor null', { attached: true, state: 'stopped', nextStep: null, reason: 3 }],
+      ['no starting field at all', { attached: true, state: 'stopped', nextStep: null, reason: { text: 'x' } }],
+      ['a starting field that is not a boolean', { attached: true, state: 'unattached', nextStep: null, starting: 'true', reason: { text: 'x' } }],
       ['a status that is not an object', 'healthy'],
     ] as const) {
       test(`${name}: the load fails, the footer reads 50 Arms load failed, and no events warning is drawn`, async ($, on) => {
@@ -137,11 +137,11 @@ for (const surface of SURFACES) {
       expect(d.toasts.filter(t => t.startsWith('events: relay stopped'))).toEqual(['events: relay stopped. Connect this session to a plan with session_connect'])
     })
 
-    // CP-399: the dashboard answers `unattached` with reason `listener.starting` until the listener's first heartbeat, and says that is normal
+    // CP-399: the dashboard answers `unattached` with `starting: true` until the listener's first heartbeat, and says that is normal
     const sessionReads = (d: any) => d.api.filter((a: any) => a.path === '/api/plan-sessions/me').length
 
     test('a listener the dashboard reads as starting stores no events warning and toasts nothing', async ($, on) => {
-      const d = dashboard(on, { listener: 'unattached', listenerReason: LISTENER_STARTING_REASON })
+      const d = dashboard(on, { listener: 'unattached', listenerStarting: true })
       await startSession($, d, surface)
       await d.clock.advance(EVENTS_TOAST_GRACE_MS)
       expect(eventsWarned(d)).toBeNull()
@@ -151,11 +151,11 @@ for (const surface of SURFACES) {
     })
 
     test('a listener still unattached once the dashboard grace has passed is toasted once, with the next step', async ($, on) => {
-      const d = dashboard(on, { listener: 'unattached', listenerReason: LISTENER_STARTING_REASON })
+      const d = dashboard(on, { listener: 'unattached', listenerStarting: true })
       await startSession($, d, surface)
       await d.clock.advance(EVENTS_TOAST_GRACE_MS)
       const before = sessionReads(d)
-      // the grace has ended: the dashboard answers the state with no starting reason
+      // the grace has ended: the dashboard answers the state with starting false
       d.setListener('unattached')
       await d.clock.advance(LISTENER_STARTING_RECHECK_MS)
       expect(sessionReads(d)).toBeGreaterThan(before)
@@ -165,7 +165,7 @@ for (const surface of SURFACES) {
     })
 
     test('a starting listener that comes up healthy is never toasted, and the plan is not loaded again for it', async ($, on) => {
-      const d = dashboard(on, { listener: 'unattached', listenerReason: LISTENER_STARTING_REASON })
+      const d = dashboard(on, { listener: 'unattached', listenerStarting: true })
       await startSession($, d, surface)
       d.setListener('healthy')
       await d.clock.advance(LISTENER_STARTING_RECHECK_MS)

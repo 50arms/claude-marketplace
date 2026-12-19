@@ -191,13 +191,14 @@ session, the first dashboard answer) is never a toast.
 - An event-relay fault raised in the first `EVENTS_TOAST_GRACE_MS` of a session is held and
   told after it if it is still true. The relay-fault toast itself stays (operator,
   2026-10-22).
-- A listener the dashboard reads as `unattached` with the reason `listener.starting`
-  (`LISTENER_STARTING_REASON`) is waiting for its first heartbeat inside the dashboard's
+- A listener whose reading (`sessionListenerAttached`) is `unattached` with `starting: true`
+  (a boolean the dashboard always sends, true only inside its start-up grace; a reading without it
+  fails the plan load) is waiting for its first heartbeat inside the dashboard's
   start-up grace, which the dashboard calls normal: it is no events warning and no toast
   (`listenerStarting`, `hooks/plan/words.ts`). While the reading says starting, the plan is
   loaded again every `LISTENER_STARTING_RECHECK_MS` (`holdListenerRecheck`, one waiting at a
   time), so a listener that never comes up is told once, with the dashboard's next step, when
-  the grace ends and the reason changes. Nothing else reloads an idle session's plan.
+  the grace ends and `starting` turns false. Nothing else reloads an idle session's plan.
 
 ## The machine's registration (CP-88)
 
