@@ -1,5 +1,5 @@
 import "../../50arms/tests/designated-test-container.mjs";
-// CP-194: the delivery command (scripts/deliver.mjs, `make deliver LANDED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
+// CP-194: the delivery command (scripts/deliver.mjs, `make deliver MERGED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
 // six steps fails the command with its own message; a failed step 1 or 2 stops everything, a failed records step (3, 4) still lets the main worktree (5) and the repo's
 // main folder (6) move, and the command fails naming every failed step. A complete run leaves the marketplace clone, the records and the main worktree on the merged commit.
 import { test } from "node:test";

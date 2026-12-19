@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The delivery command (`make deliver LANDED_BRANCH=main`), a command step of the repo's delivery profile that runs after the merge, from a checkout of the merged commit
+// The delivery command (`make deliver MERGED_BRANCH=main`), a command step of the repo's delivery profile that runs after the merge, from a checkout of the merged commit
 // (the delivery runner's own, off the merge path). It brings THIS machine onto the commit the batch merged, in six steps, each failing with its own message. A failed step 1 or 2
 // (the commit cannot be read, or origin's main does not carry it) stops everything. Steps 3 and 4 (the installed records), step 5 (the live plugin folder) and step 6 (the repo's
 // main folder) do not depend on each other: a failed step 3 stops step 4, steps 5 and 6 run either way, and the command then fails naming every failed step. It bumps, commits,
@@ -214,7 +214,7 @@ export function deliver(root, env, steps = { updateRecords }) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const branch = process.argv[2];
-    if (branch !== "main") throw new Error(`the merged branch must be main, the one the marketplace loads (got ${JSON.stringify(branch ?? "")}); run it as make deliver LANDED_BRANCH=main`);
+    if (branch !== "main") throw new Error(`the merged branch must be main, the one the marketplace loads (got ${JSON.stringify(branch ?? "")}); run it as make deliver MERGED_BRANCH=main`);
     deliver(path.resolve(SCRIPTS, ".."), process.env);
     console.log("delivered");
   } catch (e) {

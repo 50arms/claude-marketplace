@@ -158,7 +158,7 @@ The release size is the card's and defaults to the smallest (`patch`).
 
 ### The delivery
 
-`make deliver LANDED_BRANCH=main` (`scripts/deliver.mjs`) runs after the merge, in a checkout
+`make deliver MERGED_BRANCH=main` (`scripts/deliver.mjs`) runs after the merge, in a checkout
 of the merged commit that the runner makes off the merge path.
 
 - On this machine that checkout is a worktree of the runner's checkout, run from its Git Bash
