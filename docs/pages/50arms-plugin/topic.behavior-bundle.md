@@ -248,7 +248,9 @@ One hook has one wait. Once a context is held, later calls of the hook are
 answered from that wait while a fetch is in flight. A held main conversation
 gives its queued jobs back at once, and it leaves the ready list only once the
 hold line starts. A start the plugin cannot read for is owed, whatever failed.
-Only a session known to be signed in is also held (`startUnread`).
+Only a session known to be signed in is also held (`startUnread`), and that
+hold is one for an undelivered text: a current bundle never ends it while the
+start is owed (CP-401).
 
 A text that cannot be delivered while the bundle is current holds the context
 as a failed fetch and owes the event again. Such a text may be a shape error
