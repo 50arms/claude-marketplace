@@ -69,6 +69,10 @@ const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, unc
 
 const REASONS = Object.keys(TEXTS) as FloorReason[]
 
+// Whether a text is a line that says a context's instructions are late (the unconfirmed, loading or hold line): each begins with its own words up to its first slot.
+const LATE_OPENINGS = REASONS.filter(r => r !== 'signed_out').map(r => TEXTS[r].slice(0, TEXTS[r].indexOf('{{slot:')))
+export const isLateLine = (text: string): boolean => LATE_OPENINGS.some(opening => text.startsWith(opening))
+
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
 // (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the foreground-lock notice, the disk

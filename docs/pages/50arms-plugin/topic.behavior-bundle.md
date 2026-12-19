@@ -19,7 +19,7 @@ watch_out_for:
   - "A sub-agent's call-time reads are fetched before anything of its event is counted as told or reported."
   - "The Stop reasons and the spawn refusals are the bundle's policy texts. Never reword them in this repository; change the policy."
 provenance:
-  cards: [CP-146, CP-171, CP-182, CP-197, CP-212, CP-230, CP-273, CP-312, CP-362, CP-110, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
+  cards: [CP-146, CP-171, CP-182, CP-197, CP-212, CP-230, CP-273, CP-312, CP-362, CP-110, CP-401, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
   plans: [PLAN-151]
 ---
 
@@ -212,6 +212,18 @@ context is due (`noticeOf`). Each line is told once, and never after a later one
    the agent to tell the person and keep working.
 
 A deploy restart takes about 35 seconds, so most holds end in the first 2 minutes.
+
+One delivery tells a context one state of its instructions, true as it is
+delivered (`hookTold` in `state.ts`, CP-401). A hook can word a line and leave it
+for the context's next hook: a connect whose reply carries the role defers all it
+tells, and a hook the engine gave up keeps its leading lines. So the last write
+of each hook leaves out every unconfirmed, loading or hold line (`isLateLine`)
+once the context is no longer held past that delivery: its hold has ended, or it
+is a hold for an undelivered text that this delivery tells
+(`holdEndsDelivered`, the same check `releaseWhenDelivered` ends it by). A
+delivery that still carries such a line never carries the line that says the
+owed texts arrived (`OWED_ARRIVED`): the texts that did arrive are told beside
+the late line alone.
 
 A context is owed texts when one of these waits for it:
 
