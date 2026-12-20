@@ -312,5 +312,5 @@ test("make deliver hands the MERGED_BRANCH it is given to the delivery command",
   const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const r = spawnSync("make", ["-s", "-C", repo, "deliver", "MERGED_BRANCH=feature"], { encoding: "utf8" });
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /merged branch must be main .*\(got "feature"\)/);
+  assert.match(r.stderr, /merged branch must be main\b.*\(got "feature"\)/);
 });
