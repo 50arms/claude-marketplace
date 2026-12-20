@@ -306,3 +306,11 @@ test("the command refuses a merged branch other than main and changes nothing", 
     assert.match(r.stderr, /merged branch must be main/);
   }
 });
+
+// CP-404: the delivery runner passes the merged branch to `make deliver` as MERGED_BRANCH; the target must hand that value to the command.
+test("make deliver hands the MERGED_BRANCH it is given to the delivery command", () => {
+  const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const r = spawnSync("make", ["-s", "-C", repo, "deliver", "MERGED_BRANCH=feature"], { encoding: "utf8" });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /merged branch must be main .*\(got "feature"\)/);
+});
