@@ -1,5 +1,5 @@
 import "../../50arms/tests/designated-test-container.mjs";
-// CP-194: the delivery command (scripts/deliver.mjs, `make deliver LANDED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
+// CP-194: the delivery command (scripts/deliver.mjs, `make deliver MERGED_BRANCH=main`) over scratch repositories and a scratch Claude config folder: each of its
 // six steps fails the command with its own message; a failed step 1 or 2 stops everything, a failed records step (3, 4) still lets the main worktree (5) and the repo's
 // main folder (6) move, and the command fails naming every failed step. A complete run leaves the marketplace clone, the records and the main worktree on the merged commit.
 import { test } from "node:test";
@@ -305,4 +305,12 @@ test("the command refuses a merged branch other than main and changes nothing", 
     assert.equal(r.status, 1);
     assert.match(r.stderr, /merged branch must be main/);
   }
+});
+
+// CP-404: the delivery runner passes the merged branch to `make deliver` as MERGED_BRANCH; the target must hand that value to the command.
+test("make deliver hands the MERGED_BRANCH it is given to the delivery command", () => {
+  const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const r = spawnSync("make", ["-s", "-C", repo, "deliver", "MERGED_BRANCH=feature"], { encoding: "utf8" });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /merged branch must be main\b.*\(got "feature"\)/);
 });

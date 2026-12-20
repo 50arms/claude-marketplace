@@ -26,9 +26,9 @@ tests:
 bump:
 	node scripts/bump.mjs "$(RELEASE_SIZE)"
 
-## Delivers the merged commit to this machine: make deliver LANDED_BRANCH=main (run from a checkout of the merged commit; changes no repo history).
+## Delivers the merged commit to this machine: make deliver MERGED_BRANCH=main (run from a checkout of the merged commit; changes no repo history).
 deliver:
-	node scripts/deliver.mjs "$(LANDED_BRANCH)"
+	node scripts/deliver.mjs "$(MERGED_BRANCH)"
 
 ## Points the live plugin folder (the worktree that has main) at a card's pushed branch, so every desktop session on this machine runs it: make live-check CARD=<id>.
 live-check:

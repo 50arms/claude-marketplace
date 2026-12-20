@@ -40,7 +40,7 @@ server or long-running process for this repo.
   (`make frontmatter-lint|general-audience|line-endings|hooks-modules|injection-budget|tests`),
   `make bump RELEASE_SIZE=<patch|minor|major>` (raises the `version` of each plugin the batch
   changed; the delivery runner runs it before the merge and commits what it changed) and
-  `make deliver LANDED_BRANCH=main` (brings this machine onto the merged commit; the runner
+  `make deliver MERGED_BRANCH=main` (brings this machine onto the merged commit; the runner
   runs it after the merge). A builder runs none of them to ship a change.
 - `make live-check CARD=<CARD-ID>` runs a card's pushed plugin in every desktop session on
   the machine; `make live-check-end` puts `main` back (CLAUDE.md, "Live-checking a plugin change").

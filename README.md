@@ -43,7 +43,7 @@ This is the session's one dashboard server: a connected repo declares no dashboa
 
 ## Editing a plugin — the delivery runner raises the version
 
-A change to a plugin reaches consumers only when `<plugin>/.claude-plugin/plugin.json` `version` rises: autoUpdate keys its on-disk cache by version directory (`~/.claude/plugins/cache/50arms/<plugin>/<version>/`), so a static version keeps every consumer on the stale cached copy. **Do not bump it by hand.** The delivery runner does it: `make bump RELEASE_SIZE=<patch|minor|major>` raises each plugin the batch changed, inside the checked batch, and `make deliver LANDED_BRANCH=main` brings the delivery machine onto the merged commit afterwards (CLAUDE.md, "A release is made by the delivery runner"). Set the card's release size above `patch` when sessions already running cannot work with the change.
+A change to a plugin reaches consumers only when `<plugin>/.claude-plugin/plugin.json` `version` rises: autoUpdate keys its on-disk cache by version directory (`~/.claude/plugins/cache/50arms/<plugin>/<version>/`), so a static version keeps every consumer on the stale cached copy. **Do not bump it by hand.** The delivery runner does it: `make bump RELEASE_SIZE=<patch|minor|major>` raises each plugin the batch changed, inside the checked batch, and `make deliver MERGED_BRANCH=main` brings the delivery machine onto the merged commit afterwards (CLAUDE.md, "A release is made by the delivery runner"). Set the card's release size above `patch` when sessions already running cannot work with the change.
 
 ## Design notes
 

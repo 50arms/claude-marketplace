@@ -10,9 +10,10 @@
 FROM node:22-bookworm-slim
 
 # git: the bump and delivery tests drive real scratch repositories; bash runs scripts/update-plugins.sh;
+# make: scripts/tests/deliver.test.mjs runs the Makefile's deliver target the way the delivery runner does;
 # chromium: 50arms/tests/capture-screenshot.test.mjs drives a real browser and skips every capture case when none is installed.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git bash ca-certificates chromium \
+    && apt-get install -y --no-install-recommends git bash make ca-certificates chromium \
     && rm -rf /var/lib/apt/lists/*
 
 # Chromium's own sandbox needs kernel features an unprivileged container does not grant; the container is the sandbox here, so the browser
