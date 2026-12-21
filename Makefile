@@ -2,10 +2,14 @@
 # The six checks run the scripts the delivery runner runs against a batch (they read DANX_BATTERY_BASE and DANX_BATTERY_HEAD from the environment); `bump` runs
 # before the merge and `deliver` after it. Recipes are plain `node` lines so they run the same under sh and under cmd.exe.
 
-.PHONY: frontmatter-lint general-audience line-endings hooks-modules injection-budget tests bump deliver live-check live-check-end
+.PHONY: frontmatter-lint worker-core-pin general-audience line-endings hooks-modules injection-budget tests bump deliver live-check live-check-end
 
 frontmatter-lint:
 	node scripts/check-frontmatter.mjs
+
+## Fails when the pinned worker core copy differs from its stamp (CP-407).
+worker-core-pin:
+	node scripts/check-worker-core-pin.mjs
 
 general-audience:
 	node scripts/check-general-audience.mjs

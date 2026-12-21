@@ -300,7 +300,7 @@ background sub-agent ends.
   and the cards its brief named).
 - Then `deliverOwnReports` tells the report to the loop that made the call, under a one-line
   heading naming the sub-agent: `$.session.send` to a calling sub-agent; to the main
-  conversation, by the rule of an urgent relay event (`deliveryMode`, `issueLine`).
+  conversation, by the rule of an urgent relay event (`useActiveTurn` of the shared core, `issueLine`).
   - While a main turn runs, the report is a note in that turn (`appendTrackedNote`), read
     beside its next tool result with the `Finished:` line. It is never a prompt then: Claude
     Code keeps a prompt until the turn ends, so the report came up to 22 minutes late and
