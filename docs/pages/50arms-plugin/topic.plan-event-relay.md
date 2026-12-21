@@ -272,6 +272,19 @@ If the engine's auto permission mode refuses the relay's own call, the relay's w
 once as `events delayed` and retried on the backoff, never halted: see
 `topic.plan-tab-and-permissions`.
 
+## When a note counts as read
+
+An urgent event in a running turn is a note (`$.session.append`). The engine answers the append
+with the uuid the note's row is stored under, and the turn state keeps that uuid as pending. A
+note is read when a model request of the turn carried it: a main-loop tool result carries every
+note appended before it (and clears them from pending), and the turn's next request carries a
+note appended after the last tool result. When the turn ends, the plugin asks the engine's store
+(`$.session.messages({ after: <uuid> })`) for each note still pending: rows after the note mean a
+request carried it and the answer was stored; none mean it still waits. One short prompt then
+points at the notes nothing carried, never repeating their text. A turn the person aborted sends
+no prompt and makes no read. A read that fails counts its note unread (the session is woken) and
+is toasted once.
+
 ## The shared worker core (CP-407)
 
 `hooks/worker-core.ts` is one pinned copy of the shared worker core's single source file (no

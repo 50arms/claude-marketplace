@@ -7,7 +7,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { NOTE_MARKER } from '../hooks/plan/config'
-import { IDLE, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted, unreadNotesLine } from '../hooks/relay/delivery'
+import { IDLE, noteAppended, notesCarried, relayLine, toolResultSent, turnEnded, turnStarted, unreadNotesLine } from '../hooks/relay/delivery'
 import { test, SURFACES, dashboard, startSession } from './plan-kit'
 
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -33,11 +33,11 @@ describe('the delivery decision', () => {
 
 describe('the notes a turn did not read', () => {
   test('a note appended in a running turn is pending, with no prompt', () => {
-    expect(noteAppended(turnStarted(), 'a')).toEqual({ turn: { isRunning: true, pending: ['a'] }, prompt: null })
+    expect(noteAppended(turnStarted(), 'u-a')).toEqual({ turn: { isRunning: true, pending: ['u-a'] }, prompt: null })
   })
 
   test('a note appended after the turn ended (turn.complete landed between the decision and the append) is pointed at by a prompt at once, not pending', () => {
-    expect(noteAppended(IDLE, 'raced')).toEqual({ turn: IDLE, prompt: unreadNotesLine(1) })
+    expect(noteAppended(IDLE, 'u-raced')).toEqual({ turn: IDLE, prompt: unreadNotesLine(1) })
   })
 
   test('a main-loop tool result reads every pending note; with none pending it hands back the very same state', () => {
@@ -47,20 +47,26 @@ describe('the notes a turn did not read', () => {
   })
 
   test('the turn ends: one prompt points at the pending notes; none after a tool result; none after an abort', () => {
-    const one = noteAppended(turnStarted(), 'one').turn
+    const one = noteAppended(turnStarted(), 'u-one').turn
     expect(turnEnded(one, false)).toEqual({ turn: IDLE, prompt: unreadNotesLine(1) })
-    const t = noteAppended(one, 'two').turn
+    const t = noteAppended(one, 'u-two').turn
     expect(turnEnded(t, false)).toEqual({ turn: IDLE, prompt: unreadNotesLine(2) })
     expect(turnEnded(toolResultSent(t), false)).toEqual({ turn: IDLE, prompt: null })
     expect(turnEnded(t, true)).toEqual({ turn: IDLE, prompt: null })
   })
 
+  test('the notes a model request carried leave pending; the others stay', () => {
+    const t = noteAppended(noteAppended(turnStarted(), 'u-1').turn, 'u-2').turn
+    expect(notesCarried(t, ['u-1'])).toEqual({ isRunning: true, pending: ['u-2'] })
+    expect(turnEnded(notesCarried(t, ['u-1', 'u-2']), false)).toEqual({ turn: IDLE, prompt: null })
+  })
+
   test('the transitions never change what they are given', () => {
-    const t = { isRunning: true, pending: ['a'] }
-    noteAppended(t, 'b')
+    const t = { isRunning: true, pending: ['u-a'] }
+    noteAppended(t, 'u-b')
     toolResultSent(t)
     turnEnded(t, false)
-    expect(t).toEqual({ isRunning: true, pending: ['a'] })
+    expect(t).toEqual({ isRunning: true, pending: ['u-a'] })
   })
 })
 
@@ -157,11 +163,58 @@ for (const surface of SURFACES) {
       expect(d.relay.delivered).toHaveLength(1)
     })
 
+    test('CHK-106950: a note a later model request of the turn carried sends no prompt when the turn ends', async ($, on) => {
+      const d = dashboard(on)
+      const reads: string[] = []
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('session.messages', (_$: any, e: any) => {
+        reads.push(e.after)
+        return { value: [{ uuid: 'final-answer' }] } as any
+      })
+      await startSession($, d, surface)
+      await $.turn.start(START)
+      d.relay.push({ cursor: 'c5', text: 'critical pacing stop', urgent: true })
+      await d.clock.settle()
+      const [noted] = turnOf(d).pending
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(reads).toEqual([noted])
+      expect(d.relay.delivered).toEqual([])
+      expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
+    })
+
+    test('CHK-106951: a note with nothing stored after it still sends exactly one prompt', async ($, on) => {
+      const d = dashboard(on)
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('session.messages', () => ({ value: [] }) as any)
+      await startSession($, d, surface)
+      await $.turn.start(START)
+      d.relay.push({ cursor: 'c5', text: 'critical pacing stop', urgent: true })
+      await d.clock.settle()
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(1) }])
+    })
+
+    test('a read of the engine store that fails counts the note unread: the prompt goes and the failure is toasted once', async ($, on) => {
+      const d = dashboard(on)
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('session.messages', () => ({ deny: 'store unreadable' }) as any)
+      await startSession($, d, surface)
+      await $.turn.start(START)
+      d.relay.push({ cursor: 'c5', text: 'critical pacing stop', urgent: true })
+      await d.clock.settle()
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(1) }])
+      expect(d.toasts.filter(t => t.includes('store unreadable'))).toHaveLength(1)
+    })
+
     test('an urgent note followed by a main-loop tool result is read: not told again when the turn ends', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
       on('tool.call', () => ({ result: { ok: true }, text: 'done' }) as any)
-      d.seedPending(['critical pacing stop'])
+      d.seedPending(['note-seed'])
       await startSession($, d, surface)
       await $.turn.start(START)
       await $.tool.call({ tool: 'Bash', command: 'echo hi' } as any)
@@ -174,17 +227,18 @@ for (const surface of SURFACES) {
     test("a sub-agent's tool result does not read the main loop's notes", async ($, on) => {
       const d = dashboard(on)
       on('tool.call', () => ({ result: { ok: true }, text: 'done' }) as any)
-      d.seedPending(['critical pacing stop'])
+      d.seedPending(['note-seed'])
       await startSession($, d, surface)
       await $.turn.start(START)
       await $.tool.call({ tool: 'Bash', command: 'echo hi', agentId: 'agent-1' } as any)
-      expect(turnOf(d)).toEqual({ isRunning: true, pending: ['critical pacing stop'] })
+      expect(turnOf(d)).toEqual({ isRunning: true, pending: ['note-seed'] })
     })
 
     test('two pending notes are pointed at by one prompt that names their count and repeats neither', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
-      d.seedPending(['first stop', 'second stop'])
+      on('session.messages', () => ({ value: [] }) as any)
+      d.seedPending(['seed-1', 'seed-2'])
       await startSession($, d, surface)
       await $.turn.start(START)
       await $.turn.complete(TURN)
@@ -196,7 +250,8 @@ for (const surface of SURFACES) {
     test('a pointing prompt the session refuses is a toast, tried once', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
-      d.seedPending(['first stop', 'second stop'])
+      on('session.messages', () => ({ value: [] }) as any)
+      d.seedPending(['seed-1', 'seed-2'])
       let attempts = 0
       await startSession($, d, surface)
       await $.turn.start(START)
@@ -212,12 +267,15 @@ for (const surface of SURFACES) {
     test('an aborted turn sends no prompt for its pending notes', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
-      d.seedPending(['critical pacing stop'])
+      let reads = 0
+      on('session.messages', () => (reads++, { value: [] }) as any)
+      d.seedPending(['note-seed'])
       await startSession($, d, surface)
       await $.turn.start(START)
       await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true })
       await d.clock.settle()
       expect(d.relay.delivered).toEqual([])
+      expect(reads).toBe(0)
       expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
     })
 
