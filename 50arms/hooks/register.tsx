@@ -101,7 +101,8 @@ import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, deliveryMode, idleOnlyStep, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted, type DeliveryMode } from './relay/delivery'
+import { IDLE, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { idleOnlyStep, useActiveTurn } from './worker-core'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalePending, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
@@ -3043,18 +3044,18 @@ async function appendNote($: any, line: string): Promise<string | null> {
   }
 }
 
-// One event into the session, the same `[50 Arms plan event] ...` text as ever, by the one decision in relay/delivery.ts: a non-urgent
+// One event into the session, the same `[50 Arms plan event] ...` text as ever, by the shared core's one decision (`useActiveTurn`, worker-core.ts): a non-urgent
 // event is a prompt (queued behind a running turn, waking an idle session); an urgent one is a note in a running turn.
 // resolves as soon as the engine call has been MADE; `done` settles with the outcome, null when delivered, else the cause. A plugin's
 // `$.prompt.submit` settles only when the queued prompt enters the session (after the running turn), so a caller that must not wait for that (the
 // relay's pump, relay/outbox.ts) issues the next event while `done` is still out.
 async function issueEvent($: any, text: string, urgent: boolean): Promise<SubmitCall> {
-  return issueLine($, relayLine(text), deliveryMode(urgent, (await read($, turn)).isRunning))
+  return issueLine($, relayLine(text), useActiveTurn(urgent, (await read($, turn)).isRunning))
 }
 
-// One line into the session, as a prompt or as a note in the running turn. Resolves as soon as the engine call has been made, as `issueEvent` does.
-async function issueLine($: any, line: string, mode: DeliveryMode): Promise<SubmitCall> {
-  return mode === 'prompt' ? handToCourier(line) : { done: appendTrackedNote($, line) }
+// One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown goes through this one note-or-prompt choice, so a report that a line was shown belongs here, on both paths. Resolves as soon as the engine call has been made, as `issueEvent` does.
+async function issueLine($: any, line: string, asNote: boolean): Promise<SubmitCall> {
+  return asNote ? { done: appendTrackedNote($, line) } : handToCourier(line)
 }
 
 // A note into the running turn, and the turn atom told of it (noteAppended): a turn that ends with no tool result after the note sends one prompt that
@@ -3282,8 +3283,14 @@ async function isWorkRunning($: any): Promise<boolean> {
   return (await read($, runningAgents)).length > 0 || (await read($, readyShells)).length > 0 || (await read($, heldNotices)).length > 0
 }
 
-// The held nudge, looked at as a wait of the relay ends with no event (delivery.ts, `idleOnlyStep`, says why then). It stays in `heldNudge` until its prompt is submitted
-// (submitHeldNudge), so a call the session makes meanwhile still drops it.
+// The held nudge (an idle-only record: a nudge that says nothing of the session is running), looked at as a wait of the relay ends with no event, and judged by the shared
+// core's `idleOnlyStep` (worker-core.ts). Claude Code queues a submitted prompt behind a running turn, and neither can the plugin look at it again there nor does its own
+// prompt hook hear it, so the record is judged before it is submitted:
+//   wait    -> a turn runs, or no whole wait has passed yet in which the session stayed idle: a prompt already queued enters only as a wait of the relay ends (measured: up to
+//              one wait after the turn's end, one prompt per wait) and would start a turn ahead of the record
+//   drop    -> the session is idle and a sub-agent or a background command of it runs: the record is untrue; the dashboard decides a new one after the session's next call
+//   deliver -> the session is idle and nothing of it runs
+// It stays in `heldNudge` until its prompt is submitted (submitHeldNudge), so a call the session makes meanwhile still drops it.
 async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
   const held = await read($, heldNudge)
   if (held === null) return
@@ -6112,10 +6119,10 @@ function deliverOwnReports($: any): Promise<void> {
           }
           // a running turn reads the report as a note, beside its next tool result: the engine keeps a prompt until that turn ends, and would then start another for work already done. An idle session is woken by a prompt.
           // Whether a turn runs is asked of the newest state: a `read` shows it as the hook that raised the report began.
-          const mode = deliveryMode(true, (await update($, turn, cur => cur)).isRunning)
+          const asNote = useActiveTurn(true, (await update($, turn, cur => cur)).isRunning)
           // the call is made here (a prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
           // tells it again and its refusal goes unwatched: the one repeat, as the relay's after a reload between its call and its cursor write.
-          const { done } = await issueLine($, to === null ? owed.notice : endedCallerNotice(to, owed.notice), mode)
+          const { done } = await issueLine($, to === null ? owed.notice : endedCallerNotice(to, owed.notice), asNote)
           await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
           void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, owed, failure))).catch(err => lostOwnReport($, owed, err))
         } catch (err: any) {

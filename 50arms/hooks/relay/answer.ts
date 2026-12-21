@@ -16,7 +16,7 @@ import type { AckRef } from '../../types'
 // `urgent` and `idleOnly` are the server's decisions, by the record's kind, and `acks` the events the record asks the session to acknowledge (empty for most): all three are
 // required on every record. A record that lacks one comes from a server older than this plugin, which stops the relay with the update step (never a default); one whose
 // value is there and of the wrong type is malformed. An `idleOnly` record (a nudge to go on with held work) is meant only for a session with nothing running, so it is
-// held and judged (delivery.ts, `idleOnlyStep`).
+// held and judged (the shared core's `idleOnlyStep` in hooks/worker-core.ts; register.tsx `lookAtHeldNudge` says why).
 export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[] }
 export type WaitAnswer =
   | { kind: 'events'; events: RelayEvent[] }

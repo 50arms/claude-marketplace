@@ -148,8 +148,11 @@ prompt while its turn runs, so `issueOutbox` drops it:
 
 - The `ackInFlight` atom (`[eventId, attempt][]`, oldest first, capped at
   `ACK_IN_FLIGHT_MAX` = 200) holds the ack events issued and not yet acknowledged.
-- `shouldDropResend` drops a record only when it has acks, every ack has `attempt` above 1,
-  every id is in `ackInFlight`, and the main turn is running (`turn` atom).
+- `shouldDropResend` (`hooks/relay/outbox.ts`) drops a record only when the main turn is running
+  (`turn` atom) and the shared worker core's `isIssuedRetry` holds: it has acks, every ack has
+  `attempt` above 1, and every id is in `ackInFlight`. The core decides what a retry is; the
+  plugin keeps the rest: the persisted `ackInFlight` (it survives a reload; the core's own
+  in-flight set is per turn and does not), its cap, and the native acknowledgement receipts.
 - A dropped record counts as delivered (cursor saved, removed from the outbox and the atom,
   `markDelivered`). A first send is never dropped, and a re-send after the turn ended goes
   through.
@@ -212,8 +215,8 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
 
 - `issueOutbox` never submits one: it goes to the `heldNudge` atom (the newest replaces an
   older one), its cursor is stored, and the events behind it go on.
-- `lookAtHeldNudge` judges it as a wait ends with no event (`idleOnlyStep`,
-  `hooks/relay/delivery.ts`): it waits until one WHOLE wait has passed with the session idle
+- `lookAtHeldNudge` judges it as a wait ends with no event (the core's `idleOnlyStep`,
+  `hooks/worker-core.ts`): it waits until one WHOLE wait has passed with the session idle
   and no turn started, then drops it when `runningAgents`, `readyShells` or `heldNotices`
   holds anything (the dashboard decides a new one after the session's next call), else
   submits it.
@@ -268,6 +271,23 @@ answer does; one still signed in on the run's plan retries.
 If the engine's auto permission mode refuses the relay's own call, the relay's wait is told
 once as `events delayed` and retried on the backoff, never halted: see
 `topic.plan-tab-and-permissions`.
+
+## The shared worker core (CP-407)
+
+`hooks/worker-core.ts` is one pinned copy of the shared worker core's single source file (no
+imports, no install), the code Claude and Codex both make these decisions with. The plugin
+takes three of them from it and keeps its own copies of none: `useActiveTurn` (note or prompt,
+`issueLine`), `idleOnlyStep` (`lookAtHeldNudge`) and `isIssuedRetry` (`shouldDropResend`). It
+stays Claude's own: the courier, notes and `pending`, `ackInFlight` and its cap, and the receipts.
+
+- The copy is never edited here. `scripts/worker-core-pin.json` (outside `50arms/`, which may
+  not name the internal repo) records the core's commit and the copy's SHA-256;
+  `make worker-core-pin` fails when the copy differs, and `node scripts/check-worker-core-pin.mjs
+  <checkout>` also fails when that checkout's source differs. A new core is copied byte for byte
+  and restamped.
+- A broken import fails `claude plugin validate 50arms`. Revert is one change: restore
+  `relay/delivery.ts`, `relay/outbox.ts` and the imports in `register.tsx`, and drop the copy,
+  its stamp and the Makefile target together.
 
 ## Plan load deadlines (DX-4233)
 

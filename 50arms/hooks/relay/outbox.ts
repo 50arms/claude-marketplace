@@ -1,5 +1,6 @@
 import type { AckInFlight, AckRef, PendingEvent } from '../../types'
 import { isAckList, type RelayEvent } from './answer'
+import { isIssuedRetry } from '../worker-core'
 
 // the relay's outbox. The poll loop (plan_events_wait) takes events from the server and puts them here; a separate pump delivers them to
 // the session in the order the server sent them. The loop never waits on a delivery: a plugin's `$.prompt.submit` settles only when the queued
@@ -115,8 +116,9 @@ export const ACK_IN_FLIGHT_MAX = 200
 
 // Drop a record only when it asks for acknowledgements, every one is a re-send (attempt above 1) of an event already issued, and the main turn runs now.
 // A first send (attempt 1) is never dropped; a re-send after the turn ended gets through (the session may have lost the first copy).
+// The shared core's `isIssuedRetry` decides what a retry is; this plugin adds its own gate (the turn runs) and its own persisted in-flight list.
 export const shouldDropResend = (acks: readonly AckRef[], inFlight: AckInFlight, turnRunning: boolean): boolean =>
-  turnRunning && acks.length > 0 && acks.every(a => a.attempt > 1 && inFlight.some(([id]) => id === a.eventId))
+  turnRunning && isIssuedRetry(acks, eventId => inFlight.some(([id]) => id === eventId))
 
 // The events a record issued: each is in flight at its attempt, the newest last; the oldest past the cap go.
 export const markInFlight = (inFlight: AckInFlight, acks: readonly AckRef[]): AckInFlight => {

@@ -7,7 +7,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { NOTE_MARKER } from '../hooks/plan/config'
-import { IDLE, deliveryMode, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted, unreadNotesLine } from '../hooks/relay/delivery'
+import { IDLE, noteAppended, relayLine, toolResultSent, turnEnded, turnStarted, unreadNotesLine } from '../hooks/relay/delivery'
 import { test, SURFACES, dashboard, startSession } from './plan-kit'
 
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -18,13 +18,6 @@ const turnOf = (d: any) => d.stateWrites.filter((w: any) => w.key === 'turn').at
 const runningOf = (d: any) => turnOf(d)?.isRunning
 
 describe('the delivery decision', () => {
-  test('only an urgent event in a running turn is a note; everything else is a prompt', () => {
-    expect(deliveryMode(true, true)).toBe('note')
-    expect(deliveryMode(true, false)).toBe('prompt')
-    expect(deliveryMode(false, true)).toBe('prompt')
-    expect(deliveryMode(false, false)).toBe('prompt')
-  })
-
   test('the event text is the marker, a space and the text, unchanged', () => {
     expect(relayLine('operator commented on problem 3')).toBe('[50 Arms plan event] operator commented on problem 3')
   })
