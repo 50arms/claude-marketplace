@@ -5,7 +5,7 @@ import { RELAY_MARKER } from './config'
 // follows it, through the shared worker core's `useActiveTurn` (hooks/worker-core.ts), the one decision every host makes:
 //   not urgent -> a submitted prompt ($.prompt.submit): it waits behind a running turn and wakes an idle session, so it is read as the
 //                 next prompt, after the turn
-//   urgent, a turn running -> a note ($.session.append) the model reads with the next main-loop tool result
+//   urgent, a turn running -> a note ($.session.append) the model reads with the turn's next model request
 //   urgent, no turn running -> a prompt like any other (nothing would read a note)
 // A sub-agent's report to the main conversation is told by the same rule, as urgent: the running turn reads it, and an idle session is woken by it.
 // A note is READ when a model request of the turn carried it: a main-loop tool result carries every note appended before it, and so does the turn's next

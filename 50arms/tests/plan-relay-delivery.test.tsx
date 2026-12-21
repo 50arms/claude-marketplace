@@ -175,15 +175,15 @@ for (const surface of SURFACES) {
       await $.turn.start(START)
       d.relay.push({ cursor: 'c5', text: 'critical pacing stop', urgent: true })
       await d.clock.settle()
+      const [noted] = turnOf(d).pending
       await $.turn.complete(TURN)
       await d.clock.settle()
-      expect(reads).toHaveLength(1)
-      expect(reads[0]).toEqual(expect.any(String))
+      expect(reads).toEqual([noted])
       expect(d.relay.delivered).toEqual([])
       expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
     })
 
-    test('CHK-106951: a note with nothing stored after it still sends exactly one prompt, and a note appended after the turn ended another', async ($, on) => {
+    test('CHK-106951: a note with nothing stored after it still sends exactly one prompt', async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
       on('session.messages', () => ({ value: [] }) as any)
