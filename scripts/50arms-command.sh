@@ -1,7 +1,7 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # 50arms-command.sh - DX-8558 (DEC-3932, DEC-3936): the thin script a repo that is not 50 Arms commits (copied verbatim, e.g. as scripts/50arms-command.sh) to reach the 50 Arms install's agent commands
-# from one of its own checkouts or worktrees: deliver, deliver-docs (DX-11145), batch-fix-done (DX-10086; batch-fix-done before it, now refused naming it), submit-test-set and remove-test-set (DX-10594), add-worktree, rebuild-card-branch and start-delivery-runner, with the same KEY=VALUE words as the 50 Arms checkout's `make` targets.
-# DX-9401 (PLAN-171 RULE-7): the landing verbs land, land-docs and start-delivery-runner run nothing and are refused naming their delivery verbs.
+# from one of its own checkouts or worktrees: deliver, deliver-docs (DX-11145), batch-fix-done (DX-10086; lock-done before it, now refused naming it), submit-test-set and remove-test-set (DX-10594), add-worktree, rebuild-card-branch and start-delivery-runner, with the same KEY=VALUE words as the 50 Arms checkout's `make` targets.
+# DX-9401 (PLAN-171 RULE-7): the landing verbs land, land-docs and start-landing-runner run nothing and are refused naming their delivery verbs.
 #
 #   bash scripts/50arms-command.sh deliver ID=CP-12 TITLE='fix: what changed' RETRO_FILE=.junk/retro.json [BULLETS='a|b'] [SUMMARY='<line>'] [HOLD=1]
 #   bash scripts/50arms-command.sh deliver-docs ID=CP-12
