@@ -297,10 +297,13 @@ stays Claude's own: the courier, notes and `pending`, `ackInFlight` and its cap,
   not name the internal repo) records the core's commit and the copy's SHA-256;
   `make worker-core-pin` fails when the copy differs, and `node scripts/check-worker-core-pin.mjs
   <checkout>` also fails when that checkout's source differs. A new core is copied byte for byte
-  and restamped.
+  and restamped. Every delivery batch runs `make worker-core-pin` as a checks step of board 9's
+  `Merge only` profile (CP-408), so an in-place edit of the copy turns the batch red.
 - A broken import fails `claude plugin validate 50arms`. Revert is one change: restore
   `relay/delivery.ts`, `relay/outbox.ts` and the imports in `register.tsx`, and drop the copy,
-  its stamp and the Makefile target together.
+  its stamp and the Makefile target together. First remove the `worker-core-pin` step from the
+  profile and the command from the repo's registered delivery commands: a batch without the
+  target fails that step.
 
 ## Plan load deadlines (DX-4233)
 

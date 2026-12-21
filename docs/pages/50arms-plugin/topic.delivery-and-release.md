@@ -82,6 +82,9 @@ The delivery profile of the repo's board (`Merge only`, on board 9) names the ch
 checks and tests steps. The runner runs each step as `make <command>` in a clean worktree at
 the batch's head. They are:
 
+- `worker-core-pin` (`scripts/check-worker-core-pin.mjs`): the plugin's pinned copy of the
+  shared worker core differs from its recorded hash (`topic.plan-event-relay`). It runs first,
+  right after `bump` (CP-408).
 - `frontmatter-lint` (`scripts/check-frontmatter.mjs`).
 - `general-audience` (`scripts/check-general-audience.mjs`).
 - `line-endings` (`scripts/check-line-endings.mjs`): a file of the batch with CRLF endings
@@ -108,8 +111,8 @@ the batch, and the delivery follows the merge.
 ### The Makefile
 
 The root `Makefile` holds the repo's delivery commands, each a plain `node` line: a target
-per batch check (`make frontmatter-lint`, `general-audience`, `line-endings`,
-`hooks-modules`, `injection-budget`, `tests`).
+per batch check (`make worker-core-pin`, `frontmatter-lint`, `general-audience`,
+`line-endings`, `hooks-modules`, `injection-budget`, `tests`).
 
 - The profile's steps name only the targets, so a check's command lives only in the
   Makefile.
