@@ -1,5 +1,5 @@
 # The repo's delivery commands (CP-194, DX-9304), each a make target the repo's board registers and names as a step of its delivery profile, and the two commands of a plugin card's live check (CP-277).
-# The six checks run the scripts the delivery runner runs against a batch (they read DANX_BATTERY_BASE and DANX_BATTERY_HEAD from the environment); `bump` runs
+# The checks run the scripts the delivery runner runs against a batch (they read DANX_BATTERY_BASE and DANX_BATTERY_HEAD from the environment); `bump` runs
 # before the merge and `deliver` after it. Recipes are plain `node` lines so they run the same under sh and under cmd.exe.
 
 .PHONY: frontmatter-lint worker-core-pin general-audience line-endings hooks-modules injection-budget tests bump deliver live-check live-check-end

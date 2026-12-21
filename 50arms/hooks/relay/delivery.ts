@@ -1,7 +1,7 @@
 import type { TurnState } from '../../types'
 import { RELAY_MARKER } from './config'
 
-// how one relayed event reaches the session. The server decides urgency, by the record's kind (the MCP server's urgent-records rule); the plugin only
+// The texts and the turn state of how one relayed event reaches the session (the note-or-prompt choice itself is `issueLine` in register.tsx). The server decides urgency, by the record's kind (the MCP server's urgent-records rule); the plugin only
 // follows it, through the shared worker core's `useActiveTurn` (hooks/worker-core.ts), the one decision every host makes:
 //   not urgent -> a submitted prompt ($.prompt.submit): it waits behind a running turn and wakes an idle session, so it is read as the
 //                 next prompt, after the turn

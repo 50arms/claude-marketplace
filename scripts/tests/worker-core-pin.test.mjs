@@ -1,6 +1,6 @@
 import "../../50arms/tests/designated-test-container.mjs";
 // CP-407: the check that the pinned shared worker core copy is the stamped one, and that a danxbot checkout's source is too.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -11,10 +11,13 @@ import { CheckFailure } from "../lib/batch-check.mjs";
 
 const SOURCE = "export const core = 1;\n";
 const hashOf = text => crypto.createHash("sha256").update(text).digest("hex");
+const scratchDirs = [];
+after(() => scratchDirs.forEach(dir => fs.rmSync(dir, { recursive: true, force: true })));
 
 /** A scratch tree: the copy, the stamp and a danxbot checkout holding the source, each written as given. */
 function fixture({ copy = SOURCE, source = SOURCE, stamp = { danxbotCommit: "abc123", sha256: hashOf(SOURCE) } } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-core-pin-"));
+  scratchDirs.push(dir);
   const copyPath = path.join(dir, "worker-core.ts");
   const stampPath = path.join(dir, "pin.json");
   const danxbotPath = path.join(dir, "danxbot");

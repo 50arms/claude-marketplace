@@ -3053,7 +3053,7 @@ async function issueEvent($: any, text: string, urgent: boolean): Promise<Submit
   return issueLine($, relayLine(text), useActiveTurn(urgent, (await read($, turn)).isRunning))
 }
 
-// One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown goes through this one note-or-prompt choice, so a report of what the session was shown hangs here. Resolves as soon as the engine call has been made, as `issueEvent` does.
+// One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown goes through this one note-or-prompt choice, so a report that a line was shown belongs here, on both paths. Resolves as soon as the engine call has been made, as `issueEvent` does.
 async function issueLine($: any, line: string, asNote: boolean): Promise<SubmitCall> {
   return asNote ? { done: appendTrackedNote($, line) } : handToCourier(line)
 }
@@ -3283,8 +3283,14 @@ async function isWorkRunning($: any): Promise<boolean> {
   return (await read($, runningAgents)).length > 0 || (await read($, readyShells)).length > 0 || (await read($, heldNotices)).length > 0
 }
 
-// The held nudge, looked at as a wait of the relay ends with no event (worker-core.ts, `idleOnlyStep`, says why then). It stays in `heldNudge` until its prompt is submitted
-// (submitHeldNudge), so a call the session makes meanwhile still drops it.
+// The held nudge (an idle-only record: a nudge that says nothing of the session is running), looked at as a wait of the relay ends with no event, and judged by the shared
+// core's `idleOnlyStep` (worker-core.ts). Claude Code queues a submitted prompt behind a running turn, and neither can the plugin look at it again there nor does its own
+// prompt hook hear it, so the record is judged before it is submitted:
+//   wait    -> a turn runs, or no whole wait has passed yet in which the session stayed idle: a prompt already queued enters only as a wait of the relay ends (measured: up to
+//              one wait after the turn's end, one prompt per wait) and would start a turn ahead of the record
+//   drop    -> the session is idle and a sub-agent or a background command of it runs: the record is untrue; the dashboard decides a new one after the session's next call
+//   deliver -> the session is idle and nothing of it runs
+// It stays in `heldNudge` until its prompt is submitted (submitHeldNudge), so a call the session makes meanwhile still drops it.
 async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
   const held = await read($, heldNudge)
   if (held === null) return

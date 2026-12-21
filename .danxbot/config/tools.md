@@ -37,7 +37,7 @@ server or long-running process for this repo.
   that container (DX-5648). Never run a test file any other way (it refuses).
 - `package.json` exposes `npm test [-- <test files>]` (above).
 - The root `Makefile` holds the repo's delivery commands: a target per batch check
-  (`make frontmatter-lint|general-audience|line-endings|hooks-modules|injection-budget|tests`),
+  (`make frontmatter-lint|worker-core-pin|general-audience|line-endings|hooks-modules|injection-budget|tests`),
   `make bump RELEASE_SIZE=<patch|minor|major>` (raises the `version` of each plugin the batch
   changed; the delivery runner runs it before the merge and commits what it changed) and
   `make deliver MERGED_BRANCH=main` (brings this machine onto the merged commit; the runner
