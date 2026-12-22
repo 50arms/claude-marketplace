@@ -1,6 +1,6 @@
 import "./run-tests-with-npm-test.generated"
-// CP-366: the plugin tells 50 Arms what its person typed (a lone `ready`, or anything else), so a session in the middle of a conversation is handed no queued work. The kit's dashboard keeps whether it reads the session as talking
-// with its person (`world.personTalking`), and its platform server the report it was given for the next sign-in (`world.personNoted`).
+// CP-366: the plugin tells 50 Arms what its person typed (a lone `ready`, or anything else), which takes back an agreed clear that has not run (CP-410). The kit's dashboard keeps
+// each report that reached it (`world.personMessages`) and those it took (`world.personMessagesTaken`).
 import { describe, expect } from 'claude-code/testing'
 
 import { personMessageOf, personReportKey, storedMessageOf } from '../hooks/reports/person-message'
@@ -15,7 +15,7 @@ const say = ($: any, text: string, origin: object = TYPED) => $.prompt.submit({ 
 const reported = (d: any): string[] => d.world.personMessages
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', title: 'PLAN-23: 50 Arms plugin' } as any
 const modelConnect = (on: any) => on('tool.call', { tool: CONNECT.tool }, () => ({ result: {}, text: JSON.stringify(APPROVAL_REQUIRED), isError: false }) as any)
-const notes = (d: any) => d.world.machine.calls.filter((c: any) => c.person_wrote === true)
+const taken = (d: any): string[] => d.world.personMessagesTaken
 
 // the person approves the sign-in, and the round that waits for it answers
 async function approve(d: any) {
@@ -36,7 +36,7 @@ describe('what the person typed is reported', () => {
     expect(entered).toBe(false)
     await d.clock.advance(S)
     await first
-    expect(d.world.personTalking).toBe(true)
+    expect(taken(d)).toEqual(['other'])
     delete d.world.reportReplies[ROUTE]
     await say($, 'from my phone', { kind: 'bridge' })
     expect(reported(d)).toEqual(['other', 'other'])
@@ -75,7 +75,7 @@ describe('a report 50 Arms did not take', () => {
     expect(d.toasts.filter((t: string) => t.includes('does not know yet that you wrote'))).toHaveLength(1)
     delete d.world.reportReplies[ROUTE]
     await d.clock.advance(60 * S)
-    expect(d.world.personTalking).toBe(true)
+    expect(taken(d)).toEqual(['other'])
     const sent = reported(d).length
     await d.clock.advance(300 * S)
     expect(reported(d)).toHaveLength(sent)
@@ -91,7 +91,7 @@ describe('a report 50 Arms did not take', () => {
     await d.clock.advance(120 * S)
     expect(reported(d).at(-1)).toBe('ready')
     expect(reported(d).filter(m => m === 'other')).toHaveLength(1)
-    expect(d.world.personTalking).toBe(false)
+    expect(taken(d)).toEqual(['ready'])
   })
 
   test('waits for the next process of the same desktop session, and is forgotten once it is taken', async ($, on) => {
@@ -117,48 +117,19 @@ describe('a message typed before the sign-in', () => {
     return d
   }
 
-  test('rides the sign-in the model asks for, and the session never reads as free', async ($, on) => {
+  test('is reported once the session is signed in, the newest one alone', async ($, on) => {
     const d = await signedOut($, on)
     await say($, 'plan the settings pages')
+    await $.tool.call(CONNECT)
+    await d.clock.settle()
+    await say($, 'the billing page too')
     expect(reported(d)).toEqual([])
     expect(d.toasts.filter((t: string) => t.includes('does not know yet'))).toEqual([])
-    await $.tool.call(CONNECT)
-    expect(notes(d)).toHaveLength(1)
-    await d.clock.settle()
-    // the sign-in alone carries it: the report of its own is refused at first
-    d.world.reportReplies[ROUTE] = { status: 503 }
     await approve(d)
-    expect(d.world.personTalking).toBe(true)
-    delete d.world.reportReplies[ROUTE]
-    await d.clock.advance(60 * S)
-    expect(reported(d).at(-1)).toBe('other')
+    expect(taken(d)).toEqual(['other'])
   })
 
-  test('is named again on the next round of the sign-in when the platform server restarted and lost it', async ($, on) => {
-    const d = await signedOut($, on)
-    await say($, 'plan the settings pages')
-    await $.tool.call(CONNECT)
-    await d.clock.settle()
-    d.world.personNoted = false
-    await d.clock.advance(45 * S)
-    expect(d.world.personNoted).toBe(true)
-    await approve(d)
-    expect(d.world.personTalking).toBe(true)
-  })
-
-  test('is named at once when it is typed while the sign-in waits for its approval', async ($, on) => {
-    const d = await signedOut($, on)
-    await $.tool.call(CONNECT)
-    await d.clock.settle()
-    expect(notes(d)).toEqual([])
-    await say($, 'plan the settings pages')
-    await d.clock.settle()
-    expect(d.world.personNoted).toBe(true)
-    await approve(d)
-    expect(d.world.personTalking).toBe(true)
-  })
-
-  test('followed by the word ready: the session is on the ready list once it is signed in', async ($, on) => {
+  test('followed by the word ready: only ready is reported after the sign-in', async ($, on) => {
     const d = await signedOut($, on)
     await say($, 'plan the settings pages')
     await $.tool.call(CONNECT)
@@ -167,59 +138,5 @@ describe('a message typed before the sign-in', () => {
     await approve(d)
     await d.clock.settle()
     expect(reported(d)).toEqual(['ready'])
-    expect(d.world.personTalking).toBe(false)
   })
-
-  test('is reported after the sign-in when the platform server is too old to take it, and the person is told the fix', async ($, on) => {
-    const d = await signedOut($, on)
-    d.world.personWroteRefused = true
-    await say($, 'plan the settings pages')
-    await $.tool.call(CONNECT)
-    expect(d.toasts.filter((t: string) => t.includes("50 Arms' MCP is older than the plugin"))).toHaveLength(1)
-    await approve(d)
-    expect(reported(d)).toEqual(['other'])
-    expect(d.world.personTalking).toBe(true)
-  })
-})
-
-describe('a report the platform server must not keep', () => {
-  // the server gives what it keeps to the next connect, however much later, so a signed-in session leaves nothing with it
-  test('a signed-in session names nothing to it, also when 50 Arms answers after the connect went out', async ($, on) => {
-    const d = dashboard(on, {})
-    on('tool.call', { tool: CONNECT.tool }, () => ({ result: {}, text: JSON.stringify({ state: 'agent_held' }), isError: false }) as any)
-    await startSession($, d, 'desktop')
-    d.world.reportReplies[ROUTE] = { status: 503, delayMs: 5 * S }
-    const typed = say($, 'one question')
-    await d.clock.advance(3 * S)
-    await typed
-    const connected = $.tool.call(CONNECT)
-    await d.clock.advance(30 * S)
-    await connected
-    expect(notes(d)).toEqual([])
-  })
-
-  test('a message 50 Arms took while a sign-in was still being waited for is not named to it', async ($, on) => {
-    const d = dashboard(on, { signedOut: 'signed-out' })
-    modelConnect(on)
-    await startSession($, d, 'desktop')
-    await $.tool.call(CONNECT)
-    await d.clock.settle()
-    d.world.signedOut = null
-    await say($, 'plan the settings pages')
-    await d.clock.settle()
-    expect(reported(d)).toEqual(['other'])
-    expect(notes(d)).toEqual([])
-  })
-})
-
-test("the agent's accepted return to the ready list ends a report still being sent again", async ($, on) => {
-  const d = dashboard(on, {})
-  on('tool.call', { tool: 'mcp__plugin_50arms_platform__50arms_api' }, () => ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { ready: { state: 'ready' } } }), isError: false }) as any)
-  await startSession($, d, 'desktop')
-  d.world.reportReplies[ROUTE] = { status: 503 }
-  await say($, 'that is all, go back on the list')
-  await $.tool.call({ tool: 'mcp__plugin_50arms_platform__50arms_api', method: 'POST', path: '/api/plan-sessions/me/return-to-ready', body: { person_words: 'go back on the list', confidence: 5 } } as any)
-  delete d.world.reportReplies[ROUTE]
-  await d.clock.advance(120 * S)
-  expect(d.world.personTalking).toBe(false)
 })
