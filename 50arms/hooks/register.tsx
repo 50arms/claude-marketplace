@@ -5098,7 +5098,7 @@ async function wslHome($: any): Promise<string | null> {
 async function onPromptStamp($: any, e: any, next: any) {
   const held = await holdInterimNotice($, e)
   if (held !== null) return { drop: held }
-  // runs beside the reads below, and is over, or past its wait, before the prompt enters: no queued work finds the session free in the turn its person starts
+  // runs beside the reads below, and is over, or past its wait, before the prompt enters: an agreed clear that has not run is taken back before the turn its person starts
   const reporting = reportTyped($, e)
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts detached, so it never holds the prompt
   readyStopped = false
