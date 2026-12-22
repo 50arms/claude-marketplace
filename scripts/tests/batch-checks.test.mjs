@@ -64,9 +64,9 @@ test("hooks modules: a CLI that runs and rejects the module fails the check (exi
   assert.equal(validateModules(repoWithModules(true), process.execPath), 1);
 });
 
-test("hooks modules: the desktop app's newest CLI is found under its data folder, none when it has no CLI", () => {
+test("hooks modules: the desktop app's newest CLI is found under its data folder past the plain files kept there, none when it has no CLI", () => {
   const data = tmp();
-  for (const rel of ["profile/claude-code/2.1.9/aaa/claude.exe", "profile/claude-code/2.1.10/bbb/claude.exe", "profile/claude-code/2.1.11/ccc/other.txt"]) {
+  for (const rel of ["profile/claude-code/2.1.9/aaa/claude.exe", "profile/claude-code/2.1.10/bbb/claude.exe", "profile/claude-code/2.1.11/ccc/other.txt", "profile/claude-code/predownload-version"]) {
     fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });
     fs.writeFileSync(path.join(data, rel), "");
   }

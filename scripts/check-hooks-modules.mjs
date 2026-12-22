@@ -23,11 +23,12 @@ const byVersion = (a, b) => a.localeCompare(b, undefined, { numeric: true });
 /** The newest `claude.exe` the desktop app keeps (`<dataRoot>/<profile>/claude-code/<version>/<hash>/claude.exe`; `dataRoot` is its Claude-Data folder), or null when there is none. */
 export function desktopCli(dataRoot) {
   const found = [];
-  const names = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
-  for (const profile of names(dataRoot)) {
+  // Folders only: the app also keeps plain files beside its version folders.
+  const folders = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
+  for (const profile of folders(dataRoot)) {
     const versions = path.join(dataRoot, profile, "claude-code");
-    for (const version of names(versions).sort(byVersion)) {
-      for (const hash of names(path.join(versions, version))) {
+    for (const version of folders(versions).sort(byVersion)) {
+      for (const hash of folders(path.join(versions, version))) {
         const exe = path.join(versions, version, hash, "claude.exe");
         if (fs.existsSync(exe)) found.push(exe);
       }
