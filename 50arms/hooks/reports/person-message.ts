@@ -1,7 +1,7 @@
-// What the session's person typed, as 50 Arms is told it (pure; every `$` call is in register.tsx). A session its person is talking with is handed no queued work, and only the plugin sees what is typed, so it reports each typed message:
-// `ready` when that one word is the whole message (the session goes back on the ready list), `other` for anything else (it is off the list until its person is done). Never the words themselves.
+// What the session's person typed, as 50 Arms is told it (pure; every `$` call is in register.tsx). Only the plugin sees what is typed, so it reports each typed message: `ready` when that one word
+// is the whole message, `other` for anything else. Never the words themselves. The report has one effect: `other` takes back the agent's agreement to clear the conversation while that clear has not run, so it cannot wipe what was just typed.
 //
-// The newest message is kept until 50 Arms has it: a later one replaces it, since only the last one says whether the person is still talking.
+// The newest message is kept until 50 Arms has it: a later one replaces it, since only the last one says whether that clear may still run.
 
 import type { PersonReport } from '../../types'
 
@@ -9,9 +9,7 @@ export type { PersonReport }
 export type PersonMessage = NonNullable<PersonReport['owed']>
 
 export const PERSON_MESSAGE_PATH = '/api/plan-sessions/me/person-message'
-// the agent's own call that puts the session back on the ready list, on its person's word
-export const isReturnToReady = (method: unknown, path: unknown): boolean => method === 'POST' && path === '/api/plan-sessions/me/return-to-ready'
-// the longest a typed message, or a sign-in, waits for its report: a dashboard that answers is told before the turn begins, and one that does not holds nobody up
+// the longest a typed message waits for its report: a dashboard that answers is told before the turn begins, and one that does not holds nobody up
 export const PERSON_REPORT_WAIT_MS = 3_000
 export const PERSON_REPORT_PREFIX = 'person-message:'
 export const personReportKey = (hostSessionId: string): string => `${PERSON_REPORT_PREFIX}${hostSessionId}`
@@ -41,9 +39,6 @@ export const personReportRestored = (s: PersonReport, message: PersonMessage): P
 export const personReportTaken = (s: PersonReport, seq: number): PersonReport => (s.seq === seq ? { ...s, owed: null, tries: 0 } : s)
 export const personReportRefused = (s: PersonReport, seq: number): PersonReport => (s.seq === seq ? { ...s, tries: s.tries + 1 } : s)
 
-// The conversation is over, as the agent told 50 Arms: a report that the person wrote is owed no more.
-export const personReportEnded = (s: PersonReport): PersonReport => (s.owed === 'other' ? { ...s, owed: null, tries: 0 } : s)
-
 // The stored copy's message: what a process that starts after this one finds. Anything unreadable is none.
 export const storedMessageOf = (record: unknown): PersonMessage | null => {
   const message = (record as { message?: unknown } | null | undefined)?.message
@@ -53,5 +48,5 @@ export const storedMessageOf = (record: unknown): PersonMessage | null => {
 // What the person is told once per message while 50 Arms has not taken its report.
 export const personNotToldLine = (message: PersonMessage, why: string): string =>
   message === 'other'
-    ? `50 Arms does not know yet that you wrote to this session, so it may still send it queued work (${why}). The plugin keeps trying.`
-    : `50 Arms does not know yet that you typed ready, so it may not send this session queued work (${why}). The plugin keeps trying.`
+    ? `50 Arms does not know yet that you wrote to this session, so it may still clear this conversation if the agent agreed to that before you wrote (${why}). The plugin keeps trying.`
+    : `50 Arms does not know yet that you typed ready (${why}). The plugin keeps trying.`
