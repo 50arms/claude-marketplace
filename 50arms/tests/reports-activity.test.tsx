@@ -4,7 +4,9 @@ import "./run-tests-with-npm-test.generated"
 // working sub-agent re-posts its row so it never reads as silent (comment 10017). Checked as the engine runs the hooks, on both surfaces.
 import { describe, expect } from 'claude-code/testing'
 
-import { LIVENESS_MS, agentRow, endedShells, shellRow } from '../hooks/reports/activity'
+import { STARTUP_DEADLINE_MS } from '../hooks/plan/startup'
+import { staleMcpLine } from '../hooks/relay/refusal'
+import { LIVENESS_MS, agentRow, endedShells, liveAgentsWaitMs, shellRow } from '../hooks/reports/activity'
 import { test, SURFACES, activityRows, answerEngineClear, answerReportEvents, dashboard, engineClears, finishes, forceRefresh, liveAgentLists, liveAgentReports, startSession } from './plan-kit'
 
 const START = { agent_id: 'a1b2c3', agent_type: 'general-purpose' }
@@ -36,6 +38,10 @@ describe('the activity rows (pure)', () => {
   test('a shell has ended when the snapshot no longer lists it running', () => {
     expect(endedShells(['b1', 'b2', 'b3'], [shell('b1'), shell('b2', 'completed')])).toEqual(['b2', 'b3'])
   })
+})
+
+test('the waits between the tries of the live sub-agent list double from 2 s and are never longer than a minute', () => {
+  expect([1, 2, 3, 4, 5, 6, 50].map(liveAgentsWaitMs)).toEqual([2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000])
 })
 
 for (const surface of SURFACES) {
@@ -465,7 +471,72 @@ for (const surface of SURFACES) {
       expect(liveAgentLists(d)).toEqual([[]])
     })
 
-    // CP-412: the tests below keep the team agent away, so no plan load can be what sends the list
+    // CP-412: Claude Code's own order: the start hook runs before the process is tied to its session, then session.start follows with the first load, here refused for want of a team agent
+    test('a resume in the order Claude Code starts a session sends exactly one list within 5 s', async ($, on) => {
+      const d = build(on)
+      d.world.agentGate = 'agent_not_held'
+      d.unbind()
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.settle()
+      expect(liveAgentLists(d)).toEqual([])
+      d.bind()
+      await startSession($, d, surface)
+      await d.clock.advance(5_000)
+      expect(liveAgentLists(d)).toEqual([[]])
+      await d.clock.advance(120_000)
+      expect(liveAgentLists(d)).toEqual([[]])
+    })
+
+    test('a plan load that lands while a try is still out sends no second list', async ($, on) => {
+      const d = build(on)
+      await startSession($, d, surface)
+      d.world.reportReplies[ACTIVITY] = { delayMs: 2_000 }
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.settle()
+      expect(liveAgentLists(d)).toHaveLength(1)
+      await forceRefresh($, d)
+      expect(liveAgentLists(d)).toHaveLength(1)
+      await d.clock.advance(60_000)
+      expect(liveAgentLists(d)).toHaveLength(1)
+    })
+
+    test('a plan load that lands while a try is still out sends the list again when that try is then refused for want of a team agent', async ($, on) => {
+      const d = build(on)
+      await startSession($, d, surface)
+      d.world.reportReplies[ACTIVITY] = { delayMs: 2_000, status: 403, body: { error: 'agent_not_held', state: 'agent_not_held' } }
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.settle()
+      delete d.world.reportReplies[ACTIVITY]
+      await forceRefresh($, d)
+      expect(liveAgentLists(d)).toHaveLength(1)
+      await d.clock.advance(2_000)
+      expect(liveAgentLists(d)).toHaveLength(2)
+    })
+
+    test('a platform server older than the plugin is asked once, and the person is told its update step once', async ($, on) => {
+      const d = build(on)
+      await startSession($, d, surface)
+      d.setMcp('strictKeys')
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.advance(300_000)
+      expect(d.backgroundRefusals.filter((c: string) => c === ACTIVITY)).toHaveLength(1)
+      expect(failureToasts(d)).toHaveLength(1)
+      expect(failureToasts(d)[0]).toContain(staleMcpLine(false))
+    })
+
+    test('a session that must claim a team agent first waits quietly and sends its list with the load that follows the claim', async ($, on) => {
+      const d = build(on)
+      d.world.agentGate = 'agent_needed'
+      await startSession($, d, surface)
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.advance(120_000)
+      expect(liveAgentLists(d)).toEqual([])
+      expect(failureToasts(d)).toEqual([])
+      d.world.agentGate = null
+      await forceRefresh($, d)
+      expect(liveAgentLists(d)).toEqual([[]])
+    })
+
     test('a list the dashboard refuses is sent again by itself, naming the sub-agents alive by then and the same process start, with one toast in all', async ($, on) => {
       const d = build(on)
       d.world.agentGate = 'agent_not_held'
@@ -501,9 +572,7 @@ for (const surface of SURFACES) {
 
     test('a process Claude Code has not tied to its session yet sends its list within a second of being tied, with no toast', async ($, on) => {
       const d = build(on)
-      d.world.agentGate = 'agent_not_held'
       d.unbind()
-      await startSession($, d, surface)
       await $.classic.SessionStart(start(d, 'resume'))
       await d.clock.advance(10_000)
       expect(liveAgentLists(d)).toEqual([])
@@ -511,6 +580,20 @@ for (const surface of SURFACES) {
       await d.clock.advance(1_000)
       expect(liveAgentLists(d)).toEqual([[]])
       expect(failureToasts(d)).toEqual([])
+    })
+
+    test('a process still not tied to its session when the start-up time is over tells the person once and goes on trying', async ($, on) => {
+      const d = build(on)
+      d.unbind()
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.advance(STARTUP_DEADLINE_MS - 1_000)
+      expect(failureToasts(d)).toEqual([])
+      await d.clock.advance(120_000)
+      expect(failureToasts(d)).toHaveLength(1)
+      d.bind()
+      await d.clock.advance(60_000)
+      expect(liveAgentLists(d)).toEqual([[]])
+      expect(failureToasts(d)).toHaveLength(1)
     })
 
     test('a list held back by a server that is not connected goes out once it is, with no toast of its own', async ($, on) => {
@@ -544,7 +627,8 @@ for (const surface of SURFACES) {
 
     test('a reload of the plugin carries on a list still owed, with the process start it had', async ($, on) => {
       const d = build(on)
-      d.world.agentGate = 'agent_not_held'
+      // the load fails, so it cannot be what sends the list
+      d.world.routeThrows['GET /api/plan-sessions/me'] = 'request timed out'
       d.seedState('liveAgentsReport', { processStartedAt: 1_234, tries: 3, told: true })
       await startSession($, d, surface)
       await d.clock.settle()

@@ -180,10 +180,10 @@ for (const surface of SURFACES) {
       const r = await pending
       expect(joined(r.context)).toMatch(/loading/)
       // the poll is not left running in the background: a poll left going would read the tool list every 500 ms (60 more reads in 30 s) on top of the reads the plugin's own load retries make,
-      // one per failed call (the list tells an absent server from a signed-out session), about one a second
+      // one per failed call (the list tells an absent server from a signed-out session), about one a second, and the tries of a new process's live sub-agent list make (CP-412), another one a second
       const polled = d.toolLists.n
       await d.clock.advance(30_000)
-      expect(d.toolLists.n - polled).toBeLessThan(50)
+      expect(d.toolLists.n - polled).toBeLessThan(80)
     })
 
     test('a session that is not on a plan whose plugin server is not connected at the deadline is quiet', async ($, on) => {
