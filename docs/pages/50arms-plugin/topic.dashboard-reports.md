@@ -110,7 +110,7 @@ end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEn
   comes for its first stop, and its report comes there even while its own command runs
   (EV-2649). So the stop records what it left (`ownWorkLeft`, the guard's `left_behind`
   verdict), and a report that follows such a stop is no end (`reportWaits`): the row stays
-  open and the session is told nothing (CP-415; see "What the plugin owes such a start"
+  open and the session is told of a wait, not a finish (CP-415; see "What the plugin owes such a start"
   on `topic.card-worktree-and-subagents`).
 - That verdict is only as good as the guard's read of the sub-agent's transcript. One
   `$.fs.read` answers at most 4 MiB and refuses a larger file whole, and the transcript of

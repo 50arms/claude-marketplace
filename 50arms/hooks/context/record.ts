@@ -57,8 +57,11 @@ export const messageTaken = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, 
 /** The agent started a run (its first, one its own command woke it for, or a resume, which takes any message that waited): the run has not ended, and what it leaves running is known at its next stop. */
 export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: false, ownWorkLeft: false })
 
-/** Whether a report is no end of the agent's run: it stopped with a command of its own running, which wakes it. A run that failed or was stopped is over, whatever it left running. */
-export const reportWaits = (agent: SpawnedAgent | undefined, status: string): boolean => agent?.ownWorkLeft === true && status === 'completed'
+/**
+ * Whether a report is no end of the agent's run: a background one that stopped with a command of its own running, which wakes it. A foreground one's report answers its call, and a run that failed or was stopped is over,
+ * whatever it left running.
+ */
+export const reportWaits = (agent: SpawnedAgent | undefined, status: string): boolean => agent?.background === true && agent.ownWorkLeft && status === 'completed'
 
 /** Whether an end signal ends the agent's run now: not while a message waits for it (the engine resumes it with that message), and once per run. */
 export const endsRun = (agent: SpawnedAgent): boolean => !agent.messageWaiting && !agent.runEnded

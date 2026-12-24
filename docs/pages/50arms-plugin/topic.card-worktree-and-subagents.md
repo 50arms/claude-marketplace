@@ -344,18 +344,16 @@ A sub-agent can end its turn while a background command it started still runs; t
 command's end wakes it. For a start of the plugin's own, the engine reports that first
 stop as `completed` all the same, and tells the session nothing itself.
 
-- That report (`waits` of `ownReportReceived`) is no finish: its text is kept in the owed
-  record (`earlier`) and nothing is told.
+- That report is no finish (`reportWaits`): nothing is recorded as finished, and its text
+  is told at once under a line that says the sub-agent waits (`waitingNotice`), in words
+  50 Arms does not read as an end. It is never held back: the text is often the real
+  report (the last one then only says "that was an old search"), a command such as a
+  server may never end, and a hold hides a sub-agent that never wakes (DEC-837).
 - The run the command wakes it for has a task, so the engine announces its end with its
   own task notice. In order come `SubagentStart` (no `agent.spawn`), `SubagentStop`,
-  `agent.report`, then the notice, which carries the text the `agent.report` hook returns.
-  So the plugin tells no second report: its hook adds the kept text to the last one
-  (`wokenReport`). The last text alone is often only a remark on the command, such as
-  "that was an old search"; the real report was the earlier one.
-- A command that never ends, such as a server, would keep the text for ever. After the
-  wait an interim notice of the engine gets (`INTERIM_HOLD_MS`, 30 minutes) it is told as
-  that of a sub-agent still waiting (`waitingNotice`), in words 50 Arms does not read as an
-  end; the sub-agent's later end is then the engine's notice alone.
+  `agent.report`, then the notice (EV-2661). So the plugin tells no second report, and the
+  finish is recorded at that notice (`finishNoticeLabel`). Only a start made from another
+  sub-agent is ended at the report, since its notice goes to that sub-agent.
 - A run that failed or was stopped is over, whatever it left running.
 
 ### Hidden, resumable

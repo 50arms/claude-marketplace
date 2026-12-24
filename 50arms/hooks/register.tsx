@@ -25,7 +25,7 @@ import { callConversation, modelCallStatement, namedBeside, ownCallStamped, stal
 import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
-import { heldMinutes, heldReason, nextWakeMs, noticeSettled, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
+import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
 import type { HeldNotice, TaskNotice } from './context/interim-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
 import type { DiskEnv, HostKind } from './context/disk'
@@ -113,7 +113,7 @@ import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
-import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, ownWaitOver, type CardTypeEnv, type OwedReport, type OwnStartReports, type ReceivedReport } from './builder/card-type'
+import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
@@ -5167,17 +5167,6 @@ async function releaseDueNotices($: any): Promise<void> {
   })
   await armNoticeRelease($)
   for (const h of due) {
-    // a start of the plugin's own that waits is told by its own record, to the loop that made the call
-    let isOwnWait = false
-    await update($, ownStartReports, cur => {
-      const next = ownWaitOver(cur, h.taskId, heldMinutes(h, now))
-      isOwnWait = next !== cur
-      return next
-    })
-    if (isOwnWait) {
-      detach($, 'Telling a sub-agent report', deliverOwnReports($))
-      continue
-    }
     const text = releasedText(h, now)
     const failure = await submitEvent(text)
     if (failure !== null) notToldToast($, failure, text)
@@ -8436,31 +8425,24 @@ export const register: Register = (on, options) => {
     const recorded = cardTypes.onReport(report)
     const agent = (await read($, spawnedAgents))[report.agentId]
     const waits = reportWaits(agent, report.status)
-    let received: ReceivedReport = { kind: 'none' }
+    let first = false
     await update($, ownStartReports, cur => {
       // a report that came before the spawn hook wrote the owed record writes it first
-      const after = ownReportReceived(cur[report.agentId] === undefined && recorded !== null ? ownStartRecorded(cur, report.agentId, recorded) : cur, report, waits)
-      received = after.received
-      return after.next
+      const received = ownReportReceived(cur[report.agentId] === undefined && recorded !== null ? ownStartRecorded(cur, report.agentId, recorded) : cur, report, waits)
+      first = received.first
+      return received.next
     })
-    if (received.kind === 'waits') {
-      // a command that never ends must not keep the report for ever: it is told after the same wait as the engine's own interim notice
-      const now = await $.clock.now()
-      await update($, heldNotices, cur => receive(cur, { taskId: report.agentId, interim: true }, report.text, now).held)
-      await armNoticeRelease($)
-    }
-    if (received.kind === 'woken') await update($, heldNotices, cur => noticeSettled(cur, report.agentId))
     // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and one made from a sub-agent, whose notice goes to that sub-agent, by its report
-    if (received.kind === 'ends' || (agent?.isOwnStart === true && !agent.direct && !waits)) {
+    if (!waits && (first || (agent?.isOwnStart === true && !agent.direct))) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
         await finishOwnStart($, report.agentId)
       } catch (err: any) {
         $.ui.toast(`A sub-agent started by the plugin could not be ended: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
       }
-      detach($, 'Telling a sub-agent report', deliverOwnReports($))
     }
-    return next(received.kind === 'woken' ? { ...e, text: received.text } : e)
+    if (first) detach($, 'Telling a sub-agent report', deliverOwnReports($))
+    return next(e)
   })
   // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for the call: once it
   // answers, the report is the engine's (delivered, or withheld by its review, which the plugin never tells around), so the plugin tells it nowhere; a call that fails delivered nothing, and the plugin tells the report as

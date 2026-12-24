@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { SPAWNED_KEPT, outlivesTurn, reportWaits, runStarted } from '../hooks/context/record'
-import { INTERIM_HOLD_MS } from '../hooks/context/interim-notice'
+import { waitingNotice } from '../hooks/builder/card-type'
 import { NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from '../hooks/reports/briefs'
 import { test, SURFACES, activityRows, answerReportEvents, dashboard, finishes, startSession } from './plan-kit'
 
@@ -66,11 +66,12 @@ describe('whether a sub-agent outlives its turn (pure)', () => {
     expect(outlivesTurn({ ...agent, background: false })).toBe(false)
     expect(outlivesTurn(undefined)).toBe(false)
   })
-  test("a report is no end while the agent's own command runs, unless its run failed or was stopped; the run that command wakes it for starts with nothing left running", () => {
+  test("a background agent's report is no end while its own command runs, unless its run failed or was stopped; the run that command wakes it for starts with nothing left running", () => {
     const left = { ...agent, isOwnStart: true, ownWorkLeft: true }
     expect(reportWaits(left, 'completed')).toBe(true)
     expect(reportWaits(left, 'failed')).toBe(false)
     expect(reportWaits(left, 'stopped')).toBe(false)
+    expect(reportWaits({ ...left, background: false }, 'completed')).toBe(false)
     expect(reportWaits(runStarted(left), 'completed')).toBe(false)
     expect(reportWaits(undefined, 'completed')).toBe(false)
   })
@@ -214,10 +215,9 @@ for (const surface of SURFACES) {
       await startAgent($)
       d.world.files[TRANSCRIPT] = CLOSED.join('\n')
       expect((await stopAgent($)).block).toBeUndefined()
-      const told = await reportOf($, text)
+      await reportOf($, text)
       await endTurn($)
       await d.clock.settle()
-      return told
     }
 
     for (const [what, over] of [['the main session', {}], ['another sub-agent', { direct: false, parent: 'p1' }]] as const) {
@@ -239,36 +239,17 @@ for (const surface of SURFACES) {
       })
     }
 
-    test("CP-415: the engine tells the end of the turn a command woke the sub-agent for, so the plugin tells no second one: it hands the engine the last text with what the sub-agent wrote before, and names the finish once", async ($, on) => {
+    test('CP-415: what a sub-agent wrote before it waits for its own command is told at once, as waiting; the engine tells the end of the turn that command wakes it for, so the plugin tells no second report and names the finish once', async ($, on) => {
       const d = await ownStart($, on)
       await stopLeavingCommand($, d)
-      expect((await reportOf($, 'Built: commit abc123.')).text).toBe('Built: commit abc123.')
+      await reportOf($, 'Built: commit abc123.')
       await endTurn($)
-      const told = await wokenToTheEnd($, d, 'That was only an old search.')
-      expect(told.text).toMatch(/^That was only an old search\.[^]*Built: commit abc123\.$/)
-      expect(endsTold(d)).toEqual([])
+      await d.clock.settle()
+      expect(d.relay.submitted).toEqual([waitingNotice('Work', 'a1', 'Built: commit abc123.')])
+      await wokenToTheEnd($, d, 'That was only an old search.')
+      expect(d.relay.submitted).toHaveLength(1)
       expect(finishedLines(await notice($))).toHaveLength(1)
       expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
-    })
-
-    test('CP-415: what a sub-agent wrote before a command that does not end is told after the wait of an interim notice, as waiting and never as finished; its later end still closes its row', async ($, on) => {
-      const d = await ownStart($, on)
-      await stopLeavingCommand($, d)
-      await reportOf($, 'The server is up.')
-      await endTurn($)
-      await d.clock.advance(INTERIM_HOLD_MS - 60_000)
-      expect(d.relay.submitted).toEqual([])
-      await d.clock.advance(120_000)
-      expect(d.relay.submitted).toHaveLength(1)
-      expect(d.relay.submitted[0]).toContain('The server is up.')
-      expect(endsTold(d)).toEqual([])
-      expect(running(d)).toEqual(['a1'])
-      expect((await wokenToTheEnd($, d, 'It stopped.')).text).toBe('It stopped.')
-      expect(d.relay.submitted).toHaveLength(1)
-      await notice($)
-      await d.clock.settle()
-      expect(running(d)).toEqual([])
-      expect(finishes(d)).toHaveLength(1)
     })
 
     test('an agent pushed out of the spawn record stops counting as running: nothing could end it later', async ($, on) => {

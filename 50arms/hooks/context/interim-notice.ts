@@ -34,11 +34,6 @@ export function receive(held: readonly HeldNotice[], notice: TaskNotice, text: s
   return { held: [...rest, { taskId: notice.taskId, text, heldAt: first?.heldAt ?? now }], holds: true }
 }
 
-// the held ones once a sub-agent's end is known otherwise than by its notice
-export const noticeSettled = (held: readonly HeldNotice[], taskId: string): HeldNotice[] => held.filter(h => h.taskId !== taskId)
-
-export const heldMinutes = (held: HeldNotice, now: number): number => Math.round((now - held.heldAt) / 60_000)
-
 export function splitDue(held: readonly HeldNotice[], now: number): { due: HeldNotice[]; rest: HeldNotice[] } {
   return { due: held.filter(h => now >= h.heldAt + INTERIM_HOLD_MS), rest: held.filter(h => now < h.heldAt + INTERIM_HOLD_MS) }
 }
@@ -55,4 +50,4 @@ export const heldReason = (taskId: string): string => `Held an interim notice fr
 
 // what the model reads when a held notice is told after the wait
 export const releasedText = (held: HeldNotice, now: number): string =>
-  `A sub-agent sent an interim notice ${heldMinutes(held, now)} minutes ago, saying it was waiting on its own background work, and has not reported since. The notice:\n${held.text}`
+  `A sub-agent sent an interim notice ${Math.round((now - held.heldAt) / 60_000)} minutes ago, saying it was waiting on its own background work, and has not reported since. The notice:\n${held.text}`
