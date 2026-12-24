@@ -318,14 +318,30 @@ export type UpdateStep = 'update' | 'waiting' | 'server' | 'compact' | 'done'
 // What the session held when its server's step began: its team agent and its plan or card, as its own row (`GET /api/plan-sessions/me`) names them. The check after the end compares the row with it.
 export type UpdateHold = { agentId: number | null; planId: number | null; cardId: string | null }
 
-// One update: the release that started it (`release` names it once, by the floors the session must reach), the last step reached and the reason it failed (`failed`, null while it has not),
+// Why an update failed, as 50 Arms hears it (`failed` of the progress route): a code of its closed set, three of them with the failed program's exit status. `unknown` is a fault that fits none.
+export type UpdateFailureReport =
+  | 'install_failed'
+  | `install_failed:${number}`
+  | 'plugin_not_loaded'
+  | 'server_start_failed'
+  | `server_start_failed:${number}`
+  | 'server_not_replaced'
+  | `server_not_replaced:${number}`
+  | 'server_not_current'
+  | 'compaction_failed'
+  | 'unknown'
+
+// A failed step: the code 50 Arms gets, and in words what went wrong, which can quote a program's output and is told in the session only.
+export type StepFailure = { report: UpdateFailureReport; reason: string }
+
+// One update: the release that started it (`release` names it once, by the floors the session must reach), the last step reached and why it failed (`failed`, null while it has not),
 // what the install got (`installed`), the platform MCP version the session must reach (`minimum`, from its row), whether a task of this module instance is working on the step now (`busy`: a
 // reload empties the task, never this flag, so a module that loads and finds it set knows the step was cut off), the hold read before the server's step (`before`), and, once the
 // compaction or clear was started, the engine's session id then (`idBefore`: a changed id proves a clear).
 export type UpdateRun = {
   release: string
   step: UpdateStep
-  failed: string | null
+  failed: StepFailure | null
   // null until the install of step `update` ended
   installed: { platform_mcp: string | null; plugin: string | null } | null
   // how often the desktop app was asked again to load the plugin version installed, and when last (epoch ms); null before the first ask. Kept here, not in a module: each ask
@@ -467,22 +483,20 @@ declare module 'claude-code' {
       cardWorktree: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean } | null
       // the cards the session let go of and whose place it has not been taken out of yet: a card let go in the middle of a turn is left when that turn ends (see `leaveOwed` in hooks/register.tsx).
       leavesOwed: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }[]
-      // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
+      // the ids of this session's sub-agents running now (a start or a resume adds, the end of the run removes: a background one's is not each turn's end, see `outlivesTurn` in hooks/context/record.ts); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
       // the list of its live sub-agents a new process still owes 50 Arms: when the process started (epoch ms), how many tries failed and whether the person was told of one (see hooks/reports/activity.ts); null once 50 Arms took it.
       liveAgentsReport: { processStartedAt: number; tries: number; told: boolean } | null
-      // the briefs of the sub-agents that ended in the last few minutes, with the epoch ms each ended; the held-idle Stop check counts their cards as worked for that long.
-      recentBriefs: { ids: string[]; at: number }[]
       // the interim sub-agent notices held back from the model, each with the task id it names and the epoch ms it was first held (see hooks/context/interim-notice.ts).
       heldNotices: { taskId: string; text: string; heldAt: number }[]
       // the permission prompts open now and the report of them 50 Arms is still owed (see hooks/permission/prompts.ts); a module reload keeps an unsent report.
       permissionPrompts: PromptState
       // the report of what the person typed last that 50 Arms is still owed (see hooks/reports/person-message.ts); a module reload keeps it.
       personReport: PersonReport
-      // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/held-idle.ts).
+      // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/briefs.ts).
       agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
-      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled), by agent id, the newest 200 (see hooks/context/record.ts).
-      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean }>
+      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled, whether the plugin started it itself, whether its last stop left a command of its own running), by agent id, the newest 200 (see hooks/context/record.ts).
+      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean; isOwnStart: boolean; ownWorkLeft: boolean }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.

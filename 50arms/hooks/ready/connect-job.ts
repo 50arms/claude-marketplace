@@ -7,6 +7,8 @@
 // could not be made. It takes and leaves nothing. A connect for a `message` dispatch (the answer's `queueItem.purpose`) is answered to the model as it is: no worktree is made and the model is told to build
 // nothing here. The pure part is here; every `$` call is in the hooks module.
 
+import { withExitStatus, type WorktreeFailureReport } from '../reports/failure-codes'
+
 export type Worktree = { branch: string; commit: string }
 // what a connect answer asks the plugin to prepare: the job's item id, its worktree, and the repo's command with `{branch}` and `{commit}` filled
 export type JobPlan = { itemId: number; worktree: Worktree; argv: string[] }
@@ -55,21 +57,24 @@ function quotedOutput(text: string): string {
   return leftOut > 0 ? `${text.slice(0, COMMAND_OUTPUT_END_MAX)} [… ${leftOut} characters left out …] ${text.slice(-COMMAND_OUTPUT_END_MAX)}` : text
 }
 
+// Why a worktree could not be prepared: `error` for the agent of this session, which can quote what the command printed, and `report`, all that 50 Arms gets.
+export type WorktreeFailure = { error: string; report: WorktreeFailureReport }
+
 const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
 
 // The worktree's path from the command's run: by its contract the command exits 0 and its last line of standard output is the worktree's absolute path. Anything else is the error.
-export function worktreePathOf(argv: readonly string[], run: { exitCode: number; stdout: string; stderr: string }): { path: string } | { error: string } {
+export function worktreePathOf(argv: readonly string[], run: { exitCode: number; stdout: string; stderr: string }): { path: string } | WorktreeFailure {
   const command = argv.join(' ')
   if (run.exitCode !== 0) {
     const output = (run.stderr.trim() !== '' ? run.stderr : run.stdout).trim()
-    return { error: `the worktree command \`${command}\` exited ${run.exitCode}${output === '' ? '' : `: ${quotedOutput(output)}`}` }
+    return { error: `the worktree command \`${command}\` exited ${run.exitCode}${output === '' ? '' : `: ${quotedOutput(output)}`}`, report: withExitStatus('command_failed', run.exitCode) }
   }
   const last = run.stdout.replace(/\s+$/, '').split(/\r?\n/).at(-1)?.trim() ?? ''
-  if (!isAbsolute(last)) return { error: `the worktree command \`${command}\` printed no worktree path as its last line${last === '' ? '' : ` (it printed: ${quotedOutput(last)})`}` }
+  if (!isAbsolute(last)) return { error: `the worktree command \`${command}\` printed no worktree path as its last line${last === '' ? '' : ` (it printed: ${quotedOutput(last)})`}`, report: 'unusable_worktree' }
   return { path: last }
 }
 
-export const commandFailed = (argv: readonly string[], message: string) => `the worktree command \`${argv.join(' ')}\` could not run: ${message}`
+export const commandNotRun = (argv: readonly string[], message: string): WorktreeFailure => ({ error: `the worktree command \`${argv.join(' ')}\` could not run: ${message}`, report: 'command_not_run' })
 
 // A queued job is named by the card it is for, never by its queue item number, which no screen shows
 const jobOf = (card: string) => `the queued job for ${card}`
@@ -82,17 +87,17 @@ export function worktreeReadyLine(card: string, path: string, worktree: Worktree
   return `${ready} Work there by its absolute path and \`git -C\`, and never cd into it.`
 }
 
-// The line it gains when the worktree could not be made. A connect's job went back to the queue with the error (the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan or card keeps the job with the session, which gives it back itself by `giveBack`, the give-back path of the route it accepted by.
+// The line it gains when the worktree could not be made. A connect's job went back to the queue with the code of the failure (the dashboard counts the failure and holds the job after 3 in a row at one commit); an accept beside a plan or card keeps the job with the session, which gives it back itself by `giveBack`, the give-back path of the route it accepted by.
 export function worktreeFailedLine(card: string, error: string, how: 'connect' | { giveBack: string } = 'connect'): string {
   const job = jobOf(card)
   if (how !== 'connect') return `The plugin could not prepare ${job}'s worktree: ${error}. Do not brief a sub-agent to fix it here. This session still holds the job beside its plan or card. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), repair it and accept the job again to retry (a repeat accept answers the same job and writes nothing). Otherwise, or when this folder is not the job's repo, give the job back with \`POST ${how.giveBack}\` through 50arms_api so another session can take it, and tell the person what failed.`
-  return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin gave the job back to the queue with that error, so this session no longer holds it. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), tell the person so it can be repaired; do not work the job.`
+  return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin gave the job back to the queue, so this session no longer holds it. 50 Arms got only a code of the failure, never this text. If the cause is on this machine (a damaged install, a stale worktree, a missing tool), tell the person so it can be repaired; do not work the job.`
 }
 
 // The line a connect gains when the give-back of its job was itself refused or failed: the session may still hold the job, and the plugin does not try again.
 export function giveBackFailedLine(card: string, error: string, refusal: string): string {
   const job = jobOf(card)
-  return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin tried to give the job back to the queue with that error and the dashboard refused: ${refusal}. It did not try again. Tell the person what failed.`
+  return `The plugin could not prepare ${job}'s worktree: ${error}. The plugin tried to give the job back to the queue and the dashboard refused: ${refusal}. It did not try again. Tell the person what failed.`
 }
 
 // The line an accept gains when the plugin proved the folder is another repo's checkout and gave the job back itself (`gaveBack`: null when 50 Arms took it, else the refusal as it answered)

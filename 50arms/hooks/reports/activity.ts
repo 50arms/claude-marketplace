@@ -7,6 +7,7 @@
 // resumed after its finish (SendMessage) reopens its row with its next report, and a late write of an earlier finish never closes it.
 
 import { subagentKey } from '../compaction/subagent-key'
+import { reportedLabel } from './label'
 
 export const ACTIVITY_PATH = '/api/plan-sessions/me/activity'
 
@@ -67,9 +68,9 @@ export function liveAgentsBody(runningBareIds: readonly string[], processStarted
 
 // One background shell, keyed by its background task id: the id the Bash result names (`backgroundTaskId`) is the id the engine's
 // `background_tasks` snapshot lists it under (observed live), which is what lets a Stop close it. `label`: the
-// shell call's redacted description (label.ts `labelOf`) on its start; null on its end, which keeps the start's.
+// shell call's redacted description (label.ts `labelOf`), cut to the longest a row carries, on its start; null on its end, which keeps the start's.
 export function shellRow(taskId: string, label: string | null, at: number, finishedAt: number | null): ActivityChange {
-  return row('bash', taskId, null, label, at, finishedAt)
+  return row('bash', taskId, null, label === null ? null : reportedLabel(label), at, finishedAt)
 }
 
 // The shells this session opened that the snapshot no longer lists as running: they ended (the engine's list holds only work in flight).

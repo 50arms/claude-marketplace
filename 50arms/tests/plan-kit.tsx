@@ -258,6 +258,9 @@ export const RETIRED_SESSION_EVENTS = ['session.start', 'session.resume', 'sessi
 export const retireSessionEvents = (d: { world: any }) => {
   for (const event of RETIRED_SESSION_EVENTS) d.world.bundle.events[event] = bundleEvent(event, [], { reads: [] })
 }
+/** The most bytes one `$.fs.read` of the engine answers. */
+export const FS_READ_MAX_BYTES = 4 * 1024 * 1024
+
 /** What the plugin reported delivering for one catalog event (`GET`-free: from the recorded `POST behavior-events` bodies); `await d.clock.settle()` first, the reports go out in the background. */
 export const deliveredReports = (d: { world: { deliveryReports: { body: any }[] } }, event: string): any[] =>
   d.world.deliveryReports.flatMap(r => r.body.reports as any[]).filter(r => r.kind === 'delivery' && r.event === event)
@@ -715,17 +718,11 @@ export function dashboard(
     // DX-4508: this session's sub-agents as `$.agent.list()` answers them (the engine's own list), none by default
     agents: [] as { id: string; type: string; description: string; status: string; parentId?: string }[],
     titleSeen: undefined as string | undefined,
-    // DX-4235: the boards GET /api/plans/mine names for the session's plan, each board's ToDo card rows as GET /api/issues answers them
-    // (the ready-cards check), and a per-route override of a report or ready-cards answer (`<METHOD> <path>`): an error status (with
-    // its body), the engine's refusal (`deny`), or an answer that comes only after `delayMs` on the harness clock
-    planBoards: [7] as number[],
-    readyRows: {} as Record<string, unknown[]>,
-    // CP-34: the cards GET /api/plans/<id>/connected-session/detail answers as `detail.cards` (each with the `activity` on it now)
-    heldRows: [] as unknown[],
     // DX-4997: what GET /api/plan-sessions/me/pause answers as `pause` (null, an agent pause, a usage pause)
     pause: null as unknown,
     // DX-5692: what GET /api/plan-sessions/me/owed-comments answers as `owedComments` (the comments the session still owes an answer)
     owedComments: [] as unknown[],
+    // DX-4235: a per-route override of a report's answer (`<METHOD> <path>`): an error status (with its body), the engine's refusal (`deny`), or an answer that comes only after `delayMs` on the harness clock
     reportReplies: {} as Record<string, { status?: number; body?: unknown; deny?: string; delayMs?: number }>,
     // CP-292: the open-permission-prompt reports (PUT /api/plan-sessions/me/permission-prompt) the stand-in took, in order, as the route stores them: a report at or before the stored `reported_at` answers `stale` and changes nothing
     permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
@@ -1133,9 +1130,7 @@ export function dashboard(
   const replyToFileRefusals: string[] = []
   // CP-299: the calls an MCP in `beforeConversation` mode refused for carrying `conversation`
   const conversationRefusals: string[] = []
-  // DX-4235: the fields every GET /api/issues row carries without being asked for (the issue resource's compact row)
-  const ISSUE_ROW_FIELDS = ['id', 'type', 'title', 'status', 'parent_id', 'priority', 'created_at', 'updated_at', 'assigned_agent', 'content_hash']
-  // DX-4235: the reports' calls and the ready-cards reads, in order, kept out of `calls` and `api` like the context reads (every suite that
+  // DX-4235: the reports' calls and the pause and owed-comments reads, in order, kept out of `calls` and `api` like the context reads (every suite that
   // counts a load's reads or a session's writes stays about its own subject)
   const reportCalls: { method: string; path: string; body?: any; query?: any; board?: string }[] = []
   // DX-5694: the turn activity sends, in order
@@ -1148,19 +1143,12 @@ export function dashboard(
   const isActivityReport = (a: any) => a.method === 'POST' && a.path === '/api/plan-sessions/me/activity'
   const isReportCall = (a: any) =>
     isActivityReport(a) ||
-    (a.method === 'GET' && (a.path === '/api/plans/mine' || (a.path === '/api/issues' && a.board !== undefined) || a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments' || /^\/api\/plans\/\d+\/connected-session\/detail$/.test(a.path)))
-  // ... answered as the real routes answer them (50 Arms plan-sessions-routes, plans/mine, the issues list)
+    (a.method === 'GET' && (a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments'))
+  // ... answered as the real routes answer them (50 Arms plan-sessions-routes)
   function reportAnswer(a: any) {
     if (a.path === '/api/plan-sessions/me/activity') return reply({ runningActivities: 1 })
     if (a.path === '/api/plan-sessions/me/pause') return reply({ pause: world.pause })
-    if (/\/connected-session\/detail$/.test(a.path)) return reply({ detail: { cards: world.heldRows } })
-    if (a.path === '/api/plan-sessions/me/owed-comments') return reply({ owedComments: world.owedComments })
-    if (a.path === '/api/plans/mine') return world.planId === null ? reply({ error: 'session_not_connected' }, 409) : reply({ id: world.planId, boards: world.planBoards })
-    // as the issues list answers: the always-returned row, plus only the fields the `fields` tree names
-    const rows = (world.readyRows[a.board] ?? []).map((row: any) =>
-      Object.fromEntries(Object.entries(row).filter(([key]) => ISSUE_ROW_FIELDS.includes(key) || a.query?.fields?.[key] === true)),
-    )
-    return reply({ issues: rows, total: rows.length })
+    return reply({ owedComments: world.owedComments })
   }
   const isContextRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/bundle'
   // the bundle: one attachment per old registry event (its text a test may set), the events a test adds or replaces by catalog key, `{version, unchanged: true}` for the known version, and a 426 below the floor
@@ -1943,13 +1931,18 @@ export function dashboard(
     world.fsReads.push(path)
     // CP-146: the plugin names its own version from its manifest (`<plugin root>/.claude-plugin/plugin.json`), whatever the root is
     if (path.endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ name: '50arms', version: world.pluginVersion }) } as any
-    return (path in world.files ? { value: world.files[path] } : { deny: `ENOENT: no such file ${path}` }) as any
+    if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
+    // CP-415: a range of a file's bytes, and the engine's refusal of a read that would answer more than 4 MiB
+    const bytes = new TextEncoder().encode(world.files[path])
+    const asked = e.as === 'bytes' ? bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)) : bytes
+    if (asked.length > FS_READ_MAX_BYTES) return { deny: `$.fs.read: ${path} refused: the file is over 4 MiB` } as any
+    return { value: e.as === 'bytes' ? { base64: (asked as any).toBase64() } : world.files[path] } as any
   })
   // CP-175: a file of the fixture's disk, with its modification time; a path with no file is ENOENT
   on('fs.stat', (_$: any, e: any) => {
     const path = fsKey(e.path)
     if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
-    return { value: { kind: 'file', size: world.files[path].length, mtimeMs: world.fileTimes[path] ?? 0, isLink: false } } as any
+    return { value: { kind: 'file', size: new TextEncoder().encode(world.files[path]).length, mtimeMs: world.fileTimes[path] ?? 0, isLink: false } } as any
   })
   // a directory listing from the fixture's disk: the first path segment under it of every file held there. An entry is a dir when something lies deeper or its text is empty
   on('fs.list', (_$: any, e: any) => {

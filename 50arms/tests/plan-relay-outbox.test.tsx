@@ -624,18 +624,16 @@ for (const surface of SURFACES) {
       expect(d.relay.told.filter(t => t.includes('oldest queued event'))).toEqual([])
     })
 
-    // CP-184: a Stop's hold is reported to the dashboard with its start, the waiting count and the reason, renewed on each refusal, and cleared once a delivery lands
+    // CP-184: a Stop's hold is reported to the dashboard with its start, the waiting count and the code of the hold (never Claude Code's own refusal), renewed on each refusal, and cleared once a delivery lands
     test('a session a Stop holds reports the hold, keeps its start across refusals, and clears it when a delivery lands', async ($, on) => {
       const d = dashboard(on)
       await startSession($, d, surface)
-      const reason = 'the session was stopped and nobody has sent input since'
-      d.relay.dropPrompts(reason)
+      d.relay.dropPrompts('the session was stopped and nobody has sent input since: "fix the login page"')
       d.relay.push({ cursor: 'c1', text: 'digest' })
       await d.clock.settle()
       expect(d.relayHolds).toHaveLength(1)
       const first = d.relayHolds[0]
-      expect(first).toMatchObject({ held: true, waiting: 1 })
-      expect(first.reason).toContain(reason)
+      expect(first).toEqual({ held: true, since: first.since, waiting: 1, reason: 'stopped_without_input' })
       expect(Number.isNaN(Date.parse(first.since))).toBe(false)
       await d.clock.advance(BACKOFF_MS[0] + 1_000)
       expect(d.relayHolds.length).toBeGreaterThan(1)

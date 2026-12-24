@@ -123,7 +123,7 @@ for (const surface of SURFACES) {
       const r = await connect($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('fatal: not a git repository')
-      expect(giveBacks(d)).toEqual([expect.objectContaining({ body: { worktree_error: expect.stringContaining('fatal: not a git repository') } })])
+      expect(giveBacks(d)).toEqual([expect.objectContaining({ body: { worktree_error: 'checkout_unverified' } })])
     })
 
     describe('the repo command runs under the right bash with the session environment', () => {
@@ -225,7 +225,7 @@ for (const surface of SURFACES) {
       expect(said(r)).toContain('gave the job back to the queue')
       expect(said(r)).not.toContain('still holds')
       expect(queueCalls(d)).toEqual([])
-      expect(giveBacks(d)).toEqual([{ method: 'DELETE', path: '/api/plan-sessions/me/connect', query: { target: CARD }, body: { worktree_error: expect.stringContaining('fatal: origin has no commit abc123') } }])
+      expect(giveBacks(d)).toEqual([{ method: 'DELETE', path: '/api/plan-sessions/me/connect', query: { target: CARD }, body: { worktree_error: 'command_failed:2' } }])
     })
 
     test('a give-back the dashboard refuses is told as it is and is not sent again, not even by a reconnect of the holder', async ($, on) => {
@@ -252,6 +252,7 @@ for (const surface of SURFACES) {
       expect(said(await connect($, d))).toContain('spawn make ENOENT')
       d.world.processes['make'] = { stdout: 'worktree ready at: somewhere\n' }
       expect(said(await connect($, d))).toContain('printed no worktree path as its last line')
+      expect(giveBacks(d).map((a: any) => a.body)).toEqual([{ worktree_error: 'command_not_run' }, { worktree_error: 'unusable_worktree' }])
     })
 
     test('a fixJob that cannot be read runs no command and says why', async ($, on) => {
@@ -262,6 +263,7 @@ for (const surface of SURFACES) {
       const r = await connect($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('no worktree branch or commit')
+      expect(giveBacks(d).map((a: any) => a.body)).toEqual([{ worktree_error: 'unsupported_command' }])
       expect(queueCalls(d)).toEqual([])
     })
 

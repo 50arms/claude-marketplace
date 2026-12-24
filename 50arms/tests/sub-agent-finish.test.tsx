@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { SPAWNED_KEPT, announcedBy, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter } from '../hooks/context/record'
-import { BRIEFED_CARDS_DEADLINE_MS } from '../hooks/reports/held-idle'
+import { BRIEFED_CARDS_DEADLINE_MS } from '../hooks/reports/briefs'
 import { INTERIM_NOTE } from '../hooks/context/interim-notice'
 import { test, SURFACES, EVENT_TEXT, bundleEvent, finishedAgentsText, dashboard, deliveredReports, startSession } from './plan-kit'
 
@@ -16,7 +16,7 @@ The session "Shelfwise: search books" you started (local_61d5e678-7063-4899-be62
 </system-reminder>`
 
 describe('the sub-agent finish notice (pure)', () => {
-  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null, messageWaiting: false, runEnded: false }
+  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: false }
   test('it names the agent by description and id and by the cards its brief named', () => {
     expect(finishedAgentLabel('a1', agent, [])).toBe('"Build the search box" (a1)')
     expect(finishedAgentLabel('a1', agent, ['CP-1', 'CP-2'])).toBe('"Build the search box" (a1) (its brief named CP-1, CP-2)')
@@ -327,10 +327,10 @@ for (const surface of SURFACES) {
       const r = await notice($, FINAL('a1'))
       expect(r.drop).toBeUndefined()
       expect(finishesIn(r)).toEqual([toldFor('"Build the search box" (a1) (its brief named CP-15)')])
-      // the brief ended with the finish: a resume that ends again names no card
+      // the brief stays with the agent: a resume that ends again names its cards again
       await startAgent($)
       await stopAgent($)
-      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build the search box" (a1)')])
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build the search box" (a1) (its brief named CP-15)')])
     })
 
     test("CP-360: a background agent a SendMessage reaches as it ends is told finished once, at its final notice, naming the cards of its brief and of the message and no other ref, though its start came before its spawn answered", async ($, on) => {

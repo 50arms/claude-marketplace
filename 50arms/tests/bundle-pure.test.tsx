@@ -396,12 +396,12 @@ describe('the floor', () => {
   })
 
   test('a workflow moment is the bundle text when one arrived and the floor line, with its slots filled, when none did', () => {
-    const part = { event: 'turn.stop.ready_cards' as const, slots: { card_count: '2', card_list: 'DX-1 A; DX-2 B' } }
+    const part = { event: 'subagent.refused.designer_effort_unknown' as const, slots: { design_grade_model: 'opus', design_grade_effort: 'high', design_floor_model: 'opus', design_floor_effort: 'high', agent_type: 'gate-designer' } }
     expect(workflowText(part, 'From the policy.')).toBe('From the policy.')
     const filled = workflowText(part, null)
-    expect(filled).toContain('DX-1 A; DX-2 B')
+    expect(filled).toContain('(gate-designer)')
     expect(filled).not.toContain('{{slot:')
-    expect(workflowText({ ...part, slots: {} }, null)).toContain('[card_count unknown]')
+    expect(workflowText({ ...part, slots: {} }, null)).toContain('[agent_type unknown]')
   })
 
   test('a line is filled with this session values, and a missing one is named', () => {
@@ -589,11 +589,21 @@ describe('the report queue', () => {
     expect(last.queue.failed).toContain('delivery report failed')
     // the delivery is dropped; a report_failed is queued, in a request of its own
     expect(last.queue.entries.map(e => e.what)).toEqual(['report_failed report'])
-    expect(dueRequests(last.queue, now)[0]?.body).toEqual({ reports: [{ kind: 'report_failed', reason: last.queue.failed, plugin_version: '0.17.167', at: new Date(now).toISOString() }] })
+    expect(dueRequests(last.queue, now)[0]?.body).toEqual({ reports: [{ kind: 'report_failed', reason: 'delivery report failed: the send and its 3 retries failed, the last with status 503', plugin_version: '0.17.167', at: new Date(now).toISOString() }] })
     const told = toTell(last.queue, last.loud)
     expect(told.contexts).toEqual(['a1'])
     expect(toTell(told.queue, last.loud).contexts).toEqual([])
   })
+
+  for (const [status, reported] of [[0, 'no answer'], [503, 'status 503']] as const) {
+    test(`a send whose last try ended with status ${status} is reported by that alone: the words of the failure stay in the session`, () => {
+      let q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'a1', 0)
+      for (const delay of RETRY_DELAYS_MS) q = settleFailure(q, [1], status, 'refused: cat notes.txt', delay, '0.17.167').queue
+      const last = settleFailure(q, [1], status, 'refused: cat notes.txt', 9, '0.17.167')
+      expect(last.loud[0]?.reason).toContain('cat notes.txt')
+      expect(last.queue.entries.map(e => e.item.reason)).toEqual([`delivery report failed: the send and its 3 retries failed, the last with ${reported}`])
+    })
+  }
 
   test('a 400 is not retried: it fails loudly at once', () => {
     const q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0)

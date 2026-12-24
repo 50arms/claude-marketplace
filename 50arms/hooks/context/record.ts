@@ -25,6 +25,10 @@ export type SpawnedAgent = {
   messageWaiting: boolean
   /** Its current run's end was handled (its context and brief ended, its finish named): another end signal of the same run (a report and a task notice, or a notice sent again) ends nothing more. */
   runEnded: boolean
+  /** The plugin started it itself: the engine gives its first run no task, so that run's report is its end, unless `ownWorkLeft`. A resume of it has a task (`false`). */
+  isOwnStart: boolean
+  /** Its last stop left a background command of its own running, whose end wakes it: the report that follows that stop is no end. */
+  ownWorkLeft: boolean
 }
 export type SpawnedAgents = Record<string, SpawnedAgent>
 
@@ -50,8 +54,14 @@ export const messageQueued = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent,
 /** The agent's tool result after the message was sent carried it: the run goes on with it, and the run's next end is its end. */
 export const messageTaken = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false })
 
-/** The agent started a run (its first, or a resume, which takes any message that waited): the run has not ended. */
-export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: false })
+/** The agent started a run (its first, one its own command woke it for, or a resume, which takes any message that waited): the run has not ended, and what it leaves running is known at its next stop. */
+export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: false, ownWorkLeft: false })
+
+/**
+ * Whether a report is no end of the agent's run: a background one that stopped with a command of its own running, which wakes it. A foreground one's report answers its call, and a run that failed or was stopped is over,
+ * whatever it left running.
+ */
+export const reportWaits = (agent: SpawnedAgent | undefined, status: string): boolean => agent?.background === true && agent.ownWorkLeft && status === 'completed'
 
 /** Whether an end signal ends the agent's run now: not while a message waits for it (the engine resumes it with that message), and once per run. */
 export const endsRun = (agent: SpawnedAgent): boolean => !agent.messageWaiting && !agent.runEnded
@@ -88,6 +98,13 @@ export function endedWithParent(agents: SpawnedAgents, id: string, running: read
 export function announcedBy(agent: SpawnedAgent | undefined): 'notice' | 'stop' | null {
   if (agent === undefined || !agent.direct) return null
   return agent.background ? 'notice' : 'stop'
+}
+
+/**
+ * Whether a sub-agent that ends a turn with an answer is still running: a background one the plugin is told the end of (a final task notice, or the report of a start of its own), until that end came. Every other one ends with its turn: a foreground one, another agent's background one, one this session never saw spawn.
+ */
+export function outlivesTurn(agent: SpawnedAgent | undefined): boolean {
+  return agent !== undefined && agent.background && (agent.direct || agent.isOwnStart) && !agent.runEnded
 }
 
 /**

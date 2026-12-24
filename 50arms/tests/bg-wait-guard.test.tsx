@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { MAX_REFUSALS, belongsToAgent, bgWaitVerdict, countToolCalls, leftBehindLine, movedOutputPaths, parseTranscript } from '../hooks/reports/bg-wait-guard'
 import type { Counts } from '../hooks/reports/bg-wait-guard'
-import { SURFACES, dashboard, startSession, test } from './plan-kit'
+import { FS_READ_MAX_BYTES, SURFACES, dashboard, startSession, test } from './plan-kit'
 
 const SID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const OUT = (id: string) => `/tmp/claude-1/x/${SID}/tasks/${id}.output`
@@ -261,6 +261,15 @@ for (const surface of SURFACES) {
       expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/gone.jsonl' }))?.block).toBeUndefined()
       expect(mine()).toHaveLength(2)
       expect(mine()[1]).toContain('/work/gone.jsonl')
+    })
+
+    test('CP-415: a transcript larger than one file read answers is read whole, so its open run is still refused', async ($, on) => {
+      const d = await started($, on)
+      // two bytes a letter: a read ends in the middle of one
+      const long = JSONL([{ type: 'assistant', message: { content: [{ type: 'text', text: 'é'.repeat(FS_READ_MAX_BYTES / 2 + 1) }] } }])
+      d.world.files['/work/agent.jsonl'] = `${long}\n${open}`
+      expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' }))?.block).toMatch(/b1/)
+      expect(d.toasts.filter((t: string) => t.includes('background-wait check skipped'))).toEqual([])
     })
 
     // the real times of a run that was left behind: the result came 120.7 s after the call, and the empty output file is 2.9 s older than the call

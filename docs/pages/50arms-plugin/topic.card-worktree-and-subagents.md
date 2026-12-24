@@ -22,7 +22,7 @@ watch_out_for:
   - "A rules file written into a worktree does not reach a sub-agent: a sub-agent takes its instruction files from the parent's project."
   - "Several things are not shown yet: see the lists at the end of each section."
 provenance:
-  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, DX-10304]
+  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, CP-415, DX-10304]
   plans: [PLAN-151]
 ---
 
@@ -292,9 +292,10 @@ background sub-agent ends.
 - The hook therefore answers a start of this session's default (background tasks on,
   `$.agent.limits()`) at once with an `async_launched` object (no output file: the
   plugin's start has none).
-- The sub-agent's first report is its end. `agent.report` records it in `$.state`
+- The sub-agent's first report is its end, unless its stop left a command of its own
+  running (next section). `agent.report` records it in `$.state`
   (`ownStartReports`, written at the start by the `agent.spawn` hook, so a reload of the
-  plugin loses none of it), ends the sub-agent's brief and agent context and records its
+  plugin loses none of it), ends the sub-agent's agent context and records its
   finish through the same `finishedAgents` record every sub-agent's finish uses
   (`endBackgroundAgent`, shared with a final task notice; the `Finished:` line names it
   and the cards its brief named).
@@ -336,6 +337,24 @@ background sub-agent ends.
   plugin drops that wait with the hook, and what the engine then answers that call is not
   measured) and answers with a `completed` object holding the final text. The counts the
   plugin cannot see (tool uses, tokens) are 0.
+
+### A sub-agent that waits for its own command is not told as finished (CP-415)
+
+A sub-agent can end its turn while a background command it started still runs; the
+command's end wakes it. For a start of the plugin's own, the engine reports that first
+stop as `completed` all the same, and tells the session nothing itself.
+
+- That report is no finish (`reportWaits`): nothing is recorded as finished, and its text
+  is told at once under a line that says the sub-agent waits (`waitingNotice`), in words
+  50 Arms does not read as an end. It is never held back: the text is often the real
+  report (the last one then only says "that was an old search"), a command such as a
+  server may never end, and a hold hides a sub-agent that never wakes (DEC-837).
+- The run the command wakes it for has a task, so the engine announces its end with its
+  own task notice. In order come `SubagentStart` (no `agent.spawn`), `SubagentStop`,
+  `agent.report`, then the notice (EV-2661). So the plugin tells no second report, and the
+  finish is recorded at that notice (`finishNoticeLabel`). Only a start made from another
+  sub-agent is ended at the report, since its notice goes to that sub-agent.
+- A run that failed or was stopped is over, whatever it left running.
 
 ### Hidden, resumable
 

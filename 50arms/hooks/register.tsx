@@ -5,8 +5,8 @@ import type { DiskFacts, AckInFlight, ClaimedRelease, CompactingState, Connected
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailure, retryDue, owedReport, owesNotice, updateWaits, serverWaitMs, standsStill, stepsToDone, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
-import type { OutdatedSignal, ProgressOutcome, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailure, retryDue, owedReport, owesNotice, updateWaits, serverWaitMs, standsStill, stepsToDone, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import type { OutdatedSignal, ProgressOutcome, ScriptOutcome, StepFailure, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, RoleRead, Told } from './bundle/bundle'
@@ -22,7 +22,7 @@ import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
-import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -95,7 +95,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { AGENT_LIMIT_TOAST, NO_AGENT_STATES, noAgentInstruction, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
+import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
 import { isCountedCall } from './relay/counted-call'
 import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
@@ -115,6 +115,7 @@ import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCh
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
+import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
 import type { TurnActivity } from './reports/turn-activity'
@@ -124,14 +125,10 @@ import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENE
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
-import { READY_CARDS_DEADLINE_MS, cardListSlots, issuesQuery, planOf, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
-import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, NO_RECENT, briefEnded, briefRecent, briefRefsOf, briefResumed, briefSpawned, briefedCards, cardShapedRefsIn, cardsAmong, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
-import type { Briefs, HeldCard, Read, RecentBriefs } from './reports/held-idle'
-import { PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
+import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
+import type { Briefs, Read } from './reports/briefs'
 import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
 import type { PersonReport } from './reports/person-message'
-import type { PauseRead } from './reports/pause'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 
 // $.state atoms: the engine's scan reads an atom's plugin and key only from a const in the file that
@@ -247,17 +244,15 @@ const startSeen = atom({ plugin: '50arms', key: 'startSeen' } as const, false)
 // tool call (its entry stays until that call). Rare case: when the main agent and a sub-agent compact together, the sub-agent's restart can use up the main entry; if the main compaction then fails,
 // the main agent gets a stray briefing.
 const compacting = atom({ plugin: '50arms', key: 'compacting' } as const, { main: null, agents: {} } as CompactingState)
-// the bare ids of the sub-agents running now: from a sub-agent's start until its stop or the end of its turn (a failed one raises no stop). The session title's building mark shows while it is not empty.
+// the bare ids of the sub-agents running now: from a sub-agent's start until its run ends (noteRunEnded), which for a background one is not each turn's end (outlivesTurn, context/record.ts). The session title's building mark shows while it is not empty.
 const runningAgents = atom({ plugin: '50arms', key: 'runningAgents' } as const, [] as string[])
 // a new Claude Code process owes 50 Arms the list of its live sub-agents (sendLiveAgents), so the rows of the sub-agents the process before it lost stop counting as running. Set by the
 // process's first start, emptied once 50 Arms took the list; a /clear carries it, so a clear before that still sends it. Never under the key `liveAgentsOwed`: a session updated in place may still hold an older plugin's true or false there.
 const liveAgentsReport = atom({ plugin: '50arms', key: 'liveAgentsReport' } as const, null as LiveAgentsReport)
 // the reports' memory between events (see ReportState).
 const reports = atom({ plugin: '50arms', key: 'reports' } as const, { agents: {}, shells: [], planId: null } as ReportState)
-// the briefs of the sub-agents that ended in the last few minutes; the held-idle Stop check counts their cards as worked for that long (reports/held-idle.ts).
-const recentBriefs = atom({ plugin: '50arms', key: 'recentBriefs' } as const, NO_RECENT as RecentBriefs)
 // the relay's undelivered events, kept beside the module's own outbox (relay/outbox.ts says why): $.state outlives a reload of this module, the module variable does not.
-// the card-shaped refs each admitted sub-agent spawn was briefed on, claimed by the sub-agent that starts (reports/held-idle.ts); the held-idle Stop check counts a card a running sub-agent was briefed on as worked.
+// the card-shaped refs each sub-agent was briefed on, by agent id (reports/briefs.ts): its finish names the cards among them.
 const agentBriefs = atom({ plugin: '50arms', key: 'agentBriefs' } as const, NO_BRIEFS as Briefs)
 // what the plugin kept of each sub-agent when it spawned: its description, whether it runs in the background, whether the main loop spawned it (context/record.ts); the finish notice reads it.
 const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, {} as SpawnedAgents)
@@ -354,7 +349,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     runningAgents: read($, runningAgents),
     liveAgentsReport: read($, liveAgentsReport),
     reports: read($, reports),
-    recentBriefs: read($, recentBriefs),
     heldNotices: read($, heldNotices),
     agentBriefs: read($, agentBriefs),
     spawnedAgents: read($, spawnedAgents),
@@ -431,7 +425,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, runningAgents, () => carried.runningAgents),
     update($, liveAgentsReport, () => carried.liveAgentsReport),
     update($, reports, () => carried.reports),
-    update($, recentBriefs, () => carried.recentBriefs),
     update($, heldNotices, () => carried.heldNotices),
     update($, agentBriefs, () => carried.agentBriefs),
     update($, spawnedAgents, () => carried.spawnedAgents),
@@ -1044,7 +1037,7 @@ async function guardUpdate($: any, release: string, task: Promise<void>): Promis
   try {
     await task
   } catch (err) {
-    await failStep($, release, errMessage(err))
+    await failStep($, release, { report: 'unknown', reason: errMessage(err) })
   }
 }
 
@@ -1068,7 +1061,7 @@ let reportFaultTold: string | null = null
 
 // One step, or its failure, reported to the dashboard's progress route (the "Upgrade required" toast shows it). A step the session's row already holds is taken as reported;
 // any other refusal is told in a toast and the update carries on: the report shows the operator where it stands. The two the session depends on are owed until they are taken (reportOwed).
-function reportProgress($: any, step: UpdateStep, failed: string | null = null, installed: UpdateRun['installed'] = null): Promise<ProgressOutcome['kind']> {
+function reportProgress($: any, step: UpdateStep, failed: UpdateFailureReport | null = null, installed: UpdateRun['installed'] = null): Promise<ProgressOutcome['kind']> {
   const sent = updateReports.then(async () => {
     const answer = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'POST', PROGRESS_PATH, { body: progressBody(step, failed, installed) }), (): Api => ({ ok: false, status: 0, body: { error: 'the dashboard did not answer the progress report in time' }, sentence: true }))
     const { kind } = progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body)
@@ -1133,16 +1126,15 @@ async function rowBehind($: any): Promise<boolean | null> {
   }
 }
 
-// The run's current step failed with `reason`, judged from the session's state now (failureOutcome): only a behind session no automatic step can move on
+// The run's current step failed with `failure`, judged from the session's state now (failureOutcome): only a behind session no automatic step can move on
 // (`stuck`) is reported failed; one that runs the versions it must ends `done`; a behind one at `server` or `compact` goes back to `waiting` through the install, so the next
 // compaction tries again; a failed install, and a step whose failure a silent server left unjudged, waits for the session's own next try (retryStepAt) until none is left, which is an error
 // too. `lands`: the judgement is written only on a run it holds for, so of two that judge the same step (a reload, a ready beside the session's own try) one writes and reports.
-async function failStep($: any, release: string, reason: string, stuck = false, lands: (cur: UpdateRun) => boolean = () => true): Promise<void> {
+async function failStep($: any, release: string, failure: StepFailure, stuck = false, lands: (cur: UpdateRun) => boolean = () => true): Promise<void> {
   const behind = await rowBehind($)
   let step: UpdateStep | null = null
   let outcome: ReturnType<typeof failureOutcome> | null = null
   let due: number | null = null
-  const failed = reason.slice(0, PROGRESS_FAILED_MAX)
   const now = await $.clock.now()
   await updateOwned($, release, cur => {
     step = null
@@ -1156,7 +1148,7 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
     if (judged.kind === 'current') return { ...cur, step: 'done', failed: null, busy: false }
     // the install runs again, busy from this very write, so no ready or row read takes the run in between
     if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, installed: null, busy: true, retry: null }
-    const kept = { ...cur, failed, busy: false, retry, unreported: judged.kind === 'error' ? now : cur.step === 'waiting' ? cur.unreported : null }
+    const kept = { ...cur, failed: failure, busy: false, retry, unreported: judged.kind === 'error' ? now : cur.step === 'waiting' ? cur.unreported : null }
     due = retryDue(kept)
     return kept
   })
@@ -1175,14 +1167,15 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
   const next = due as number | null
   if (next !== null) detach($, UPDATE_TASK, retryStepAt($, release, next))
   if (judged.kind !== 'error') return
-  if (behind === null) await tellUnreachableError($, failed)
+  await tellUpdateError($, failure.reason, behind === null)
   if (!(await reportOwed($, release, now))) detach($, UPDATE_TASK, untilReported($, release, now, 1))
   if (at === 'update') await tellHeldStop($)
 }
 
-// The update cannot go on and the session's own row could not be read, so neither the dashboard nor its "Upgrade required" toast can show the error: the session itself does, to the person
-// (a toast) and to the agent, whose 50 Arms calls get no answer.
-async function tellUnreachableError($: any, reason: string): Promise<void> {
+// The update cannot go on. The dashboard and its "Upgrade required" toast show only the kind of failure (its code), so the agent is told here what went wrong. When the session's own row
+// could not be read (`unreachable`), they can show nothing at all: then the person is told too (a toast).
+async function tellUpdateError($: any, reason: string, unreachable: boolean): Promise<void> {
+  if (!unreachable) return tellModel($, `${UPDATE_ERROR_MARKER} this session's update could not be finished: ${reason}. No try of the session is left, and its next compaction through 50 Arms tries the update again. 50 Arms got only a code of this failure, so tell your person what it says.`)
   const line = `${UPDATE_ERROR_MARKER} this session's update could not be finished, and 50 Arms does not answer through its server: ${reason}. No try of the session is left. Fix: ${await fixNow($, SILENT_SERVER_FIX)}.`
   $.ui.toast(line.slice(0, FAILURE_TOAST_MAX))
   await tellModel($, line)
@@ -1237,7 +1230,7 @@ const fixNow = async ($: any, fix: string): Promise<string> => fixFor(await upda
 async function installUpdate($: any, release: string): Promise<void> {
   await reportProgress($, 'update')
   const outcome = await runInstall($)
-  if (!outcome.ok) return failStep($, release, outcome.reason, outcome.final)
+  if (!outcome.ok) return failStep($, release, { report: withExitStatus('install_failed', outcome.exitStatus), reason: outcome.reason }, outcome.final)
   if ((await updateOwned($, release, cur => ({ ...cur, installed: outcome.installed }))) === null) return
   await finishInstall($, release)
 }
@@ -1247,7 +1240,7 @@ async function installUpdate($: any, release: string): Promise<void> {
 // and the one it starts goes on here. A session the app never loads the plugin into is reported failed, since no step of its own can move it on.
 async function finishInstall($: any, release: string): Promise<void> {
   const loaded = await untilLoaded($, release)
-  if (!loaded.ok) return failStep($, release, loaded.reason, true)
+  if (!loaded.ok) return failStep($, release, { report: 'plugin_not_loaded', reason: loaded.reason }, true)
   // whatever the agent was told before, of an earlier install or of one that failed, is not the notice of this one. Before the write that makes a notice due: after it, the idle check may
   // have told this one already, and it would be told twice
   await owesNoticeAgain($)
@@ -1444,7 +1437,7 @@ async function retryStepAt($: any, release: string, due: number | null): Promise
   if (run.step === 'update') return retryInstall($, due)
   updateDriven = true
   if (run.step === 'server' && behind === null) return retryServer($, release)
-  await failStep($, release, run.failed ?? '', false, isDue)
+  if (run.failed !== null) await failStep($, release, run.failed, false, isDue)
 }
 
 // The server step once more, with no ready and no compaction after it: the compaction of the ready that began it has run. Once it passes the session runs the new version and the update ends.
@@ -1494,14 +1487,16 @@ async function replaceServer($: any, release: string, rowBody: any, how: 'compac
   })
   if (run === null || !taken) return false
   updateDriven = true
+  // what a throw means: the old server stands, or once it was ended, the new one was not shown to run
+  let thrown: UpdateFailureReport = 'server_not_replaced'
   try {
     const env = await $.process.hookEnv()
     const root = String($.plugin.root)
     if (!(await takeStep($, release, 'server'))) return false
     const minimum = run.minimum
-    if (minimum === null) return await serverFailed($, release, 'the session row names no platform MCP version the new server must reach')
+    if (minimum === null) return await serverFailed($, release, { report: 'server_not_replaced', reason: 'the session row names no platform MCP version the new server must reach' })
     const started = await runUpdateScript($, [`${root}/scripts/check-server-start.mjs`, root, minimum], env, START_CHECK_TIMEOUT_MS, 'the start check')
-    if (!started.ok) return await serverFailed($, release, started.reason)
+    if (!started.ok) return await serverFailed($, release, { report: withExitStatus('server_start_failed', started.exitStatus), reason: started.reason })
     // once more right before the end, so the start the end causes finds this module's root under the id current at that moment (item 101830)
     await writeRootFile($)
     const host = await hostSessionId($)
@@ -1509,22 +1504,23 @@ async function replaceServer($: any, release: string, rowBody: any, how: 'compac
     const pointer = host === null || home === null ? null : pointerPath(home, host)
     const engine = enginePidOf(env)
     // none of the three changes while this process runs, so no later try can name the server either: the one failure that stops the update
-    if (pointer === null || engine === null) return await serverFailed($, release, 'the session has no desktop session id, home folder or engine pid to name its own server by, so no update step can replace its server', true)
+    if (pointer === null || engine === null) return await serverFailed($, release, { report: 'server_not_replaced', reason: 'the session has no desktop session id, home folder or engine pid to name its own server by, so no update step can replace its server' }, true)
     const ended = await runUpdateScript($, [`${root}/scripts/end-own-server.mjs`, pointer, String(engine)], env, END_TIMEOUT_MS, 'the end of the server')
-    if (!ended.ok) return await serverFailed($, release, ended.reason)
+    if (!ended.ok) return await serverFailed($, release, { report: withExitStatus('server_not_replaced', ended.exitStatus), reason: ended.reason })
+    thrown = 'server_not_current'
     // at once, before the checks: a new platform MCP server sends no heartbeat and opens no event stream until the relay's first wait, and the dashboard keeps the session's
     // team agent only while one of them (or the agent's own call) stamps it alive within a minute, so a relay started only after the checks lost the agent while they ran
     await resumeRelayAfterReplace($)
     const found = await checkNewServer($, (await read($, sessionUpdate))?.before ?? null, minimum)
-    if (found !== null) return await serverFailed($, release, found)
+    if (found !== null) return await serverFailed($, release, { report: 'server_not_current', reason: found })
     return true
   } catch (err) {
-    return await serverFailed($, release, errMessage(err))
+    return await serverFailed($, release, { report: thrown, reason: errMessage(err) })
   }
 }
 
-async function serverFailed($: any, release: string, reason: string, stuck = false): Promise<false> {
-  await failStep($, release, reason, stuck)
+async function serverFailed($: any, release: string, failure: StepFailure, stuck = false): Promise<false> {
+  await failStep($, release, failure, stuck)
   return false
 }
 
@@ -1602,7 +1598,7 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
       await owesNoticeAgain($)
       follows = await updateBeforeAct($, release, how)
     } catch (err) {
-      await failStep($, release, errMessage(err)).catch(() => {})
+      await failStep($, release, { report: 'unknown', reason: errMessage(err) }).catch(() => {})
     }
   }
   // a session id that cannot be read must not keep the compaction or clear from running, nor leave the step busy: the step fails with it, and finishCompact ends it
@@ -1654,8 +1650,7 @@ async function actOutcome($: any, release: string, how: 'compact' | 'clear', idB
   for (;;) {
     if (how === 'clear' && idBefore !== null && String(await $.session.id()) !== idBefore) return null
     const run: UpdateRun | null = await update($, sessionUpdate, cur => cur)
-    // a run an earlier plugin version wrote before its module was reloaded has no `compacted` yet: nothing has come back
-    const result = run !== null && run.release === release ? (run.compacted ?? null) : null
+    const result = run !== null && run.release === release ? run.compacted : null
     if (result !== null) return result.ok ? null : (result.reason ?? 'the compaction was skipped')
     if ((await $.clock.now()) >= until) return how === 'clear' ? 'the clear did not change the session id' : 'the compaction came back with no result'
     await $.clock.sleep(COMPACT_RESULT_POLL_MS)
@@ -1665,7 +1660,7 @@ async function actOutcome($: any, release: string, how: 'compact' | 'clear', idB
 // The end of step `compact`, `done` or judged as a failure (failStep), written and reported only by the one that takes the step's busy flag: the instance that started the act and the
 // one a reload loaded may both judge it, and the step is reported once.
 async function endCompactStep($: any, release: string, failure: string | null): Promise<void> {
-  if (failure !== null) return failStep($, release, failure, false, cur => cur.step === 'compact' && cur.busy)
+  if (failure !== null) return failStep($, release, { report: 'compaction_failed', reason: failure }, false, cur => cur.step === 'compact' && cur.busy)
   let owned = false
   await updateOwned($, release, cur => {
     owned = cur.step === 'compact' && cur.busy
@@ -1683,7 +1678,7 @@ async function finishCompact($: any, release: string, judge: () => Promise<strin
   } catch (err) {
     // the step ends failed on its own release, whatever threw: a step left busy would hold every later release
     $.ui.toast(`50 Arms could not finish the update's last step: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
-    await failStep($, release, `the update's last step could not be finished: ${errMessage(err)}`).catch(() => {})
+    await failStep($, release, { report: 'compaction_failed', reason: `the update's last step could not be finished: ${errMessage(err)}` }).catch(() => {})
   }
 }
 
@@ -1752,7 +1747,8 @@ async function resumeUpdate($: any): Promise<void> {
     detach($, UPDATE_TASK, finishCompact($, run.release, () => actOutcome($, run.release, how, run.idBefore)))
     return
   }
-  await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
+  // cut off at an unknown point of the step, so no code says how far it came
+  await failStep($, run.release, { report: 'unknown', reason: `the plugin reloaded during step "${run.step}"` })
   if (run.how !== null && run.step === 'server') await startOwedAct($, run.how)
 }
 
@@ -2799,17 +2795,6 @@ async function keepaliveWake($: any, wait: KeepaliveWait): Promise<void> {
   await keepaliveAttempt($, wait.epoch, deadline)
 }
 
-// whether the session is in an unexpired agent pause (reports/pause.ts), by the one read that does not end it. Signed out, revoked, or
-// on no plan: `nothing` (the caller has nothing to check either). Any other failure is returned, and the Stop check allows the stop.
-async function readAgentPause($: any): Promise<PauseRead> {
-  const r = await api($, 'GET', PAUSE_PATH)
-  if (isNothingToCheck(r)) return { kind: 'nothing' }
-  // a session that has made no dashboard call yet is not registered: it has no pause
-  if (r.status === 404 && isUnregisteredSession(r.body)) return { kind: 'free' }
-  if (!r.ok) return { kind: 'failed', reason: errText(r) }
-  return pauseOf(r.body, await $.clock.now())
-}
-
 // What an attempt came to: the pane holds the plan page's tab (it was there, or has been opened again), the session is not on the desktop (nothing to
 // keep open), the desktop has no Browser pane server in this session (nothing to look at), or why it failed.
 type Fired = { kind: 'checked' } | { kind: 'not-desktop' } | { kind: 'no-browser' } | { kind: 'failed'; why: string }
@@ -3388,9 +3373,9 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
   // reads nothing until then and would get each repeat at once when it resumes
   if (live !== null && heldForInput(failure)) await settleStep($, 'showing the held events', () => setRelay($, live, 'held', HELD_FOR_INPUT_NOTICE))
   else if (live !== null) await settleStep($, 'telling the session the events are delayed', () => deliveryFailed($, live, failure))
-  // the dashboard is told the session waits for its person (every refusal renews the count and reason; the log of each refused retry is these reports)
+  // the dashboard is told the session waits for its person (every refusal renews the count; the log of each refused retry is these reports)
   // detached: a refused or hung report must never delay the backoff that lifts the hold (the event's re-delivery)
-  if (heldForInput(failure)) detach($, 'Relay hold report', reportRelayHold($, failure))
+  if (heldForInput(failure)) detach($, 'Relay hold report', reportRelayHold($))
   // a session held by a person's Stop can take no work, so it must not wait on the list
   if (heldForInput(failure)) await settleStep($, 'taking the session off the ready list', async () => {
     if ((await read($, readyLoop)) !== null) await leaveReady($, READY_STOPPED, true)
@@ -3402,10 +3387,10 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
 // when this hold began (its first refusal), null while the relay is not held for input. Sent with every report so the dashboard keeps the start.
 let relayHoldSince: number | null = null
 
-async function reportRelayHold($: any, reason: string): Promise<void> {
+async function reportRelayHold($: any): Promise<void> {
   const now = await $.clock.now()
   relayHoldSince ??= now
-  await report($, 'relay hold', 'PUT', RELAY_HOLD_PATH, relayHoldBody(relayHoldSince, outbox.length, reason))
+  await report($, 'relay hold', 'PUT', RELAY_HOLD_PATH, relayHoldBody(relayHoldSince, outbox.length))
 }
 
 async function clearRelayHold($: any): Promise<void> {
@@ -4375,20 +4360,20 @@ async function onSessionConnect($: any, e: any, next: any) {
 const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
 
 // How a repo's declared worktree command is run and read, for a fix job's connect and for a card session's check alike: in the checkout `top`, its last line of output the worktree's path.
-async function runWorktreeCommand($: any, argv: readonly string[], top: string): Promise<{ path: string } | { error: string }> {
+async function runWorktreeCommand($: any, argv: readonly string[], top: string): Promise<{ path: string } | WorktreeFailure> {
   try {
     const windows = hostKindOf({ SystemDrive: await $.env.get('SystemDrive'), WSL_DISTRO_NAME: await $.env.get('WSL_DISTRO_NAME') }) === 'windows'
     const candidates = windows ? gitBashCandidates({ ProgramFiles: await $.env.get('ProgramFiles'), programFilesX86: await $.env.get('ProgramFiles(x86)'), LOCALAPPDATA: await $.env.get('LOCALAPPDATA') }) : []
     let found: string | null = null
     if (windows && argv[0] === 'bash') for (const path of candidates) if (await $.fs.exists(path)) { found = path; break }
     const program = worktreeProgram(argv, windows, candidates, found)
-    if ('error' in program) return { error: commandFailed(argv, program.error) }
+    if ('error' in program) return commandNotRun(argv, program.error)
     // the engine gives a child none of the session's variables: the repo's command (an install's add-worktree) reads the session id from them
     const env = await $.process.hookEnv()
     const out = await $.process.run(program.argv, { cwd: top, env, timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
     return worktreePathOf(argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
   } catch (err: any) {
-    return { error: commandFailed(argv, errMessage(err)) }
+    return commandNotRun(argv, errMessage(err))
   }
 }
 
@@ -4405,24 +4390,22 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   const line = (text: string) => ({ ...ran, context: [...(ran.context ?? []), text] })
   // the card the job is for: its words name it, the queue item number only keys the told-failures list
   const card = 'accepted' in via ? via.accepted.card : via.connect
-  let itemId: number | null
-  let error: string | null
+  const itemId: number | null = plan.itemId
+  let failure: WorktreeFailure | null
   let gaveBack: string | null | undefined
   if ('malformed' in plan) {
-    itemId = plan.itemId
-    error = plan.malformed
+    failure = { error: plan.malformed, report: 'unsupported_command' }
   } else {
-    itemId = plan.itemId
     const main = await mainCheckout($)
     // an accept beside a plan or card: the command never runs in a folder that is another repo's
     const folder = 'error' in main ? { error: main.error, other: false } : accepted === null ? null : await folderRepoError($, jobRepoOf(body), main.path)
-    error = folder === null ? null : folder.error
+    failure = folder === null ? null : { error: folder.error, report: 'checkout_unverified' }
     // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
     if (folder !== null && folder.other && accepted !== null) {
       const back = await api($, 'POST', accepted.giveBack)
       gaveBack = back.ok ? null : errText(back)
     }
-    if (error === null && !('error' in main)) {
+    if (failure === null && !('error' in main)) {
       const made = await runWorktreeCommand($, plan.argv, main.path)
       if (!('error' in made)) {
         await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
@@ -4431,20 +4414,20 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
         await update($, cardWorktree, cur => (cur?.card === held ? { ...cur, job: made.path } : cur))
         return line(worktreeReadyLine(card, made.path, plan.worktree, accepted === null))
       }
-      error = made.error
+      failure = made
     }
   }
-  const told = error
+  const { error, report } = failure as WorktreeFailure
   let first = false
   await update($, jobFailuresTold, cur => {
-    first = !failureWasTold(cur, itemId, told)
-    return first ? withFailureTold(cur, itemId, told) : cur
+    first = !failureWasTold(cur, itemId, error)
+    return first ? withFailureTold(cur, itemId, error) : cur
   })
   if (!first) return ran
-  if (gaveBack !== undefined) return line(gaveBackLine(card, told, gaveBack))
+  if (gaveBack !== undefined) return line(gaveBackLine(card, error, gaveBack))
   if ('accepted' in via) return line(worktreeFailedLine(card, error, { giveBack: via.accepted.giveBack }))
-  // A connect's job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
-  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: error } })
+  // A connect's job goes back to the queue with only the code of the failure, never the command or what it printed; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
+  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: report } })
   return line(gave.ok ? worktreeFailedLine(card, error) : giveBackFailedLine(card, error, errText(gave)))
 }
 
@@ -5729,12 +5712,15 @@ async function updateSpawned($: any, id: string, change: (agent: SpawnedAgent) =
   await update($, spawnedAgents, cur => (cur[id] === undefined ? cur : { ...cur, [id]: change(cur[id] as SpawnedAgent) }))
 }
 
-// a sub-agent's brief ends; its cards stay worked for a few minutes (briefRecent)
+// a sub-agent's run ended: the cards of the last message to it are done with (its own brief stays, for a resume)
 async function endBrief($: any, agentId: string) {
-  const now = await $.clock.now()
-  const briefs = await read($, agentBriefs)
-  await update($, recentBriefs, cur => briefRecent(cur, briefs, agentId, now))
   await update($, agentBriefs, cur => briefEnded(cur, agentId))
+}
+
+// a sub-agent's run ended: it stops counting as running, and its activity row closes (once: a row already closed is owed nothing)
+async function noteRunEnded($: any, agentId: string): Promise<void> {
+  detach($, '50 Arms activity report', reportSubagentEnd($, agentId))
+  await noteRunningAgent($, agentId, false)
 }
 
 // The background-wait guard's one-toast-per-reason memory: the same fault (a missing transcript path, an unreadable file) is told once, not at every sub-agent stop.
@@ -5745,6 +5731,21 @@ const bgWaitFault = ($: any, reason: string) => {
   $.ui.toast(`50 Arms sub-agent background-wait check skipped: ${reason}`)
 }
 
+// the most bytes one `$.fs.read` answers: the engine refuses a larger file whole
+const FILE_READ_MAX_BYTES = 4 * 1024 * 1024
+
+// A file's whole text, whatever its size: a long-running sub-agent's transcript is larger than one read may answer
+async function readWholeFile($: any, path: string): Promise<string> {
+  const { size } = await $.fs.stat(path)
+  const decoder = new TextDecoder()
+  let text = ''
+  for (let offset = 0; offset < size; offset += FILE_READ_MAX_BYTES) {
+    const { base64 } = await $.fs.read(path, { as: 'bytes', offset, length: FILE_READ_MAX_BYTES })
+    text += decoder.decode(Uint8Array.fromBase64(base64), { stream: true })
+  }
+  return text + decoder.decode()
+}
+
 // What a stopping sub-agent's own transcript says about the background work it started (reports/bg-wait-guard.ts), or null when the check could not be made. It reads the sub-agent's OWN
 // transcript (`agent_transcript_path`; the event's `transcript_path` is the main session's and holds none of its lines, so there is never a fallback to it). A missing path, a missing or
 // unreadable file is one toast and the stop goes on, never a block on a guess. A moved run's output file counts only when it exists.
@@ -5753,7 +5754,7 @@ async function bgWaitVerdictOf($: any, e: any): Promise<Verdict | null> {
   if (typeof path !== 'string' || path === '') return bgWaitFault($, 'the SubagentStop event has no agent_transcript_path'), null
   try {
     if (!(await $.fs.exists(path))) return bgWaitFault($, `agent_transcript_path does not exist: ${path}`), null
-    const { lines, texts } = parseTranscript(String(await $.fs.read(path)))
+    const { lines, texts } = parseTranscript(await readWholeFile($, path))
     const existing = new Set<string>()
     for (const out of movedOutputPaths(lines)) {
       // a path that cannot be looked up (a quote naming a path this host never had) is a file this host does not have
@@ -5944,14 +5945,16 @@ async function restorePersonReport($: any): Promise<void> {
 
 async function onSubagentStop($: any, e: any, next: any) {
   await endAgentPrompts($, e.agent_id)
-  // a refused stop is no stop: the sub-agent goes on, so none of the bookkeeping below happens. The refusal follows the other Stop blocks (the chain runs, then the block is merged in)
+  // a refused stop is no stop: the sub-agent goes on, so none of the bookkeeping below happens. The chain runs first, then the refusal is merged into its answer
   const verdict = typeof e.agent_id === 'string' && e.agent_id !== '' ? await bgWaitVerdictOf($, e) : null
   if (verdict?.kind === 'refuse') return { ...(await next(e)), block: verdict.reason }
   // the third refusal in a row was spent: the stop goes through, and the person is told which run is left behind
   if (verdict?.kind === 'left_behind') $.ui.toast(leftBehindLine(verdict.runs))
-  await noteRunningAgent($, e.agent_id, false)
   const id = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null
+  // written before the stop goes on: the report of a start of the plugin's own follows its stop within a second, and must find it
+  if (id !== null) await updateSpawned($, id, cur => ({ ...cur, ownWorkLeft: verdict?.kind === 'left_behind' }))
   const agent = id === null ? undefined : (await read($, spawnedAgents))[id]
+  if (!outlivesTurn(agent)) await noteRunningAgent($, e.agent_id, false)
   // a message that waits for the agent resumes it with that message: this stop ends nothing, and the run's real end comes after
   const by = agent?.messageWaiting === true ? null : announcedBy(agent)
   const ends = agent?.messageWaiting !== true
@@ -5962,7 +5965,7 @@ async function onSubagentStop($: any, e: any, next: any) {
   // a foreground sub-agent's stop is its real end: a hold it still has is released and reported, its owed texts dropped. A background one's stop fires at every turn end while it lives; its real end is its final notice (finishNoticeLabel). An agent never recorded as spawned has no known end.
   if (id !== null && ends && agent !== undefined && !agent.background) await endAgentContext($, id, false)
   const r = await onSubagentChange($, e, next, false)
-  // the shells' ends (its own row closes at its turn.complete)
+  // the shells' ends (its own row closes when its run ends, noteRunEnded)
   detach($, '50 Arms shell-end report', reportShellEnds($, 'SubagentStop', e))
   // the finish is for the MAIN session that started the sub-agent: context a SubagentStop hook returns goes back to the stopping sub-agent and wakes it for a turn, and a message of
   // its own to the main session costs a turn per sub-agent. It is owed here and handed with the main session's next tool result or prompt (subagentStopEntries), one text for all that finished.
@@ -6001,7 +6004,7 @@ async function noteResume($: any, to: string, text: unknown): Promise<void> {
 }
 
 // A final task notice for a sub-agent the main loop spawned in the background is that agent's finish (an interim notice is held before it gets here): the
-// finish rides the notice's own prompt (with the registry's `sub_agent_stop` text). The agent's brief ends with it, so a resume that ends again names no stale card.
+// finish rides the notice's own prompt (with the registry's `sub_agent_stop` text). The cards of the last message to the agent end with it; its own brief stays, so a resume that ends again names those cards too.
 async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<FinishedAgent[]> {
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
@@ -6009,12 +6012,14 @@ async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<Fin
   return endBackgroundAgent($, notice.taskId, agent)
 }
 
-// A background sub-agent's real end (its final task notice, or the first report of a start of the plugin's own, which has no task notice): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
+// A background sub-agent's real end (its final task notice, or the report `agent.report` reads as the end of a start of the plugin's own): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
+// It stops counting as running and its activity row closes.
 // The label of its finish is returned when the main loop spawned it (announcedBy), for the next prompt or tool result to name.
 async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<FinishedAgent[]> {
   // a message that waits for it resumes it, and the resume's own end ends it; a run already ended (its report and its task notice, or a notice sent again) ends once
   if (agent !== undefined && !endsRun(agent)) return []
   if (agent !== undefined) await updateSpawned($, id, cur => ({ ...cur, runEnded: true }))
+  await noteRunEnded($, id)
   await endAgentContext($, id, true)
   if (!(await signedInWithAgent($))) return []
   const refs = briefRefsOf(await read($, agentBriefs), id)
@@ -6022,7 +6027,7 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
   return announcedBy(agent) === 'notice' && agent !== undefined ? [await finishRecord($, id, agent, refs)] : []
 }
 
-// A start of the plugin's own gets no task from the engine, so its end is its first report: the finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
+// The engine gives the first run of a start of the plugin's own no task, so its report is the one thing that says it ended. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
 // and the report's own text is told by `deliverOwnReports`.
 async function finishOwnStart($: any, id: string): Promise<void> {
   const labels = await endBackgroundAgent($, id, (await read($, spawnedAgents))[id])
@@ -6167,9 +6172,8 @@ async function onTurnComplete($: any, e: any, next: any) {
     await syncTitleOnTurn($)
     await leaveSettled($)
   } else {
-    // a sub-agent's turn ended, cleanly or not: its activity row closes
-    detach($, '50 Arms activity report', reportSubagentEnd($, e.agentId))
-    await noteRunningAgent($, e.agentId, false)
+    // a sub-agent's turn ended: its run ends with it, unless it is a background one that answered and whose end is still to come. A turn that failed or was interrupted is the end of any run
+    if (e.reason !== 'answer' || !outlivesTurn((await read($, spawnedAgents))[e.agentId])) await noteRunEnded($, e.agentId)
   }
   detach($, 'Plan refresh', refresh($))
   void watchRelay($)
@@ -6399,7 +6403,7 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
       const notItsRepo = folderIsRepoError(form.repo, folder, form.remote)
       if (notItsRepo !== null) return { error: notItsRepo, isOtherRepo: folderIsOtherRepo(folder, form.remote) }
       const made = await runWorktreeCommand($, cardArgv(form.template, card), top)
-      return 'error' in made ? { ...made, isOtherRepo: false } : made
+      return 'error' in made ? { error: made.error, isOtherRepo: false } : made
     },
     // the shell's folder as the hook began: the plugin's own `cd` does not change what this reads within the hook (EV-1375)
     folders: async () => ({ shell: String(await $.session.cwd()), root: String(await $.session.root()) }),
@@ -6586,7 +6590,7 @@ function pacingEnv($: any, signal: AbortSignal | null) {
 
 // The reason of a refused sub-agent start, told to the loop that asked for it (`agentId`, undefined for the main conversation): its parts in order, each worded by `workflowWords`, all within one hook deadline. A held context's line
 // met on the way ends the reason, so it is never lost. Never rejects: the start is refused whatever the bundle does, so a fault is shown to the person and the reason is the floor lines.
-// A session not signed in with an agent (a dispatched orchestrator, which has the server `platform` only) reads no bundle: its reason is the floor lines at once, as the Stop's is.
+// A session not signed in with an agent (a dispatched orchestrator, which has the server `platform` only) reads no bundle: its reason is the floor lines at once.
 async function refusalWords($: any, parts: readonly WorkflowPart[], agentId: string | undefined, signal: AbortSignal | null): Promise<string> {
   try {
     if (!(await signedInWithAgent($))) return parts.map(part => workflowText(part, null)).join('\n\n')
@@ -6594,7 +6598,7 @@ async function refusalWords($: any, parts: readonly WorkflowPart[], agentId: str
     const words: string[] = []
     const notices: string[] = []
     for (const part of parts) {
-      const worded = await workflowWords($, part, agentId, 'plugin.context', budget)
+      const worded = await workflowWords($, part, agentId, budget)
       words.push(worded.words)
       if (worded.outcome.kind === 'held' && worded.outcome.text !== null) notices.push(worded.outcome.text)
     }
@@ -6618,8 +6622,7 @@ async function currentUsageBody($: any): Promise<UsageBody | null> {
   }
 }
 
-// the reports. A plan session tells the dashboard what it is running (activity rows) and has
-// its stop checked for ready cards. Every call goes through the session's own server (`api`) and runs detached, so no event
+// the reports. A plan session tells the dashboard what it is running (activity rows). Every call goes through the session's own server (`api`) and runs detached, so no event
 // waits on it; a report the dashboard does not take is one toast, never swallowed (`report`).
 //
 // What each needs of the state the module holds (`reportingState`):
@@ -6628,7 +6631,6 @@ async function currentUsageBody($: any): Promise<UsageBody | null> {
 // - CLOSING what was opened (a sub-agent's finish, a shell's end) is owed because its start was posted, so it is posted whatever the view
 //   says, while it is `unknown` too (a failed refresh empties the view's plan for a moment; a stuck row would be exactly a close
 //   that never went out). Only `off` drops it: the key was revoked, and the dashboard refuses every report from it.
-// - The ready-cards check runs unless `off`: its own read asks the dashboard which plan the session is on.
 
 // `on`: the view holds the plan the session is on, or the session is signed in on no plan. `off`: a person revoked its key. `unknown`:
 // nothing is known (loading, a failed load, a session signed out with its key lapsed).
@@ -6809,9 +6811,9 @@ async function reportSubagentStart($: any, e: any): Promise<void> {
   postActivity($, [agentRow(id, typeof e.agent_type === 'string' && e.agent_type !== '' ? e.agent_type : null, now, null)])
 }
 
-// a sub-agent's turn ended, cleanly or not (a failed sub-agent raises no SubagentStop, but its turn.complete still comes): the
+// a sub-agent's run ended (noteRunEnded): the
 // finish its posted start is owed goes out, and it is forgotten. An agent this session never reported (an engine fork, a workflow's
-// agent, one already finished) reports nothing; a resumed sub-agent is reported again from its next start.
+// agent, one already finished) reports nothing; a resumed sub-agent is reported again from its resume.
 async function reportSubagentEnd($: any, agentId: string): Promise<void> {
   const id = subagentKey(agentId)
   if ((await read($, reports)).agents[id] === undefined) return
@@ -6876,100 +6878,11 @@ async function reportShellEnds($: any, event: 'Stop' | 'SubagentStop', e: any): 
   postActivity($, ended.map(id => shellRow(id, null, now, now)))
 }
 
-// What the ready-cards read came to: the ready cards, nothing to say, or why it failed.
-type ReadyRead = { kind: 'cards'; cards: ReadyCard[]; reviewable: ReviewableCard[]; held: HeldCard[]; heldSkipped: string | null } | { kind: 'quiet' } | { kind: 'failed'; reason: string }
-
-// the answers that end the read quietly, the ordinary ones for a session with nothing to check: it holds no usable key (signed
-// out, or a person revoked it: its own tools say so), or the dashboard has it on no plan (409 `session_not_connected`). Any other
-// refusal is a failure the person sees.
-function isNothingToCheck(r: Api): boolean {
-  return isSignedOut(r) || outcomeRevokedBy(r) !== null || (r.status === 409 && r.body?.error === 'session_not_connected')
-}
-
-// the plan this session is on and its boards, then the plan's ToDo cards on each board (a plan can span boards; an issues read
-// names its board with the 50arms_api tool's own `board` argument).
-async function readReadyCards($: any): Promise<ReadyRead> {
-  // the pause is read FIRST, and while the session is in an agent pause neither card read is made: both carry the session header, so
-  // they would count as the agent's own dashboard call and end the pause (the pause read does not). The stop is allowed.
-  const pause = await readAgentPause($)
-  if (pause.kind === 'paused' || pause.kind === 'nothing') return { kind: 'quiet' }
-  if (pause.kind === 'failed') return { kind: 'failed', reason: pause.reason }
-  const mine = await api($, 'GET', '/api/plans/mine')
-  if (isNothingToCheck(mine)) return { kind: 'quiet' }
-  if (!mine.ok) return { kind: 'failed', reason: errText(mine) }
-  const plan = planOf(mine.body)
-  if (!plan.ok) return { kind: 'failed', reason: plan.reason }
-  const query = issuesQuery(plan.value.planId)
-  const [boards, detail] = await Promise.all([
-    Promise.all(plan.value.boards.map(board => api($, 'GET', '/api/issues', { board, query }))),
-    api($, 'GET', detailPath(plan.value.planId)),
-  ])
-  const cards: ReadyCard[] = []
-  const reviewable: ReviewableCard[] = []
-  const briefs = await read($, agentBriefs)
-  const running = await read($, runningAgents)
-  // a background sub-agent between turns (waiting on its own background task) is not running but still works its cards
-  const spawned = await read($, spawnedAgents)
-  const waiting = Object.keys(briefs.byAgent).filter(id => spawned[id]?.background === true && !running.includes(id))
-  for (const r of boards) {
-    if (!r.ok) return { kind: 'failed', reason: errText(r) }
-    const read = readyCardsOf(r.body)
-    if (!read.ok) return { kind: 'failed', reason: read.reason }
-    cards.push(...read.value.ready)
-    reviewable.push(...read.value.reviewable)
-  }
-  // the held-idle read fails open on its own (a dashboard without the route never costs the ready-cards check)
-  let held: HeldCard[] = []
-  let heldSkipped: string | null = null
-  if (!detail.ok) heldSkipped = errText(detail)
-  else {
-    const idle = heldIdleOf(detail.body, workedCards(briefs, running, await read($, recentBriefs), await $.clock.now(), waiting))
-    if (idle.ok) held = idle.value
-    else heldSkipped = idle.reason
-  }
-  // a ready card a running sub-agent of the session was briefed on is being worked: it is left out, and with every card left out the report says nothing
-  // a card whose plan review a sub-agent runs (a gate reviewer claims no card and makes no dispatch) is likewise left out
-  const worked = briefedCards(briefs, running, waiting)
-  return { kind: 'cards', cards: cards.filter(c => !worked.has(c.id)), reviewable: reviewable.filter(c => !worked.has(c.id)), held, heldSkipped }
-}
-
-// the main session's stop. Reports the shells' ends, then blocks the stop once while the plan has ready cards nobody holds.
-// Never on a stop the hook already forced (`stop_hook_active`, so it cannot loop), never on its own failure (one toast, the stop goes on),
-// and within one deadline over all its reads.
+// the main session's stop: the shells' ends are reported, and the turn ends. The plugin asks for no more work here: 50 Arms sends every reminder about open cards itself.
+// The report runs in every plan state: off, it forgets what the reports owe (reportShellEnds)
 async function onReportStop($: any, e: any, next: any) {
-  // the shell-end report runs in every plan state: off, it forgets what the reports owe (reportShellEnds)
   detach($, '50 Arms shell-end report', reportShellEnds($, 'Stop', e))
-  if ((await reportingState($)) === 'off') return next(e)
-  // a held main conversation is told it is held by the refusal of each tool call, and never also told to pick up cards
-  if (e.agent_id === undefined && (await read($, behavior)).holds[mainContext] !== undefined) return next(e)
-  // the hook's one deadline starts here: the bundle's text for this stop and the slot reads it names end by it
-  const budget = await hookBudget($, next.signal)
-  const verdict: ReadyRead =
-    e.agent_id === undefined && e.stop_hook_active !== true
-      ? await withinDeadline($, READY_CARDS_DEADLINE_MS, readReadyCards($), () => ({ kind: 'failed', reason: `timeout: no answer within ${READY_CARDS_DEADLINE_MS / 1000} s` }))
-      : { kind: 'quiet' }
-  const r = await next(e)
-  if (verdict.kind === 'failed') $.ui.toast(skippedLine(verdict.reason))
-  if (verdict.kind === 'cards' && verdict.heldSkipped !== null) $.ui.toast(heldSkippedLine(verdict.heldSkipped))
-  // `cards` is judged only for the main conversation's own stop that no Stop hook already blocked (above), so no policy can keep a session from stopping
-  if (verdict.kind !== 'cards') return r
-  // one block carries every reason that has cards, each the text of its own event
-  const parts: WorkflowPart[] = [
-    ...(verdict.held.length > 0 ? [{ event: 'turn.stop.held_idle' as const, slots: cardListSlots(verdict.held) }] : []),
-    ...(verdict.cards.length > 0 ? [{ event: 'turn.stop.ready_cards' as const, slots: cardListSlots(verdict.cards) }] : []),
-    ...(verdict.reviewable.length > 0 ? [{ event: 'turn.stop.review_runnable' as const, slots: reviewCardSlots(verdict.reviewable) }] : []),
-  ]
-  if (parts.length === 0) return r
-  // a session with no agent reads no bundle
-  if (!(await signedInWithAgent($))) return { ...r, block: parts.map(part => workflowText(part, null)).join('\n\n') }
-  const reasons: string[] = []
-  for (const part of parts) {
-    const worded = await workflowWords($, part, null, 'plugin.stop_block', budget)
-    // a context that turned out held at this stop gets no block for it, and the line before the hold line that this read marked told is dropped, not told beside its next tool result (the hold line, after two minutes, still is). What was worded before it was counted told, so the block still carries that
-    if (worded.outcome.kind === 'held') break
-    reasons.push(worded.words)
-  }
-  return reasons.length === 0 ? r : { ...r, block: reasons.join('\n\n') }
+  return next(e)
 }
 
 // ---- an operator session is compacted only after its agent says ready ----------------------------------------------
@@ -7196,10 +7109,10 @@ async function noteActStarted($: any): Promise<void> {
 }
 
 // After a reload of the module: the compaction or clear of a release the earlier instance claimed and had not started runs now, with the update before it, as if the reload had not come. An
-// instance that still works on its claim holds `clearInProgress`, so a session start inside it (a /clear) starts nothing. A claim an earlier plugin version wrote is a plain id: nothing is owed.
+// instance that still works on its claim holds `clearInProgress`, so a session start inside it (a /clear) starts nothing.
 async function resumeClaimedAct($: any): Promise<void> {
   const claim: ClaimedRelease | null = await update($, claimedRelease, cur => cur)
-  if (claim?.started !== false || clearInProgress) return
+  if (claim === null || claim.started || clearInProgress) return
   clearInProgress = true
   let goesOn = false
   try {
@@ -8226,8 +8139,8 @@ async function owedMomentEntries($: any, budget: Budget): Promise<{ items: Item[
 
 // The words of a workflow moment the plugin recognises itself (`WORKFLOW_FLOORS`, hooks/bundle/floor.ts): the bundle's text of the moment's own event with the plugin's slots filled, or the floor line when no text arrives (no bundle, a
 // held context, a policy the bundle does not carry). `outcome` tells the caller whether the context turned out held.
-async function workflowWords($: any, part: WorkflowPart, agentId: unknown, mechanism: 'plugin.stop_block' | 'plugin.context', budget: Budget): Promise<{ words: string; outcome: EventOutcome }> {
-  const outcome = await tellEvent($, part.event, agentId, budget, { extra: part.slots, mechanisms: [mechanism] })
+async function workflowWords($: any, part: WorkflowPart, agentId: unknown, budget: Budget): Promise<{ words: string; outcome: EventOutcome }> {
+  const outcome = await tellEvent($, part.event, agentId, budget, { extra: part.slots, mechanisms: ['plugin.context'] })
   const told = textsOf(outcome)
   return { words: workflowText(part, told.length === 0 ? null : told.join('\n\n')), outcome }
 }
@@ -8499,7 +8412,7 @@ export const register: Register = (on, options) => {
         const agentId = started.agentId
         await update($, agentBriefs, cur => briefSpawned(cur, agentId, e.prompt))
         const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
-        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false }
+        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false, isOwnStart: cardTypes.ownStart(e) !== null, ownWorkLeft: false }
         let evicted: string[] = []
         await update($, spawnedAgents, cur => {
           const after = spawnedAfter(cur, agentId, spawned)
@@ -8507,7 +8420,16 @@ export const register: Register = (on, options) => {
           return after.agents
         })
         // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
-        for (const gone of evicted) await endAgentContext($, gone, false)
+        await update($, agentBriefs, cur => briefsDropped(cur, evicted))
+        for (const gone of evicted) {
+          await noteRunEnded($, gone)
+          await endAgentContext($, gone, false)
+        }
+        // a resume raises no SubagentStart, so the agent counts as running again, and its activity row opens again, from here
+        if (e.resume !== undefined) {
+          await noteRunningAgent($, agentId, true)
+          detach($, '50 Arms activity report', reportSubagentStart($, { agent_id: agentId, agent_type: e.subagentType }))
+        }
       }
     }
     passedStarts.delete(e.tool_use_id)
@@ -8537,22 +8459,25 @@ export const register: Register = (on, options) => {
   on('agent.report', async ($, e, next) => {
     const report = { agentId: e.agentId, subagentType: e.subagentType, status: e.status, text: e.text }
     const recorded = cardTypes.onReport(report)
+    const agent = (await read($, spawnedAgents))[report.agentId]
+    const waits = reportWaits(agent, report.status)
     let first = false
     await update($, ownStartReports, cur => {
       // a report that came before the spawn hook wrote the owed record writes it first
-      const received = ownReportReceived(cur[report.agentId] === undefined && recorded !== null ? ownStartRecorded(cur, report.agentId, recorded) : cur, report)
+      const received = ownReportReceived(cur[report.agentId] === undefined && recorded !== null ? ownStartRecorded(cur, report.agentId, recorded) : cur, report, waits)
       first = received.first
       return received.next
     })
-    if (first) {
+    // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and one made from a sub-agent, whose notice goes to that sub-agent, by its report
+    if (!waits && (first || (agent?.isOwnStart === true && !agent.direct))) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
         await finishOwnStart($, report.agentId)
       } catch (err: any) {
         $.ui.toast(`A sub-agent started by the plugin could not be ended: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
       }
-      detach($, 'Telling a sub-agent report', deliverOwnReports($))
     }
+    if (first) detach($, 'Telling a sub-agent report', deliverOwnReports($))
     return next(e)
   })
   // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for the call: once it
@@ -8590,7 +8515,7 @@ export const register: Register = (on, options) => {
   on('classic.Interrupt', onPromptInterrupt)
   on('classic.SubagentStop', onSubagentStop)
   on('classic.SessionStart', onClassicSessionStart)
-  // the shells' ends and the ready-cards check
+  // the shells' ends
   on('classic.Stop', onReportStop)
   on('prompt.submit', onPromptStamp)
   on('tool.call', onToolStamp)
