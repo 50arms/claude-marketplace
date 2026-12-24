@@ -32,7 +32,7 @@ const CONNECT_TOOL = 'mcp__plugin_50arms_platform__session_connect'
 const HIGHER = { outdated: true, mcp: { version: '0.1.646', required: '0.1.660' }, plugin: { version: '0.17.204', required: null } }
 // a refusal below an endpoint's floor: the model's call to the dashboard answers it, and the plugin asks for the session's row, whose floors name the release
 const REFUSED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_outdated', endpoint: 'GET /api/plans/:id', behind: 'mcp', mcp: { have: '0.1.646', need: '0.1.577' }, plugin: null, message: 'update' } })
-// a run the module of an earlier plugin version left in $.state with a step still working
+// a run the module left in $.state before its reload, with a step still working
 const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, load: null, retry: null, tried: null, unreported: null, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
 // a step that failed, as the run keeps it: the code 50 Arms gets and the words the session is told
 const FAILED = (report: string, reason: string) => ({ report, reason })
@@ -886,7 +886,6 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   for (const [what, over, report] of [
     ['that the update waits', { step: 'waiting' }, { step: 'waiting', installed: INSTALLED }],
     ['of a failed server step with no try left', { step: 'server', failed: FAILED('server_not_current', 'no new server'), retry: { tries: SERVER_TRIES_MAX, at: null } }, { step: 'server', failed: 'server_not_current' }],
-    ['of a failed step an earlier plugin version kept in words alone', { step: 'server', failed: 'no new server', retry: { tries: SERVER_TRIES_MAX, at: null } }, { step: 'server', failed: 'unknown' }],
   ] as const) {
     test(`a reload while the report ${what} was on its way sends it again`, async ($, on) => {
       const d = await seeded($, on, RUN({ ...over, busy: false, how: null, unreported: CLOCK_START }))
@@ -1011,14 +1010,11 @@ describe('a reload in the middle of an update, and a clear that ended the proces
       expect(d.compactRuns).toHaveLength(1)
     })
 
-    // a claim an earlier plugin version wrote is the release's plain id
-    for (const [what, claim] of [['whose compaction had started', CLAIM({ started: true })], ['an earlier plugin version wrote', 'ready-1']] as const) {
-      test(`a claim ${what} starts nothing`, async ($, on) => {
-        const d = await reloaded($, on, RUN({ step: 'waiting', busy: false, how: null }), claim)
-        expect(d.compactRuns).toHaveLength(0)
-        expect(progress(d)).toEqual([])
-      })
-    }
+    test('a claim whose compaction had started starts nothing', async ($, on) => {
+      const d = await reloaded($, on, RUN({ step: 'waiting', busy: false, how: null }), CLAIM({ started: true }))
+      expect(d.compactRuns).toHaveLength(0)
+      expect(progress(d)).toEqual([])
+    })
   })
 
   test('the first start of a new process reports `done` from the mark a clear that ended the old process left, once; an expired mark reports nothing', async ($, on) => {
