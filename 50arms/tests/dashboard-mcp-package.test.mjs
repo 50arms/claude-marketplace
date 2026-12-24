@@ -267,12 +267,13 @@ describe("recorded version", () => {
     recordAt("0.1.50");
     const readyFile = path.join(dataDir, "observer-ready");
     const stopFile = path.join(dataDir, "observer-stop");
+    const readEnoughFile = path.join(dataDir, "observer-read-enough");
     const observer = spawn(
       process.execPath,
       [
         "-e",
         `const fs = require("node:fs");
-         const [file, readyFile, stopFile] = process.argv.slice(1);
+         const [file, readyFile, stopFile, readEnoughFile] = process.argv.slice(1);
          const safety = Date.now() + 20000;
          let reads = 0;
          const bad = [];
@@ -283,12 +284,14 @@ describe("recorded version", () => {
            let text;
            try { text = fs.readFileSync(file, "utf8"); } catch { continue; } // a rename in flight can refuse a read on Windows; a partial write cannot hide behind it
            reads += 1;
+           if (reads === 101) fs.writeFileSync(readEnoughFile, "");
            if (!/^0\\.1\\.5[01]\\n$/.test(text)) bad.push(JSON.stringify(text));
          }
          process.stdout.write(JSON.stringify({ reads, bad: bad.slice(0, 5) }));`,
         recordFile(),
         readyFile,
         stopFile,
+        readEnoughFile,
       ],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
@@ -296,10 +299,10 @@ describe("recorded version", () => {
     observer.stdout.on("data", (chunk) => (out += chunk));
     const closed = new Promise((resolve) => observer.on("close", resolve));
     while (!existsSync(readyFile)) await new Promise((resolve) => setTimeout(resolve, 10));
-    // Write until enough replacements happened (not for a fixed time: a loaded machine does fewer per second), with a cap.
+    // Write until enough replacements happened AND the observer read often enough beside them (a loaded machine can give either process far less time than the other), with a cap.
     const until = Date.now() + 15_000;
     let writes = 0;
-    for (let i = 0; writes <= 150 && Date.now() < until; i += 1) {
+    for (let i = 0; (writes <= 150 || !existsSync(readEnoughFile)) && Date.now() < until; i += 1) {
       try {
         writeRecordedVersion(i % 2 === 0 ? "0.1.51" : "0.1.50", env);
         writes += 1;
