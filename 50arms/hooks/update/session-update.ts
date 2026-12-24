@@ -253,18 +253,11 @@ export function progressOutcomeOf(step: UpdateStep, failed: UpdateFailureReport 
   return { kind: 'refused' }
 }
 
-// Why the run's step failed, null while it has not. A run an earlier plugin version left before its module was reloaded holds the words alone, which name no code.
-export function stepFailureOf(run: UpdateRun): StepFailure | null {
-  const kept: unknown = run.failed
-  return typeof kept === 'string' ? { report: 'unknown', reason: kept } : run.failed
-}
-
 // The report the run still owes the dashboard, of where it stands (UpdateRun.unreported); null when none is, or when a step works on the run, whose own end is what is reported then.
 export function owedReport(run: UpdateRun): { step: UpdateStep; failed: UpdateFailureReport | null; installed: UpdateRun['installed'] } | null {
   if (!run.unreported || run.busy) return null
   if (run.step === 'waiting') return { step: 'waiting', failed: null, installed: run.installed }
-  const failure = stepFailureOf(run)
-  return failure === null ? null : { step: run.step, failed: failure.report, installed: null }
+  return run.failed === null ? null : { step: run.step, failed: run.failed.report, installed: null }
 }
 
 // What a ready does with the update, from the run and what the session's own row says (`behind`, by behindOf: null is no verdict, as for a row that could not be read).

@@ -13,7 +13,6 @@ import {
   compareVersions,
   currentEnd,
   enginePidOf,
-  stepFailureOf,
   failureOutcome,
   holdOf,
   installOutcomeOf,
@@ -214,12 +213,9 @@ describe('the progress reports', () => {
     expect(progressBody('server', 'server_start_failed:3')).toEqual({ step: 'server', failed: 'server_start_failed:3' })
   })
 
-  test('the report still owed for a failed step is its code, never its words; the words an earlier plugin version left alone are the unknown failure', () => {
+  test('the report still owed for a failed step is its code, never its words', () => {
     const owed = { step: 'update', unreported: 5 } as const
     expect(owedReport(run({ ...owed, failed: { report: 'install_failed:1', reason: 'npm exited 1' } }))).toEqual({ step: 'update', failed: 'install_failed:1', installed: null })
-    const older = run({ ...owed, failed: 'npm exited 1' as any })
-    expect(owedReport(older)).toEqual({ step: 'update', failed: 'unknown', installed: null })
-    expect(stepFailureOf(older)).toEqual({ report: 'unknown', reason: 'npm exited 1' })
   })
 
   test('a code carries the exit status of a program that failed, and none when it gave no such number', () => {

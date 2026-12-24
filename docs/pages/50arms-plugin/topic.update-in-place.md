@@ -100,7 +100,7 @@ nothing, so a toast tells the person too.
 | `server_not_replaced` | the session's own server could not be named, proven or ended |
 | `server_not_current` | the new server did not pass the checks after the end |
 | `compaction_failed` | the compaction or clear failed, was skipped or gave no result |
-| `unknown` | a fault that fits none: an unexpected throw, a reload that cut the server step off, or a failure an earlier plugin version kept in words alone |
+| `unknown` | a fault that fits none: an unexpected throw, or a reload that cut the server step off |
 
 `install_failed`, `server_start_failed` and `server_not_replaced` carry the failed
 script's exit status after a colon (`install_failed:1`). The sets are the platform MCP

@@ -5,7 +5,7 @@ import type { DiskFacts, AckInFlight, ClaimedRelease, CompactingState, Connected
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailure, retryDue, owedReport, owesNotice, updateWaits, serverWaitMs, standsStill, stepsToDone, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, stepFailureOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailure, retryDue, owedReport, owesNotice, updateWaits, serverWaitMs, standsStill, stepsToDone, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
 import type { OutdatedSignal, ProgressOutcome, ScriptOutcome, StepFailure, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
@@ -1437,8 +1437,7 @@ async function retryStepAt($: any, release: string, due: number | null): Promise
   if (run.step === 'update') return retryInstall($, due)
   updateDriven = true
   if (run.step === 'server' && behind === null) return retryServer($, release)
-  const failure = stepFailureOf(run)
-  if (failure !== null) await failStep($, release, failure, false, isDue)
+  if (run.failed !== null) await failStep($, release, run.failed, false, isDue)
 }
 
 // The server step once more, with no ready and no compaction after it: the compaction of the ready that began it has run. Once it passes the session runs the new version and the update ends.
@@ -1651,8 +1650,7 @@ async function actOutcome($: any, release: string, how: 'compact' | 'clear', idB
   for (;;) {
     if (how === 'clear' && idBefore !== null && String(await $.session.id()) !== idBefore) return null
     const run: UpdateRun | null = await update($, sessionUpdate, cur => cur)
-    // a run an earlier plugin version wrote before its module was reloaded has no `compacted` yet: nothing has come back
-    const result = run !== null && run.release === release ? (run.compacted ?? null) : null
+    const result = run !== null && run.release === release ? run.compacted : null
     if (result !== null) return result.ok ? null : (result.reason ?? 'the compaction was skipped')
     if ((await $.clock.now()) >= until) return how === 'clear' ? 'the clear did not change the session id' : 'the compaction came back with no result'
     await $.clock.sleep(COMPACT_RESULT_POLL_MS)
@@ -7077,10 +7075,10 @@ async function noteActStarted($: any): Promise<void> {
 }
 
 // After a reload of the module: the compaction or clear of a release the earlier instance claimed and had not started runs now, with the update before it, as if the reload had not come. An
-// instance that still works on its claim holds `clearInProgress`, so a session start inside it (a /clear) starts nothing. A claim an earlier plugin version wrote is a plain id: nothing is owed.
+// instance that still works on its claim holds `clearInProgress`, so a session start inside it (a /clear) starts nothing.
 async function resumeClaimedAct($: any): Promise<void> {
   const claim: ClaimedRelease | null = await update($, claimedRelease, cur => cur)
-  if (claim?.started !== false || clearInProgress) return
+  if (claim === null || claim.started || clearInProgress) return
   clearInProgress = true
   let goesOn = false
   try {
