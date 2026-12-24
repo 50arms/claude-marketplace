@@ -254,7 +254,7 @@ export function progressOutcomeOf(step: UpdateStep, failed: UpdateFailureReport 
 }
 
 // Why the run's step failed, null while it has not. A run an earlier plugin version left before its module was reloaded holds the words alone, which name no code.
-export function failureOf(run: UpdateRun): StepFailure | null {
+export function stepFailureOf(run: UpdateRun): StepFailure | null {
   const kept: unknown = run.failed
   return typeof kept === 'string' ? { report: 'unknown', reason: kept } : run.failed
 }
@@ -263,7 +263,7 @@ export function failureOf(run: UpdateRun): StepFailure | null {
 export function owedReport(run: UpdateRun): { step: UpdateStep; failed: UpdateFailureReport | null; installed: UpdateRun['installed'] } | null {
   if (!run.unreported || run.busy) return null
   if (run.step === 'waiting') return { step: 'waiting', failed: null, installed: run.installed }
-  const failure = failureOf(run)
+  const failure = stepFailureOf(run)
   return failure === null ? null : { step: run.step, failed: failure.report, installed: null }
 }
 

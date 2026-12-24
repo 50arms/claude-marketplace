@@ -13,7 +13,7 @@ import {
   compareVersions,
   currentEnd,
   enginePidOf,
-  failureOf,
+  stepFailureOf,
   failureOutcome,
   holdOf,
   installOutcomeOf,
@@ -219,7 +219,7 @@ describe('the progress reports', () => {
     expect(owedReport(run({ ...owed, failed: { report: 'install_failed:1', reason: 'npm exited 1' } }))).toEqual({ step: 'update', failed: 'install_failed:1', installed: null })
     const older = run({ ...owed, failed: 'npm exited 1' as any })
     expect(owedReport(older)).toEqual({ step: 'update', failed: 'unknown', installed: null })
-    expect(failureOf(older)).toEqual({ report: 'unknown', reason: 'npm exited 1' })
+    expect(stepFailureOf(older)).toEqual({ report: 'unknown', reason: 'npm exited 1' })
   })
 
   test('a code carries the exit status of a program that failed, and none when it gave no such number', () => {
