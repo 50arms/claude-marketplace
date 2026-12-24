@@ -17,6 +17,8 @@ const answer = (state: string, url: string, code: string) =>
 const TOOL = 'mcp__plugin_50arms_platform__request_permission'
 const CALL = (permissions: string[]) => ({ tool: TOOL, permissions, reason: 'to read members' }) as any
 const BAND = { plugin: '50arms', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } } as any
+// a minute past the 10 minutes a request once stayed open
+const PAST_OLD_WINDOW_MS = 11 * 60_000
 // the band's permission link label, or undefined when none is drawn
 const permissionLabel = (links: { key: string | undefined; label: string }[]) => links.find(l => l.key === 'open-permission')?.label
 const claims = (d: any) => d.api.filter((a: any) => /\/claim$/.test(a.path))
@@ -156,7 +158,7 @@ describe('request_permission', () => {
     const before = claims(d).length
     // CP-414: only the wall clock moves past the window. Advancing the clock through it fires every timer on the way, real time that
     // times the test out on a busy machine. The one poll after it is the poll that would drop a request judged too old.
-    d.suspend(11 * 60_000)
+    d.suspend(PAST_OLD_WINDOW_MS)
     await d.clock.advance(PERMISSION_POLL_MS)
     await d.clock.settle()
     expect(claims(d).length).toBeGreaterThan(before)
