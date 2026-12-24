@@ -1,8 +1,8 @@
 ---
 id: topic.dashboard-reports
 type: Topic
-title: "The reports to the dashboard: activity, the ready-cards check, the held-idle check and the agent pause, all function hooks of the one module"
-summary: "How the plugin keeps the dashboard told what a plan-connected session is doing: which reports open and close rows, when owed closes go out before a leave, the Stop checks that block an idle stop, and the agent pause with its background-call rule."
+title: "The reports to the dashboard: activity, what the person typed and the agent pause, all function hooks of the one module"
+summary: "How the plugin keeps the dashboard told what a plan-connected session is doing: which reports open and close rows, when owed closes go out before a leave, when a sub-agent's run ends, and the agent pause with its background-call rule."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
@@ -15,12 +15,13 @@ rules:
   - "An owed close is posted before every leave or move to another plan, in one call bounded by LEAVE_CLOSE_DEADLINE_MS (3 s), so a dead dashboard never holds the leave."
   - "A call refused for the unknown background key is made once and never retried without the key (DX-5062)."
   - "What the person types is reported by its origin alone: only `composer` and `bridge` are the person. Never report the words, and never let a session_connect carry the report."
-  - "A hand-set mark never counts as working a card: only what the session itself does counts."
+  - "Never block the end of a main turn to ask for work on cards: 50 Arms sends every such reminder (PBLM-5957)."
+  - "Close a sub-agent's row and its place in runningAgents together, through noteRunEnded, when its run ends, not when its turn does."
 watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-103, CP-366, CP-410, DX-4235, DX-4534, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-7127, DX-10106]
+  cards: [CP-138, CP-210, CP-366, CP-410, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-10106]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -30,8 +31,7 @@ an idle one. Each report is a hook of the module and none a script. The pure
 parts are `50arms/hooks/reports/*`; every `$` call stays in `register.tsx`.
 
 This page explains the reports: what each one sends and when, what each needs of
-the plan state the module holds, the checks that run when the session stops, and
-the agent pause. A **report** is one call to the dashboard through the session's
+the plan state the module holds, when a sub-agent's run ends, and the agent pause. A **report** is one call to the dashboard through the session's
 own server (`$.mcp.call` of the plugin's `50arms_api` tool). A report the
 dashboard does not take is a toast, never swallowed. What the module has opened is
 remembered in `$.state` `reports`.
@@ -59,25 +59,26 @@ What each report needs of the plan state the module holds:
   The module has no sign-out of its own.
 - The count is kept true the same way: sent while the session is on a plan, and
   while the plan state is unknown if a count is on record.
-- The ready-cards check runs unless the session is known to be on no plan; its own
-  read asks the dashboard which plan the session is on. It also names (CP-103,
-  DX-7127) the plan's ToDo cards whose plan review can run now while their build
-  waits on a `depends_on` / `conflict_on` card: the card read's `review_runnable`
-  flag with `next_pre_gate` as the gate, no session holding the card and no live
-  dispatch on it, a ready card listed only as ready, and a card with only
-  `plan-design` pending never (the dashboard never flags it; it waits on a person).
-  One block carries the ready reason, then the review reason.
-- **Held-idle check** (`hooks/reports/held-idle.ts`): in the same Stop check, a card
-  the session holds that nothing is working blocks the stop once. Only what the
-  session itself does counts as working a card, never a mark an agent sets by hand:
-  its tools and sub-agents already show the work, and a hand mark goes stale when
-  the agent forgets to clear it.
+
+## The end of a main turn asks for nothing (CP-210)
+
+The plugin never blocks the end of a main session's turn to name cards. It reads no
+plan, board or card there: `onReportStop` posts the ends of finished shells and lets the
+turn end. dan decided it on PBLM-5957: every reminder about open work comes from 50 Arms,
+once it sees that an agent stopped while it holds work it can do. The checks that stood
+here could not see a card a sub-agent worked, so they told a session in turn to release a
+card and to dispatch it again.
+
+A sub-agent's stop is another matter: `hooks/reports/bg-wait-guard.ts` still refuses one
+that would lose the result of a background command the sub-agent started.
 
 ## The reports themselves
 
 - **Activity** (`POST /api/plan-sessions/me/activity`):
   - a sub-agent's start at `classic.SubagentStart`;
-  - its end at `turn.complete` with an `agentId` (a clean end or a failed one);
+  - its resume at `agent.spawn` with a `resume` (a resume raises no
+    `classic.SubagentStart`);
+  - its end, once per run, when the run ends (next section);
   - a background shell's start at `tool.call` when the call's result names a
     `backgroundTaskId`, labelled by the call's own `description` redacted
     (`hooks/reports/label.ts`, a port of 50 Arms' telemetry `redactLabel`/`labelOf`,
@@ -86,15 +87,35 @@ What each report needs of the plan state the module holds:
   - that shell's end at the first `classic.Stop` or `classic.SubagentStop` whose
     `background_tasks` no longer lists it as running;
   - a running sub-agent's own tool calls re-post it as alive, at most once per 60 s.
-- **Ready-cards check** (DX-4534): at a `classic.Stop` of the plan-connected main
-  session that is not already a stop-hook continuation (`stop_hook_active`), it
-  reads `GET /api/plans/mine`, then `GET /api/issues` for each board of the plan.
-  When ready, unclaimed cards wait, it returns `{block: <reason>}`: up to 5 of them
-  by name and one line saying what to do. A read that fails lets the stop happen; a
-  signed-out session says nothing; any other failure is one toast.
 - **Agent pause** (DX-4997 / DX-4951 / DX-5033; `hooks/reports/pause.ts`): a session
   with nothing to do tells the dashboard (`PUT /api/plan-sessions/me/pause`) and the
   dashboard holds its machine messages.
+
+### When a sub-agent's run ends (CP-138, CP-210, EV-2645)
+
+50 Arms counts a sub-agent as working while its row is open (DEC-4357), and the plugin
+counts it in `runningAgents` for the same time. The turn's end is not always the run's
+end: a background sub-agent may end a turn while a command of its own still runs, whose
+end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEnded` in
+`register.tsx` closes both.
+
+| Sub-agent | Its run ends |
+| --- | --- |
+| foreground, another agent's background one the engine started, or one this session never saw spawn | at each turn's end |
+| background, started by the engine for the main session, or resumed | at its final task notice |
+| background, started by the plugin itself (a structured brief) | at its first report, or, when its stop left a command of its own running, at the end of the turn that command wakes it for |
+| any, whose turn failed or was interrupted | at that turn's end |
+
+- The engine gives a start of the plugin's own no task, so no notice comes for its first
+  stop, and its report comes there even while its own command runs (EV-2649): the row
+  would close within a second of that stop, minutes before the command wakes the
+  sub-agent. So the stop records what it left (`ownWorkLeft`, the guard's `left_behind`
+  verdict), and the report then leaves the row open.
+- What the session is told is not changed by this: the first report is still told as the
+  finish, and the engine announces the later turn with a task notice of its own.
+- An agent pushed out of the spawn record (the newest 200 are kept) ends there.
+
+Tests: `50arms/tests/sub-agent-running.test.tsx`.
 
 ### What the person typed (CP-366, CP-410)
 
@@ -140,13 +161,7 @@ make goes through `api()` in `register.tsx`, which passes `background: true`.
   session live for such a request without taking it as the agent acting.
 - Never pass it on the agent's own calls, and never make a `50arms_api` call from a
   hook except through `api()` (`d.unmarked` in the test kit must stay empty).
-- The ready-cards check first reads `GET /api/plan-sessions/me/pause`. An unexpired
-  agent pause: the Stop reminder allows the stop (and makes no card read).
 - The plan-tab keepalive ignores the pause (DX-5093: it costs no model turn).
-- A 404 whose body carries the stable `message_id`
-  `issuesDb.sessionNeverRegistered` (never its English text) is a session with no
-  pause (free, quiet); any other failed read, another 404 included, is a skipped
-  check (Stop) or a retried attempt (keepalive), never a guess.
 
 ### A stale MCP refuses the background key
 

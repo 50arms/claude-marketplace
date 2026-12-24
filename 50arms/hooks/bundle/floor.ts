@@ -132,19 +132,13 @@ export function floorText(reason: FloorReason, values: FloorValues): string {
 
 const fillFloor = (text: string, values: FloorValues): string => text.replace(/\{\{slot:([a-z_][a-z0-9_]*)\}\}/g, (_all, name: string) => values[name] ?? `[${name} unknown]`)
 
-// The 50 Arms workflow texts an agent is told at a moment the plugin itself recognises (a Stop check that finds work idle, a refused sub-agent start): each is a policy on the plugin event of its own name, rendered from the
+// The 50 Arms workflow texts an agent is told at a moment the plugin itself recognises (a refused sub-agent start): each is a policy on the plugin event of its own name, rendered from the
 // bundle. The line here is its floor, told only when no bundle text arrives (a bundle that cannot be read, a context held, an event with no policy on it), with the same slots filled. Never read back from the app.
 const PACING_STOP = 'Put all outstanding work on its cards or plan, push unpushed code, pause with PUT /api/plan-sessions/me/pause {waits_on: "pacing"}, do not do the work yourself, and wait until you are told to continue.'
 const DESIGNER_HEAD =
   "The board's plan-design review grade is {{slot:design_grade_model}} at {{slot:design_grade_effort}} effort, so a screen design runs on {{slot:design_floor_model}} or better at {{slot:design_floor_effort}} effort or higher"
 
 export const WORKFLOW_FLOORS = {
-  'turn.stop.held_idle':
-    'You hold {{slot:card_count}} card(s) nobody is working: {{slot:card_list}}. Work each now (a sub-agent), or record on the card why it waits and release it with `DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.',
-  'turn.stop.ready_cards':
-    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now by adding it to the dispatch queue, or record on the card why it cannot run (dependency, problem). A card the queue already carries is never listed here: never open a problem or block a card because it waits in the queue for an agent.',
-  'turn.stop.review_runnable':
-    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem).',
   'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
   'subagent.refused.pacing_budget': `Usage pacing: no sub-agent slot is free on this account. ${PACING_STOP}`,
   'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
@@ -159,7 +153,7 @@ export const WORKFLOW_FLOORS = {
     'Start the designer again with the Agent call naming a model of {{slot:design_floor_model}} or better and an effort of {{slot:design_floor_effort}} or higher.',
 } as const
 
-// One workflow event the plugin fires, with the slots it fills. A refusal or a Stop block is one or more of them, told in order.
+// One workflow event the plugin fires, with the slots it fills. A refusal is one or more of them, told in order.
 export type WorkflowPart = { event: keyof typeof WORKFLOW_FLOORS; slots: FloorValues }
 
 // The words of a workflow moment: the bundle's text for its event when one arrived (`told`), else the floor line with the same slots.

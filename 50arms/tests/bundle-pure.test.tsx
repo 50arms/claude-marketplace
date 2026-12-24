@@ -396,12 +396,12 @@ describe('the floor', () => {
   })
 
   test('a workflow moment is the bundle text when one arrived and the floor line, with its slots filled, when none did', () => {
-    const part = { event: 'turn.stop.ready_cards' as const, slots: { card_count: '2', card_list: 'DX-1 A; DX-2 B' } }
+    const part = { event: 'subagent.refused.designer_effort_unknown' as const, slots: { design_grade_model: 'opus', design_grade_effort: 'high', design_floor_model: 'opus', design_floor_effort: 'high', agent_type: 'gate-designer' } }
     expect(workflowText(part, 'From the policy.')).toBe('From the policy.')
     const filled = workflowText(part, null)
-    expect(filled).toContain('DX-1 A; DX-2 B')
+    expect(filled).toContain('(gate-designer)')
     expect(filled).not.toContain('{{slot:')
-    expect(workflowText({ ...part, slots: {} }, null)).toContain('[card_count unknown]')
+    expect(workflowText({ ...part, slots: {} }, null)).toContain('[agent_type unknown]')
   })
 
   test('a line is filled with this session values, and a missing one is named', () => {
