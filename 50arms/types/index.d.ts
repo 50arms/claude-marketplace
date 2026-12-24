@@ -467,22 +467,20 @@ declare module 'claude-code' {
       cardWorktree: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean } | null
       // the cards the session let go of and whose place it has not been taken out of yet: a card let go in the middle of a turn is left when that turn ends (see `leaveOwed` in hooks/register.tsx).
       leavesOwed: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }[]
-      // the ids of this session's sub-agents running now (start adds, stop and their turn's end remove); the title shows the hammer mark while it is non-empty.
+      // the ids of this session's sub-agents running now (a start or a resume adds, the end of the run removes: a background one's is not each turn's end, see `outlivesTurn` in hooks/context/record.ts); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
       // a new process still owes 50 Arms the list of its live sub-agents (set by its first start, taken by the first signed-in load).
       liveAgentsOwed: boolean
-      // the briefs of the sub-agents that ended in the last few minutes, with the epoch ms each ended; the held-idle Stop check counts their cards as worked for that long.
-      recentBriefs: { ids: string[]; at: number }[]
       // the interim sub-agent notices held back from the model, each with the task id it names and the epoch ms it was first held (see hooks/context/interim-notice.ts).
       heldNotices: { taskId: string; text: string; heldAt: number }[]
       // the permission prompts open now and the report of them 50 Arms is still owed (see hooks/permission/prompts.ts); a module reload keeps an unsent report.
       permissionPrompts: PromptState
       // the report of what the person typed last that 50 Arms is still owed (see hooks/reports/person-message.ts); a module reload keeps it.
       personReport: PersonReport
-      // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/held-idle.ts).
+      // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/briefs.ts).
       agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
-      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled), by agent id, the newest 200 (see hooks/context/record.ts).
-      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean }>
+      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled, whether the plugin started it itself, whether its last stop left a command of its own running), by agent id, the newest 200 (see hooks/context/record.ts).
+      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean; isOwnStart: boolean; ownWorkLeft: boolean }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.

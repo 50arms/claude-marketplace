@@ -9,7 +9,7 @@ import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
 import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, gradeUnsetReason, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started } from '../hooks/builder/card-type'
-import { test, SURFACES, dashboard, makeTest, startSession } from './plan-kit'
+import { test, SURFACES, dashboard, finishes, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
 const TYPE = '50arms:work-cp-200-l-1'
@@ -848,7 +848,7 @@ for (const surface of SURFACES) {
     // told to the main conversation, a report is a sub-agent's report, not a plan event
     const NOTICE = REPORT
     const owedRecord = (over: Record<string, unknown> = {}) => ({ a1: { to: null, description: 'build', deliver: true, notice: null, ...over } })
-    const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ...over } })
+    const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false, ...over } })
 
     // `agents` and `drop` are set before the session starts: a report owed at the load is told by the load's own pass
     async function started($: any, on: any, seed: { owed?: Record<string, unknown>; spawned?: Record<string, unknown>; agents?: any[]; drop?: boolean; send?: 'refused' } = {}) {
@@ -872,14 +872,14 @@ for (const surface of SURFACES) {
     const briefsOf = (d: any) => (d.stateWrites.filter((w: any) => w.key === 'agentBriefs').at(-1)?.value as any)?.byAgent ?? {}
     const toldReports = (d: any) => d.relay.submitted.filter((t: string) => t.includes('[50 Arms sub-agent report]'))
 
-    test("its first report ends its brief, records its finish as every sub-agent's is, naming the cards its brief named, and is told to the orchestrator once", async ($, on) => {
+    test("its first report ends it: the plugin records its finish as every sub-agent's is, naming the cards its brief named, and is told to the orchestrator once", async ($, on) => {
       const d = await started($, on)
       await reportOf($)
       await d.clock.settle()
       expect(toldReports(d)).toEqual([NOTICE])
       expect(owed(d)).toEqual({})
       expect(finishRecords(d)).toContainEqual({ id: 'a1', label: '"build" (a1) (its brief named CP-200)' })
-      expect(briefsOf(d)['a1']).toBeUndefined()
+      expect(briefsOf(d)['a1']).toEqual(['CP-200'])
       // a resume's report is the engine's: the plugin tells nothing more
       await reportOf($, { text: 'Resumed.' })
       await d.clock.settle()
@@ -889,6 +889,7 @@ for (const surface of SURFACES) {
     testWithHeldEngine("the spawn hook writes the owed record of a start the plugin made, so its first report is told once and its finish names the brief's cards", async ($, on) => {
       on('classic.SessionStart', () => ({}) as any)
       on('classic.SubagentStart', () => ({}) as any)
+      on('turn.complete', () => ({ text: 'All done.' }) as any)
       on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
       on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
       const types: string[] = []
@@ -904,8 +905,13 @@ for (const surface of SURFACES) {
       await $.agent.spawn({ subagentType: types[0], prompt: brief(), description: 'build', model: 'sonnet', background: true } as any)
       expect(owed(d)['a1']).toMatchObject({ to: null, description: 'build', deliver: true, notice: null })
       await $.classic.SubagentStart({ agent_id: 'a1', agent_type: types[0] })
+      // its activity row closes at that report, not at the end of its turn: the plugin recorded the start as its own
+      await $.turn.complete({ reason: 'answer', answer: 'All done.', durationMs: 10, isAborted: false, turnId: 't1', agentId: 'a1' } as any)
+      await d.clock.settle()
+      expect(finishes(d)).toEqual([])
       await reportOf($, { subagentType: types[0] })
       await d.clock.settle()
+      expect(finishes(d)).toHaveLength(1)
       expect(toldReports(d)).toEqual([NOTICE])
       expect(owed(d)).toEqual({})
       expect(finishRecords(d)).toContainEqual({ id: 'a1', label: '"build" (a1) (its brief named CP-200)' })
@@ -988,14 +994,14 @@ for (const surface of SURFACES) {
       await running
     })
 
-    test("a start made from a sub-agent ends its brief and context, and names no finish: the main session did not start it", async ($, on) => {
+    test("a start made from a sub-agent ends at its report and names no finish: the main session did not start it", async ($, on) => {
       const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: spawned({ direct: false, parent: 'a77' }) })
       d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
       await reportOf($)
       await d.clock.settle()
       expect(d.sends).toContainEqual({ to: 'a77', text: REPORT })
       expect(finishRecords(d)).toEqual([])
-      expect(briefsOf(d)['a1']).toBeUndefined()
+      expect(briefsOf(d)['a1']).toEqual(['CP-200'])
       expect(owed(d)).toEqual({})
     })
 
@@ -1126,7 +1132,7 @@ for (const surface of SURFACES) {
       expect(toldReports(d)).toEqual([])
       expect(owed(d)).toEqual({})
       expect(finishRecords(d)).toContainEqual({ id: 'a1', label: '"build" (a1) (its brief named CP-200)' })
-      expect(briefsOf(d)['a1']).toBeUndefined()
+      expect(briefsOf(d)['a1']).toEqual(['CP-200'])
     })
 
     test('a report the engine hands back to the sub-agent that made the call is not sent to it again', async ($, on) => {

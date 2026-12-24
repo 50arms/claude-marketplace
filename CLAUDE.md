@@ -12,7 +12,7 @@ This file holds only the rules for working here. How each part works is on this 
 - Never let a text that cannot be delivered disappear: it holds its context and is owed again.
 - Never write a `plugin.context` text to a file: split it into consecutive entries within the 99,000-character entry limit, and keep one delivery at or under 132,000 characters.
 - Never call `$.prompt.submit` outside the courier (`runCourier`), since Claude Code refuses it from anything a running hook started: submit through `submitEvent`, or `handToCourier` where only the call must be made (CP-273, CP-362).
-- Never reword a Stop reason or a spawn refusal in this repo: change its policy.
+- Never reword a spawn refusal in this repo: change its policy.
 - Never call the dashboard except through the session's own server (`$.mcp.call`), never by spawning the platform-mcp CLI.
 Read `topic.behavior-bundle`.
 
@@ -83,7 +83,8 @@ Read `topic.ready-loop`.
 - Never swallow a report the dashboard refuses: toast it.
 - Post every owed close before a leave or move to another plan, in one call bounded by `LEAVE_CLOSE_DEADLINE_MS`.
 - Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `staleMcpLine`.
-- Count only what the session itself does as working a card, never a mark set by hand.
+- Never block the end of a main turn to ask for work on cards: 50 Arms sends every such reminder (CP-210).
+- Close a sub-agent's activity row and its place in `runningAgents` together, through `noteRunEnded`, when its run ends (`outlivesTurn`), not when its turn does.
 - Tell what a person typed by the prompt's origin (`composer`, `bridge`), never by its text, and never send the words (CP-366).
 Read `topic.dashboard-reports`.
 

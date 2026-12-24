@@ -14,7 +14,6 @@ const MIN = 60_000
 const SAVED = 'plugin.subagent_start'
 const NEWER_THAN_ANSWER = `${'c'.repeat(63)}3`
 const SUB = { agent_id: 'a1', agent_type: 'general-purpose' }
-const READY_CARD = { id: 'DX-1', type: 'Story', title: 'A card', assigned_agent: null, dispatch: null, blocked: null, open_problem_count: 0, waiting_on: false, conflict_on_active_count: 0, review_runnable: false, next_pre_gate: null, queued_build: false }
 const tool = async ($: any, agentId?: string) => (await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as any)) as any
 // dan, 2026-11-28: a held context's calls run; what it is told rides beside the result (a call another hook denied carries it in the denial)
 const holdsNow = (d: any) => Object.keys((d.stateWrites.filter((w: any) => w.key === 'behavior').at(-1)?.value as any)?.holds ?? {})
@@ -102,15 +101,6 @@ for (const surface of SURFACES) {
       await firstPrompt($, 'startup')
       expect((await $.classic.SubagentStart({ agent_id: 'f1', agent_type: 'fork' })).additionalContext).toBeUndefined()
       expect((await $.classic.SubagentStart(SUB)).additionalContext).toEqual(['Mantra.'])
-    })
-
-    test('a stop that a Stop hook already blocked is never blocked by an attached text', async ($, on) => {
-      const d = await started($, on)
-      d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['Keep going.'], { id: 400, mechanism: 'plugin.stop_block' })
-      await firstPrompt($, 'startup')
-      d.world.readyRows[7] = [READY_CARD]
-      const stop = await $.classic.Stop({ stop_hook_active: true })
-      expect(stop?.block).toBeUndefined()
     })
 
     describe('a bundle that cannot be had', () => {
@@ -1028,35 +1018,28 @@ for (const surface of SURFACES) {
       })
     })
 
-    describe('a held main conversation at a stop', () => {
-      const STOP = { stop_hook_active: false, background_tasks: [] } as any
+    test('a stop never uses up the start texts a held main conversation is owed: the next prompt tells them', async ($, on) => {
+      const d = await started($, on)
+      d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
+      await firstPrompt($, 'startup')
+      await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
+      d.world.bundle.override = undefined
+      await d.clock.advance(MIN)
+      await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
+      const next = ((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]
+      expect(next.join('\n')).toContain(EVENT_TEXT('session_start'))
+    })
 
-      test('is never also told by a pick-up-cards block, and a stop never uses up the start texts it is owed: the next prompt tells them', async ($, on) => {
-        const d = await started($, on)
-        d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
-        await firstPrompt($, 'startup')
-        d.world.readyRows[7] = [READY_CARD]
-        expect((await $.classic.Stop(STOP))?.block).toBeUndefined()
-        d.world.bundle.override = undefined
-        await d.clock.advance(MIN)
-        // the bundle is back: the stop now blocks for the ready card, and the owed start texts are still owed
-        expect((await $.classic.Stop(STOP))?.block).toMatch(/DX-1/)
-        const next = ((await $.prompt.submit({ text: 'again' })).context ?? []) as string[]
-        expect(next.join('\n')).toContain(EVENT_TEXT('session_start'))
-      })
-
-      // a slot reads only the sources it names: a stop text with `agent_list` needs the engine's agent list, never the owed-comments read or `git status`
-      test('a stop text naming agent_list reads neither the owed comments nor git status', async ($, on) => {
-        const d = await started($, on)
-        d.world.bundle.events['turn.stop.ready_cards'] = bundleEvent('turn.stop.ready_cards', ['Agents running: {{slot:agent_list}}'], { id: 410, mechanism: 'plugin.stop_block', slots: ['agent_list'] })
-        await firstPrompt($, 'startup')
-        d.world.readyRows[7] = [READY_CARD]
-        const reads = d.reports.length
-        const runs = d.runCalls.length
-        expect((await $.classic.Stop(STOP))?.block).toContain('Agents running:')
-        expect(d.reports.slice(reads).filter((r: any) => r.path === '/api/plan-sessions/me/owed-comments')).toEqual([])
-        expect(d.runCalls.length).toBe(runs)
-      })
+    // a slot reads only the sources it names: a text with `agent_list` needs the engine's agent list, never the owed-comments read or `git status`
+    test('a text naming agent_list reads neither the owed comments nor git status', async ($, on) => {
+      const d = await started($, on)
+      d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['Agents running: {{slot:agent_list}}'], { id: 410, slots: ['agent_list'], matcher: { tool_command: 'list' } })
+      await firstPrompt($, 'startup')
+      const reads = d.reports.length
+      const runs = d.runCalls.length
+      expect((((await $.tool.call({ tool: 'Bash', command: 'list' } as any)) as any).context ?? []).join('\n')).toContain('Agents running:')
+      expect(d.reports.slice(reads).filter((r: any) => r.path === '/api/plan-sessions/me/owed-comments')).toEqual([])
+      expect(d.runCalls.length).toBe(runs)
     })
   })
 }
