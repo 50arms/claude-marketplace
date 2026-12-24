@@ -640,6 +640,8 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
   test("no bash and no shell is ever spawned: npm, the server and the refresh child are started directly", async () => {
     const h = harness();
     await launch(h.options);
+    // the start's own refresh ends while the registry still serves A: one that ended later would install B too
+    await h.refreshed();
     recordAt(A);
     registry.setVersion(B);
     await runRefresh(A, h.options);
