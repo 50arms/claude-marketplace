@@ -447,18 +447,6 @@ for (const surface of SURFACES) {
       expect(liveAgentLists(d)).toEqual([[]])
     })
 
-    test('a process that signs in after its start names the sub-agents it has alive by their activity ids', async ($, on) => {
-      const d = build(on, { signedOut: 'signed-out' })
-      await startSession($, d, surface)
-      await $.classic.SessionStart(start(d, 'startup'))
-      await $.classic.SubagentStart(START)
-      await d.clock.settle()
-      expect(liveAgentLists(d)).toEqual([])
-      d.world.signedOut = null
-      await forceRefresh($, d)
-      expect(liveAgentLists(d)).toEqual([['agent-a1b2c3']])
-    })
-
     test('a /resume typed inside the process sends no list: its background sub-agents still run', async ($, on) => {
       const d = build(on)
       await startSession($, d, surface)
@@ -610,20 +598,23 @@ for (const surface of SURFACES) {
       expect(failureToasts(d)).toEqual([])
     })
 
-    test('a signed-out session waits quietly and sends its list after the sign-in, though it holds no team agent yet', async ($, on) => {
-      const d = build(on, { signedOut: 'signed-out' })
-      await startSession($, d, surface)
-      await $.classic.SessionStart(start(d, 'resume'))
-      await d.clock.settle()
-      const before = liveAgentLists(d).length
-      await d.clock.advance(120_000)
-      expect(liveAgentLists(d)).toHaveLength(before)
-      expect(failureToasts(d)).toEqual([])
-      d.world.signedOut = null
-      d.world.agentGate = 'agent_not_held'
-      await forceRefresh($, d)
-      expect(liveAgentLists(d).slice(before)).toEqual([[]])
-    })
+    for (const signedOut of ['signed-out', 'revoked'] as const) {
+      test(`a session whose sign-in is ${signedOut} waits quietly, and after the sign-in names the sub-agents it has alive by their activity ids, though it holds no team agent yet`, async ($, on) => {
+        const d = build(on, { signedOut })
+        await startSession($, d, surface)
+        await $.classic.SessionStart(start(d, 'resume'))
+        await $.classic.SubagentStart(START)
+        await d.clock.settle()
+        const before = liveAgentLists(d).length
+        await d.clock.advance(120_000)
+        expect(liveAgentLists(d)).toHaveLength(before)
+        expect(failureToasts(d)).toEqual([])
+        d.world.signedOut = null
+        d.world.agentGate = 'agent_not_held'
+        await forceRefresh($, d)
+        expect(liveAgentLists(d).slice(before)).toEqual([['agent-a1b2c3']])
+      })
+    }
 
     test('a reload of the plugin carries on a list still owed, with the process start it had', async ($, on) => {
       const d = build(on)
