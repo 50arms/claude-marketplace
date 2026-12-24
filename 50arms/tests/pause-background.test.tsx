@@ -39,7 +39,7 @@ describe('the pause (pure)', () => {
 
 for (const surface of SURFACES) {
   describe(`the plugin's reads under an agent pause on ${surface}`, () => {
-    test("the plugin's plan refresh, turn ends and Stop check do not end the pause; an unmarked plan read (the agent's own) does", async ($, on) => {
+    test("the plugin's plan refresh, turn ends and Stop hook do not end the pause; an unmarked plan read (the agent's own) does", async ($, on) => {
       answerReportEvents(on)
       const d = dashboard(on)
       await startSession($, d, surface)
@@ -53,17 +53,6 @@ for (const surface of SURFACES) {
       expect(d.unmarked).toEqual([])
       d.agentCall('GET', '/api/plans/mine')
       expect(d.world.pause).toBeNull()
-    })
-
-    test('the real Stop hook under an agent pause makes only marked calls and leaves the pause standing', async ($, on) => {
-      answerReportEvents(on)
-      const d = dashboard(on)
-      await startSession($, d, surface)
-      d.world.pause = AGENT_PAUSE()
-      await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as any)
-      await d.clock.settle()
-      expect(d.world.pause).toMatchObject({ limit: 'agent' })
-      expect(d.unmarked).toEqual([])
     })
   })
 }
