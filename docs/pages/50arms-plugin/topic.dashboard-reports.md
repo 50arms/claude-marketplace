@@ -87,7 +87,8 @@ that would lose the result of a background command the sub-agent started.
     command) and cut to 120 characters as it is reported (`reportedLabel`, CP-413);
   - that shell's end at the first `classic.Stop` or `classic.SubagentStop` whose
     `background_tasks` no longer lists it as running;
-  - a running sub-agent's own tool calls re-post it as alive, at most once per 60 s.
+  - a running sub-agent's own tool calls re-post it as alive, at most once per 60 s;
+  - a new process's list of live sub-agents, described next.
 - **Relay hold** (`PUT /api/plan-sessions/me/relay-hold`, `hooks/reports/relay-hold.ts`): a
   session a person stopped holds the relay's messages until that person writes. The report
   names when that began, how many events wait and the code `stopped_without_input`, never
@@ -95,6 +96,37 @@ that would lose the result of a background command the sub-agent started.
 - **Agent pause** (DX-4997 / DX-4951 / DX-5033; `hooks/reports/pause.ts`): a session
   with nothing to do tells the dashboard (`PUT /api/plan-sessions/me/pause`) and the
   dashboard holds its machine messages.
+
+### The live sub-agents of a new process (CP-258, CP-412)
+
+When Claude Code dies, its background sub-agents die with it, and nothing reports their
+end: 50 Arms would show them running for ever. So a new process, at its `startup` or
+`resume` start, posts one activity report `{liveAgents, processStartedAt}`:
+
+- `liveAgents` names the sub-agents this process runs (an empty list when none).
+- `processStartedAt` is when the process started, in epoch ms by this machine's clock.
+  50 Arms ends each open sub-agent of the session that the list leaves out and that
+  showed no sign of life since then (DX-11920), so a report that lands late ends no
+  sub-agent of the new process.
+
+The same report tells 50 Arms that a new process took over, so it sends again the events
+the process before it never confirmed. It therefore goes out at once: it waits for no
+plan load, no team agent and no turn (DEC-6857), because a session resumed more than
+about a minute after its process died has lost its team agent, and an idle one may have
+no turn for hours.
+
+- **Until it is taken.** `$.state.liveAgentsReport` keeps the owed report across a reload
+  and a `/clear`; `sendLiveAgents` in `register.tsx` runs one try at a time, each at most
+  3 s and each with the sub-agents alive at that moment. A failed try is repeated after
+  2 s, doubling to 60 s, and the person is told once per process.
+- **While the session starts** (Claude Code has not tied its process to the session, or
+  the plugin's server is not connected) it tries every second and tells nobody: the band
+  already says the session is starting.
+- **Signed out, or refused for want of a team agent**, it stops, and the next load that
+  succeeds sends it.
+- A `/clear`, a compaction, a `/resume` typed inside the process and a plugin reload owe no
+  new list: the process, and so its sub-agents, live on.
+- Tests: `50arms/tests/reports-activity.test.tsx`.
 
 ### When a sub-agent's run ends (CP-138, CP-210, EV-2645)
 

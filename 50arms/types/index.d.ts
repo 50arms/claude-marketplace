@@ -485,8 +485,8 @@ declare module 'claude-code' {
       leavesOwed: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }[]
       // the ids of this session's sub-agents running now (a start or a resume adds, the end of the run removes: a background one's is not each turn's end, see `outlivesTurn` in hooks/context/record.ts); the title shows the hammer mark while it is non-empty.
       runningAgents: string[]
-      // a new process still owes 50 Arms the list of its live sub-agents (set by its first start, taken by the first signed-in load).
-      liveAgentsOwed: boolean
+      // the list of its live sub-agents a new process still owes 50 Arms: when the process started (epoch ms), how many tries failed and whether the person was told of one (see hooks/reports/activity.ts); null once 50 Arms took it.
+      liveAgentsReport: { processStartedAt: number; tries: number; told: boolean } | null
       // the interim sub-agent notices held back from the model, each with the task id it names and the epoch ms it was first held (see hooks/context/interim-notice.ts).
       heldNotices: { taskId: string; text: string; heldAt: number }[]
       // the permission prompts open now and the report of them 50 Arms is still owed (see hooks/permission/prompts.ts); a module reload keeps an unsent report.
