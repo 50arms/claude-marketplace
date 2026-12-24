@@ -1033,9 +1033,8 @@ for (const surface of SURFACES) {
     // a slot reads only the sources it names: a text with `agent_list` needs the engine's agent list, never the owed-comments read or `git status`
     test('a text naming agent_list reads neither the owed comments nor git status', async ($, on) => {
       const d = await started($, on)
-      await firstPrompt($, 'startup')
       d.world.bundle.events['tool.after'] = bundleEvent('tool.after', ['Agents running: {{slot:agent_list}}'], { id: 410, slots: ['agent_list'], matcher: { tool_command: 'list' } })
-      await d.clock.advance(MIN * 10)
+      await firstPrompt($, 'startup')
       const reads = d.reports.length
       const runs = d.runCalls.length
       expect((((await $.tool.call({ tool: 'Bash', command: 'list' } as any)) as any).context ?? []).join('\n')).toContain('Agents running:')
