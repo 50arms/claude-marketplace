@@ -889,6 +889,7 @@ for (const surface of SURFACES) {
     testWithHeldEngine("the spawn hook writes the owed record of a start the plugin made, so its first report is told once and its finish names the brief's cards", async ($, on) => {
       on('classic.SessionStart', () => ({}) as any)
       on('classic.SubagentStart', () => ({}) as any)
+      on('turn.complete', () => ({ text: 'All done.' }) as any)
       on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
       on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
       const types: string[] = []
