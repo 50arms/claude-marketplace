@@ -79,8 +79,9 @@ export function settleOk(q: Queue, ids: number[]): Queue {
 // A refusal that sending again cannot change: a contract mismatch, or a write that needed a sign-off the plugin never gives.
 export const isFinalRefusal = (status: number): boolean => status === 400 || status === 428
 
-// What 50 Arms hears of a send it never answered: the words of such a failure are this machine's (Claude Code's own refusal of the call among them), so they stay in the session.
-export const NO_ANSWER = 'no answer'
+// What 50 Arms hears of the last try of a send that failed: its status alone. The words of such a failure can be this machine's (Claude Code's refusal of the call, or the platform MCP server's own answer
+// for a dashboard it cannot reach, which has a status too), so they stay in the session. Only a final refusal is always 50 Arms' own answer, and is quoted.
+const reportedTry = (status: number): string => (status === 0 ? 'no answer' : `status ${status}`)
 
 export type Loud = { what: ReportWhat; reason: string; contexts: string[]; count: number }
 
@@ -110,7 +111,7 @@ export function settleFailure(q: Queue, ids: number[], status: number, error: st
     loud.push({ what, reason, contexts, count: kind.length })
     queue = { ...queue, failed: reason }
     // a hold or a `report_failed` that fails loudly reports nothing further; any other tells 50 Arms in a request of its own
-    if (what !== 'hold report' && what !== 'report_failed report') queue = enqueueFailed(queue, reasonWith(status === 0 ? NO_ANSWER : error), pluginVersion, new Date(now).toISOString(), now)
+    if (what !== 'hold report' && what !== 'report_failed report') queue = enqueueFailed(queue, reasonWith(isFinalRefusal(status) ? error : reportedTry(status)), pluginVersion, new Date(now).toISOString(), now)
   }
   return { queue, loud }
 }

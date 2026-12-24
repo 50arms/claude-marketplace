@@ -589,19 +589,21 @@ describe('the report queue', () => {
     expect(last.queue.failed).toContain('delivery report failed')
     // the delivery is dropped; a report_failed is queued, in a request of its own
     expect(last.queue.entries.map(e => e.what)).toEqual(['report_failed report'])
-    expect(dueRequests(last.queue, now)[0]?.body).toEqual({ reports: [{ kind: 'report_failed', reason: last.queue.failed, plugin_version: '0.17.167', at: new Date(now).toISOString() }] })
+    expect(dueRequests(last.queue, now)[0]?.body).toEqual({ reports: [{ kind: 'report_failed', reason: 'delivery report failed: the send and its 3 retries failed, the last with status 503', plugin_version: '0.17.167', at: new Date(now).toISOString() }] })
     const told = toTell(last.queue, last.loud)
     expect(told.contexts).toEqual(['a1'])
     expect(toTell(told.queue, last.loud).contexts).toEqual([])
   })
 
-  test('a send that got no answer is reported as such: the words of the failure stay in the session', () => {
-    let q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'a1', 0)
-    for (const delay of RETRY_DELAYS_MS) q = settleFailure(q, [1], 0, 'mcp: refused: cat notes.txt', delay, '0.17.167').queue
-    const last = settleFailure(q, [1], 0, 'mcp: refused: cat notes.txt', 9, '0.17.167')
-    expect(last.loud[0]?.reason).toContain('cat notes.txt')
-    expect(last.queue.entries.map(e => e.item.reason)).toEqual(['delivery report failed: the send and its 3 retries failed, the last with no answer'])
-  })
+  for (const [status, reported] of [[0, 'no answer'], [503, 'status 503']] as const) {
+    test(`a send whose last try ended with status ${status} is reported by that alone: the words of the failure stay in the session`, () => {
+      let q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'a1', 0)
+      for (const delay of RETRY_DELAYS_MS) q = settleFailure(q, [1], status, 'refused: cat notes.txt', delay, '0.17.167').queue
+      const last = settleFailure(q, [1], status, 'refused: cat notes.txt', 9, '0.17.167')
+      expect(last.loud[0]?.reason).toContain('cat notes.txt')
+      expect(last.queue.entries.map(e => e.item.reason)).toEqual([`delivery report failed: the send and its 3 retries failed, the last with ${reported}`])
+    })
+  }
 
   test('a 400 is not retried: it fails loudly at once', () => {
     const q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0)

@@ -343,9 +343,9 @@ never awaits them. There are three kinds:
 - `kind: "hold"`: each hold. An open report is sent only for a hold that 50 Arms
   answered, an outdated plugin or a revoked key. Every other hold is reported once,
   with `ended_at` when an answer ends it.
-- `kind: "report_failed"`: a report that failed loudly, with the answer of 50 Arms as the
-  reason. A send it never answered says only `no answer`: the words of that failure are
-  the machine's, and stay in the session (CP-413).
+- `kind: "report_failed"`: a report that failed loudly, with a final
+  refusal (400, 428) quoted as the reason. Any other failure says only its status, or `no
+  answer`: its words can be the machine's, and stay in the session (CP-413).
 
 They go to `POST /api/plan-sessions/me/behavior-events`. A failed report is kept
 in `$.state`, so a hot reload keeps it. It is retried at 1, 2 and 4 minutes. It is
