@@ -106,14 +106,13 @@ end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEn
 | background, started by the plugin itself (a structured brief) | at its first report, or, when its stop left a command of its own running, at the end of the turn that command wakes it for |
 | any, whose turn failed or was interrupted | at that turn's end |
 
-- The engine gives a start of the plugin's own no task, so no notice ever comes for it.
-  Its report comes at the stop even while its own command runs: in 1,438 reports of
-  835 sessions, 6 sub-agents left a command running, each reported within a second of
-  that stop, and the command woke each one 5 to 24 minutes later. So the stop records
-  what it left (`ownWorkLeft`, the guard's `left_behind` verdict), and the report then
-  leaves the row open.
+- The engine gives a start of the plugin's own no task, so no notice comes for its first
+  stop, and its report comes there even while its own command runs (EV-2649): the row
+  would close within a second of that stop, minutes before the command wakes the
+  sub-agent. So the stop records what it left (`ownWorkLeft`, the guard's `left_behind`
+  verdict), and the report then leaves the row open.
 - What the session is told is not changed by this: the first report is still told as the
-  finish.
+  finish, and the engine announces the later turn with a task notice of its own.
 - An agent pushed out of the spawn record (the newest 200 are kept) ends there.
 
 Tests: `50arms/tests/sub-agent-running.test.tsx`.
