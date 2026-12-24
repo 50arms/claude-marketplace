@@ -21,7 +21,7 @@ watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-138, CP-210, CP-366, CP-410, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-10106]
+  cards: [CP-138, CP-210, CP-366, CP-410, CP-415, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-10106]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -103,16 +103,19 @@ end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEn
 | --- | --- |
 | foreground, another agent's background one the engine started, or one this session never saw spawn | at each turn's end |
 | background, started by the engine for the main session, or resumed | at its final task notice |
-| background, started by the plugin itself (a structured brief) | at its first report, or, when its stop left a command of its own running, at the end of the turn that command wakes it for |
+| background, started by the plugin itself (a structured brief) | at its first report; when its stop left a command of its own running, at the end of a later turn: at its final task notice, or at that turn's report when another sub-agent started it |
 | any, whose turn failed or was interrupted | at that turn's end |
 
-- The engine gives a start of the plugin's own no task, so no notice comes for its first
-  stop, and its report comes there even while its own command runs (EV-2649): the row
-  would close within a second of that stop, minutes before the command wakes the
-  sub-agent. So the stop records what it left (`ownWorkLeft`, the guard's `left_behind`
-  verdict), and the report then leaves the row open.
-- What the session is told is not changed by this: the first report is still told as the
-  finish, and the engine announces the later turn with a task notice of its own.
+- The engine gives the first run of a start of the plugin's own no task, so no notice
+  comes for its first stop, and its report comes there even while its own command runs
+  (EV-2649). So the stop records what it left (`ownWorkLeft`, the guard's `left_behind`
+  verdict), and a report that follows such a stop is no end (`reportWaits`): the row stays
+  open and the session is told of a wait, not a finish (CP-415; see "What the plugin owes such a start"
+  on `topic.card-worktree-and-subagents`).
+- That verdict is only as good as the guard's read of the sub-agent's transcript. One
+  `$.fs.read` answers at most 4 MiB and refuses a larger file whole, and the transcript of
+  a long-running sub-agent is larger, so the guard reads it in ranges (`readWholeFile`).
+  Before that it skipped its check on each of the six real cases (CP-415).
 - An agent pushed out of the spawn record (the newest 200 are kept) ends there.
 
 Tests: `50arms/tests/sub-agent-running.test.tsx`.

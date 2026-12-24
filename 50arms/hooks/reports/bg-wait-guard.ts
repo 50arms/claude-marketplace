@@ -3,8 +3,8 @@
 // Pure over the sub-agent's own transcript lines: register.tsx reads the file (`agent_transcript_path`), asks which moved-run output files exist,
 // and turns a verdict into the stop's `block` or a toast.
 //
-// WHY: a background task's completion notice reaches the session that spawned it only while that session's turn is live. Once a sub-agent's turn ends there is
-// nothing to inject it into, so the result is lost (or surfaces in the wrong session). Two rules, both over structure and never over the agent's wording:
+// WHY: a background task's completion notice reaches a sub-agent at once only while its turn is live. After the turn ended, a command's notice has to wake it for another turn:
+// until then its session knows only that it waits, and its last report is often a mere remark about the command. Two rules, both over structure and never over the agent's wording:
 //   - a background BASH run (`run_in_background: true`, or a foreground call the harness moved to the background after its timeout) is closed only by a
 //     completion notice the agent was live for, or a TaskStop of its id. A read of its output closes nothing. Refusals are bounded to MAX_REFUSALS in a row
 //     with no tool call between them; the stop after that goes through and the run is reported as left behind.

@@ -22,7 +22,7 @@ import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
-import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, outlivesTurn, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -5725,6 +5725,21 @@ const bgWaitFault = ($: any, reason: string) => {
   $.ui.toast(`50 Arms sub-agent background-wait check skipped: ${reason}`)
 }
 
+// the most bytes one `$.fs.read` answers: the engine refuses a larger file whole
+const FILE_READ_MAX_BYTES = 4 * 1024 * 1024
+
+// A file's whole text, whatever its size: a long-running sub-agent's transcript is larger than one read may answer
+async function readWholeFile($: any, path: string): Promise<string> {
+  const { size } = await $.fs.stat(path)
+  const decoder = new TextDecoder()
+  let text = ''
+  for (let offset = 0; offset < size; offset += FILE_READ_MAX_BYTES) {
+    const { base64 } = await $.fs.read(path, { as: 'bytes', offset, length: FILE_READ_MAX_BYTES })
+    text += decoder.decode(Uint8Array.fromBase64(base64), { stream: true })
+  }
+  return text + decoder.decode()
+}
+
 // What a stopping sub-agent's own transcript says about the background work it started (reports/bg-wait-guard.ts), or null when the check could not be made. It reads the sub-agent's OWN
 // transcript (`agent_transcript_path`; the event's `transcript_path` is the main session's and holds none of its lines, so there is never a fallback to it). A missing path, a missing or
 // unreadable file is one toast and the stop goes on, never a block on a guess. A moved run's output file counts only when it exists.
@@ -5733,7 +5748,7 @@ async function bgWaitVerdictOf($: any, e: any): Promise<Verdict | null> {
   if (typeof path !== 'string' || path === '') return bgWaitFault($, 'the SubagentStop event has no agent_transcript_path'), null
   try {
     if (!(await $.fs.exists(path))) return bgWaitFault($, `agent_transcript_path does not exist: ${path}`), null
-    const { lines, texts } = parseTranscript(String(await $.fs.read(path)))
+    const { lines, texts } = parseTranscript(await readWholeFile($, path))
     const existing = new Set<string>()
     for (const out of movedOutputPaths(lines)) {
       // a path that cannot be looked up (a quote naming a path this host never had) is a file this host does not have
@@ -5988,18 +6003,17 @@ async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<Fin
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
   if (announcedBy(agent) !== 'notice' || agent === undefined) return []
-  // the engine sends it only when no work of the agent's own is left
-  return endBackgroundAgent($, notice.taskId, agent, false)
+  return endBackgroundAgent($, notice.taskId, agent)
 }
 
-// A background sub-agent's real end (its final task notice, or the first report of a start of the plugin's own, which has no task notice): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
-// It stops counting as running and its activity row closes, unless `workLeft`: a command of its own still runs and wakes it, and the end of that turn closes the row (onTurnComplete).
+// A background sub-agent's real end (its final task notice, or the report `agent.report` reads as the end of a start of the plugin's own): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
+// It stops counting as running and its activity row closes.
 // The label of its finish is returned when the main loop spawned it (announcedBy), for the next prompt or tool result to name.
-async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined, workLeft: boolean): Promise<FinishedAgent[]> {
+async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<FinishedAgent[]> {
   // a message that waits for it resumes it, and the resume's own end ends it; a run already ended (its report and its task notice, or a notice sent again) ends once
   if (agent !== undefined && !endsRun(agent)) return []
   if (agent !== undefined) await updateSpawned($, id, cur => ({ ...cur, runEnded: true }))
-  if (!workLeft) await noteRunEnded($, id)
+  await noteRunEnded($, id)
   await endAgentContext($, id, true)
   if (!(await signedInWithAgent($))) return []
   const refs = briefRefsOf(await read($, agentBriefs), id)
@@ -6007,11 +6021,10 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
   return announcedBy(agent) === 'notice' && agent !== undefined ? [await finishRecord($, id, agent, refs)] : []
 }
 
-// A start of the plugin's own gets no task from the engine, so its end is its first report: the finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
+// The engine gives the first run of a start of the plugin's own no task, so its report is the one thing that says it ended. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
 // and the report's own text is told by `deliverOwnReports`.
 async function finishOwnStart($: any, id: string): Promise<void> {
-  const agent = (await read($, spawnedAgents))[id]
-  const labels = await endBackgroundAgent($, id, agent, agent?.ownWorkLeft === true)
+  const labels = await endBackgroundAgent($, id, (await read($, spawnedAgents))[id])
   if (labels.length > 0) await update($, finishedAgents, cur => [...cur, ...labels])
 }
 
@@ -8410,22 +8423,25 @@ export const register: Register = (on, options) => {
   on('agent.report', async ($, e, next) => {
     const report = { agentId: e.agentId, subagentType: e.subagentType, status: e.status, text: e.text }
     const recorded = cardTypes.onReport(report)
+    const agent = (await read($, spawnedAgents))[report.agentId]
+    const waits = reportWaits(agent, report.status)
     let first = false
     await update($, ownStartReports, cur => {
       // a report that came before the spawn hook wrote the owed record writes it first
-      const received = ownReportReceived(cur[report.agentId] === undefined && recorded !== null ? ownStartRecorded(cur, report.agentId, recorded) : cur, report)
+      const received = ownReportReceived(cur[report.agentId] === undefined && recorded !== null ? ownStartRecorded(cur, report.agentId, recorded) : cur, report, waits)
       first = received.first
       return received.next
     })
-    if (first) {
+    // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and one made from a sub-agent, whose notice goes to that sub-agent, by its report
+    if (!waits && (first || (agent?.isOwnStart === true && !agent.direct))) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
         await finishOwnStart($, report.agentId)
       } catch (err: any) {
         $.ui.toast(`A sub-agent started by the plugin could not be ended: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
       }
-      detach($, 'Telling a sub-agent report', deliverOwnReports($))
     }
+    if (first) detach($, 'Telling a sub-agent report', deliverOwnReports($))
     return next(e)
   })
   // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for the call: once it
