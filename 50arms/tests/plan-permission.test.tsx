@@ -152,10 +152,14 @@ describe('request_permission', () => {
     await startSession($, d, 'desktop')
     const band = await $.ui.mount(BAND)
     await $.tool.call(CALL(['team.members.view']))
-    // past the old 10-minute window, polled all the while (a longer wait only repeats the same pending claim; DX-4586: every poll tick of a
-    // longer advance is real time that times the test out under machine load)
-    await d.clock.advance(660_000)
     await d.clock.settle()
+    const before = claims(d).length
+    // CP-414: only the wall clock moves past the window. Advancing the clock through it fires every timer on the way, real time that
+    // times the test out on a busy machine. The one poll after it is the poll that would drop a request judged too old.
+    d.suspend(11 * 60_000)
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    expect(claims(d).length).toBeGreaterThan(before)
     expect(await band.find({ key: 'open-permission' })).toBeDefined()
     expect(promptsOf(d)).toEqual([])
   })
