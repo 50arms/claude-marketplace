@@ -496,8 +496,8 @@ describe('the update of a session in place', () => {
     expect(scriptRuns(d, 'ask-reload.mjs')).toHaveLength(LOAD_ASKS_MAX)
     const reports = progress(d)
     expect(reports).toHaveLength(2)
-    expect(reports[1].failed).toContain('the reload check could not run')
-    expect(reports[1].failed).toContain('EBUSY')
+    expect(reports[1]).toEqual({ step: 'update', failed: 'plugin_not_loaded' })
+    expect(errorsTold(d)).toEqual([expect.stringMatching(/the reload check could not run.*EBUSY/s)])
   })
 
   for (const [what, answers] of [
