@@ -25,9 +25,9 @@ export type SpawnedAgent = {
   messageWaiting: boolean
   /** Its current run's end was handled (its context and brief ended, its finish named): another end signal of the same run (a report and a task notice, or a notice sent again) ends nothing more. */
   runEnded: boolean
-  /** The plugin started it itself: the engine gives such a start no task, so its first report is its end and no final notice comes. A resume of it has a task (`false`). */
+  /** The plugin started it itself: the engine gives its first run no task, so that run's report is its end, unless `ownWorkLeft`. A resume of it has a task (`false`). */
   isOwnStart: boolean
-  /** Its last stop left a background command of its own running, whose end wakes it. The report of a start of the plugin's own comes at that stop all the same. */
+  /** Its last stop left a background command of its own running, whose end wakes it: the report that follows that stop is no end. */
   ownWorkLeft: boolean
 }
 export type SpawnedAgents = Record<string, SpawnedAgent>
@@ -54,11 +54,11 @@ export const messageQueued = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent,
 /** The agent's tool result after the message was sent carried it: the run goes on with it, and the run's next end is its end. */
 export const messageTaken = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false })
 
-/**
- * The agent started a run (its first, or a resume, which takes any message that waited): the run has not ended. One woken by its own command that its last stop left running goes on with the same run, whose end may have
- * been handled at that stop.
- */
-export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: agent.runEnded && agent.ownWorkLeft })
+/** The agent started a run (its first, one its own command woke it for, or a resume, which takes any message that waited): the run has not ended, and what it leaves running is known at its next stop. */
+export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: false, ownWorkLeft: false })
+
+/** Whether a report is no end of the agent's run: it stopped with a command of its own running, which wakes it. A run that failed or was stopped is over, whatever it left running. */
+export const reportWaits = (agent: SpawnedAgent | undefined, status: string): boolean => agent?.ownWorkLeft === true && status === 'completed'
 
 /** Whether an end signal ends the agent's run now: not while a message waits for it (the engine resumes it with that message), and once per run. */
 export const endsRun = (agent: SpawnedAgent): boolean => !agent.messageWaiting && !agent.runEnded
@@ -98,11 +98,10 @@ export function announcedBy(agent: SpawnedAgent | undefined): 'notice' | 'stop' 
 }
 
 /**
- * Whether a sub-agent that ends a turn with an answer is still running: a background one the plugin is told the end of (a final task notice, or the report of a start of its own), until that end came and no command of
- * its own is left. Every other one ends with its turn: a foreground one, another agent's background one, one this session never saw spawn.
+ * Whether a sub-agent that ends a turn with an answer is still running: a background one the plugin is told the end of (a final task notice, or the report of a start of its own), until that end came. Every other one ends with its turn: a foreground one, another agent's background one, one this session never saw spawn.
  */
 export function outlivesTurn(agent: SpawnedAgent | undefined): boolean {
-  return agent !== undefined && agent.background && (agent.direct || agent.isOwnStart) && (agent.ownWorkLeft || !agent.runEnded)
+  return agent !== undefined && agent.background && (agent.direct || agent.isOwnStart) && !agent.runEnded
 }
 
 /**

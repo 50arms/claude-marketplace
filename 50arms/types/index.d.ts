@@ -406,8 +406,8 @@ declare module 'claude-code' {
       lastStamp: StampState
       // the sub-agents that finished and whose finish the main session has not been told yet: it rides the main loop's next tool result or prompt, one text however many finished.
       finishedAgentRecords: FinishedAgent[]
-      // what the plugin owes the loop that made a start of its own, by the started sub-agent's id: the caller (null: the main conversation), the description, whether its report is told (a background start whose report the engine did not hand back), the notice once the report arrived, and `handback` while the sub-agent's hand-back call runs; an entry goes only when the notice is told or the engine delivered it (see hooks/builder/card-type.ts).
-      ownStartReports: Record<string, { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true }>
+      // what the plugin owes the loop that made a start of its own, by the started sub-agent's id: the caller (null: the main conversation), the description, whether its report is told (a background start whose report the engine did not hand back), the notice once the report arrived, `handback` while the sub-agent's hand-back call runs, and `earlier`, what a sub-agent that waits for a command of its own has written so far; an entry goes only when the notice is told or the engine delivered it (see hooks/builder/card-type.ts).
+      ownStartReports: Record<string, { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; earlier?: string }>
       // the disk notice last told to each agent (see DiskTold), so a tool call repeats it only on a change or after a few minutes.
       diskTold: DiskTold
       // the last disk measurement (see DiskMeasured), reused by tool calls for a minute.
