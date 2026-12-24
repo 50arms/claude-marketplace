@@ -103,7 +103,7 @@ end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEn
 | --- | --- |
 | foreground, another agent's background one the engine started, or one this session never saw spawn | at each turn's end |
 | background, started by the engine for the main session, or resumed | at its final task notice |
-| background, started by the plugin itself (a structured brief) | at its first report that follows a stop with no command of its own left running |
+| background, started by the plugin itself (a structured brief) | at its first report; when its stop left a command of its own running, at the end of a later turn: at its final task notice, or at that turn's report when another sub-agent started it |
 | any, whose turn failed or was interrupted | at that turn's end |
 
 - The engine gives the first run of a start of the plugin's own no task, so no notice

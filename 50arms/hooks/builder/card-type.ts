@@ -281,9 +281,9 @@ export function ownReportPutBack(cur: OwnStartReports, agentId: string, entry: O
 // What the main conversation is told of a report whose caller, a sub-agent, has ended: a message to that sub-agent would resume it, so the report comes whole to the conversation that can read it.
 export const endedCallerNotice = (caller: string, notice: string) => `The sub-agent ${caller} that started this one has ended, so its report comes to you.\n\n${notice}`
 
-// What a report of a start's sub-agent is. `none`: the record owes nothing for it (a resume's). `waits`: no end, since the sub-agent stopped with a command of its own running. `ends`: its end; `text` is then what the engine is to
-// deliver in the report's place, or null when it has nothing to add.
-export type ReceivedReport = { kind: 'none' } | { kind: 'waits' } | { kind: 'ends'; text: string | null }
+// What a report of a start's sub-agent is. `none`: the record owes nothing for it (a resume's). `waits`: no end, since the sub-agent stopped with a command of its own running. `ends`: the end of its first run, which only the plugin
+// tells. `woken`: the end of a run its own command woke it for, which the engine tells: `text` is what it is to deliver in the report's place.
+export type ReceivedReport = { kind: 'none' } | { kind: 'waits' } | { kind: 'ends' } | { kind: 'woken'; text: string }
 
 const joinedTexts = (texts: readonly (string | undefined)[]): string => texts.filter(isText).join('\n\n')
 
@@ -296,11 +296,11 @@ export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolea
   const entry = cur[r.agentId]
   if (entry === undefined || entry.notice !== null) return { next: cur, received: { kind: 'none' } }
   const { [r.agentId]: _answered, ...rest } = cur
-  if (!entry.deliver) return { next: rest, received: { kind: 'ends', text: null } }
+  if (!entry.deliver) return { next: rest, received: { kind: 'ends' } }
   if (waits) return { next: { ...cur, [r.agentId]: { ...entry, earlier: joinedTexts([entry.earlier, r.text]) } }, received: { kind: 'waits' } }
   // inside a hand-back call the entry stays until the call answers: one that fails delivered nothing
-  if (entry.earlier !== undefined) return { next: entry.handback === true ? cur : rest, received: { kind: 'ends', text: wokenReport(r.text, entry.earlier) } }
-  return { next: { ...cur, [r.agentId]: { ...entry, notice: reportNotice(entry.description, r.agentId, r.status, r.text) } }, received: { kind: 'ends', text: null } }
+  if (entry.earlier !== undefined) return { next: entry.handback === true ? cur : rest, received: { kind: 'woken', text: wokenReport(r.text, entry.earlier) } }
+  return { next: { ...cur, [r.agentId]: { ...entry, notice: reportNotice(entry.description, r.agentId, r.status, r.text) } }, received: { kind: 'ends' } }
 }
 
 // What the plugin tells of a sub-agent whose command has not woken it for a long time: what it wrote, and that it is not over.

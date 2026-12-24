@@ -221,7 +221,7 @@ for (const surface of SURFACES) {
     }
 
     for (const [what, over] of [['the main session', {}], ['another sub-agent', { direct: false, parent: 'p1' }]] as const) {
-      test(`CP-415: a start of the plugin's own for ${what} that ends a turn while its own command runs is not told as finished and keeps its row open; both come once, when the turn that command wakes it for ends`, async ($, on) => {
+      test(`CP-415: a start of the plugin's own for ${what} that ends a turn while its own command runs is not told as finished and keeps its row open; both come once, at the end of the turn that command wakes it for`, async ($, on) => {
         const d = await ownStart($, on, over)
         await stopLeavingCommand($, d)
         await reportOf($, 'The tests still run.')
@@ -232,6 +232,8 @@ for (const surface of SURFACES) {
         expect(endsTold(d)).toEqual([])
         expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
         await wokenToTheEnd($, d, 'They passed.')
+        if (what === 'the main session') await notice($)
+        await d.clock.settle()
         expect(running(d)).toEqual([])
         expect(finishes(d)).toHaveLength(1)
       })
@@ -263,6 +265,8 @@ for (const surface of SURFACES) {
       expect(running(d)).toEqual(['a1'])
       expect((await wokenToTheEnd($, d, 'It stopped.')).text).toBe('It stopped.')
       expect(d.relay.submitted).toHaveLength(1)
+      await notice($)
+      await d.clock.settle()
       expect(running(d)).toEqual([])
       expect(finishes(d)).toHaveLength(1)
     })

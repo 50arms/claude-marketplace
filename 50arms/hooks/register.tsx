@@ -6017,7 +6017,7 @@ async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<Fin
   return endBackgroundAgent($, notice.taskId, agent)
 }
 
-// A background sub-agent's real end (its final task notice, or the report of a start of the plugin's own that leaves nothing running): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
+// A background sub-agent's real end (its final task notice, or the report `agent.report` reads as the end of a start of the plugin's own): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
 // It stops counting as running and its activity row closes.
 // The label of its finish is returned when the main loop spawned it (announcedBy), for the next prompt or tool result to name.
 async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<FinishedAgent[]> {
@@ -6032,7 +6032,7 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
   return announcedBy(agent) === 'notice' && agent !== undefined ? [await finishRecord($, id, agent, refs)] : []
 }
 
-// A start of the plugin's own ends at its first report that leaves nothing running: the engine gives its first run no task, so nothing else says so. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
+// The engine gives the first run of a start of the plugin's own no task, so its report is the one thing that says it ended. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
 // and the report's own text is told by `deliverOwnReports`.
 async function finishOwnStart($: any, id: string): Promise<void> {
   const labels = await endBackgroundAgent($, id, (await read($, spawnedAgents))[id])
@@ -8449,9 +8449,9 @@ export const register: Register = (on, options) => {
       await update($, heldNotices, cur => receive(cur, { taskId: report.agentId, interim: true }, report.text, now).held)
       await armNoticeRelease($)
     }
-    // a report that comes once the wait was told finds no record, and is the sub-agent's end all the same
-    if (received.kind === 'ends' || (agent?.isOwnStart === true && !waits)) {
-      await update($, heldNotices, cur => noticeSettled(cur, report.agentId))
+    if (!waits) await update($, heldNotices, cur => noticeSettled(cur, report.agentId))
+    // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and one made from a sub-agent, whose notice goes to that sub-agent, by its report
+    if (received.kind === 'ends' || (agent?.isOwnStart === true && !agent.direct && !waits)) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
         await finishOwnStart($, report.agentId)
@@ -8460,7 +8460,7 @@ export const register: Register = (on, options) => {
       }
       detach($, 'Telling a sub-agent report', deliverOwnReports($))
     }
-    return next(received.kind === 'ends' && received.text !== null ? { ...e, text: received.text } : e)
+    return next(received.kind === 'woken' ? { ...e, text: received.text } : e)
   })
   // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for the call: once it
   // answers, the report is the engine's (delivered, or withheld by its review, which the plugin never tells around), so the plugin tells it nowhere; a call that fails delivered nothing, and the plugin tells the report as

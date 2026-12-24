@@ -666,7 +666,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     let cur = ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true })
     expect(ownReportsOwed(cur)).toEqual([])
     const first = ownReportReceived(cur, report(), false)
-    expect(first.received).toEqual({ kind: 'ends', text: null })
+    expect(first.received).toEqual({ kind: 'ends' })
     cur = first.next
     expect(ownReportsOwed(cur)).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'completed', 'All done.') }, notice: reportNotice('build', 'a1', 'completed', 'All done.') }])
     // a resume's report is the engine's to tell
@@ -678,7 +678,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
 
   test("a foreground start's first report is its finish and owes nothing: the call is answered with it", () => {
     const cur = ownStartRecorded({}, 'a1', { to: 'a77', description: 'build', deliver: false })
-    expect(ownReportReceived(cur, report(), false)).toEqual({ next: {}, received: { kind: 'ends', text: null } })
+    expect(ownReportReceived(cur, report(), false)).toEqual({ next: {}, received: { kind: 'ends' } })
   })
 
   test('a failed or stopped sub-agent is told as such, to the sub-agent that made the call', () => {
@@ -706,17 +706,17 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(waiting().received).toEqual({ kind: 'waits' })
     const again = ownReportReceived(waiting().next, report({ text: 'One search left.' }), true)
     expect(ownReportsOwed(again.next)).toEqual([])
-    expect(ownReportReceived(again.next, report({ text: 'Nothing new.' }), false)).toEqual({ next: {}, received: { kind: 'ends', text: wokenReport('Nothing new.', 'Built.\n\nOne search left.') } })
+    expect(ownReportReceived(again.next, report({ text: 'Nothing new.' }), false)).toEqual({ next: {}, received: { kind: 'woken', text: wokenReport('Nothing new.', 'Built.\n\nOne search left.') } })
   })
 
   test('a foreground start answers its call with its first report, whatever it left running', () => {
-    expect(ownReportReceived(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: false }), report(), true)).toEqual({ next: {}, received: { kind: 'ends', text: null } })
+    expect(ownReportReceived(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: false }), report(), true)).toEqual({ next: {}, received: { kind: 'ends' } })
   })
 
   test('what a woken sub-agent wrote before stays kept while it hands its report back, for a hand-back that fails', () => {
     const handing = ownHandbackStarted(waiting().next, 'a1')
     const received = ownReportReceived(handing, report({ text: 'Nothing new.' }), false)
-    expect(received.received).toEqual({ kind: 'ends', text: wokenReport('Nothing new.', 'Built.') })
+    expect(received.received).toEqual({ kind: 'woken', text: wokenReport('Nothing new.', 'Built.') })
     expect(ownHandbackEnded(received.next, 'a1', false)).toEqual(waiting().next)
   })
 
@@ -734,7 +734,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     const notice = reportNotice('build', 'a1', 'completed', 'All done.')
     const handing = ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1')
     const received = ownReportReceived(handing, report(), false)
-    expect(received.received).toEqual({ kind: 'ends', text: null })
+    expect(received.received).toEqual({ kind: 'ends' })
     expect(ownReportsOwed(received.next)).toEqual([])
     expect(ownHandbackEnded(received.next, 'a1', true)).toEqual({})
     expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
@@ -742,7 +742,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
 
   test('a hand-back the engine answered before the report arrived leaves that report owing nothing but its finish', () => {
     const delivered = ownHandbackEnded(ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1'), 'a1', true)
-    expect(ownReportReceived(delivered, report(), false)).toEqual({ next: {}, received: { kind: 'ends', text: null } })
+    expect(ownReportReceived(delivered, report(), false)).toEqual({ next: {}, received: { kind: 'ends' } })
   })
 
   test('a hand-back of an agent the plugin did not start, or of a start whose report is already owed, changes nothing', () => {
