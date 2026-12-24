@@ -8449,7 +8449,7 @@ export const register: Register = (on, options) => {
       await update($, heldNotices, cur => receive(cur, { taskId: report.agentId, interim: true }, report.text, now).held)
       await armNoticeRelease($)
     }
-    if (!waits) await update($, heldNotices, cur => noticeSettled(cur, report.agentId))
+    if (received.kind === 'woken') await update($, heldNotices, cur => noticeSettled(cur, report.agentId))
     // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and one made from a sub-agent, whose notice goes to that sub-agent, by its report
     if (received.kind === 'ends' || (agent?.isOwnStart === true && !agent.direct && !waits)) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
