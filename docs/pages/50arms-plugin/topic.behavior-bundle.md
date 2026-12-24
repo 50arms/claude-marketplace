@@ -2,7 +2,7 @@
 id: topic.behavior-bundle
 type: Topic
 title: "The behavior bundle: how the plugin fetches, checks, evaluates and delivers the texts 50 Arms gives an agent"
-summary: "The behavior bundle is the set of agent texts 50 Arms renders per session. This page covers its file transport, caching, evaluation, size limits, hold, floor, Stop and spawn texts, reports and tests."
+summary: "The behavior bundle is the set of agent texts 50 Arms renders per session. This page covers its file transport, caching, evaluation, size limits, hold, floor, spawn texts, reports and tests."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
@@ -17,7 +17,7 @@ rules:
 watch_out_for:
   - "Never test with a bundle smaller than the one 50 Arms hosts: a smaller test bundle proves nothing about the size limits."
   - "A sub-agent's call-time reads are fetched before anything of its event is counted as told or reported."
-  - "The Stop reasons and the spawn refusals are the bundle's policy texts. Never reword them in this repository; change the policy."
+  - "The spawn refusals are the bundle's policy texts. Never reword them in this repository; change the policy."
 provenance:
   cards: [CP-146, CP-171, CP-182, CP-197, CP-212, CP-230, CP-273, CP-312, CP-362, CP-110, CP-401, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
   plans: [PLAN-151]
@@ -301,15 +301,12 @@ never reads a line back. The route refuses the whole set when a line's reason is
 not a snake_case key, when it names an event the catalog lacks, or when it holds
 more than 100 lines.
 
-## Stop reasons and spawn refusals are policies
+## Spawn refusals are policies
 
-The Stop reasons and the spawn refusals are policies (CP-182, PLAN-151 RULE-46).
+The spawn refusals are policies (CP-182, PLAN-151 RULE-46).
 The check, the refusal and the slots are plugin code. The words are the bundle's
 policy text for the moment's own event. They are fired only while that event's
 case holds (`workflowWords`, `register.tsx`).
-
-A Stop block has three events, `turn.stop.held_idle`, `.ready_cards` and
-`.review_runnable`. Each one fires only when it has cards to name.
 
 A pacing refusal (`pacingRefusal`) is named by its cause: `subagent.refused.pacing_level`,
 `.pacing_budget`, or `.pacing_queue` for the claim's `reserved`. Then comes
