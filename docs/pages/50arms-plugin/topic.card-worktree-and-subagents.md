@@ -294,7 +294,7 @@ background sub-agent ends.
   plugin's start has none).
 - The sub-agent's first report is its end. `agent.report` records it in `$.state`
   (`ownStartReports`, written at the start by the `agent.spawn` hook, so a reload of the
-  plugin loses none of it), ends the sub-agent's brief and agent context and records its
+  plugin loses none of it), ends the sub-agent's agent context and records its
   finish through the same `finishedAgents` record every sub-agent's finish uses
   (`endBackgroundAgent`, shared with a final task notice; the `Finished:` line names it
   and the cards its brief named).

@@ -54,7 +54,9 @@ background, so it is never recorded as a foreground agent, whose every stop
 would be a finish.
 
 The brief is kept under the agent id the spawn answers, since the engine may
-start the agent before the spawn answers. Its list keeps card refs only: the
+start the agent before the spawn answers. It stays after the finish, so a resumed
+agent's next finish names its cards again; it goes when the agent leaves the spawn
+record. Its list keeps card refs only: the
 refs of 50 Arms' other records (behavior policies and rules, checklist items,
 comments, designs and the rest) are never a card.
 

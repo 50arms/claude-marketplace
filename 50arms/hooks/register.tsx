@@ -22,7 +22,7 @@ import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
-import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, outlivesTurn, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -124,14 +124,8 @@ import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENE
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
-import { READY_CARDS_DEADLINE_MS, cardListSlots, issuesQuery, planOf, readyCardsOf, reviewCardSlots, skippedLine } from './reports/ready-cards'
-import type { ReadyCard, ReviewableCard } from './reports/ready-cards'
-import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, NO_RECENT, briefEnded, briefRecent, briefRefsOf, briefResumed, briefSpawned, briefedCards, cardShapedRefsIn, cardsAmong, workedCards, detailPath, heldIdleOf, heldSkippedLine } from './reports/held-idle'
-import type { Briefs, HeldCard, Read, RecentBriefs } from './reports/held-idle'
-import { PAUSE_PATH, isUnregisteredSession, pauseOf } from './reports/pause'
-import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
-import type { PersonReport } from './reports/person-message'
-import type { PauseRead } from './reports/pause'
+import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
+import type { Briefs, Read } from './reports/briefs'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 
 // $.state atoms: the engine's scan reads an atom's plugin and key only from a const in the file that
@@ -247,17 +241,15 @@ const startSeen = atom({ plugin: '50arms', key: 'startSeen' } as const, false)
 // tool call (its entry stays until that call). Rare case: when the main agent and a sub-agent compact together, the sub-agent's restart can use up the main entry; if the main compaction then fails,
 // the main agent gets a stray briefing.
 const compacting = atom({ plugin: '50arms', key: 'compacting' } as const, { main: null, agents: {} } as CompactingState)
-// the bare ids of the sub-agents running now: from a sub-agent's start until its stop or the end of its turn (a failed one raises no stop). The session title's building mark shows while it is not empty.
+// the bare ids of the sub-agents running now: from a sub-agent's start until its run ends (noteRunEnded), which for a background one is not each turn's end (outlivesTurn, context/record.ts). The session title's building mark shows while it is not empty.
 const runningAgents = atom({ plugin: '50arms', key: 'runningAgents' } as const, [] as string[])
 // a new Claude Code process owes 50 Arms the list of its live sub-agents (sendLiveAgents), so the rows of the sub-agents the process before it lost stop counting as running. Set by the
 // process's first start, taken by the first load that finds the session signed in with its agent; a /clear carries it, so a clear before the sign-in still sends it.
 const liveAgentsOwed = atom({ plugin: '50arms', key: 'liveAgentsOwed' } as const, false)
 // the reports' memory between events (see ReportState).
 const reports = atom({ plugin: '50arms', key: 'reports' } as const, { agents: {}, shells: [], planId: null } as ReportState)
-// the briefs of the sub-agents that ended in the last few minutes; the held-idle Stop check counts their cards as worked for that long (reports/held-idle.ts).
-const recentBriefs = atom({ plugin: '50arms', key: 'recentBriefs' } as const, NO_RECENT as RecentBriefs)
 // the relay's undelivered events, kept beside the module's own outbox (relay/outbox.ts says why): $.state outlives a reload of this module, the module variable does not.
-// the card-shaped refs each admitted sub-agent spawn was briefed on, claimed by the sub-agent that starts (reports/held-idle.ts); the held-idle Stop check counts a card a running sub-agent was briefed on as worked.
+// the card-shaped refs each sub-agent was briefed on, by agent id (reports/briefs.ts): its finish names the cards among them.
 const agentBriefs = atom({ plugin: '50arms', key: 'agentBriefs' } as const, NO_BRIEFS as Briefs)
 // what the plugin kept of each sub-agent when it spawned: its description, whether it runs in the background, whether the main loop spawned it (context/record.ts); the finish notice reads it.
 const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, {} as SpawnedAgents)
@@ -354,7 +346,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     runningAgents: read($, runningAgents),
     liveAgentsOwed: read($, liveAgentsOwed),
     reports: read($, reports),
-    recentBriefs: read($, recentBriefs),
     heldNotices: read($, heldNotices),
     agentBriefs: read($, agentBriefs),
     spawnedAgents: read($, spawnedAgents),
@@ -431,7 +422,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, runningAgents, () => carried.runningAgents),
     update($, liveAgentsOwed, () => carried.liveAgentsOwed),
     update($, reports, () => carried.reports),
-    update($, recentBriefs, () => carried.recentBriefs),
     update($, heldNotices, () => carried.heldNotices),
     update($, agentBriefs, () => carried.agentBriefs),
     update($, spawnedAgents, () => carried.spawnedAgents),
@@ -2797,17 +2787,6 @@ async function keepaliveWake($: any, wait: KeepaliveWait): Promise<void> {
   // often still down just after a wake, and a window measured from the period's start would have closed hours ago
   const deadline = wait.deadline ?? (now - wait.dueAt > KEEPALIVE_WAKE_CHECK_MS ? now : wait.dueAt) + KEEPALIVE_RETRY_WINDOW_MS
   await keepaliveAttempt($, wait.epoch, deadline)
-}
-
-// whether the session is in an unexpired agent pause (reports/pause.ts), by the one read that does not end it. Signed out, revoked, or
-// on no plan: `nothing` (the caller has nothing to check either). Any other failure is returned, and the Stop check allows the stop.
-async function readAgentPause($: any): Promise<PauseRead> {
-  const r = await api($, 'GET', PAUSE_PATH)
-  if (isNothingToCheck(r)) return { kind: 'nothing' }
-  // a session that has made no dashboard call yet is not registered: it has no pause
-  if (r.status === 404 && isUnregisteredSession(r.body)) return { kind: 'free' }
-  if (!r.ok) return { kind: 'failed', reason: errText(r) }
-  return pauseOf(r.body, await $.clock.now())
 }
 
 // What an attempt came to: the pane holds the plan page's tab (it was there, or has been opened again), the session is not on the desktop (nothing to
@@ -5725,12 +5704,15 @@ async function updateSpawned($: any, id: string, change: (agent: SpawnedAgent) =
   await update($, spawnedAgents, cur => (cur[id] === undefined ? cur : { ...cur, [id]: change(cur[id] as SpawnedAgent) }))
 }
 
-// a sub-agent's brief ends; its cards stay worked for a few minutes (briefRecent)
+// a sub-agent's run ended: the cards of the last message to it are done with (its own brief stays, for a resume)
 async function endBrief($: any, agentId: string) {
-  const now = await $.clock.now()
-  const briefs = await read($, agentBriefs)
-  await update($, recentBriefs, cur => briefRecent(cur, briefs, agentId, now))
   await update($, agentBriefs, cur => briefEnded(cur, agentId))
+}
+
+// a sub-agent's run ended: it stops counting as running, and its activity row closes (once: a row already closed is owed nothing)
+async function noteRunEnded($: any, agentId: string): Promise<void> {
+  detach($, '50 Arms activity report', reportSubagentEnd($, agentId))
+  await noteRunningAgent($, agentId, false)
 }
 
 // The background-wait guard's one-toast-per-reason memory: the same fault (a missing transcript path, an unreadable file) is told once, not at every sub-agent stop.
@@ -5940,14 +5922,16 @@ async function restorePersonReport($: any): Promise<void> {
 
 async function onSubagentStop($: any, e: any, next: any) {
   await endAgentPrompts($, e.agent_id)
-  // a refused stop is no stop: the sub-agent goes on, so none of the bookkeeping below happens. The refusal follows the other Stop blocks (the chain runs, then the block is merged in)
+  // a refused stop is no stop: the sub-agent goes on, so none of the bookkeeping below happens. The chain runs first, then the refusal is merged into its answer
   const verdict = typeof e.agent_id === 'string' && e.agent_id !== '' ? await bgWaitVerdictOf($, e) : null
   if (verdict?.kind === 'refuse') return { ...(await next(e)), block: verdict.reason }
   // the third refusal in a row was spent: the stop goes through, and the person is told which run is left behind
   if (verdict?.kind === 'left_behind') $.ui.toast(leftBehindLine(verdict.runs))
-  await noteRunningAgent($, e.agent_id, false)
   const id = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null
+  // written before the stop goes on: the report of a start of the plugin's own follows its stop within a second, and must find it
+  if (id !== null) await updateSpawned($, id, cur => ({ ...cur, ownWorkLeft: verdict?.kind === 'left_behind' }))
   const agent = id === null ? undefined : (await read($, spawnedAgents))[id]
+  if (!outlivesTurn(agent)) await noteRunningAgent($, e.agent_id, false)
   // a message that waits for the agent resumes it with that message: this stop ends nothing, and the run's real end comes after
   const by = agent?.messageWaiting === true ? null : announcedBy(agent)
   const ends = agent?.messageWaiting !== true
@@ -5958,7 +5942,7 @@ async function onSubagentStop($: any, e: any, next: any) {
   // a foreground sub-agent's stop is its real end: a hold it still has is released and reported, its owed texts dropped. A background one's stop fires at every turn end while it lives; its real end is its final notice (finishNoticeLabel). An agent never recorded as spawned has no known end.
   if (id !== null && ends && agent !== undefined && !agent.background) await endAgentContext($, id, false)
   const r = await onSubagentChange($, e, next, false)
-  // the shells' ends (its own row closes at its turn.complete)
+  // the shells' ends (its own row closes when its run ends, noteRunEnded)
   detach($, '50 Arms shell-end report', reportShellEnds($, 'SubagentStop', e))
   // the finish is for the MAIN session that started the sub-agent: context a SubagentStop hook returns goes back to the stopping sub-agent and wakes it for a turn, and a message of
   // its own to the main session costs a turn per sub-agent. It is owed here and handed with the main session's next tool result or prompt (subagentStopEntries), one text for all that finished.
@@ -5997,20 +5981,23 @@ async function noteResume($: any, to: string, text: unknown): Promise<void> {
 }
 
 // A final task notice for a sub-agent the main loop spawned in the background is that agent's finish (an interim notice is held before it gets here): the
-// finish rides the notice's own prompt (with the registry's `sub_agent_stop` text). The agent's brief ends with it, so a resume that ends again names no stale card.
+// finish rides the notice's own prompt (with the registry's `sub_agent_stop` text). The cards of the last message to the agent end with it; its own brief stays, so a resume that ends again names those cards too.
 async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<FinishedAgent[]> {
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
   if (announcedBy(agent) !== 'notice' || agent === undefined) return []
-  return endBackgroundAgent($, notice.taskId, agent)
+  // the engine sends it only when no work of the agent's own is left
+  return endBackgroundAgent($, notice.taskId, agent, false)
 }
 
 // A background sub-agent's real end (its final task notice, or the first report of a start of the plugin's own, which has no task notice): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
+// It stops counting as running and its activity row closes, unless `workLeft`: a command of its own still runs and wakes it, and the end of that turn closes the row (onTurnComplete).
 // The label of its finish is returned when the main loop spawned it (announcedBy), for the next prompt or tool result to name.
-async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<FinishedAgent[]> {
+async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined, workLeft: boolean): Promise<FinishedAgent[]> {
   // a message that waits for it resumes it, and the resume's own end ends it; a run already ended (its report and its task notice, or a notice sent again) ends once
   if (agent !== undefined && !endsRun(agent)) return []
   if (agent !== undefined) await updateSpawned($, id, cur => ({ ...cur, runEnded: true }))
+  if (!workLeft) await noteRunEnded($, id)
   await endAgentContext($, id, true)
   if (!(await signedInWithAgent($))) return []
   const refs = briefRefsOf(await read($, agentBriefs), id)
@@ -6021,7 +6008,8 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
 // A start of the plugin's own gets no task from the engine, so its end is its first report: the finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
 // and the report's own text is told by `deliverOwnReports`.
 async function finishOwnStart($: any, id: string): Promise<void> {
-  const labels = await endBackgroundAgent($, id, (await read($, spawnedAgents))[id])
+  const agent = (await read($, spawnedAgents))[id]
+  const labels = await endBackgroundAgent($, id, agent, agent?.ownWorkLeft === true)
   if (labels.length > 0) await update($, finishedAgents, cur => [...cur, ...labels])
 }
 
@@ -6163,9 +6151,8 @@ async function onTurnComplete($: any, e: any, next: any) {
     await syncTitleOnTurn($)
     await leaveSettled($)
   } else {
-    // a sub-agent's turn ended, cleanly or not: its activity row closes
-    detach($, '50 Arms activity report', reportSubagentEnd($, e.agentId))
-    await noteRunningAgent($, e.agentId, false)
+    // a sub-agent's turn ended: its run ends with it, unless it is a background one that answered and whose end is still to come. A turn that failed or was interrupted is the end of any run
+    if (e.reason !== 'answer' || !outlivesTurn((await read($, spawnedAgents))[e.agentId])) await noteRunEnded($, e.agentId)
   }
   detach($, 'Plan refresh', refresh($))
   void watchRelay($)
@@ -6582,7 +6569,7 @@ function pacingEnv($: any, signal: AbortSignal | null) {
 
 // The reason of a refused sub-agent start, told to the loop that asked for it (`agentId`, undefined for the main conversation): its parts in order, each worded by `workflowWords`, all within one hook deadline. A held context's line
 // met on the way ends the reason, so it is never lost. Never rejects: the start is refused whatever the bundle does, so a fault is shown to the person and the reason is the floor lines.
-// A session not signed in with an agent (a dispatched orchestrator, which has the server `platform` only) reads no bundle: its reason is the floor lines at once, as the Stop's is.
+// A session not signed in with an agent (a dispatched orchestrator, which has the server `platform` only) reads no bundle: its reason is the floor lines at once.
 async function refusalWords($: any, parts: readonly WorkflowPart[], agentId: string | undefined, signal: AbortSignal | null): Promise<string> {
   try {
     if (!(await signedInWithAgent($))) return parts.map(part => workflowText(part, null)).join('\n\n')
@@ -6590,7 +6577,7 @@ async function refusalWords($: any, parts: readonly WorkflowPart[], agentId: str
     const words: string[] = []
     const notices: string[] = []
     for (const part of parts) {
-      const worded = await workflowWords($, part, agentId, 'plugin.context', budget)
+      const worded = await workflowWords($, part, agentId, budget)
       words.push(worded.words)
       if (worded.outcome.kind === 'held' && worded.outcome.text !== null) notices.push(worded.outcome.text)
     }
@@ -6614,8 +6601,7 @@ async function currentUsageBody($: any): Promise<UsageBody | null> {
   }
 }
 
-// the reports. A plan session tells the dashboard what it is running (activity rows) and has
-// its stop checked for ready cards. Every call goes through the session's own server (`api`) and runs detached, so no event
+// the reports. A plan session tells the dashboard what it is running (activity rows). Every call goes through the session's own server (`api`) and runs detached, so no event
 // waits on it; a report the dashboard does not take is one toast, never swallowed (`report`).
 //
 // What each needs of the state the module holds (`reportingState`):
@@ -6624,7 +6610,6 @@ async function currentUsageBody($: any): Promise<UsageBody | null> {
 // - CLOSING what was opened (a sub-agent's finish, a shell's end) is owed because its start was posted, so it is posted whatever the view
 //   says, while it is `unknown` too (a failed refresh empties the view's plan for a moment; a stuck row would be exactly a close
 //   that never went out). Only `off` drops it: the key was revoked, and the dashboard refuses every report from it.
-// - The ready-cards check runs unless `off`: its own read asks the dashboard which plan the session is on.
 
 // `on`: the view holds the plan the session is on, or the session is signed in on no plan. `off`: a person revoked its key. `unknown`:
 // nothing is known (loading, a failed load, a session signed out with its key lapsed).
@@ -6775,9 +6760,9 @@ async function reportSubagentStart($: any, e: any): Promise<void> {
   postActivity($, [agentRow(id, typeof e.agent_type === 'string' && e.agent_type !== '' ? e.agent_type : null, now, null)])
 }
 
-// a sub-agent's turn ended, cleanly or not (a failed sub-agent raises no SubagentStop, but its turn.complete still comes): the
+// a sub-agent's run ended (noteRunEnded): the
 // finish its posted start is owed goes out, and it is forgotten. An agent this session never reported (an engine fork, a workflow's
-// agent, one already finished) reports nothing; a resumed sub-agent is reported again from its next start.
+// agent, one already finished) reports nothing; a resumed sub-agent is reported again from its resume.
 async function reportSubagentEnd($: any, agentId: string): Promise<void> {
   const id = subagentKey(agentId)
   if ((await read($, reports)).agents[id] === undefined) return
@@ -6842,100 +6827,11 @@ async function reportShellEnds($: any, event: 'Stop' | 'SubagentStop', e: any): 
   postActivity($, ended.map(id => shellRow(id, null, now, now)))
 }
 
-// What the ready-cards read came to: the ready cards, nothing to say, or why it failed.
-type ReadyRead = { kind: 'cards'; cards: ReadyCard[]; reviewable: ReviewableCard[]; held: HeldCard[]; heldSkipped: string | null } | { kind: 'quiet' } | { kind: 'failed'; reason: string }
-
-// the answers that end the read quietly, the ordinary ones for a session with nothing to check: it holds no usable key (signed
-// out, or a person revoked it: its own tools say so), or the dashboard has it on no plan (409 `session_not_connected`). Any other
-// refusal is a failure the person sees.
-function isNothingToCheck(r: Api): boolean {
-  return isSignedOut(r) || outcomeRevokedBy(r) !== null || (r.status === 409 && r.body?.error === 'session_not_connected')
-}
-
-// the plan this session is on and its boards, then the plan's ToDo cards on each board (a plan can span boards; an issues read
-// names its board with the 50arms_api tool's own `board` argument).
-async function readReadyCards($: any): Promise<ReadyRead> {
-  // the pause is read FIRST, and while the session is in an agent pause neither card read is made: both carry the session header, so
-  // they would count as the agent's own dashboard call and end the pause (the pause read does not). The stop is allowed.
-  const pause = await readAgentPause($)
-  if (pause.kind === 'paused' || pause.kind === 'nothing') return { kind: 'quiet' }
-  if (pause.kind === 'failed') return { kind: 'failed', reason: pause.reason }
-  const mine = await api($, 'GET', '/api/plans/mine')
-  if (isNothingToCheck(mine)) return { kind: 'quiet' }
-  if (!mine.ok) return { kind: 'failed', reason: errText(mine) }
-  const plan = planOf(mine.body)
-  if (!plan.ok) return { kind: 'failed', reason: plan.reason }
-  const query = issuesQuery(plan.value.planId)
-  const [boards, detail] = await Promise.all([
-    Promise.all(plan.value.boards.map(board => api($, 'GET', '/api/issues', { board, query }))),
-    api($, 'GET', detailPath(plan.value.planId)),
-  ])
-  const cards: ReadyCard[] = []
-  const reviewable: ReviewableCard[] = []
-  const briefs = await read($, agentBriefs)
-  const running = await read($, runningAgents)
-  // a background sub-agent between turns (waiting on its own background task) is not running but still works its cards
-  const spawned = await read($, spawnedAgents)
-  const waiting = Object.keys(briefs.byAgent).filter(id => spawned[id]?.background === true && !running.includes(id))
-  for (const r of boards) {
-    if (!r.ok) return { kind: 'failed', reason: errText(r) }
-    const read = readyCardsOf(r.body)
-    if (!read.ok) return { kind: 'failed', reason: read.reason }
-    cards.push(...read.value.ready)
-    reviewable.push(...read.value.reviewable)
-  }
-  // the held-idle read fails open on its own (a dashboard without the route never costs the ready-cards check)
-  let held: HeldCard[] = []
-  let heldSkipped: string | null = null
-  if (!detail.ok) heldSkipped = errText(detail)
-  else {
-    const idle = heldIdleOf(detail.body, workedCards(briefs, running, await read($, recentBriefs), await $.clock.now(), waiting))
-    if (idle.ok) held = idle.value
-    else heldSkipped = idle.reason
-  }
-  // a ready card a running sub-agent of the session was briefed on is being worked: it is left out, and with every card left out the report says nothing
-  // a card whose plan review a sub-agent runs (a gate reviewer claims no card and makes no dispatch) is likewise left out
-  const worked = briefedCards(briefs, running, waiting)
-  return { kind: 'cards', cards: cards.filter(c => !worked.has(c.id)), reviewable: reviewable.filter(c => !worked.has(c.id)), held, heldSkipped }
-}
-
-// the main session's stop. Reports the shells' ends, then blocks the stop once while the plan has ready cards nobody holds.
-// Never on a stop the hook already forced (`stop_hook_active`, so it cannot loop), never on its own failure (one toast, the stop goes on),
-// and within one deadline over all its reads.
+// the main session's stop: the shells' ends are reported, and the turn ends. The plugin asks for no more work here: 50 Arms sends every reminder about open cards itself.
+// The report runs in every plan state: off, it forgets what the reports owe (reportShellEnds)
 async function onReportStop($: any, e: any, next: any) {
-  // the shell-end report runs in every plan state: off, it forgets what the reports owe (reportShellEnds)
   detach($, '50 Arms shell-end report', reportShellEnds($, 'Stop', e))
-  if ((await reportingState($)) === 'off') return next(e)
-  // a held main conversation is told it is held by the refusal of each tool call, and never also told to pick up cards
-  if (e.agent_id === undefined && (await read($, behavior)).holds[mainContext] !== undefined) return next(e)
-  // the hook's one deadline starts here: the bundle's text for this stop and the slot reads it names end by it
-  const budget = await hookBudget($, next.signal)
-  const verdict: ReadyRead =
-    e.agent_id === undefined && e.stop_hook_active !== true
-      ? await withinDeadline($, READY_CARDS_DEADLINE_MS, readReadyCards($), () => ({ kind: 'failed', reason: `timeout: no answer within ${READY_CARDS_DEADLINE_MS / 1000} s` }))
-      : { kind: 'quiet' }
-  const r = await next(e)
-  if (verdict.kind === 'failed') $.ui.toast(skippedLine(verdict.reason))
-  if (verdict.kind === 'cards' && verdict.heldSkipped !== null) $.ui.toast(heldSkippedLine(verdict.heldSkipped))
-  // `cards` is judged only for the main conversation's own stop that no Stop hook already blocked (above), so no policy can keep a session from stopping
-  if (verdict.kind !== 'cards') return r
-  // one block carries every reason that has cards, each the text of its own event
-  const parts: WorkflowPart[] = [
-    ...(verdict.held.length > 0 ? [{ event: 'turn.stop.held_idle' as const, slots: cardListSlots(verdict.held) }] : []),
-    ...(verdict.cards.length > 0 ? [{ event: 'turn.stop.ready_cards' as const, slots: cardListSlots(verdict.cards) }] : []),
-    ...(verdict.reviewable.length > 0 ? [{ event: 'turn.stop.review_runnable' as const, slots: reviewCardSlots(verdict.reviewable) }] : []),
-  ]
-  if (parts.length === 0) return r
-  // a session with no agent reads no bundle
-  if (!(await signedInWithAgent($))) return { ...r, block: parts.map(part => workflowText(part, null)).join('\n\n') }
-  const reasons: string[] = []
-  for (const part of parts) {
-    const worded = await workflowWords($, part, null, 'plugin.stop_block', budget)
-    // a context that turned out held at this stop gets no block for it, and the line before the hold line that this read marked told is dropped, not told beside its next tool result (the hold line, after two minutes, still is). What was worded before it was counted told, so the block still carries that
-    if (worded.outcome.kind === 'held') break
-    reasons.push(worded.words)
-  }
-  return reasons.length === 0 ? r : { ...r, block: reasons.join('\n\n') }
+  return next(e)
 }
 
 // ---- an operator session is compacted only after its agent says ready ----------------------------------------------
@@ -8192,8 +8088,8 @@ async function owedMomentEntries($: any, budget: Budget): Promise<{ items: Item[
 
 // The words of a workflow moment the plugin recognises itself (`WORKFLOW_FLOORS`, hooks/bundle/floor.ts): the bundle's text of the moment's own event with the plugin's slots filled, or the floor line when no text arrives (no bundle, a
 // held context, a policy the bundle does not carry). `outcome` tells the caller whether the context turned out held.
-async function workflowWords($: any, part: WorkflowPart, agentId: unknown, mechanism: 'plugin.stop_block' | 'plugin.context', budget: Budget): Promise<{ words: string; outcome: EventOutcome }> {
-  const outcome = await tellEvent($, part.event, agentId, budget, { extra: part.slots, mechanisms: [mechanism] })
+async function workflowWords($: any, part: WorkflowPart, agentId: unknown, budget: Budget): Promise<{ words: string; outcome: EventOutcome }> {
+  const outcome = await tellEvent($, part.event, agentId, budget, { extra: part.slots, mechanisms: ['plugin.context'] })
   const told = textsOf(outcome)
   return { words: workflowText(part, told.length === 0 ? null : told.join('\n\n')), outcome }
 }
@@ -8465,7 +8361,7 @@ export const register: Register = (on, options) => {
         const agentId = started.agentId
         await update($, agentBriefs, cur => briefSpawned(cur, agentId, e.prompt))
         const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
-        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false }
+        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false, isOwnStart: cardTypes.ownStart(e) !== null, ownWorkLeft: false }
         let evicted: string[] = []
         await update($, spawnedAgents, cur => {
           const after = spawnedAfter(cur, agentId, spawned)
@@ -8473,7 +8369,16 @@ export const register: Register = (on, options) => {
           return after.agents
         })
         // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
-        for (const gone of evicted) await endAgentContext($, gone, false)
+        await update($, agentBriefs, cur => briefsDropped(cur, evicted))
+        for (const gone of evicted) {
+          await noteRunEnded($, gone)
+          await endAgentContext($, gone, false)
+        }
+        // a resume raises no SubagentStart, so the agent counts as running again, and its activity row opens again, from here
+        if (e.resume !== undefined) {
+          await noteRunningAgent($, agentId, true)
+          detach($, '50 Arms activity report', reportSubagentStart($, { agent_id: agentId, agent_type: e.subagentType }))
+        }
       }
     }
     passedStarts.delete(e.tool_use_id)
@@ -8556,7 +8461,7 @@ export const register: Register = (on, options) => {
   on('classic.Interrupt', onPromptInterrupt)
   on('classic.SubagentStop', onSubagentStop)
   on('classic.SessionStart', onClassicSessionStart)
-  // the shells' ends and the ready-cards check
+  // the shells' ends
   on('classic.Stop', onReportStop)
   on('prompt.submit', onPromptStamp)
   on('tool.call', onToolStamp)
