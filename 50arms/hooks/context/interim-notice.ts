@@ -35,7 +35,7 @@ export function receive(held: readonly HeldNotice[], notice: TaskNotice, text: s
 }
 
 // the held ones once a sub-agent's end is known otherwise than by its notice
-export const settled = (held: readonly HeldNotice[], taskId: string): HeldNotice[] => held.filter(h => h.taskId !== taskId)
+export const noticeSettled = (held: readonly HeldNotice[], taskId: string): HeldNotice[] => held.filter(h => h.taskId !== taskId)
 
 export const heldMinutes = (held: HeldNotice, now: number): number => Math.round((now - held.heldAt) / 60_000)
 

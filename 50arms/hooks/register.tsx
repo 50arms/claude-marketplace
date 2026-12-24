@@ -25,7 +25,7 @@ import { callConversation, modelCallStatement, namedBeside, ownCallStamped, stal
 import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
-import { heldMinutes, heldReason, nextWakeMs, receive, releasedText, settled, splitDue, taskNoticeOf } from './context/interim-notice'
+import { heldMinutes, heldReason, nextWakeMs, noticeSettled, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
 import type { HeldNotice, TaskNotice } from './context/interim-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
 import type { DiskEnv, HostKind } from './context/disk'
@@ -8451,7 +8451,7 @@ export const register: Register = (on, options) => {
     }
     // a report that comes once the wait was told finds no record, and is the sub-agent's end all the same
     if (received.kind === 'ends' || (agent?.isOwnStart === true && !waits)) {
-      await update($, heldNotices, cur => settled(cur, report.agentId))
+      await update($, heldNotices, cur => noticeSettled(cur, report.agentId))
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
         await finishOwnStart($, report.agentId)
