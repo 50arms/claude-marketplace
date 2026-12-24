@@ -318,14 +318,30 @@ export type UpdateStep = 'update' | 'waiting' | 'server' | 'compact' | 'done'
 // What the session held when its server's step began: its team agent and its plan or card, as its own row (`GET /api/plan-sessions/me`) names them. The check after the end compares the row with it.
 export type UpdateHold = { agentId: number | null; planId: number | null; cardId: string | null }
 
-// One update: the release that started it (`release` names it once, by the floors the session must reach), the last step reached and the reason it failed (`failed`, null while it has not),
+// Why an update failed, as 50 Arms hears it (`failed` of the progress route): a code of its closed set, three of them with the failed program's exit status. `unknown` is a fault that fits none.
+export type UpdateFailureReport =
+  | 'install_failed'
+  | `install_failed:${number}`
+  | 'plugin_not_loaded'
+  | 'server_start_failed'
+  | `server_start_failed:${number}`
+  | 'server_not_replaced'
+  | `server_not_replaced:${number}`
+  | 'server_not_current'
+  | 'compaction_failed'
+  | 'unknown'
+
+// A failed step: the code 50 Arms gets, and in words what went wrong, which can quote a program's output and is told in the session only.
+export type StepFailure = { report: UpdateFailureReport; reason: string }
+
+// One update: the release that started it (`release` names it once, by the floors the session must reach), the last step reached and why it failed (`failed`, null while it has not),
 // what the install got (`installed`), the platform MCP version the session must reach (`minimum`, from its row), whether a task of this module instance is working on the step now (`busy`: a
 // reload empties the task, never this flag, so a module that loads and finds it set knows the step was cut off), the hold read before the server's step (`before`), and, once the
 // compaction or clear was started, the engine's session id then (`idBefore`: a changed id proves a clear).
 export type UpdateRun = {
   release: string
   step: UpdateStep
-  failed: string | null
+  failed: StepFailure | null
   // null until the install of step `update` ended
   installed: { platform_mcp: string | null; plugin: string | null } | null
   // how often the desktop app was asked again to load the plugin version installed, and when last (epoch ms); null before the first ask. Kept here, not in a module: each ask

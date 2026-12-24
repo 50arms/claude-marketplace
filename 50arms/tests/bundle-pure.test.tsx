@@ -595,6 +595,14 @@ describe('the report queue', () => {
     expect(toTell(told.queue, last.loud).contexts).toEqual([])
   })
 
+  test('a send that got no answer is reported as such: the words of the failure stay in the session', () => {
+    let q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'a1', 0)
+    for (const delay of RETRY_DELAYS_MS) q = settleFailure(q, [1], 0, 'mcp: refused: cat notes.txt', delay, '0.17.167').queue
+    const last = settleFailure(q, [1], 0, 'mcp: refused: cat notes.txt', 9, '0.17.167')
+    expect(last.loud[0]?.reason).toContain('cat notes.txt')
+    expect(last.queue.entries.map(e => e.item.reason)).toEqual(['delivery report failed: the send and its 3 retries failed, the last with no answer'])
+  })
+
   test('a 400 is not retried: it fails loudly at once', () => {
     const q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0)
     const s = settleFailure(q, [1], 400, 'contract mismatch', 5, '0.17.167')

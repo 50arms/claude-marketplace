@@ -19,7 +19,7 @@ watch_out_for:
   - "A sub-agent's call-time reads are fetched before anything of its event is counted as told or reported."
   - "The spawn refusals are the bundle's policy texts. Never reword them in this repository; change the policy."
 provenance:
-  cards: [CP-146, CP-171, CP-182, CP-197, CP-212, CP-230, CP-273, CP-312, CP-362, CP-110, CP-401, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
+  cards: [CP-146, CP-171, CP-182, CP-197, CP-212, CP-230, CP-273, CP-312, CP-362, CP-110, CP-401, CP-413, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
   plans: [PLAN-151]
 ---
 
@@ -343,7 +343,9 @@ never awaits them. There are three kinds:
 - `kind: "hold"`: each hold. An open report is sent only for a hold that 50 Arms
   answered, an outdated plugin or a revoked key. Every other hold is reported once,
   with `ended_at` when an answer ends it.
-- `kind: "report_failed"`: a report that failed loudly.
+- `kind: "report_failed"`: a report that failed loudly, with the answer of 50 Arms as the
+  reason. A send it never answered says only `no answer`: the words of that failure are
+  the machine's, and stay in the session (CP-413).
 
 They go to `POST /api/plan-sessions/me/behavior-events`. A failed report is kept
 in `$.state`, so a hot reload keeps it. It is retried at 1, 2 and 4 minutes. It is

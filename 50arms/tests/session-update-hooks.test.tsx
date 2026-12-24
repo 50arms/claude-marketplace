@@ -34,6 +34,10 @@ const HIGHER = { outdated: true, mcp: { version: '0.1.646', required: '0.1.660' 
 const REFUSED = JSON.stringify({ ok: false, status: 426, body: { error: 'mcp_outdated', endpoint: 'GET /api/plans/:id', behind: 'mcp', mcp: { have: '0.1.646', need: '0.1.577' }, plugin: null, message: 'update' } })
 // a run the module of an earlier plugin version left in $.state with a step still working
 const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 'update', failed: null, installed: INSTALLED, load: null, retry: null, tried: null, unreported: null, minimum: '0.1.648', busy: true, before: null, idBefore: null, how: 'compact', acted: false, compacted: null, ...over })
+// a step that failed, as the run keeps it: the code 50 Arms gets and the words the session is told
+const FAILED = (report: string, reason: string) => ({ report, reason })
+// what the agent was told of an update that cannot go on
+const errorsTold = (d: any): string[] => d.relay.told.filter((t: string) => t.includes('Update error'))
 // The ready's compaction has started when the compact command ran; the update's last step then waits for the result `session.compact` settles. The engine raises that event itself, a kit fake's `$` cannot, so the test
 // raises it here, in time (`answer` false leaves the step waiting and the clock where it is).
 const compactionComes = async ($: any, d: any, answer = true) => {
@@ -181,21 +185,24 @@ describe('the update of a session in place', () => {
     expect(d.compactRuns).toHaveLength(0)
   })
 
-  test('an install that fails every time is the update\'s error, with the reason, only once every try is used, and is then not tried again', async ($, on) => {
+  test('an install that fails every time is the update\'s error only once every try is used, and is then not tried again: 50 Arms gets its code, the agent the reason', async ($, on) => {
     const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': INSTALL_FAILED })
     for (let failed = 1; failed < INSTALL_TRIES_MAX; failed++) {
       expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([])
       await clockPasses(d, installWaitMs(failed))
     }
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(INSTALL_TRIES_MAX)
-    expect(progress(d).at(-1)).toEqual({ step: 'update', failed: 'npm exited 1' })
+    expect(progress(d).at(-1)).toEqual({ step: 'update', failed: 'install_failed:1' })
+    expect(errorsTold(d)).toEqual([expect.stringContaining('npm exited 1')])
+    expect(JSON.stringify(d.api)).not.toContain('npm exited 1')
     await clockPasses(d, installWaitMs(INSTALL_TRIES_MAX))
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(INSTALL_TRIES_MAX)
   })
 
   test('an install that failed for a reason no later try can change is reported at once', async ($, on) => {
     const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': line({ step: 'update', ok: false, final: true, detail: 'installed_plugins.json lists no install of 50arms@50arms' }, 1) })
-    expect(progress(d).at(-1).failed).toContain('lists no install')
+    expect(progress(d).at(-1).failed).toBe('install_failed:1')
+    expect(errorsTold(d)).toEqual([expect.stringContaining('lists no install')])
     await installTriesPass(d)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
   })
@@ -377,16 +384,17 @@ describe('the update of a session in place', () => {
     taken()
     const before = progress(d).length
     await minutesPass(d, 3)
-    expect(progress(d).slice(before)).toEqual([{ step: 'update', failed: expect.stringContaining('lists no install') }])
+    expect(progress(d).slice(before)).toEqual([{ step: 'update', failed: 'install_failed:1' }])
   })
 
-  test('a behind session no update step can move on is reported failed, naming why it cannot go on', async ($, on) => {
+  test('a behind session no update step can move on is reported failed, and the agent is told why it cannot go on', async ($, on) => {
     // a desktop session the engine gave no desktop session id: its own server can never be named, so no try can replace it
     const d = await started($, on, 'desktop', {}, () => {}, COMPACTED, null)
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(0)
-    expect(progress(d).at(-1)).toEqual({ step: 'server', failed: expect.stringContaining('no update step can replace its server') })
+    expect(progress(d).at(-1)).toEqual({ step: 'server', failed: 'server_not_replaced' })
+    expect(errorsTold(d)).toEqual([expect.stringContaining('no update step can replace its server')])
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
   })
 
@@ -442,14 +450,14 @@ describe('the update of a session in place', () => {
     expect(scriptRuns(d, 'ask-reload.mjs')).toHaveLength(2)
   })
 
-  test('a plugin the app does not load after every ask is reported as the update\'s error, naming both versions, and the session is not asked to compact', async ($, on) => {
+  test('a plugin the app does not load after every ask is the update\'s error, the agent is told both versions, and the session is not asked to compact', async ($, on) => {
     const d = await started($, on, 'desktop', { 'node check-reload.mjs': NOT_LOADED, 'node ask-reload.mjs': line({ ok: true }) })
     for (let i = 0; i < LOAD_ASKS_MAX + 2; i++) await askWaited(d)
     expect(scriptRuns(d, 'ask-reload.mjs')).toHaveLength(LOAD_ASKS_MAX)
     const reports = progress(d)
     expect(reports).toHaveLength(2)
-    expect(reports[1].step).toBe('update')
-    expect(reports[1].failed).toContain('runs plugin 0.18.0, but 0.18.2 is installed')
+    expect(reports[1]).toEqual({ step: 'update', failed: 'plugin_not_loaded' })
+    expect(errorsTold(d)).toEqual([expect.stringContaining('runs plugin 0.18.0, but 0.18.2 is installed')])
   })
 
   // CP-383: the check reads, and the ask rewrites, one file every session on the computer shares
@@ -499,7 +507,8 @@ describe('the update of a session in place', () => {
     test(`a reason no later try can change, met by the ${what}, is reported at once`, async ($, on) => {
       const d = await started($, on, 'desktop', answers)
       await missed(d)
-      expect(progress(d).at(-1).failed).toContain('lists no install')
+      expect(progress(d).at(-1).failed).toBe('plugin_not_loaded')
+    expect(errorsTold(d)).toEqual([expect.stringContaining('lists no install')])
     })
   }
 
@@ -710,23 +719,23 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   test('a reload while a failed install waits for its next try makes that try when it is due, and the tries before the reload still count', async ($, on) => {
     const lastTry = { tries: INSTALL_TRIES_MAX - 1, at: CLOCK_START + installWaitMs(1) }
     const d = await startedWith($, on, d => {
-      d.seedState('sessionUpdate', RUN({ installed: null, how: null, busy: false, failed: 'npm exited 1', retry: lastTry }))
+      d.seedState('sessionUpdate', RUN({ installed: null, how: null, busy: false, failed: FAILED('install_failed:1', 'npm exited 1'), retry: lastTry }))
       d.world.processes['node update-for-restart.mjs'] = INSTALL_FAILED
     })
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(0)
     await clockPasses(d, installWaitMs(1))
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
-    expect(progress(d).at(-1)).toEqual({ step: 'update', failed: 'npm exited 1' })
+    expect(progress(d).at(-1)).toEqual({ step: 'update', failed: 'install_failed:1' })
   })
 
   test('a reload makes one more try of a failed install that had none left: an install on this computer just worked', async ($, on) => {
-    const d = await seeded($, on, RUN({ installed: null, how: null, busy: false, failed: 'npm exited 1', retry: { tries: INSTALL_TRIES_MAX, at: null } }))
+    const d = await seeded($, on, RUN({ installed: null, how: null, busy: false, failed: FAILED('install_failed:1', 'npm exited 1'), retry: { tries: INSTALL_TRIES_MAX, at: null } }))
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
     expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
   })
 
   // CP-367: this reload is the one the session waited for
-  for (const [state, over] of [['waits for', { busy: true }], ['gave up on', { busy: false, failed: 'the session runs plugin 0.18.0' }]] as const) {
+  for (const [state, over] of [['waits for', { busy: true }], ['gave up on', { busy: false, failed: FAILED('plugin_not_loaded', 'the session runs plugin 0.18.0') }]] as const) {
     test(`the reload an installed update ${state} reports it \`waiting\`, with no second install`, async ($, on) => {
       const d = await seeded($, on, RUN({ step: 'update', how: null, ...over }))
       expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(0)
@@ -823,7 +832,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   ] as const) {
     test(`a row read that says the session runs the versions it must clears a failure the update reported at \`${step}\`, and the update ends`, async ($, on) => {
       const d = await startedWith($, on, d => {
-        d.seedState('sessionUpdate', RUN({ step, failed: 'an earlier failure', busy: false }))
+        d.seedState('sessionUpdate', RUN({ step, failed: FAILED('unknown', 'an earlier failure'), busy: false }))
         d.world.clientVersions = CURRENT
       })
       expect(progress(d)).toEqual(clears)
@@ -876,7 +885,8 @@ describe('a reload in the middle of an update, and a clear that ended the proces
 
   for (const [what, over, report] of [
     ['that the update waits', { step: 'waiting' }, { step: 'waiting', installed: INSTALLED }],
-    ['of a failed server step with no try left', { step: 'server', failed: 'no new server', retry: { tries: SERVER_TRIES_MAX, at: null } }, { step: 'server', failed: 'no new server' }],
+    ['of a failed server step with no try left', { step: 'server', failed: FAILED('server_not_current', 'no new server'), retry: { tries: SERVER_TRIES_MAX, at: null } }, { step: 'server', failed: 'server_not_current' }],
+    ['of a failed step an earlier plugin version kept in words alone', { step: 'server', failed: 'no new server', retry: { tries: SERVER_TRIES_MAX, at: null } }, { step: 'server', failed: 'unknown' }],
   ] as const) {
     test(`a reload while the report ${what} was on its way sends it again`, async ($, on) => {
       const d = await seeded($, on, RUN({ ...over, busy: false, how: null, unreported: CLOCK_START }))
@@ -885,13 +895,14 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   }
 
   // CP-389: a session whose server answers nothing, with `tries` of its server step used; the tries before a reload count, so the last one is a try away
-  const silentAfter = ($: any, on: any, tries: number) =>
+  const silentAfter = ($: any, on: any, tries: number, over: Record<string, unknown> = {}, answers: Record<string, unknown> = {}) =>
     startedWith($, on, d => {
       newServerListed(d)
       d.world.apiHangs = true
       d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
       d.world.processes['node end-own-server.mjs'] = line({ ok: true, pid: 321 })
-      d.seedState('sessionUpdate', RUN({ step: 'server', failed: 'the new server answered nothing', busy: false, how: null, retry: { tries, at: tries < SERVER_TRIES_MAX ? CLOCK_START : null } }))
+      for (const [key, value] of Object.entries(answers)) d.world.processes[key] = value as any
+      d.seedState('sessionUpdate', RUN({ step: 'server', failed: FAILED('server_not_current', 'the new server answered nothing'), busy: false, how: null, retry: { tries, at: tries < SERVER_TRIES_MAX ? CLOCK_START : null }, ...over }))
     })
   // the reads of one try run out in turn: its own, its report, the checks after the end, the one that judges it and the report of the error
   const tryPasses = async (d: any) => {
@@ -911,6 +922,22 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     await clockPasses(d, 60 * 60_000)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(1)
   })
+
+  // the code 50 Arms gets of each way the last try can fail, the words of which only the session is told
+  for (const [what, over, answers, report, reason] of [
+    ['the new version does not start', {}, { 'node check-server-start.mjs': line({ ok: false, reason: 'it ended at once: secret.txt' }, 1) }, { step: 'server', failed: 'server_start_failed:1' }, 'secret.txt'],
+    ['the old server is not ended', {}, { 'node end-own-server.mjs': line({ ok: false, reason: 'process 321 is not proven' }, 1) }, { step: 'server', failed: 'server_not_replaced:1' }, 'process 321'],
+    ['the new server passes no check', {}, {}, { step: 'server', failed: 'server_not_current' }, 'the session\'s own call after the end failed'],
+    ['the compaction was skipped', { step: 'compact', failed: null, busy: true, how: 'compact', acted: true, compacted: { ok: false, reason: 'held by the handshake' } }, {}, { step: 'compact', failed: 'compaction_failed' }, 'held by the handshake'],
+  ] as const) {
+    test(`when ${what}, 50 Arms gets a code and the agent the reason`, async ($, on) => {
+      const d = await silentAfter($, on, SERVER_TRIES_MAX - 1, over, answers)
+      await tryPasses(d)
+      expect(progress(d).find((b: any) => b.failed !== undefined)).toEqual(report)
+      expect(errorsTold(d)).toEqual([expect.stringContaining(reason)])
+      expect(JSON.stringify(progress(d))).not.toContain(reason)
+    })
+  }
 
   test('a session that gave up on a silent server starts its update over, in an idle session too, once the server answers again', async ($, on) => {
     const d = await silentAfter($, on, SERVER_TRIES_MAX)

@@ -79,6 +79,9 @@ export function settleOk(q: Queue, ids: number[]): Queue {
 // A refusal that sending again cannot change: a contract mismatch, or a write that needed a sign-off the plugin never gives.
 export const isFinalRefusal = (status: number): boolean => status === 400 || status === 428
 
+// What 50 Arms hears of a send it never answered: the words of such a failure are this machine's (Claude Code's own refusal of the call among them), so they stay in the session.
+export const NO_ANSWER = 'no answer'
+
 export type Loud = { what: ReportWhat; reason: string; contexts: string[]; count: number }
 
 export type Settled = { queue: Queue; loud: Loud[] }
@@ -101,12 +104,13 @@ export function settleFailure(q: Queue, ids: number[], status: number, error: st
   for (const what of ['delivery report', 'hold report', 'report_failed report', 'floor send'] as ReportWhat[]) {
     const kind = lost.filter(e => e.what === what)
     if (kind.length === 0) continue
-    const reason = `${what} failed: ${isFinalRefusal(status) ? `50 Arms refused it (${status}): ${error}` : `the send and its ${RETRY_DELAYS_MS.length} retries failed, the last with ${error}`}`
+    const reasonWith = (said: string): string => `${what} failed: ${isFinalRefusal(status) ? `50 Arms refused it (${status}): ${said}` : `the send and its ${RETRY_DELAYS_MS.length} retries failed, the last with ${said}`}`
+    const reason = reasonWith(error)
     const contexts = [...new Set(kind.flatMap(e => (e.context === null ? [] : [e.context])))]
     loud.push({ what, reason, contexts, count: kind.length })
     queue = { ...queue, failed: reason }
     // a hold or a `report_failed` that fails loudly reports nothing further; any other tells 50 Arms in a request of its own
-    if (what !== 'hold report' && what !== 'report_failed report') queue = enqueueFailed(queue, reason, pluginVersion, new Date(now).toISOString(), now)
+    if (what !== 'hold report' && what !== 'report_failed report') queue = enqueueFailed(queue, reasonWith(status === 0 ? NO_ANSWER : error), pluginVersion, new Date(now).toISOString(), now)
   }
   return { queue, loud }
 }
