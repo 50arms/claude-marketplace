@@ -243,6 +243,10 @@ export const subAgentFailedReason = (agentId: string, status: Report['status'], 
 export const reportNotice = (description: string, agentId: string, status: Report['status'], text: string) =>
   `[50 Arms sub-agent report] "${description}" (agent ${agentId}) ${status === 'completed' ? 'finished' : status === 'stopped' ? 'was stopped' : 'failed'}.${text.trim() === '' ? '' : `\n\n${text}`}`
 
+// What the plugin tells that loop instead when the sub-agent ended its turn with a command of its own still running: what it wrote, at once and as no end, since that command wakes it. Its first line never reads as `reportNotice`'s.
+export const waitingNotice = (description: string, agentId: string, text: string) =>
+  `[50 Arms sub-agent waiting] "${description}" (agent ${agentId}) ended its turn while a background command of its own still runs. It is not done: that command wakes it when it ends, and its end is told then.${text.trim() === '' ? '' : ` What it wrote:\n\n${text}`}`
+
 // What the model reads for a background start, in the Agent tool's own output shape (the engine refuses any other). The plugin's start has no output file to read.
 export type AgentToolResult = BuiltinToolResults['Agent']
 export const launchedAnswer = (agentId: string, description: string, prompt: string): Extract<AgentToolResult, { status: 'async_launched' }> => ({ status: 'async_launched', isAsync: true, agentId, description, prompt, outputFile: '', canReadOutputFile: false })
@@ -280,15 +284,16 @@ export function ownReportPutBack(cur: OwnStartReports, agentId: string, entry: O
 // What the main conversation is told of a report whose caller, a sub-agent, has ended: a message to that sub-agent would resume it, so the report comes whole to the conversation that can read it.
 export const endedCallerNotice = (caller: string, notice: string) => `The sub-agent ${caller} that started this one has ended, so its report comes to you.\n\n${notice}`
 
-// the record after a sub-agent's report: the first report of a start the record holds is its finish (`first`); a start that is told gets its notice (`owed`), any other is no longer owed anything. A later report (a resume's) changes nothing.
-export function ownReportReceived(cur: OwnStartReports, r: Report): { next: OwnStartReports; first: boolean } {
+// the record after a sub-agent's report: the first report of a start the record holds (`first`) is its finish, unless it `waits`; a start that is told gets its notice (`owed`), any other is no longer owed anything. `waits`: the sub-agent stopped with a command of
+// its own running, so its report is told as that. A later report (a resume's, or that of the run its command woke it for) changes nothing: that run has a task, and the engine tells its end.
+export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean): { next: OwnStartReports; first: boolean } {
   const entry = cur[r.agentId]
   if (entry === undefined || entry.notice !== null) return { next: cur, first: false }
   if (!entry.deliver) {
     const { [r.agentId]: _answered, ...rest } = cur
     return { next: rest, first: true }
   }
-  return { next: { ...cur, [r.agentId]: { ...entry, notice: reportNotice(entry.description, r.agentId, r.status, r.text) } }, first: true }
+  return { next: { ...cur, [r.agentId]: { ...entry, notice: waits ? waitingNotice(entry.description, r.agentId, r.text) : reportNotice(entry.description, r.agentId, r.status, r.text) } }, first: true }
 }
 
 // The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to the loop that made the call, and raises the report's `agent.report` inside the call, before

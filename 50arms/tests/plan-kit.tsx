@@ -258,6 +258,9 @@ export const RETIRED_SESSION_EVENTS = ['session.start', 'session.resume', 'sessi
 export const retireSessionEvents = (d: { world: any }) => {
   for (const event of RETIRED_SESSION_EVENTS) d.world.bundle.events[event] = bundleEvent(event, [], { reads: [] })
 }
+/** The most bytes one `$.fs.read` of the engine answers. */
+export const FS_READ_MAX_BYTES = 4 * 1024 * 1024
+
 /** What the plugin reported delivering for one catalog event (`GET`-free: from the recorded `POST behavior-events` bodies); `await d.clock.settle()` first, the reports go out in the background. */
 export const deliveredReports = (d: { world: { deliveryReports: { body: any }[] } }, event: string): any[] =>
   d.world.deliveryReports.flatMap(r => r.body.reports as any[]).filter(r => r.kind === 'delivery' && r.event === event)
@@ -1926,13 +1929,18 @@ export function dashboard(
     world.fsReads.push(path)
     // CP-146: the plugin names its own version from its manifest (`<plugin root>/.claude-plugin/plugin.json`), whatever the root is
     if (path.endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ name: '50arms', version: world.pluginVersion }) } as any
-    return (path in world.files ? { value: world.files[path] } : { deny: `ENOENT: no such file ${path}` }) as any
+    if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
+    // CP-415: a range of a file's bytes, and the engine's refusal of a read that would answer more than 4 MiB
+    const bytes = new TextEncoder().encode(world.files[path])
+    const asked = e.as === 'bytes' ? bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)) : bytes
+    if (asked.length > FS_READ_MAX_BYTES) return { deny: `$.fs.read: ${path} refused: the file is over 4 MiB` } as any
+    return { value: e.as === 'bytes' ? { base64: (asked as any).toBase64() } : world.files[path] } as any
   })
   // CP-175: a file of the fixture's disk, with its modification time; a path with no file is ENOENT
   on('fs.stat', (_$: any, e: any) => {
     const path = fsKey(e.path)
     if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
-    return { value: { kind: 'file', size: world.files[path].length, mtimeMs: world.fileTimes[path] ?? 0, isLink: false } } as any
+    return { value: { kind: 'file', size: new TextEncoder().encode(world.files[path]).length, mtimeMs: world.fileTimes[path] ?? 0, isLink: false } } as any
   })
   // a directory listing from the fixture's disk: the first path segment under it of every file held there. An entry is a dir when something lies deeper or its text is empty
   on('fs.list', (_$: any, e: any) => {
