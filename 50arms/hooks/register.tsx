@@ -5601,7 +5601,8 @@ async function onClassicSessionStart($: any, e: any, next: any) {
     // no sub-agent of this process has started yet, so each one shows its first sign of life after this time
     const processStartedAt = await $.clock.now()
     await update($, liveAgentsReport, () => liveAgentsReportOf(processStartedAt))
-    detach($, LIVE_AGENTS_TASK, sendLiveAgents($))
+    // after this hook: on most starts Claude Code has not tied its process to the session inside it, and every call would be refused
+    $.clock.after(0, () => detach($, LIVE_AGENTS_TASK, sendLiveAgents($)))
   }
   const clearedHolds = await takeCompactionClearMark($, e, firstOfProcess)
   // a clear that ended the process left the update's last step to this new process: it reports `done` once the server answers (a start is not bound yet)
