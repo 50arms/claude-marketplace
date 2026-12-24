@@ -12,7 +12,7 @@
 //
 // A step that fails is judged from the session's state now, never from the failure alone (failureOutcome): a session whose own row says it runs the versions it must has no
 // error and its update ends `done`; a behind session that an automatic step can still move on has no error either (it goes back to `waiting` for its next compaction, or a
-// failed step waits for the session's own next try); only a behind session that no automatic step can move on is reported failed, with why.
+// failed step waits for the session's own next try); only a behind session that no automatic step can move on is reported failed, with a code; the session itself is told what went wrong.
 //
 // The server step: the new version is started once as a check (scripts/check-server-start.mjs); then the session's OWN server alone is ended with SIGKILL after the proof that it
 // descends from this session's engine (scripts/lib/own-server.mjs); Claude Code starts the server again by itself for the next call, through the fixed start entry
@@ -21,10 +21,10 @@
 // The root file (`<CLAUDE_PLUGIN_DATA>/session-roots/<session id>`, one line `{root, writer}`) is how the start script finds the plugin folder the session runs: the hooks module
 // writes it at every load, whenever the session's id changes, and right before the server is ended; the start script skips a file whose writer (the engine's pid) has ended.
 
-import type { OutdatedStop, UpdateHold, UpdateRun, UpdateStep } from '../../types'
+import type { OutdatedStop, StepFailure, UpdateFailureReport, UpdateHold, UpdateRun, UpdateStep } from '../../types'
 import { COMPACTION_READY_PATH } from '../compaction/control'
 
-export type { UpdateHold, UpdateRun, UpdateStep }
+export type { StepFailure, UpdateHold, UpdateRun, UpdateStep }
 
 // The steps in the order they run, named as the dashboard's progress route names them.
 export const UPDATE_STEPS: readonly UpdateStep[] = ['update', 'waiting', 'server', 'compact', 'done']
@@ -77,8 +77,6 @@ export const fixFor = (underWay: boolean, fix: string): string => (underWay ? UP
 
 export const PROGRESS_PATH = '/api/session-restart-progress'
 export const SESSION_SELF_PATH = '/api/plan-sessions/me'
-// the longest reason the progress route takes
-export const PROGRESS_FAILED_MAX = 300
 // a progress report that gets no answer holds up nothing: each has this limit
 export const REPORT_TIMEOUT_MS = 20_000
 // One read an update step waits for through the session's own server (the session's row, the tool list): the host is not known to end a call that gets no answer, and a step that waited
@@ -236,9 +234,9 @@ export function newRun(release: OutdatedRelease, before: UpdateRun | null = null
   return { release: release.key, step: 'update', failed: null, installed: null, load: null, retry: null, tried: before?.release === release.key ? before.tried : null, unreported: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
 }
 
-// The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.
-export function progressBody(step: UpdateStep, failed: string | null, installed: UpdateRun['installed'] = null): { step: UpdateStep; failed?: string; installed?: NonNullable<UpdateRun['installed']> } {
-  if (failed !== null) return { step, failed: failed.slice(0, PROGRESS_FAILED_MAX) }
+// The body of one progress report: the step, the code of its failure when it failed and, on `waiting`, what the install got.
+export function progressBody(step: UpdateStep, failed: UpdateFailureReport | null, installed: UpdateRun['installed'] = null): { step: UpdateStep; failed?: UpdateFailureReport; installed?: NonNullable<UpdateRun['installed']> } {
+  if (failed !== null) return { step, failed }
   return step === 'waiting' && installed !== null ? { step, installed } : { step }
 }
 
@@ -247,7 +245,7 @@ export function progressBody(step: UpdateStep, failed: string | null, installed:
 // not answer, a key or a team agent that lapsed for a while.
 export type ProgressOutcome = { kind: 'recorded' } | { kind: 'already' } | { kind: 'update_missing' } | { kind: 'refused' }
 
-export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: boolean, status: number, body: unknown): ProgressOutcome {
+export function progressOutcomeOf(step: UpdateStep, failed: UpdateFailureReport | null, ok: boolean, status: number, body: unknown): ProgressOutcome {
   if (ok) return { kind: 'recorded' }
   const last = status === 409 && isObject(body) && body.error === 'restart_out_of_order' && isObject(body.message_values) ? body.message_values.last : undefined
   if (failed === null && last === step) return { kind: 'already' }
@@ -255,11 +253,18 @@ export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: b
   return { kind: 'refused' }
 }
 
+// Why the run's step failed, null while it has not. A run an earlier plugin version left before its module was reloaded holds the words alone, which name no code.
+export function stepFailureOf(run: UpdateRun): StepFailure | null {
+  const kept: unknown = run.failed
+  return typeof kept === 'string' ? { report: 'unknown', reason: kept } : run.failed
+}
+
 // The report the run still owes the dashboard, of where it stands (UpdateRun.unreported); null when none is, or when a step works on the run, whose own end is what is reported then.
-export function owedReport(run: UpdateRun): { step: UpdateStep; failed: string | null; installed: UpdateRun['installed'] } | null {
+export function owedReport(run: UpdateRun): { step: UpdateStep; failed: UpdateFailureReport | null; installed: UpdateRun['installed'] } | null {
   if (!run.unreported || run.busy) return null
   if (run.step === 'waiting') return { step: 'waiting', failed: null, installed: run.installed }
-  return run.failed === null ? null : { step: run.step, failed: run.failed, installed: null }
+  const failure = stepFailureOf(run)
+  return failure === null ? null : { step: run.step, failed: failure.report, installed: null }
 }
 
 // What a ready does with the update, from the run and what the session's own row says (`behind`, by behindOf: null is no verdict, as for a row that could not be read).
@@ -356,7 +361,7 @@ export function toolListCheck(tools: unknown, minimum: string): { ok: true } | {
 
 // A script's outcome, from its exit code and the one JSON line it prints last (`{ok: true, ...}` or `{ok: false, reason}`).
 // `pending`: the plugin version that is installed but not loaded into the session yet (check-reload.mjs), which is no failure by itself. `final`: no later run of the script can end otherwise.
-export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: string; final?: true }
+export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; exitStatus?: number; pending?: string; final?: true }
 
 export function scriptOutcomeOf(what: string, exitCode: number, stdout: string): ScriptOutcome {
   const line = stdout.split(/\r?\n/).filter(l => l.trim() !== '').at(-1) ?? ''
@@ -364,11 +369,11 @@ export function scriptOutcomeOf(what: string, exitCode: number, stdout: string):
   try {
     parsed = JSON.parse(line)
   } catch {
-    return { ok: false, reason: `${what} printed no outcome line (exit ${exitCode}): ${line.slice(0, 200) || 'no output'}` }
+    return { ok: false, reason: `${what} printed no outcome line (exit ${exitCode}): ${line.slice(0, 200) || 'no output'}`, exitStatus: exitCode }
   }
-  if (!isObject(parsed) || typeof parsed.ok !== 'boolean') return { ok: false, reason: `${what} printed an outcome with no ok (exit ${exitCode})` }
-  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, ...(typeof parsed.pending === 'string' ? { pending: parsed.pending } : {}), ...(parsed.final === true ? { final: true as const } : {}) }
-  if (exitCode !== 0) return { ok: false, reason: `${what} exited ${exitCode} after it printed ok` }
+  if (!isObject(parsed) || typeof parsed.ok !== 'boolean') return { ok: false, reason: `${what} printed an outcome with no ok (exit ${exitCode})`, exitStatus: exitCode }
+  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, exitStatus: exitCode, ...(typeof parsed.pending === 'string' ? { pending: parsed.pending } : {}), ...(parsed.final === true ? { final: true as const } : {}) }
+  if (exitCode !== 0) return { ok: false, reason: `${what} exited ${exitCode} after it printed ok`, exitStatus: exitCode }
   return { ok: true, data: parsed }
 }
 

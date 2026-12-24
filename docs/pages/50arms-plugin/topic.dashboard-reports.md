@@ -12,6 +12,7 @@ rules:
   - "Every report goes through the session's own server ($.mcp.call of the plugin's 50arms_api tool), and every 50arms_api call a hook makes goes through api() in register.tsx, which passes background: true."
   - "Never pass background on the agent's own calls, and never make a 50arms_api call from a hook except through api(). d.unmarked in the test kit must stay empty."
   - "A report the dashboard does not take is a toast, never swallowed."
+  - "A failure is reported as a code of a closed set, never as a command, its output, Claude Code's refusal or any other text from the machine. Its words are told to the session's own agent (hooks/reports/failure-codes.ts)."
   - "An owed close is posted before every leave or move to another plan, in one call bounded by LEAVE_CLOSE_DEADLINE_MS (3 s), so a dead dashboard never holds the leave."
   - "A call refused for the unknown background key is made once and never retried without the key (DX-5062)."
   - "What the person types is reported by its origin alone: only `composer` and `bridge` are the person. Never report the words, and never let a session_connect carry the report."
@@ -21,7 +22,7 @@ watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-138, CP-210, CP-366, CP-410, CP-415, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-10106]
+  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-10106]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -83,10 +84,14 @@ that would lose the result of a background command the sub-agent started.
     `backgroundTaskId`, labelled by the call's own `description` redacted
     (`hooks/reports/label.ts`, a port of 50 Arms' telemetry `redactLabel`/`labelOf`,
     pinned by that package's own cases in `tests/reports-label.test.tsx`; never the
-    command);
+    command) and cut to 120 characters as it is reported (`reportedLabel`, CP-413);
   - that shell's end at the first `classic.Stop` or `classic.SubagentStop` whose
     `background_tasks` no longer lists it as running;
   - a running sub-agent's own tool calls re-post it as alive, at most once per 60 s.
+- **Relay hold** (`PUT /api/plan-sessions/me/relay-hold`, `hooks/reports/relay-hold.ts`): a
+  session a person stopped holds the relay's messages until that person writes. The report
+  names when that began, how many events wait and the code `stopped_without_input`, never
+  Claude Code's refusal, which can quote a message (CP-413).
 - **Agent pause** (DX-4997 / DX-4951 / DX-5033; `hooks/reports/pause.ts`): a session
   with nothing to do tells the dashboard (`PUT /api/plan-sessions/me/pause`) and the
   dashboard holds its machine messages.

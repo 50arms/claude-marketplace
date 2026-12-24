@@ -5,8 +5,8 @@ import type { DiskFacts, AckInFlight, ClaimedRelease, CompactingState, Connected
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
-import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailure, retryDue, owedReport, owesNotice, updateWaits, serverWaitMs, standsStill, stepsToDone, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_FAILED_MAX, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
-import type { OutdatedSignal, ProgressOutcome, ScriptOutcome, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
+import { MCP_OUTDATED_REASON, UPDATE_READY_EVENT, UPDATE_FIX, UPDATE_READY_SLOTS, SERVER_RESTART_REASONS, fixFor, updateUnderWay, AFTER_END_POLL_MS, AFTER_END_WAIT_MS, INSTALL_TICK_MS, afterFailure, retryDue, owedReport, owesNotice, updateWaits, serverWaitMs, standsStill, stepsToDone, COMPACT_RESULT_POLL_MS, COMPACT_RESULT_WAIT_MS, END_TIMEOUT_MS, PROGRESS_PATH, RELOAD_CHECK_TIMEOUT_MS, REPORT_TIMEOUT_MS, SESSION_SELF_PATH, START_CHECK_TIMEOUT_MS, STEP_READ_TIMEOUT_MS, UPDATE_MARK_TTL_MS, UPDATE_TIMEOUT_MS, behindOf, currentEnd, enginePidOf, stepFailureOf, failureOutcome, holdOf, installOutcomeOf, isOutdatedRefusal, newRun, outdatedSignalOf, pointerPath, progressBody, progressOutcomeOf, readyAction, releaseOfClientVersions, rootFilePath, rootFileText, rowCheck, scriptOutcomeOf, startsUpdate, toolListCheck, updateMarkKey, updateMarkOf, loadAsksFor, loadMissed, loadWaitEnds, updateOrderDue, LOAD_ASKS_MAX, LOAD_CHECKS_MAX, LOAD_SETTLE_MS, LOAD_TICK_MS } from './update/session-update'
+import type { OutdatedSignal, ProgressOutcome, ScriptOutcome, StepFailure, UpdateHold, UpdateRun, UpdateStep } from './update/session-update'
 import { BUNDLE_PATH, BUNDLE_POLL_MS, BundleShapeError, callTimeReadQuery, FLOOR_PATH, MOMENT_EVENTS, REPORTS_PATH, ROLE_PATH, bundleFileOf, bundleQuery, changeSignalOf, decide, deliveredText, entriesOf, floorIsStale, isCurrent, mainContext, momentDeliveries, momentQuery, namedSlots, readBundleBody, readCallTimeBody, readMomentBody, readRoleBody, relayStreams, rewindTold, roleOfConnectReply, roleQuery, slotNames } from './bundle/bundle'
 import { fitDelivery, type Item } from './bundle/fit'
 import type { Bundle, BundleComputed, BundleFile, BundleReadSpec, BundleRead, ChangeSignal, Decision, Delivery, Entry, MomentAnswer, RoleRead, Told } from './bundle/bundle'
@@ -95,7 +95,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { AGENT_LIMIT_TOAST, NO_AGENT_STATES, noAgentInstruction, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { commandFailed, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold } from './ready/connect-job'
+import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
 import { isCountedCall } from './relay/counted-call'
 import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
@@ -115,6 +115,7 @@ import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCh
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
+import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
 import type { TurnActivity } from './reports/turn-activity'
@@ -1036,7 +1037,7 @@ async function guardUpdate($: any, release: string, task: Promise<void>): Promis
   try {
     await task
   } catch (err) {
-    await failStep($, release, errMessage(err))
+    await failStep($, release, { report: 'unknown', reason: errMessage(err) })
   }
 }
 
@@ -1060,7 +1061,7 @@ let reportFaultTold: string | null = null
 
 // One step, or its failure, reported to the dashboard's progress route (the "Upgrade required" toast shows it). A step the session's row already holds is taken as reported;
 // any other refusal is told in a toast and the update carries on: the report shows the operator where it stands. The two the session depends on are owed until they are taken (reportOwed).
-function reportProgress($: any, step: UpdateStep, failed: string | null = null, installed: UpdateRun['installed'] = null): Promise<ProgressOutcome['kind']> {
+function reportProgress($: any, step: UpdateStep, failed: UpdateFailureReport | null = null, installed: UpdateRun['installed'] = null): Promise<ProgressOutcome['kind']> {
   const sent = updateReports.then(async () => {
     const answer = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'POST', PROGRESS_PATH, { body: progressBody(step, failed, installed) }), (): Api => ({ ok: false, status: 0, body: { error: 'the dashboard did not answer the progress report in time' }, sentence: true }))
     const { kind } = progressOutcomeOf(step, failed, answer.ok, answer.status, answer.body)
@@ -1125,16 +1126,15 @@ async function rowBehind($: any): Promise<boolean | null> {
   }
 }
 
-// The run's current step failed with `reason`, judged from the session's state now (failureOutcome): only a behind session no automatic step can move on
+// The run's current step failed with `failure`, judged from the session's state now (failureOutcome): only a behind session no automatic step can move on
 // (`stuck`) is reported failed; one that runs the versions it must ends `done`; a behind one at `server` or `compact` goes back to `waiting` through the install, so the next
 // compaction tries again; a failed install, and a step whose failure a silent server left unjudged, waits for the session's own next try (retryStepAt) until none is left, which is an error
 // too. `lands`: the judgement is written only on a run it holds for, so of two that judge the same step (a reload, a ready beside the session's own try) one writes and reports.
-async function failStep($: any, release: string, reason: string, stuck = false, lands: (cur: UpdateRun) => boolean = () => true): Promise<void> {
+async function failStep($: any, release: string, failure: StepFailure, stuck = false, lands: (cur: UpdateRun) => boolean = () => true): Promise<void> {
   const behind = await rowBehind($)
   let step: UpdateStep | null = null
   let outcome: ReturnType<typeof failureOutcome> | null = null
   let due: number | null = null
-  const failed = reason.slice(0, PROGRESS_FAILED_MAX)
   const now = await $.clock.now()
   await updateOwned($, release, cur => {
     step = null
@@ -1148,7 +1148,7 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
     if (judged.kind === 'current') return { ...cur, step: 'done', failed: null, busy: false }
     // the install runs again, busy from this very write, so no ready or row read takes the run in between
     if (judged.kind === 'retry') return { ...cur, step: 'update', failed: null, installed: null, busy: true, retry: null }
-    const kept = { ...cur, failed, busy: false, retry, unreported: judged.kind === 'error' ? now : cur.step === 'waiting' ? cur.unreported : null }
+    const kept = { ...cur, failed: failure, busy: false, retry, unreported: judged.kind === 'error' ? now : cur.step === 'waiting' ? cur.unreported : null }
     due = retryDue(kept)
     return kept
   })
@@ -1167,14 +1167,15 @@ async function failStep($: any, release: string, reason: string, stuck = false, 
   const next = due as number | null
   if (next !== null) detach($, UPDATE_TASK, retryStepAt($, release, next))
   if (judged.kind !== 'error') return
-  if (behind === null) await tellUnreachableError($, failed)
+  await tellUpdateError($, failure.reason, behind === null)
   if (!(await reportOwed($, release, now))) detach($, UPDATE_TASK, untilReported($, release, now, 1))
   if (at === 'update') await tellHeldStop($)
 }
 
-// The update cannot go on and the session's own row could not be read, so neither the dashboard nor its "Upgrade required" toast can show the error: the session itself does, to the person
-// (a toast) and to the agent, whose 50 Arms calls get no answer.
-async function tellUnreachableError($: any, reason: string): Promise<void> {
+// The update cannot go on. The dashboard and its "Upgrade required" toast show only the kind of failure (its code), so the agent is told here what went wrong. When the session's own row
+// could not be read (`unreachable`), they can show nothing at all: then the person is told too (a toast).
+async function tellUpdateError($: any, reason: string, unreachable: boolean): Promise<void> {
+  if (!unreachable) return tellModel($, `${UPDATE_ERROR_MARKER} this session's update could not be finished: ${reason}. No try of the session is left, and its next compaction through 50 Arms tries the update again. 50 Arms got only a code of this failure, so tell your person what it says.`)
   const line = `${UPDATE_ERROR_MARKER} this session's update could not be finished, and 50 Arms does not answer through its server: ${reason}. No try of the session is left. Fix: ${await fixNow($, SILENT_SERVER_FIX)}.`
   $.ui.toast(line.slice(0, FAILURE_TOAST_MAX))
   await tellModel($, line)
@@ -1229,7 +1230,7 @@ const fixNow = async ($: any, fix: string): Promise<string> => fixFor(await upda
 async function installUpdate($: any, release: string): Promise<void> {
   await reportProgress($, 'update')
   const outcome = await runInstall($)
-  if (!outcome.ok) return failStep($, release, outcome.reason, outcome.final)
+  if (!outcome.ok) return failStep($, release, { report: withExitStatus('install_failed', outcome.exitStatus), reason: outcome.reason }, outcome.final)
   if ((await updateOwned($, release, cur => ({ ...cur, installed: outcome.installed }))) === null) return
   await finishInstall($, release)
 }
@@ -1239,7 +1240,7 @@ async function installUpdate($: any, release: string): Promise<void> {
 // and the one it starts goes on here. A session the app never loads the plugin into is reported failed, since no step of its own can move it on.
 async function finishInstall($: any, release: string): Promise<void> {
   const loaded = await untilLoaded($, release)
-  if (!loaded.ok) return failStep($, release, loaded.reason, true)
+  if (!loaded.ok) return failStep($, release, { report: 'plugin_not_loaded', reason: loaded.reason }, true)
   // whatever the agent was told before, of an earlier install or of one that failed, is not the notice of this one. Before the write that makes a notice due: after it, the idle check may
   // have told this one already, and it would be told twice
   await owesNoticeAgain($)
@@ -1436,7 +1437,8 @@ async function retryStepAt($: any, release: string, due: number | null): Promise
   if (run.step === 'update') return retryInstall($, due)
   updateDriven = true
   if (run.step === 'server' && behind === null) return retryServer($, release)
-  await failStep($, release, run.failed ?? '', false, isDue)
+  const failure = stepFailureOf(run)
+  if (failure !== null) await failStep($, release, failure, false, isDue)
 }
 
 // The server step once more, with no ready and no compaction after it: the compaction of the ready that began it has run. Once it passes the session runs the new version and the update ends.
@@ -1486,14 +1488,16 @@ async function replaceServer($: any, release: string, rowBody: any, how: 'compac
   })
   if (run === null || !taken) return false
   updateDriven = true
+  // what a throw means: the old server stands, or once it was ended, the new one was not shown to run
+  let thrown: UpdateFailureReport = 'server_not_replaced'
   try {
     const env = await $.process.hookEnv()
     const root = String($.plugin.root)
     if (!(await takeStep($, release, 'server'))) return false
     const minimum = run.minimum
-    if (minimum === null) return await serverFailed($, release, 'the session row names no platform MCP version the new server must reach')
+    if (minimum === null) return await serverFailed($, release, { report: 'server_not_replaced', reason: 'the session row names no platform MCP version the new server must reach' })
     const started = await runUpdateScript($, [`${root}/scripts/check-server-start.mjs`, root, minimum], env, START_CHECK_TIMEOUT_MS, 'the start check')
-    if (!started.ok) return await serverFailed($, release, started.reason)
+    if (!started.ok) return await serverFailed($, release, { report: withExitStatus('server_start_failed', started.exitStatus), reason: started.reason })
     // once more right before the end, so the start the end causes finds this module's root under the id current at that moment (item 101830)
     await writeRootFile($)
     const host = await hostSessionId($)
@@ -1501,22 +1505,23 @@ async function replaceServer($: any, release: string, rowBody: any, how: 'compac
     const pointer = host === null || home === null ? null : pointerPath(home, host)
     const engine = enginePidOf(env)
     // none of the three changes while this process runs, so no later try can name the server either: the one failure that stops the update
-    if (pointer === null || engine === null) return await serverFailed($, release, 'the session has no desktop session id, home folder or engine pid to name its own server by, so no update step can replace its server', true)
+    if (pointer === null || engine === null) return await serverFailed($, release, { report: 'server_not_replaced', reason: 'the session has no desktop session id, home folder or engine pid to name its own server by, so no update step can replace its server' }, true)
     const ended = await runUpdateScript($, [`${root}/scripts/end-own-server.mjs`, pointer, String(engine)], env, END_TIMEOUT_MS, 'the end of the server')
-    if (!ended.ok) return await serverFailed($, release, ended.reason)
+    if (!ended.ok) return await serverFailed($, release, { report: withExitStatus('server_not_replaced', ended.exitStatus), reason: ended.reason })
+    thrown = 'server_not_current'
     // at once, before the checks: a new platform MCP server sends no heartbeat and opens no event stream until the relay's first wait, and the dashboard keeps the session's
     // team agent only while one of them (or the agent's own call) stamps it alive within a minute, so a relay started only after the checks lost the agent while they ran
     await resumeRelayAfterReplace($)
     const found = await checkNewServer($, (await read($, sessionUpdate))?.before ?? null, minimum)
-    if (found !== null) return await serverFailed($, release, found)
+    if (found !== null) return await serverFailed($, release, { report: 'server_not_current', reason: found })
     return true
   } catch (err) {
-    return await serverFailed($, release, errMessage(err))
+    return await serverFailed($, release, { report: thrown, reason: errMessage(err) })
   }
 }
 
-async function serverFailed($: any, release: string, reason: string, stuck = false): Promise<false> {
-  await failStep($, release, reason, stuck)
+async function serverFailed($: any, release: string, failure: StepFailure, stuck = false): Promise<false> {
+  await failStep($, release, failure, stuck)
   return false
 }
 
@@ -1594,7 +1599,7 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
       await owesNoticeAgain($)
       follows = await updateBeforeAct($, release, how)
     } catch (err) {
-      await failStep($, release, errMessage(err)).catch(() => {})
+      await failStep($, release, { report: 'unknown', reason: errMessage(err) }).catch(() => {})
     }
   }
   // a session id that cannot be read must not keep the compaction or clear from running, nor leave the step busy: the step fails with it, and finishCompact ends it
@@ -1657,7 +1662,7 @@ async function actOutcome($: any, release: string, how: 'compact' | 'clear', idB
 // The end of step `compact`, `done` or judged as a failure (failStep), written and reported only by the one that takes the step's busy flag: the instance that started the act and the
 // one a reload loaded may both judge it, and the step is reported once.
 async function endCompactStep($: any, release: string, failure: string | null): Promise<void> {
-  if (failure !== null) return failStep($, release, failure, false, cur => cur.step === 'compact' && cur.busy)
+  if (failure !== null) return failStep($, release, { report: 'compaction_failed', reason: failure }, false, cur => cur.step === 'compact' && cur.busy)
   let owned = false
   await updateOwned($, release, cur => {
     owned = cur.step === 'compact' && cur.busy
@@ -1675,7 +1680,7 @@ async function finishCompact($: any, release: string, judge: () => Promise<strin
   } catch (err) {
     // the step ends failed on its own release, whatever threw: a step left busy would hold every later release
     $.ui.toast(`50 Arms could not finish the update's last step: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
-    await failStep($, release, `the update's last step could not be finished: ${errMessage(err)}`).catch(() => {})
+    await failStep($, release, { report: 'compaction_failed', reason: `the update's last step could not be finished: ${errMessage(err)}` }).catch(() => {})
   }
 }
 
@@ -1744,7 +1749,8 @@ async function resumeUpdate($: any): Promise<void> {
     detach($, UPDATE_TASK, finishCompact($, run.release, () => actOutcome($, run.release, how, run.idBefore)))
     return
   }
-  await failStep($, run.release, `the plugin reloaded during step "${run.step}"`)
+  // cut off at an unknown point of the step, so no code says how far it came
+  await failStep($, run.release, { report: 'unknown', reason: `the plugin reloaded during step "${run.step}"` })
   if (run.how !== null && run.step === 'server') await startOwedAct($, run.how)
 }
 
@@ -3369,9 +3375,9 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
   // reads nothing until then and would get each repeat at once when it resumes
   if (live !== null && heldForInput(failure)) await settleStep($, 'showing the held events', () => setRelay($, live, 'held', HELD_FOR_INPUT_NOTICE))
   else if (live !== null) await settleStep($, 'telling the session the events are delayed', () => deliveryFailed($, live, failure))
-  // the dashboard is told the session waits for its person (every refusal renews the count and reason; the log of each refused retry is these reports)
+  // the dashboard is told the session waits for its person (every refusal renews the count; the log of each refused retry is these reports)
   // detached: a refused or hung report must never delay the backoff that lifts the hold (the event's re-delivery)
-  if (heldForInput(failure)) detach($, 'Relay hold report', reportRelayHold($, failure))
+  if (heldForInput(failure)) detach($, 'Relay hold report', reportRelayHold($))
   // a session held by a person's Stop can take no work, so it must not wait on the list
   if (heldForInput(failure)) await settleStep($, 'taking the session off the ready list', async () => {
     if ((await read($, readyLoop)) !== null) await leaveReady($, READY_STOPPED, true)
@@ -3383,10 +3389,10 @@ async function settleOutbox($: any, event: Queued, outcome: Promise<string | nul
 // when this hold began (its first refusal), null while the relay is not held for input. Sent with every report so the dashboard keeps the start.
 let relayHoldSince: number | null = null
 
-async function reportRelayHold($: any, reason: string): Promise<void> {
+async function reportRelayHold($: any): Promise<void> {
   const now = await $.clock.now()
   relayHoldSince ??= now
-  await report($, 'relay hold', 'PUT', RELAY_HOLD_PATH, relayHoldBody(relayHoldSince, outbox.length, reason))
+  await report($, 'relay hold', 'PUT', RELAY_HOLD_PATH, relayHoldBody(relayHoldSince, outbox.length))
 }
 
 async function clearRelayHold($: any): Promise<void> {
@@ -4354,20 +4360,20 @@ async function onSessionConnect($: any, e: any, next: any) {
 const WORKTREE_COMMAND_TIMEOUT_MS = 600_000
 
 // How a repo's declared worktree command is run and read, for a fix job's connect and for a card session's check alike: in the checkout `top`, its last line of output the worktree's path.
-async function runWorktreeCommand($: any, argv: readonly string[], top: string): Promise<{ path: string } | { error: string }> {
+async function runWorktreeCommand($: any, argv: readonly string[], top: string): Promise<{ path: string } | WorktreeFailure> {
   try {
     const windows = hostKindOf({ SystemDrive: await $.env.get('SystemDrive'), WSL_DISTRO_NAME: await $.env.get('WSL_DISTRO_NAME') }) === 'windows'
     const candidates = windows ? gitBashCandidates({ ProgramFiles: await $.env.get('ProgramFiles'), programFilesX86: await $.env.get('ProgramFiles(x86)'), LOCALAPPDATA: await $.env.get('LOCALAPPDATA') }) : []
     let found: string | null = null
     if (windows && argv[0] === 'bash') for (const path of candidates) if (await $.fs.exists(path)) { found = path; break }
     const program = worktreeProgram(argv, windows, candidates, found)
-    if ('error' in program) return { error: commandFailed(argv, program.error) }
+    if ('error' in program) return commandNotRun(argv, program.error)
     // the engine gives a child none of the session's variables: the repo's command (an install's add-worktree) reads the session id from them
     const env = await $.process.hookEnv()
     const out = await $.process.run(program.argv, { cwd: top, env, timeoutMs: WORKTREE_COMMAND_TIMEOUT_MS })
     return worktreePathOf(argv, { exitCode: out.exitCode, stdout: String(out.stdout), stderr: String(out.stderr) })
   } catch (err: any) {
-    return { error: commandFailed(argv, errMessage(err)) }
+    return commandNotRun(argv, errMessage(err))
   }
 }
 
@@ -4384,24 +4390,22 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
   const line = (text: string) => ({ ...ran, context: [...(ran.context ?? []), text] })
   // the card the job is for: its words name it, the queue item number only keys the told-failures list
   const card = 'accepted' in via ? via.accepted.card : via.connect
-  let itemId: number | null
-  let error: string | null
+  const itemId: number | null = plan.itemId
+  let failure: WorktreeFailure | null
   let gaveBack: string | null | undefined
   if ('malformed' in plan) {
-    itemId = plan.itemId
-    error = plan.malformed
+    failure = { error: plan.malformed, report: 'unsupported_command' }
   } else {
-    itemId = plan.itemId
     const main = await mainCheckout($)
     // an accept beside a plan or card: the command never runs in a folder that is another repo's
     const folder = 'error' in main ? { error: main.error, other: false } : accepted === null ? null : await folderRepoError($, jobRepoOf(body), main.path)
-    error = folder === null ? null : folder.error
+    failure = folder === null ? null : { error: folder.error, report: 'checkout_unverified' }
     // the folder is proven another repo's checkout: the hook gives the job back itself (a refusal reaches the model as it is, never retried)
     if (folder !== null && folder.other && accepted !== null) {
       const back = await api($, 'POST', accepted.giveBack)
       gaveBack = back.ok ? null : errText(back)
     }
-    if (error === null && !('error' in main)) {
+    if (failure === null && !('error' in main)) {
       const made = await runWorktreeCommand($, plan.argv, main.path)
       if (!('error' in made)) {
         await update($, jobFailuresTold, cur => withoutFailuresOf(cur, plan.itemId))
@@ -4410,20 +4414,20 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
         await update($, cardWorktree, cur => (cur?.card === held ? { ...cur, job: made.path } : cur))
         return line(worktreeReadyLine(card, made.path, plan.worktree, accepted === null))
       }
-      error = made.error
+      failure = made
     }
   }
-  const told = error
+  const { error, report } = failure as WorktreeFailure
   let first = false
   await update($, jobFailuresTold, cur => {
-    first = !failureWasTold(cur, itemId, told)
-    return first ? withFailureTold(cur, itemId, told) : cur
+    first = !failureWasTold(cur, itemId, error)
+    return first ? withFailureTold(cur, itemId, error) : cur
   })
   if (!first) return ran
-  if (gaveBack !== undefined) return line(gaveBackLine(card, told, gaveBack))
+  if (gaveBack !== undefined) return line(gaveBackLine(card, error, gaveBack))
   if ('accepted' in via) return line(worktreeFailedLine(card, error, { giveBack: via.accepted.giveBack }))
-  // A connect's job goes back to the queue with only the error; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
-  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: error } })
+  // A connect's job goes back to the queue with only the code of the failure, never the command or what it printed; the dashboard counts it and holds the job after 3 in a row. A refused give-back is told as it is and never retried.
+  const gave = await api($, 'DELETE', '/api/plan-sessions/me/connect', { query: { target: via.connect }, body: { worktree_error: report } })
   return line(gave.ok ? worktreeFailedLine(card, error) : giveBackFailedLine(card, error, errText(gave)))
 }
 
@@ -6397,7 +6401,7 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
       const notItsRepo = folderIsRepoError(form.repo, folder, form.remote)
       if (notItsRepo !== null) return { error: notItsRepo, isOtherRepo: folderIsOtherRepo(folder, form.remote) }
       const made = await runWorktreeCommand($, cardArgv(form.template, card), top)
-      return 'error' in made ? { ...made, isOtherRepo: false } : made
+      return 'error' in made ? { error: made.error, isOtherRepo: false } : made
     },
     // the shell's folder as the hook began: the plugin's own `cd` does not change what this reads within the hook (EV-1375)
     folders: async () => ({ shell: String(await $.session.cwd()), root: String(await $.session.root()) }),

@@ -108,6 +108,16 @@ for (const surface of SURFACES) {
       expect(JSON.stringify(d.reports)).not.toContain('sk-ant')
     })
 
+    test('a long description leaves the machine as a label of 120 characters', async ($, on) => {
+      on('tool.call', () => BACKGROUNDED as any)
+      answerReportEvents(on)
+      const d = dashboard(on)
+      await startSession($, d, surface)
+      await $.tool.call({ tool: 'Bash', command: 'sleep 99', description: 'wait '.repeat(60), run_in_background: true } as any)
+      await d.clock.settle()
+      expect(activityRows(d).map(r => r.description)).toEqual([`${'wait '.repeat(24).slice(0, 117)}...`])
+    })
+
     test('a signed-in session on no plan (a card or neither) opens a shell row for a backgrounded command and its end closes it (CP-85)', async ($, on) => {
       on('tool.call', () => BACKGROUNDED as any)
       answerReportEvents(on)

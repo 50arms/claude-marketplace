@@ -21,7 +21,7 @@ watch_out_for:
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385, CP-387, CP-389]
+  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385, CP-387, CP-389, CP-413]
   plans: [PLAN-169]
 ---
 
@@ -86,9 +86,25 @@ itself, or an error.
 | the server step or the compaction failed, and the row could not be read | 6 tries of the session's own ("A server that never answers"), then an error |
 | the plugin reloads | "Reload" below |
 
-**An error the dashboard cannot show.** When the row could not be read either, the
-error is shown in the session itself, as a toast and as a line to the agent
-(`tellUnreachableError`).
+**What an error says, and to whom (CP-413).** 50 Arms gets a code and never the words of
+a failure, which can quote a program's output (`hooks/reports/failure-codes.ts`). The
+session keeps both on the run (`failed: {report, reason}`), and tells its agent the words
+(`tellUpdateError`). When the row could not be read either, the dashboard can show
+nothing, so a toast tells the person too.
+
+| Code (`failed`) | The step failed because |
+|---|---|
+| `install_failed` | the install script failed or could not run |
+| `plugin_not_loaded` | the app did not load the installed plugin |
+| `server_start_failed` | the new server did not pass its start check |
+| `server_not_replaced` | the session's own server could not be named, proven or ended |
+| `server_not_current` | the new server did not pass the checks after the end |
+| `compaction_failed` | the compaction or clear failed, was skipped or gave no result |
+| `unknown` | a fault that fits none: an unexpected throw, a reload that cut the server step off, or a failure an earlier plugin version kept in words alone |
+
+`install_failed`, `server_start_failed` and `server_not_replaced` carry the failed
+script's exit status after a colon (`install_failed:1`). The sets are the platform MCP
+package's (`reported-failures.ts` in 50 Arms); 50 Arms keeps any other value as `unknown`.
 
 ## The steps and their reports
 
@@ -152,8 +168,8 @@ moves a failed one on. The session tries it again by itself:
 - **Until the last try** nothing is reported failed and the update counts as under way
   (`updateUnderWay`), so no message says to restart.
 - **The error:** the last try failed, or the script marked the reason `final: true` (the
-  record lists no install of the plugin). `update` is then reported failed with the
-  reason. The next ready still makes one more try.
+  record lists no install of the plugin). `update` is then reported failed with its
+  code, and the agent is told the reason. The next ready still makes one more try.
 
 ## Loading the installed plugin (CP-367)
 

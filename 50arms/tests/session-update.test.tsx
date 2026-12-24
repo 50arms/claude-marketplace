@@ -8,12 +8,12 @@ import { describe, expect, test } from 'claude-code/testing'
 import {
   LOAD_ASKS_MAX,
   LOAD_WAITS_TOTAL_MS,
-  PROGRESS_FAILED_MAX,
   UPDATE_ORDER_PAUSE_MS,
   behindOf,
   compareVersions,
   currentEnd,
   enginePidOf,
+  stepFailureOf,
   failureOutcome,
   holdOf,
   installOutcomeOf,
@@ -22,6 +22,7 @@ import {
   newRun,
   SERVER_TRIES_MAX,
   outdatedSignalOf,
+  owedReport,
   parseRootFile,
   pointerPath,
   progressBody,
@@ -39,11 +40,14 @@ import {
   updateOrderDue,
   updateUnderWay,
 } from '../hooks/update/session-update'
+import { withExitStatus } from '../hooks/reports/failure-codes'
 import type { UpdateRun } from '../hooks/update/session-update'
 
 const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 const CURRENT = { outdated: false, mcp: { version: '0.1.648', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 const release = releaseOfClientVersions({ clientVersions: BEHIND })!
+// a step that failed, with the words of what went wrong
+const why = (reason: string): UpdateRun['failed'] => ({ report: 'unknown', reason })
 const run = (over: Partial<UpdateRun> = {}): UpdateRun => ({ ...newRun(release), busy: false, ...over })
 
 describe('which answer starts an update', () => {
@@ -80,17 +84,17 @@ describe('which answer starts an update', () => {
     expect(startsUpdate(run({ step: 'waiting' }), higher, true)).toBe(true)
     // one owner per step: no step of the run under way works while another release's run would replace it
     for (const step of ['update', 'server', 'compact'] as const) expect(startsUpdate(run({ step, busy: true }), higher, true)).toBe(false)
-    expect(startsUpdate(run({ step: 'server', failed: 'x' }), higher, true)).toBe(true)
+    expect(startsUpdate(run({ step: 'server', failed: why('x') }), higher, true)).toBe(true)
   })
 
   // CP-389
   test('a run that gave up on a silent server starts over when a row read lists the session behind after all, and its last compaction still counts; one with a try to come does not', () => {
-    const gaveUp = run({ step: 'server', failed: 'x', retry: { tries: SERVER_TRIES_MAX, at: null }, tried: { installed: null, at: 5 } })
+    const gaveUp = run({ step: 'server', failed: why('x'), retry: { tries: SERVER_TRIES_MAX, at: null }, tried: { installed: null, at: 5 } })
     expect(startsUpdate(gaveUp, release, true)).toBe(true)
     expect(newRun(release, gaveUp).tried).toEqual({ installed: null, at: 5 })
-    expect(startsUpdate(run({ step: 'server', failed: 'x', retry: { tries: 1, at: 5 } }), release, true)).toBe(false)
+    expect(startsUpdate(run({ step: 'server', failed: why('x'), retry: { tries: 1, at: 5 } }), release, true)).toBe(false)
     // a step stopped by what no try changes is no silent server
-    expect(startsUpdate(run({ step: 'server', failed: 'x', retry: { tries: 1, at: null } }), release, true)).toBe(false)
+    expect(startsUpdate(run({ step: 'server', failed: why('x'), retry: { tries: 1, at: null } }), release, true)).toBe(false)
   })
 })
 
@@ -119,12 +123,12 @@ describe('the plugin\'s own order to compact for a waiting update', () => {
 
 describe('whether an update is under way, so a message names it as the fix', () => {
   test('while it installs, waits for the next compaction or replaces the server, a step the session tries again by itself included', () => {
-    for (const over of [{ step: 'update' }, { step: 'update', failed: 'npm exited 1', retry: { tries: 1, at: 5 } }, { step: 'waiting' }, { step: 'waiting', busy: true }, { step: 'server' }, { step: 'server', failed: 'no new server', retry: { tries: 1, at: 5 } }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(true)
+    for (const over of [{ step: 'update' }, { step: 'update', failed: why('npm exited 1'), retry: { tries: 1, at: 5 } }, { step: 'waiting' }, { step: 'waiting', busy: true }, { step: 'server' }, { step: 'server', failed: why('no new server'), retry: { tries: 1, at: 5 } }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(true)
   })
 
   test('not with no update, after an install or a replacement that failed with no try left, or once the server is replaced', () => {
     expect(updateUnderWay(null)).toBe(false)
-    for (const over of [{ step: 'update', failed: 'npm exited 1', retry: { tries: 7, at: null } }, { step: 'server', failed: 'no new server', retry: { tries: 6, at: null } }, { step: 'compact' }, { step: 'done' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(false)
+    for (const over of [{ step: 'update', failed: why('npm exited 1'), retry: { tries: 7, at: null } }, { step: 'server', failed: why('no new server'), retry: { tries: 6, at: null } }, { step: 'compact' }, { step: 'done' }] as Partial<UpdateRun>[]) expect(updateUnderWay(run(over))).toBe(false)
   })
 })
 
@@ -137,7 +141,7 @@ describe('what a ready does with the run', () => {
   })
 
   test('a failed install starts again; the compaction or clear runs alone', () => {
-    expect(readyAction(run({ step: 'update', failed: 'npm said no' }), true)).toBe('install')
+    expect(readyAction(run({ step: 'update', failed: why('npm said no') }), true)).toBe('install')
   })
 
   test('waiting: the whole server step, but only for a session still listed behind', () => {
@@ -146,19 +150,19 @@ describe('what a ready does with the run', () => {
   })
 
   test('a failed server step is run whole again; a server step cut off with no failure recorded is left alone', () => {
-    expect(readyAction(run({ step: 'server', failed: 'the start check failed' }), true)).toBe('server')
+    expect(readyAction(run({ step: 'server', failed: why('the start check failed') }), true)).toBe('server')
     expect(readyAction(run({ step: 'server' }), true)).toBe('none')
   })
 
   // CP-387: the server that failed may be the very reason the row cannot be read
   test('with no verdict from the row, a server step that failed is run again, and an update that only waits is left alone', () => {
-    expect(readyAction(run({ step: 'server', failed: 'the new server answered nothing' }), null)).toBe('server')
-    expect(readyAction(run({ step: 'server', failed: 'the new server answered nothing' }), false)).toBe('none')
+    expect(readyAction(run({ step: 'server', failed: why('the new server answered nothing') }), null)).toBe('server')
+    expect(readyAction(run({ step: 'server', failed: why('the new server answered nothing') }), false)).toBe('none')
     expect(readyAction(run({ step: 'waiting' }), null)).toBe('none')
   })
 
   test('a failed compaction step is tried again alone, whether or not the session is still listed behind (its server was replaced)', () => {
-    expect(readyAction(run({ step: 'compact', failed: 'the compaction was skipped' }), false)).toBe('compact')
+    expect(readyAction(run({ step: 'compact', failed: why('the compaction was skipped') }), false)).toBe('compact')
     expect(readyAction(run({ step: 'compact' }), true)).toBe('none')
   })
 })
@@ -191,10 +195,10 @@ describe('what a step\'s failure means', () => {
   })
 
   test('a row read saying the session runs current versions ends an update holding a failure, never one a step is working on or one with no failure', () => {
-    expect(currentEnd(run({ step: 'compact', failed: 'x' }))).toEqual(['done'])
-    expect(currentEnd(run({ step: 'server', failed: 'x' }))).toEqual(['compact', 'done'])
-    expect(currentEnd(run({ step: 'update', failed: 'x' }))).toEqual(['update'])
-    expect(currentEnd(run({ step: 'compact', failed: 'x', busy: true }))).toBeNull()
+    expect(currentEnd(run({ step: 'compact', failed: why('x') }))).toEqual(['done'])
+    expect(currentEnd(run({ step: 'server', failed: why('x') }))).toEqual(['compact', 'done'])
+    expect(currentEnd(run({ step: 'update', failed: why('x') }))).toEqual(['update'])
+    expect(currentEnd(run({ step: 'compact', failed: why('x'), busy: true }))).toBeNull()
     // CP-389: the session came up on the versions it must run some other way, so no compaction is left to update it
     expect(currentEnd(run({ step: 'waiting' }))).toEqual([])
     expect(currentEnd(run({ step: 'done' }))).toBeNull()
@@ -203,18 +207,30 @@ describe('what a step\'s failure means', () => {
 })
 
 describe('the progress reports', () => {
-  test('a step is reported by name; `waiting` carries what the install got; a failure carries its reason cut to the route\'s longest', () => {
+  test('a step is reported by name; `waiting` carries what the install got; a failure carries its code', () => {
     expect(progressBody('update', null)).toEqual({ step: 'update' })
     expect(progressBody('waiting', null, { platform_mcp: '0.1.648', plugin: '0.18.3' })).toEqual({ step: 'waiting', installed: { platform_mcp: '0.1.648', plugin: '0.18.3' } })
     expect(progressBody('waiting', null, null)).toEqual({ step: 'waiting' })
-    expect(progressBody('server', 'x'.repeat(PROGRESS_FAILED_MAX + 50))?.failed).toHaveLength(PROGRESS_FAILED_MAX)
-    expect(progressBody('server', 'no start')).toEqual({ step: 'server', failed: 'no start' })
+    expect(progressBody('server', 'server_start_failed:3')).toEqual({ step: 'server', failed: 'server_start_failed:3' })
+  })
+
+  test('the report still owed for a failed step is its code, never its words; the words an earlier plugin version left alone are the unknown failure', () => {
+    const owed = { step: 'update', unreported: 5 } as const
+    expect(owedReport(run({ ...owed, failed: { report: 'install_failed:1', reason: 'npm exited 1' } }))).toEqual({ step: 'update', failed: 'install_failed:1', installed: null })
+    const older = run({ ...owed, failed: 'npm exited 1' as any })
+    expect(owedReport(older)).toEqual({ step: 'update', failed: 'unknown', installed: null })
+    expect(stepFailureOf(older)).toEqual({ report: 'unknown', reason: 'npm exited 1' })
+  })
+
+  test('a code carries the exit status of a program that failed, and none when it gave no such number', () => {
+    expect(withExitStatus('install_failed', 3221225477)).toBe('install_failed:3221225477')
+    for (const none of [null, undefined, 0, -1, 1.5, 10_000_000_000]) expect(withExitStatus('command_failed', none)).toBe('command_failed')
   })
 
   test('a 409 naming the very step sent as the last is taken as already reported; any other refusal is told', () => {
     expect(progressOutcomeOf('waiting', null, true, 200, {}).kind).toBe('recorded')
     expect(progressOutcomeOf('waiting', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'waiting' } }).kind).toBe('already')
-    expect(progressOutcomeOf('waiting', 'why', false, 409, { error: 'restart_out_of_order', message_values: { last: 'waiting' } }).kind).toBe('refused')
+    expect(progressOutcomeOf('waiting', 'unknown', false, 409, { error: 'restart_out_of_order', message_values: { last: 'waiting' } }).kind).toBe('refused')
     // CP-389: `waiting` after a lost `update` report
     expect(progressOutcomeOf('waiting', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'none' } }).kind).toBe('update_missing')
     expect(progressOutcomeOf('server', null, false, 409, { error: 'restart_out_of_order', message_values: { last: 'update' } }).kind).toBe('refused')
@@ -253,8 +269,8 @@ describe('the checks after the end', () => {
 describe('the scripts\' outcomes', () => {
   test('the last printed line is the outcome; a failure names its reason or detail', () => {
     expect(scriptOutcomeOf('the check', 0, 'noise\n{"ok":true,"version":"0.1.9"}\n')).toEqual({ ok: true, data: { ok: true, version: '0.1.9' } })
-    expect(scriptOutcomeOf('the check', 1, '{"ok":false,"reason":"nope"}')).toEqual({ ok: false, reason: 'nope' })
-    expect(scriptOutcomeOf('the check', 1, '{"ok":false,"pending":"0.18.2","reason":"later"}')).toEqual({ ok: false, reason: 'later', pending: '0.18.2' })
+    expect(scriptOutcomeOf('the check', 1, '{"ok":false,"reason":"nope"}')).toEqual({ ok: false, reason: 'nope', exitStatus: 1 })
+    expect(scriptOutcomeOf('the check', 1, '{"ok":false,"pending":"0.18.2","reason":"later"}')).toEqual({ ok: false, reason: 'later', exitStatus: 1, pending: '0.18.2' })
     expect(scriptOutcomeOf('the check', 0, 'no json')).toMatchObject({ ok: false, reason: expect.stringContaining('printed no outcome line') })
     expect(scriptOutcomeOf('the check', 3, '{"ok":true}')).toMatchObject({ ok: false, reason: expect.stringContaining('exited 3') })
   })
@@ -262,7 +278,7 @@ describe('the scripts\' outcomes', () => {
   test('the install\'s outcome carries what was installed, each version or null', () => {
     const line = JSON.stringify({ step: 'update', ok: true, detail: 'installed', installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })
     expect(installOutcomeOf(0, line)).toEqual({ ok: true, installed: { platform_mcp: '0.1.648', plugin: 'skipped' } })
-    expect(installOutcomeOf(1, JSON.stringify({ ok: false, detail: 'npm failed' }))).toEqual({ ok: false, reason: 'npm failed' })
+    expect(installOutcomeOf(1, JSON.stringify({ ok: false, detail: 'npm failed' }))).toEqual({ ok: false, reason: 'npm failed', exitStatus: 1 })
   })
 })
 
