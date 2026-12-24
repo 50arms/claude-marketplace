@@ -1145,8 +1145,9 @@ export function dashboard(
   const turnActivityCalls: { activity: string; since: string }[] = []
   // DX-4235: the report calls and the plugin server's tool calls in the order they were made (`report <METHOD> <path>`, `tool <name>`)
   const sequence: string[] = []
+  const isActivityReport = (a: any) => a.method === 'POST' && a.path === '/api/plan-sessions/me/activity'
   const isReportCall = (a: any) =>
-    (a.method === 'POST' && a.path === '/api/plan-sessions/me/activity') ||
+    isActivityReport(a) ||
     (a.method === 'GET' && (a.path === '/api/plans/mine' || (a.path === '/api/issues' && a.board !== undefined) || a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments' || /^\/api\/plans\/\d+\/connected-session\/detail$/.test(a.path)))
   // ... answered as the real routes answer them (50 Arms plan-sessions-routes, plans/mine, the issues list)
   function reportAnswer(a: any) {
@@ -1343,7 +1344,8 @@ export function dashboard(
     }
     // DX-5549: the agent gate closes every 50arms_api call but the proposal routes (packages/platform-mcp agent-gate.ts); each refused call is still
     // recorded where its suite counts it
-    if (e.server === SERVER && e.tool === '50arms_api' && world.agentGate !== null && !(e.args.method === 'POST' && e.args.path.startsWith('/api/team/agent-proposals')) && !(world.agentGate === 'agent_not_held' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/agent')) {
+    // CP-412: the dashboard's own gate (`agent_not_held`) leaves the activity route open, so a session without its agent still reports its sub-agents (EV-2553)
+    if (e.server === SERVER && e.tool === '50arms_api' && world.agentGate !== null && !(e.args.method === 'POST' && e.args.path.startsWith('/api/team/agent-proposals')) && !(world.agentGate === 'agent_not_held' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/agent') && !(world.agentGate === 'agent_not_held' && isActivityReport(e.args))) {
       if (isContextRead(e.args)) contextReads.push(e.args.path)
       else if (e.args.method === 'DELETE' && e.args.path === '/api/plan-sessions/me/agent') releaseCalls.push({ method: e.args.method, path: e.args.path, background: e.args.background })
       else calls.push({ server: e.server, tool: e.tool, args: e.args })
@@ -2366,7 +2368,9 @@ export async function forceRefresh($: any, d: Dashboard) {
 // DX-4235: what the reports sent, read off the kit's `reports` list: every activity row posted, in order
 export const activityRows = (d: Dashboard): any[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity').flatMap(r => r.body.activities ?? [])
 // CP-258: the live sub-agent lists a new process sent, one per activity report that carried one
-export const liveAgentLists = (d: Dashboard): string[][] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity' && r.body.liveAgents !== undefined).map(r => r.body.liveAgents)
+export const liveAgentLists = (d: Dashboard): string[][] => liveAgentReports(d).map(r => r.liveAgents)
+// CP-412: the same reports whole, with the process start each one names
+export const liveAgentReports = (d: Dashboard): { liveAgents: string[]; processStartedAt: number }[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity' && r.body.liveAgents !== undefined).map(r => r.body)
 // ... and the finished ones among them
 export const finishes = (d: Dashboard): any[] => activityRows(d).filter(r => r.finishedAt !== null)
 

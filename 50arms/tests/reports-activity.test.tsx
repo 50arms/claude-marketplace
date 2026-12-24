@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { LIVENESS_MS, agentRow, endedShells, shellRow } from '../hooks/reports/activity'
-import { test, SURFACES, activityRows, answerEngineClear, answerReportEvents, dashboard, engineClears, finishes, forceRefresh, liveAgentLists, startSession } from './plan-kit'
+import { test, SURFACES, activityRows, answerEngineClear, answerReportEvents, dashboard, engineClears, finishes, forceRefresh, liveAgentLists, liveAgentReports, startSession } from './plan-kit'
 
 const START = { agent_id: 'a1b2c3', agent_type: 'general-purpose' }
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -405,6 +405,8 @@ for (const surface of SURFACES) {
   // CP-258: a new Claude Code process tells the dashboard which sub-agents it has alive, so the rows of the sub-agents the process before it lost end as orphaned.
   describe(`the live sub-agent list of a new process on ${surface}`, () => {
     const start = (d: any, source: string) => ({ source, cwd: '/work', session_id: d.world.sessionId, transcript_path: '/work/main.jsonl' }) as any
+    const ACTIVITY = 'POST /api/plan-sessions/me/activity'
+    const failureToasts = (d: any) => d.toasts.filter((t: string) => t.startsWith('50 Arms live sub-agents report failed'))
     const build = (on: any, options: object = {}) => {
       answerReportEvents(on)
       answerEngineClear(on)
@@ -428,6 +430,16 @@ for (const surface of SURFACES) {
         expect(activityRows(d).map(r => r.activityId)).toEqual(['agent-a1b2c3', 'agent-a1b2c3'])
       })
     }
+
+    // CP-412: a session resumed late has lost its team agent for a moment, so its first read is refused
+    test('a resumed session whose reads are refused for want of a team agent sends its list within 5 s, with no turn or prompt', async ($, on) => {
+      const d = build(on)
+      d.world.agentGate = 'agent_not_held'
+      await startSession($, d, surface)
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.advance(5_000)
+      expect(liveAgentLists(d)).toEqual([[]])
+    })
 
     test('a process that signs in after its start names the sub-agents it has alive by their activity ids', async ($, on) => {
       const d = build(on, { signedOut: 'signed-out' })
@@ -453,17 +465,98 @@ for (const surface of SURFACES) {
       expect(liveAgentLists(d)).toEqual([[]])
     })
 
-    test('a list the dashboard refuses is one toast and is sent again with the next plan load', async ($, on) => {
+    // CP-412: the tests below keep the team agent away, so no plan load can be what sends the list
+    test('a list the dashboard refuses is sent again by itself, naming the sub-agents alive by then and the same process start, with one toast in all', async ($, on) => {
       const d = build(on)
+      d.world.agentGate = 'agent_not_held'
       await startSession($, d, surface)
-      d.world.reportReplies['POST /api/plan-sessions/me/activity'] = { status: 500 }
-      await $.classic.SessionStart(start(d, 'startup'))
+      d.world.reportReplies[ACTIVITY] = { status: 500 }
+      const startedAt = d.clock.now()
+      await $.classic.SessionStart(start(d, 'resume'))
       await d.clock.settle()
-      expect(d.toasts.filter(t => t.startsWith('50 Arms live sub-agents report failed'))).toHaveLength(1)
-      delete d.world.reportReplies['POST /api/plan-sessions/me/activity']
-      await forceRefresh($, d)
-      await forceRefresh($, d)
+      expect(liveAgentReports(d)).toEqual([{ liveAgents: [], processStartedAt: startedAt }])
+      await $.classic.SubagentStart(START)
+      await d.clock.advance(2_000)
+      expect(liveAgentReports(d).slice(1)).toEqual([{ liveAgents: ['agent-a1b2c3'], processStartedAt: startedAt }])
+      delete d.world.reportReplies[ACTIVITY]
+      await d.clock.advance(4_000)
+      expect(liveAgentLists(d)).toHaveLength(3)
+      await d.clock.advance(300_000)
+      expect(liveAgentLists(d)).toHaveLength(3)
+      expect(failureToasts(d)).toHaveLength(1)
+    })
+
+    test('a list that gets no answer within 3 s is sent again', async ($, on) => {
+      const d = build(on)
+      d.world.agentGate = 'agent_not_held'
+      await startSession($, d, surface)
+      d.world.reportReplies[ACTIVITY] = { delayMs: 3_600_000 }
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.advance(3_000)
+      expect(failureToasts(d)).toHaveLength(1)
+      delete d.world.reportReplies[ACTIVITY]
+      await d.clock.advance(2_000)
       expect(liveAgentLists(d)).toEqual([[], []])
+    })
+
+    test('a process Claude Code has not tied to its session yet sends its list within a second of being tied, with no toast', async ($, on) => {
+      const d = build(on)
+      d.world.agentGate = 'agent_not_held'
+      d.unbind()
+      await startSession($, d, surface)
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.advance(10_000)
+      expect(liveAgentLists(d)).toEqual([])
+      d.bind()
+      await d.clock.advance(1_000)
+      expect(liveAgentLists(d)).toEqual([[]])
+      expect(failureToasts(d)).toEqual([])
+    })
+
+    test('a list held back by a server that is not connected goes out once it is, with no toast of its own', async ($, on) => {
+      const d = build(on)
+      d.world.agentGate = 'agent_not_held'
+      await startSession($, d, surface)
+      d.setMcp('down')
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.advance(120_000)
+      d.setMcp('up')
+      const before = liveAgentLists(d).length
+      await d.clock.advance(60_000)
+      expect(liveAgentLists(d).slice(before)).toEqual([[]])
+      expect(failureToasts(d)).toEqual([])
+    })
+
+    test('a signed-out session waits quietly and sends its list after the sign-in, though it holds no team agent yet', async ($, on) => {
+      const d = build(on, { signedOut: 'signed-out' })
+      await startSession($, d, surface)
+      await $.classic.SessionStart(start(d, 'resume'))
+      await d.clock.settle()
+      const before = liveAgentLists(d).length
+      await d.clock.advance(120_000)
+      expect(liveAgentLists(d)).toHaveLength(before)
+      expect(failureToasts(d)).toEqual([])
+      d.world.signedOut = null
+      d.world.agentGate = 'agent_not_held'
+      await forceRefresh($, d)
+      expect(liveAgentLists(d).slice(before)).toEqual([[]])
+    })
+
+    test('a reload of the plugin carries on a list still owed, with the process start it had', async ($, on) => {
+      const d = build(on)
+      d.world.agentGate = 'agent_not_held'
+      d.seedState('liveAgentsReport', { processStartedAt: 1_234, tries: 3, told: true })
+      await startSession($, d, surface)
+      await d.clock.settle()
+      expect(liveAgentReports(d)).toEqual([{ liveAgents: [], processStartedAt: 1_234 }])
+    })
+
+    test('a reload onto this version sends no list for the mark an older version left behind', async ($, on) => {
+      const d = build(on)
+      d.seedState('liveAgentsOwed', true)
+      await startSession($, d, surface)
+      await forceRefresh($, d)
+      expect(liveAgentLists(d)).toEqual([])
     })
   })
 }

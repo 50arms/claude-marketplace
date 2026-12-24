@@ -47,7 +47,7 @@ import { linkRefs } from './plan/card-links'
 import { settleDetached } from './plan/detached'
 import { renderFooter } from './plan/footer'
 import type { Handlers } from './plan/handlers'
-import { STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, shownStatus, startupControl } from './plan/startup'
+import { STARTUP_DEADLINE_MS, STARTUP_IDLE, STARTUP_POLL_MS, StartupFailure, shownStatus, startupControl } from './plan/startup'
 import type { StartupState } from './plan/startup'
 import { CONNECTED_TITLE_MARK, appTitle, eventsReason, eventsWarning, footerLabel, footerTone, needsYouShown, sessionTitle, unmarkedTitle, wholeTitle, type TitleActivity } from './plan/words'
 import {
@@ -84,7 +84,7 @@ import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
 import { blockedOrigin, optionDashboardUrl } from './plan/origin'
 import type { Api } from './plan/load'
-import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
+import { agentBlockOf, agentRefusalOf, connectToolOutcome, connectedCardOf, connectedPlanOf, isServerNotConnected, isSessionNotBound, isSignedOut, outcomeRevokedBy, refusalText, textOutcome, toolOutcome } from './plan/mcp'
 import { AGENT_RELEASE_DEADLINE_MS, AGENT_RELEASE_PATH, AGENT_RELEASE_TIMEOUT_REASON, PERSON_DISCONNECT_PATH, readSessionHolds, releaseFailureToast, revokeFailure } from './plan/agent'
 import { connectTargetOf, planTarget, type ConnectTarget } from './plan/target'
 import { subagentApiConnectRefusal, subagentSessionConnectRefusal } from './plan/subagent-connect'
@@ -120,7 +120,7 @@ import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from
 import type { TurnActivity } from './reports/turn-activity'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
 import type { Counts as BgWaitCounts, Verdict } from './reports/bg-wait-guard'
-import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENESS_MS, agentRow, endedShells, liveAgentsBody, shellRow } from './reports/activity'
+import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENESS_MS, agentRow, endedShells, liveAgentsBody, liveAgentsReportOf, liveAgentsWaitMs, shellRow, type LiveAgentsReport } from './reports/activity'
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
@@ -250,8 +250,8 @@ const compacting = atom({ plugin: '50arms', key: 'compacting' } as const, { main
 // the bare ids of the sub-agents running now: from a sub-agent's start until its stop or the end of its turn (a failed one raises no stop). The session title's building mark shows while it is not empty.
 const runningAgents = atom({ plugin: '50arms', key: 'runningAgents' } as const, [] as string[])
 // a new Claude Code process owes 50 Arms the list of its live sub-agents (sendLiveAgents), so the rows of the sub-agents the process before it lost stop counting as running. Set by the
-// process's first start, taken by the first load that finds the session signed in with its agent; a /clear carries it, so a clear before the sign-in still sends it.
-const liveAgentsOwed = atom({ plugin: '50arms', key: 'liveAgentsOwed' } as const, false)
+// process's first start, emptied once 50 Arms took the list; a /clear carries it, so a clear before that still sends it. Never under the key `liveAgentsOwed`: a session updated in place may still hold an older plugin's true or false there.
+const liveAgentsReport = atom({ plugin: '50arms', key: 'liveAgentsReport' } as const, null as LiveAgentsReport)
 // the reports' memory between events (see ReportState).
 const reports = atom({ plugin: '50arms', key: 'reports' } as const, { agents: {}, shells: [], planId: null } as ReportState)
 // the briefs of the sub-agents that ended in the last few minutes; the held-idle Stop check counts their cards as worked for that long (reports/held-idle.ts).
@@ -352,7 +352,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     startSeen: read($, startSeen),
     compacting: read($, compacting),
     runningAgents: read($, runningAgents),
-    liveAgentsOwed: read($, liveAgentsOwed),
+    liveAgentsReport: read($, liveAgentsReport),
     reports: read($, reports),
     recentBriefs: read($, recentBriefs),
     heldNotices: read($, heldNotices),
@@ -429,7 +429,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, startSeen, () => carried.startSeen),
     update($, compacting, () => carried.compacting),
     update($, runningAgents, () => carried.runningAgents),
-    update($, liveAgentsOwed, () => carried.liveAgentsOwed),
+    update($, liveAgentsReport, () => carried.liveAgentsReport),
     update($, reports, () => carried.reports),
     update($, recentBriefs, () => carried.recentBriefs),
     update($, heldNotices, () => carried.heldNotices),
@@ -734,8 +734,6 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   if (loaded.phase === 'ready') await update($, modelPlan, () => null)
   // signed in, with its team agent: whatever the session's start could not tell it, it is told now. Before the view says so: a hook that finds the session signed in then finds the start waiting, and reads no role by itself
   if (isSignedInWithAgent(loaded)) await giveOwedMantra($)
-  // a new process's live sub-agents go out before the view says the session is signed in, so no sub-agent row of this process is posted ahead of the list that would end it
-  if (isSignedInWithAgent(loaded)) await sendLiveAgents($)
   await update($, view, cur => {
     told = []
     if (loaded.phase === 'load-failed' && cur.phase !== 'load-failed') told.push(`Plan load failed: ${loaded.error}`)
@@ -764,6 +762,8 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   else if (loaded.phase === 'ready') await abortRegistrationWatch($)
   // what the person typed before the sign-in, or while the dashboard could not be reached, is reported now that the session is signed in
   if (loaded.phase === 'ready') detach($, PERSON_TASK, sendPersonReport($))
+  // so is the list of live sub-agents a sign-in was still missing for
+  if (loaded.phase === 'ready') detach($, LIVE_AGENTS_TASK, sendLiveAgents($))
   // the session waits on the ready list from its sign-in on: the loop that clears it after a job starts with it
   await ensureReadyLoop($)
 }
@@ -3651,6 +3651,8 @@ async function onSessionStart($: any, e: any, next: any) {
   await update($, connectHeld, () => null)
   // the reports owed to the loops that made a start of the plugin's own survive a reload (their state does); a timer does not, so they are told again from here (after this hook: the session is not bound inside it)
   $.clock.after(0, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
+  // nor does the timer of a list of live sub-agents 50 Arms has not taken yet
+  $.clock.after(0, () => detach($, LIVE_AGENTS_TASK, sendLiveAgents($)))
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
@@ -5596,9 +5598,10 @@ async function onClassicSessionStart($: any, e: any, next: any) {
   await update($, startSeen, () => true)
   // only a new process may name its live sub-agents: a /clear, a /compact or a typed /resume runs inside the same process (startSeen is carried), whose background sub-agents still run
   if (firstOfProcess && (e.source === 'startup' || e.source === 'resume')) {
-    await update($, liveAgentsOwed, () => true)
-    // a load that found the session signed in before this start ran took nothing: the list goes out now (no sub-agent of this process has started yet)
-    if (isSignedInWithAgent(await read($, view))) detach($, '50 Arms live sub-agents report', sendLiveAgents($))
+    // no sub-agent of this process has started yet, so each one shows its first sign of life after this time
+    const processStartedAt = await $.clock.now()
+    await update($, liveAgentsReport, () => liveAgentsReportOf(processStartedAt))
+    detach($, LIVE_AGENTS_TASK, sendLiveAgents($))
   }
   const clearedHolds = await takeCompactionClearMark($, e, firstOfProcess)
   // a clear that ended the process left the update's last step to this new process: it reports `done` once the server answers (a start is not bound yet)
@@ -6738,26 +6741,56 @@ async function reportActivityOnConnect($: any): Promise<void> {
   await sendTurnActivity($, busy ? 'compacting' : (await read($, turn)).isRunning ? 'in_turn' : 'idle')
 }
 
-// the one report that names the sub-agents this process has alive (`liveAgents`), owed once by a new process (liveAgentsOwed): 50 Arms ends every open sub-agent row of the session the list
-// leaves out as orphaned, which is how the runs a restart lost stop counting as running. Taken by one compare-and-set, so overlapping loads send it once; a send the dashboard did not take (or no
-// answer within LIVE_AGENTS_DEADLINE_MS, so a dead dashboard never holds the load) is owed again to the next signed-in load, and is one toast.
+// The one report that names the sub-agents this process has alive (`liveAgents`), owed by a new process until 50 Arms takes it: 50 Arms ends every older sub-agent row of the session the list leaves out,
+// which is how the runs a restart lost stop counting as running, and learns from it that a new process took over. It waits for no plan load and no team agent, since 50 Arms takes it without one and a session
+// resumed late has none at first. One try at a time, each listing the sub-agents alive at that moment.
+const LIVE_AGENTS_TASK = '50 Arms live sub-agents report'
+let liveAgentsSending = false
+// a send asked for while a try was under way: a sign-in that lands then must not be lost with the refusal the try before it gets
+let liveAgentsAskedAgain = false
+let liveAgentsRetry: { cancel(): void } | null = null
+
 async function sendLiveAgents($: any): Promise<void> {
-  let taken = false
-  await update($, liveAgentsOwed, cur => {
-    taken = cur
-    return false
-  })
-  if (!taken) return
-  const body = liveAgentsBody(await read($, runningAgents))
-  const failure = await withinDeadline(
-    $,
-    LIVE_AGENTS_DEADLINE_MS,
-    api($, 'POST', ACTIVITY_PATH, { body }).then(r => (r.ok ? null : errText(r))),
-    () => `timeout: no answer within ${LIVE_AGENTS_DEADLINE_MS / 1000} s`,
-  )
-  if (failure === null) return
-  await update($, liveAgentsOwed, () => true)
-  $.ui.toast(`50 Arms live sub-agents report failed (${failure.slice(0, TOAST_ERROR_MAX)}): sub-agents a restart lost may still show running; it is sent again with the next plan load`)
+  if (liveAgentsSending) {
+    liveAgentsAskedAgain = true
+    return
+  }
+  liveAgentsSending = true
+  try {
+    do {
+      liveAgentsAskedAgain = false
+      await postLiveAgents($)
+    } while (liveAgentsAskedAgain)
+  } finally {
+    liveAgentsSending = false
+  }
+}
+
+// One try. A session signed out, or without the agent its server asks for, keeps the report for the load that follows its sign-in, and a server older than the plugin for the module's reload; after any other failure
+// the next try is due by itself.
+async function postLiveAgents($: any): Promise<void> {
+  // both asked inside an `update`: a `read` answers what stood as the hook that began this began
+  const owed: LiveAgentsReport = await update($, liveAgentsReport, cur => cur)
+  if (owed === null) return
+  liveAgentsRetry?.cancel()
+  liveAgentsRetry = null
+  const body = liveAgentsBody(await update($, runningAgents, cur => cur), owed.processStartedAt)
+  const r = await withinDeadline($, LIVE_AGENTS_DEADLINE_MS, api($, 'POST', ACTIVITY_PATH, { body }), (): Api => ({ ok: false, status: 0, body: { error: `timeout: no answer within ${LIVE_AGENTS_DEADLINE_MS / 1000} s` } }))
+  if (r.ok) {
+    await update($, liveAgentsReport, () => null)
+    return
+  }
+  if (isSignedOut(r) || outcomeRevokedBy(r) !== null || agentBlockOf(r) !== null) return
+  const retryIn = (ms: number) => void (liveAgentsRetry = $.clock.after(ms, () => detach($, LIVE_AGENTS_TASK, sendLiveAgents($))))
+  // a session that is only starting is no failure: Claude Code has not tied its process to the session, or the plugin's server is not connected (the band's start-up line says that one)
+  const notUpYet = r.unreachable === true || isSessionNotBound(errText(r))
+  if (notUpYet && (await $.clock.now()) < owed.processStartedAt + STARTUP_DEADLINE_MS) return retryIn(STARTUP_POLL_MS)
+  const tries = owed.tries + 1
+  const tells = !owed.told && r.unreachable !== true
+  await update($, liveAgentsReport, () => ({ ...owed, tries, told: owed.told || tells }))
+  // toast: the sub-agents a restart lost still count as running, and nothing else on screen says so
+  if (tells) $.ui.toast(`50 Arms live sub-agents report failed (${errText(r).slice(0, TOAST_ERROR_MAX)}): sub-agents a restart lost may still show running until 50 Arms takes it`)
+  if (r.staleMcp !== true) retryIn(liveAgentsWaitMs(tries))
 }
 
 function postActivity($: any, rows: ActivityChange[]): void {

@@ -46,13 +46,23 @@ export function agentRow(activityId: string, agentType: string | null, at: numbe
   return row('agent', activityId, agentType, null, at, finishedAt)
 }
 
-// A new process's live sub-agents report is posted within this, so a dead dashboard never holds the plan load that sends it.
+// The report of a new process's live sub-agents that 50 Arms is still owed: when the process started, how many tries failed, and whether the person was told of one.
+export type LiveAgentsReport = { processStartedAt: number; tries: number; told: boolean } | null
+export const liveAgentsReportOf = (processStartedAt: number): LiveAgentsReport => ({ processStartedAt, tries: 0, told: false })
+
+// A try with no answer within this has failed, and the next one is due.
 export const LIVE_AGENTS_DEADLINE_MS = 3_000
+export const LIVE_AGENTS_RETRY_MS = 2_000
+export const LIVE_AGENTS_RETRY_MAX_MS = 60_000
+
+// The wait after failed try number `tries` (1 for the first): doubled each time, up to the longest.
+export const liveAgentsWaitMs = (tries: number): number => Math.min(LIVE_AGENTS_RETRY_MS * 2 ** (tries - 1), LIVE_AGENTS_RETRY_MAX_MS)
 
 // The body that names the sub-agents this process has alive by their activity ids (`agent-<id>`), from the bare ids the engine gives: the dashboard ends every open sub-agent row of the
-// session it leaves out (an empty list ends them all). Sent only by a new process: inside one process (a /clear, a /compact) a background sub-agent is still alive whether this plugin saw it or not.
-export function liveAgentsBody(runningBareIds: readonly string[]): { liveAgents: string[] } {
-  return { liveAgents: runningBareIds.map(subagentKey) }
+// session it leaves out (an empty list ends them all) that showed no sign of life since `processStartedAt`, so a copy that lands late ends no sub-agent this process runs. Sent only by a new process: inside
+// one process (a /clear, a /compact) a background sub-agent is still alive whether this plugin saw it or not.
+export function liveAgentsBody(runningBareIds: readonly string[], processStartedAt: number): { liveAgents: string[]; processStartedAt: number } {
+  return { liveAgents: runningBareIds.map(subagentKey), processStartedAt }
 }
 
 // One background shell, keyed by its background task id: the id the Bash result names (`backgroundTaskId`) is the id the engine's
