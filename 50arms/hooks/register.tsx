@@ -117,11 +117,11 @@ import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandb
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
-import { TURN_ACTIVITY_PATH, afterCompaction, nextSince, turnActivityBody } from './reports/turn-activity'
-import type { TurnActivity } from './reports/turn-activity'
+import { NO_TURN_REPORT, TURN_ACTIVITY_PATH, afterCompaction, turnActivityBody, turnWord, turnWordRefused, turnWordTaken } from './reports/turn-activity'
+import type { TurnActivity, TurnReport } from './reports/turn-activity'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
 import type { Counts as BgWaitCounts, Verdict } from './reports/bg-wait-guard'
-import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENESS_MS, agentRow, endedShells, liveAgentsBody, liveAgentsReportOf, liveAgentsWaitMs, shellRow, type LiveAgentsReport } from './reports/activity'
+import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENESS_MS, REPORT_RETRY_MS, agentRow, endedShells, liveAgentsBody, liveAgentsReportOf, reportWaitMs, shellRow, type LiveAgentsReport } from './reports/activity'
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
@@ -174,8 +174,8 @@ const readyShells = atom({ plugin: '50arms', key: 'readyShells' } as const, [] a
 const shellStarts = atom({ plugin: '50arms', key: 'shellStarts' } as const, {} as Record<string, ShellStart>)
 // the events warning last stored (null: none), so its reason is told once on the transition into it.
 const eventsWarned = atom({ plugin: '50arms', key: 'eventsWarned' } as const, null as string | null)
-// the start (epoch ms) of the last turn activity sent to the dashboard, so the next one starts strictly later (it keeps only the newest start). $.state, so a reload keeps it.
-const turnReportedAt = atom({ plugin: '50arms', key: 'turnReportedAt' } as const, null as number | null)
+// the session's newest turn activity, owed until 50 Arms takes it, and when it began, so the next one starts strictly later (50 Arms keeps only the newest start). $.state, so a reload keeps both.
+const turnReport = atom({ plugin: '50arms', key: 'turnReport' } as const, NO_TURN_REPORT as TurnReport)
 // The id the session's MCP server runs under, by the id the engine answers now. A /clear gives the session a new id while its MCP server keeps the id it booted with, and the server writes its
 // per-session files (compaction control, connection record) under its own. `{id}`: the server's id as its row names it; `{failedAt, fault}`: the ask failed (`fault` names why, null when the dashboard answered with no row for the session), retried after MCP_ID_RETRY_MS.
 type McpIds = Record<string, { id: string } | { failedAt: number; fault: string | null }>
@@ -322,7 +322,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     shellStarts: read($, shellStarts),
     bgWaitCounts: read($, bgWaitCounts),
     eventsWarned: read($, eventsWarned),
-    turnReportedAt: read($, turnReportedAt),
+    turnReport: read($, turnReport),
     mcpIds: read($, mcpIds),
     bootEngineId: read($, bootEngineId),
     turn: read($, turn),
@@ -398,7 +398,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, shellStarts, () => carried.shellStarts),
     update($, bgWaitCounts, () => carried.bgWaitCounts),
     update($, eventsWarned, () => carried.eventsWarned),
-    update($, turnReportedAt, () => carried.turnReportedAt),
+    update($, turnReport, () => carried.turnReport),
     update($, mcpIds, () => carried.mcpIds),
     update($, bootEngineId, () => carried.bootEngineId),
     update($, turn, () => carried.turn),
@@ -757,6 +757,8 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   if (loaded.phase === 'ready') detach($, PERSON_TASK, sendPersonReport($))
   // so is the list of live sub-agents a sign-in was still missing for
   if (loaded.phase === 'ready') detach($, LIVE_AGENTS_TASK, sendLiveAgents($))
+  // and the newest turn activity, when it changed before this load or 50 Arms has not taken it yet
+  if (loaded.phase === 'ready') detach($, TURN_TASK, sendTurnReport($))
   // the session waits on the ready list from its sign-in on: the loop that clears it after a job starts with it
   await ensureReadyLoop($)
 }
@@ -3638,6 +3640,8 @@ async function onSessionStart($: any, e: any, next: any) {
   $.clock.after(0, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
   // nor does the timer of a list of live sub-agents 50 Arms has not taken yet
   $.clock.after(0, () => detach($, LIVE_AGENTS_TASK, sendLiveAgents($)))
+  // nor that of a turn activity it has not taken
+  $.clock.after(0, () => detach($, TURN_TASK, sendTurnReport($)))
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
@@ -6706,30 +6710,72 @@ async function movesOffReportedPlan($: any, planId: number): Promise<boolean> {
   return from !== null && from !== planId
 }
 
-async function report($: any, what: string, method: string, path: string, body: object, quietWhenNoRow = false): Promise<void> {
+async function report($: any, what: string, method: string, path: string, body: object): Promise<void> {
   const r = await api($, method, path, { body })
-  // a signed-in session on no plan and no card may hold no `plan_sessions` row (404): that is no failure, it has nothing to report on
-  if (!r.ok && !(quietWhenNoRow && r.status === 404)) $.ui.toast(`50 Arms ${what} report failed: ${errText(r).slice(0, TOAST_ERROR_MAX)}`)
+  if (!r.ok) $.ui.toast(`50 Arms ${what} report failed: ${errText(r).slice(0, TOAST_ERROR_MAX)}`)
 }
 
-// the session's activity (idle, in a turn, compacting) and when it began, for the dashboard's Comments drawer. A session on a plan or holding a
-// stand-alone card has a row to report it on; so may a signed-in session holding only a queued job (its job nudge and stall alarm read these), and one with no
-// row is answered 404, which is quiet. A session not signed in sends nothing. Detached like the other reports; a send the dashboard does not take is one toast (`report`), never swallowed.
-async function reportTurnActivity($: any, activity: TurnActivity): Promise<void> {
-  const v = await read($, view)
-  const onPlanOrCard = v.connected !== null || v.card !== null
-  if (!onPlanOrCard && !isSignedIn(v)) return
-  await sendTurnActivity($, activity, !onPlanOrCard)
-}
+// the session's activity (idle, in a turn, compacting) and when it began: 50 Arms decides by it whether the agent has something to do, and the dashboard's Comments drawer shows it. The newest word is owed
+// (`turnReport`) until 50 Arms takes it or a newer one replaces it, and no event waits on its sending. `connected`: a connect just landed, so the session has a row whatever the view says.
+const TURN_TASK = '50 Arms turn activity report'
+// the word on its way, by its start; `askedAgain`: a send of the same word was asked for meanwhile, and a sign-in that landed then must not be lost with the refusal this try gets
+let turnSending: { since: number; askedAgain: boolean } | null = null
+let turnRetry: { cancel(): void } | null = null
 
-async function sendTurnActivity($: any, activity: TurnActivity, quietWhenNoRow = false): Promise<void> {
+async function reportTurnActivity($: any, activity: TurnActivity, connected = false): Promise<void> {
   const now = await $.clock.now()
-  let since = now
-  await update($, turnReportedAt, last => {
-    since = nextSince(now, last)
-    return since
+  await update($, turnReport, cur => turnWord(cur, activity, now))
+  detach($, TURN_TASK, sendTurnReport($, connected))
+}
+
+// One try. A newer word never waits for an older one still on its way: the server keeps the newest start, whichever lands last.
+async function sendTurnReport($: any, connected = false): Promise<void> {
+  // both asked inside an `update`: a `read` answers what stood as the hook that began this began, and a load that landed since found no word owed
+  const { owed, since } = await update($, turnReport, cur => cur)
+  if (owed === null || since === null) return
+  const v = await update($, view, cur => cur)
+  if (turnSending?.since === since) {
+    turnSending.askedAgain = true
+    return
+  }
+  turnRetry?.cancel()
+  turnRetry = null
+  const retryIn = (ms: number) => void (turnRetry = $.clock.after(ms, () => detach($, TURN_TASK, sendTurnReport($))))
+  const holdsWork = v.connected !== null || v.card !== null
+  if (!connected && !holdsWork && !isSignedIn(v)) {
+    // the first load is still out: looked at again until it lands or fails, with no call made
+    if (v.phase === 'loading') return retryIn(REPORT_RETRY_MS)
+    // signed out, revoked or refused by the classifier: the load that ends it sends the word. A load that only failed says nothing of the session, so the word is tried all the same
+    if (v.phase !== 'load-failed' && v.phase !== 'unreachable') return
+  }
+  const sending = { since, askedAgain: false }
+  turnSending = sending
+  let r: Api
+  try {
+    r = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'PUT', TURN_ACTIVITY_PATH, { body: turnActivityBody(owed, since) }), (): Api => ({ ok: false, status: 0, body: { error: `timeout: no answer within ${REPORT_TIMEOUT_MS / 1000} s` } }))
+  } finally {
+    if (turnSending === sending) turnSending = null
+  }
+  // a signed-in session on no plan and no card may hold no `plan_sessions` row (404): that is no failure, it has nothing to report on
+  if (r.ok || (r.status === 404 && !connected && !holdsWork)) {
+    await update($, turnReport, cur => turnWordTaken(cur, since))
+    return
+  }
+  if (isSignedOut(r) || outcomeRevokedBy(r) !== null || agentBlockOf(r) !== null) {
+    if (sending.askedAgain) await sendTurnReport($)
+    return
+  }
+  // a session that is only starting is no failure to tell: the band's start-up line says it
+  const tells = r.unreachable !== true && !isSessionNotBound(errText(r))
+  let first = false
+  const after = await update($, turnReport, cur => {
+    first = tells && cur.since === since && !cur.told
+    return turnWordRefused(cur, since, tells)
   })
-  detach($, '50 Arms turn activity report', report($, 'turn activity', 'PUT', TURN_ACTIVITY_PATH, turnActivityBody(activity, since), quietWhenNoRow))
+  // toast: 50 Arms may take a working agent for idle, or an idle one for working, and nothing else on screen says so
+  if (first) $.ui.toast(`${TURN_TASK} failed: ${errText(r).slice(0, TOAST_ERROR_MAX)}`)
+  // a server older than the plugin refuses every try the same way: the next word asks it again
+  if (after.since === since && r.staleMcp !== true) retryIn(reportWaitMs(after.tries))
 }
 
 // The main agent's compaction ended (finished, skipped or failed): back to the turn it interrupted, else idle.
@@ -6741,7 +6787,7 @@ async function reportCompactionEnd($: any): Promise<void> {
 // activity is sent now. The view is not loaded yet at this point (its refresh is detached), so the send does not wait on it.
 async function reportActivityOnConnect($: any): Promise<void> {
   const busy = await mainIsCompacting($)
-  await sendTurnActivity($, busy ? 'compacting' : (await read($, turn)).isRunning ? 'in_turn' : 'idle')
+  await reportTurnActivity($, busy ? 'compacting' : (await read($, turn)).isRunning ? 'in_turn' : 'idle', true)
 }
 
 // The one report that names the sub-agents this process has alive (`liveAgents`), owed by a new process until 50 Arms takes it: 50 Arms ends every older sub-agent row of the session the list leaves out,
@@ -6793,7 +6839,7 @@ async function postLiveAgents($: any): Promise<void> {
   await update($, liveAgentsReport, () => ({ ...owed, tries, told: owed.told || tells }))
   // toast: the sub-agents a restart lost still count as running, and nothing else on screen says so
   if (tells) $.ui.toast(`50 Arms live sub-agents report failed (${errText(r).slice(0, TOAST_ERROR_MAX)}): sub-agents a restart lost may still show running until 50 Arms takes it`)
-  if (r.staleMcp !== true) retryIn(liveAgentsWaitMs(tries))
+  if (r.staleMcp !== true) retryIn(reportWaitMs(tries))
 }
 
 function postActivity($: any, rows: ActivityChange[]): void {

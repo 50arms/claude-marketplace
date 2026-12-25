@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { STARTUP_DEADLINE_MS } from '../hooks/plan/startup'
 import { staleMcpLine } from '../hooks/relay/refusal'
-import { LIVENESS_MS, agentRow, endedShells, liveAgentsWaitMs, shellRow } from '../hooks/reports/activity'
+import { LIVENESS_MS, agentRow, endedShells, reportWaitMs, shellRow } from '../hooks/reports/activity'
 import { test, SURFACES, activityRows, answerEngineClear, answerReportEvents, dashboard, engineClears, finishes, forceRefresh, liveAgentLists, liveAgentReports, startSession } from './plan-kit'
 
 const START = { agent_id: 'a1b2c3', agent_type: 'general-purpose' }
@@ -40,8 +40,8 @@ describe('the activity rows (pure)', () => {
   })
 })
 
-test('the waits between the tries of the live sub-agent list double from 2 s and are never longer than a minute', () => {
-  expect([1, 2, 3, 4, 5, 6, 50].map(liveAgentsWaitMs)).toEqual([2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000])
+test('the waits between the tries of an owed report double from 2 s and are never longer than a minute', () => {
+  expect([1, 2, 3, 4, 5, 6, 50].map(reportWaitMs)).toEqual([2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000])
 })
 
 for (const surface of SURFACES) {
