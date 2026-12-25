@@ -123,6 +123,9 @@ export type PromptState = { open: { key: string; tool: string; at: number }[]; w
 // what the session's person typed last, as 50 Arms is still owed it (null: it has it), which message that is, whether the person was told it has not arrived, its failed sends, and the copy kept in $.store for the session's next process (hooks/reports/person-message.ts).
 export type PersonReport = { owed: 'ready' | 'other' | null; seq: number; told: boolean; tries: number; saved: 'ready' | 'other' | null }
 
+// the session's newest turn activity (hooks/reports/turn-activity.ts): the word 50 Arms has not taken yet (`owed`, null once it has), when the newest word began (epoch ms, null before the first; the next one begins strictly later), how many tries failed, and whether the person was told of one
+export type TurnReport = { owed: 'idle' | 'in_turn' | 'compacting' | null; since: number | null; tries: number; told: boolean }
+
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null }
 
 // what a background task's start leaves for the line that names it while it holds the ready loop's clear: its call's redacted description (null: it gave none) and when it started (epoch ms)
@@ -465,8 +468,8 @@ declare module 'claude-code' {
       compacting: CompactingState
       // the reports' memory (see ReportState).
       reports: ReportState
-      // the start (epoch ms) of the last turn activity sent to the dashboard (null: none yet), so the next one starts strictly later.
-      turnReportedAt: number | null
+      // the newest turn activity and whether 50 Arms still owes taking it (see TurnReport); a module reload keeps it.
+      turnReport: TurnReport
       // the relay's undelivered events, in the order the server sent them (see PendingEvent).
       relayOutbox: PendingEvent[]
       // the newest record meant only for an idle session, taken from the stream and held until the session has stayed idle for a whole wait of the relay (null: none); a newer one replaces it.

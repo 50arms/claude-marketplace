@@ -22,7 +22,7 @@ watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-10106]
+  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -89,6 +89,9 @@ that would lose the result of a background command the sub-agent started.
     `background_tasks` no longer lists it as running;
   - a running sub-agent's own tool calls re-post it as alive, at most once per 60 s;
   - a new process's list of live sub-agents, described next.
+- **Turn activity** (`PUT /api/plan-sessions/me/turn-activity`,
+  `hooks/reports/turn-activity.ts`): whether the session is idle, in a turn or compacting,
+  and since when; described below.
 - **Relay hold** (`PUT /api/plan-sessions/me/relay-hold`, `hooks/reports/relay-hold.ts`): a
   session a person stopped holds the relay's messages until that person writes. The report
   names when that began, how many events wait and the code `stopped_without_input`, never
@@ -127,6 +130,33 @@ no turn for hours.
 - A `/clear`, a compaction, a `/resume` typed inside the process and a plugin reload owe no
   new list: the process, and so its sub-agents, live on.
 - Tests: `50arms/tests/reports-activity.test.tsx`.
+
+### The turn activity (DX-5694, CP-422)
+
+50 Arms decides from this report whether an agent has something to do. A lost turn start
+makes a working agent read as idle, and on a connected machine 50 Arms ends the program of
+an agent that stays idle; a lost turn end keeps an idle agent's place taken. So the newest
+**word** (the activity and when it began) is owed until 50 Arms takes it.
+
+- **Only the newest word counts.** `$.state.turnReport` holds one word; the next change
+  replaces it, taken or not. A newer word goes out at once, never behind an older one still
+  on its way.
+- **A copy sent again keeps the time its word began.** 50 Arms stores a word only when it
+  began later than the stored one, so a late copy never lands over a newer word. Each word
+  begins at least 1 ms after the one before it (`nextSince`).
+- **Until it is taken.** A failed try is repeated after 2 s, doubling to 60 s
+  (`reportWaitMs`, shared with the list of live sub-agents), and the person is told once per
+  word. A try with no answer in 20 s has failed. A platform server older than the plugin is
+  asked once per word.
+- **Before the first plan load** nothing is sent; the load that lands sends the word, with
+  the time it began. When that load fails, the word is tried all the same.
+- **Signed out, or refused for want of a team agent**, it waits for the next load that
+  succeeds.
+- A session on no plan and no card may have no row to report on: 50 Arms answers 404, and
+  the word is dropped quietly.
+- A plan or card connect sends the current activity again as a new word, since the row it
+  connects may hold a stale one.
+- Tests: `50arms/tests/turn-activity.test.tsx`.
 
 ### When a sub-agent's run ends (CP-138, CP-210, EV-2645)
 

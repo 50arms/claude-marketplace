@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { afterCompaction, nextSince, turnActivityBody } from '../hooks/reports/turn-activity'
 import { toolName } from '../hooks/plan/config'
-import { HOME_DIR, SURFACES, answerPlanConnect, dashboard, planNumberOf, sha256Hex, startSession, test } from './plan-kit'
+import { HOME_DIR, SURFACES, answerPlanConnect, dashboard, forceRefresh, planNumberOf, sha256Hex, startSession, test } from './plan-kit'
 
 const COMPACTED = { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }
 const TRANSCRIPT = [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }]
@@ -70,7 +70,7 @@ describe('the turn activity body (pure)', () => {
 
 for (const surface of SURFACES) {
   describe(`the turn activity reports on ${surface}`, () => {
-    async function started($: any, on: any, compact: () => unknown = () => COMPACTED, onPlan = true, onCard = false, options: object = {}) {
+    async function started($: any, on: any, compact: () => unknown = () => COMPACTED, onPlan = true, onCard = false, options: object = {}, prepare: (d: any) => void = () => {}) {
       on('classic.SessionStart', () => ({}) as any)
       on('classic.PreCompact', () => ({}) as any)
       on('session.compact', async () => compact() as any)
@@ -82,6 +82,7 @@ for (const surface of SURFACES) {
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       if (!onPlan) d.world.planId = null
       if (onCard) d.world.card = { id: CARD_ID, title: CARD_TITLE }
+      prepare(d)
       await startSession($, d, surface)
       return d
     }
@@ -217,6 +218,145 @@ for (const surface of SURFACES) {
       await $.turn.complete(TURN)
       await d.clock.settle()
       expect(d.turnActivity).toEqual([])
+    })
+
+    describe('a word 50 Arms has not taken yet (CP-422)', () => {
+      const failureToasts = (d: any) => d.toasts.filter((t: string) => t.startsWith('50 Arms turn activity report failed'))
+      const nowOf = (d: any) => new Date(d.clock.now()).toISOString()
+      const startedPrepared = ($: any, on: any, prepare: (d: any) => void, options: object = {}) => started($, on, () => COMPACTED, true, false, options, prepare)
+
+      test('a turn start whose report is lost is sent again while the turn runs, with the time the turn began, and never again once taken', async ($, on) => {
+        const d = await started($, on)
+        await d.clock.advance(1_000)
+        const word = { activity: 'in_turn', since: nowOf(d) }
+        d.world.reportReplies[PUT] = { status: 502 }
+        await $.turn.start(START)
+        await d.clock.settle()
+        delete d.world.reportReplies[PUT]
+        await d.clock.advance(10_000)
+        expect(d.turnActivity).toEqual([word, word])
+        await d.clock.advance(300_000)
+        expect(d.turnActivity).toEqual([word, word])
+        expect(failureToasts(d)).toHaveLength(1)
+      })
+
+      test('a lost turn start is dropped once the turn has ended: only the end is sent again', async ($, on) => {
+        const d = await started($, on)
+        d.world.reportReplies[PUT] = { status: 502 }
+        await $.turn.start(START)
+        await d.clock.advance(500)
+        const word = { activity: 'idle', since: nowOf(d) }
+        await $.turn.complete(TURN)
+        await d.clock.settle()
+        delete d.world.reportReplies[PUT]
+        const before = d.turnActivity.length
+        await d.clock.advance(300_000)
+        expect(d.turnActivity.slice(before)).toEqual([word])
+      })
+
+      test('an older word that 50 Arms takes late leaves the newer one to be sent again', async ($, on) => {
+        const d = await started($, on)
+        d.world.reportReplies[PUT] = { delayMs: 1_000 }
+        await $.turn.start(START)
+        await d.clock.settle()
+        d.world.reportReplies[PUT] = { status: 502 }
+        await $.turn.complete(TURN)
+        await d.clock.settle()
+        delete d.world.reportReplies[PUT]
+        const before = d.turnActivity.length
+        await d.clock.advance(60_000)
+        expect(sent(d).slice(before)).toEqual(['idle'])
+      })
+
+      test('a turn that begins before the plan has loaded is reported once it has, with the time the turn began', async ($, on) => {
+        const d = await startedPrepared($, on, prepared => void (prepared.world.contextDelayMs = 5_000))
+        const word = { activity: 'in_turn', since: nowOf(d) }
+        await $.turn.start(START)
+        await d.clock.settle()
+        expect(d.turnActivity).toEqual([])
+        await d.clock.advance(30_000)
+        expect(d.turnActivity).toEqual([word])
+      })
+
+      test('a turn that began and ended before the plan has loaded is reported by its end alone', async ($, on) => {
+        const d = await startedPrepared($, on, prepared => void (prepared.world.contextDelayMs = 5_000))
+        await $.turn.start(START)
+        await $.turn.complete(TURN)
+        await d.clock.settle()
+        expect(d.turnActivity).toEqual([])
+        await d.clock.advance(30_000)
+        expect(sent(d)).toEqual(['idle'])
+      })
+
+      test('a turn that begins while the plan cannot be loaded is reported all the same', async ($, on) => {
+        const d = await startedPrepared($, on, prepared => void (prepared.world.routeThrows['GET /api/plan-sessions/me'] = 'request timed out'))
+        await $.turn.start(START)
+        await d.clock.advance(5_000)
+        expect(sent(d)).toEqual(['in_turn'])
+      })
+
+      test('a signed-out session waits quietly, and its sign-in sends the newest word alone', async ($, on) => {
+        const d = await startedPrepared($, on, () => {}, { signedOut: 'lapsed' })
+        await $.turn.start(START)
+        await $.turn.complete(TURN)
+        await d.clock.advance(120_000)
+        expect(d.turnActivity).toEqual([])
+        d.world.signedOut = null
+        await forceRefresh($, d)
+        expect(sent(d)).toEqual(['idle'])
+        expect(failureToasts(d)).toEqual([])
+      })
+
+      test('a plan load that lands while a word is on its way sends no second copy', async ($, on) => {
+        const d = await started($, on)
+        d.world.reportReplies[PUT] = { delayMs: 2_000 }
+        await $.turn.start(START)
+        await d.clock.settle()
+        await forceRefresh($, d)
+        await d.clock.advance(60_000)
+        expect(sent(d)).toEqual(['in_turn'])
+      })
+
+      test('a plan load that lands while a word is on its way sends it again when that try is then refused for want of a team agent', async ($, on) => {
+        const d = await started($, on)
+        d.world.reportReplies[PUT] = { delayMs: 2_000, status: 403, body: { error: 'agent_not_held', state: 'agent_not_held' } }
+        await $.turn.start(START)
+        await d.clock.settle()
+        delete d.world.reportReplies[PUT]
+        await forceRefresh($, d)
+        expect(sent(d)).toEqual(['in_turn'])
+        await d.clock.advance(2_000)
+        expect(sent(d)).toEqual(['in_turn', 'in_turn'])
+      })
+
+      test('words 50 Arms took are not sent again by a later plan load', async ($, on) => {
+        const d = await started($, on)
+        await $.turn.start(START)
+        await $.turn.complete(TURN)
+        await d.clock.settle()
+        await forceRefresh($, d)
+        await d.clock.advance(300_000)
+        expect(sent(d)).toEqual(['in_turn', 'idle'])
+      })
+
+      test('a platform server older than the plugin is asked once per word', async ($, on) => {
+        const d = await started($, on)
+        d.setMcp('strictKeys')
+        await $.turn.start(START)
+        await d.clock.advance(300_000)
+        expect(d.backgroundRefusals.filter((c: string) => c === PUT)).toHaveLength(1)
+      })
+
+      test('a reload of the plugin carries on a word still owed, with the time it had', async ($, on) => {
+        // the load fails, so it cannot be what sends the word
+        const d = await startedPrepared($, on, prepared => {
+          prepared.world.routeThrows['GET /api/plan-sessions/me'] = 'request timed out'
+          prepared.seedState('turnReport', { owed: 'in_turn', since: 1_234, tries: 2, told: true })
+        })
+        await d.clock.advance(5_000)
+        expect(d.turnActivity).toEqual([{ activity: 'in_turn', since: new Date(1_234).toISOString() }])
+        expect(failureToasts(d)).toEqual([])
+      })
     })
 
     describe('a plan connect reports the current activity', () => {

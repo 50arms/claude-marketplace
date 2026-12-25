@@ -1499,6 +1499,7 @@ export function dashboard(
       // CP-149: a session on no plan and no card has no plan_sessions row unless the test says it holds a queued job (`holdsQueuedJob`): the dashboard answers 404 and records nothing
       if (world.planId === null && world.card === null && world.holdsQueuedJob !== true) return { value: reply({ error: 'session_not_found' }, 404) }
       turnActivityCalls.push({ activity: e.args.body.activity, since: e.args.body.since })
+      if (over?.delayMs !== undefined) await clock.sleep(over.delayMs)
       if (over?.deny !== undefined) return { deny: over.deny }
       if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'turn activity boom' }, over.status) }
       return { value: reply({ status: 'updated' }) }
