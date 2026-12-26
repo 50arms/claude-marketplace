@@ -1,8 +1,11 @@
 // What the session's person typed, as 50 Arms is told it (pure; every `$` call is in register.tsx). Only the plugin sees what is typed, so it reports each typed message: `ready` when that one word
-// is the whole message, `other` for anything else. Never the words themselves. The report has one effect: `other` takes back the agent's agreement to clear the conversation while that clear has not run, so it cannot wipe what was just typed.
+// is the whole message, `other` for anything else. Never the words themselves. The report changes one thing at 50 Arms: `other` takes back the agent's agreement to clear the conversation while that clear has not run, so it cannot wipe what was just typed.
+// 50 Arms can answer it with a text for the model to read beside that message.
 //
 // The newest message is kept until 50 Arms has it: a later one replaces it, since only the last one says whether that clear may still run.
 
+import type { Item } from '../bundle/fit'
+import { ENTRY_MAX_CHARS, splitText } from '../bundle/bundle'
 import type { PersonReport } from '../../types'
 
 export type { PersonReport }
@@ -44,6 +47,18 @@ export const storedMessageOf = (record: unknown): PersonMessage | null => {
   const message = (record as { message?: unknown } | null | undefined)?.message
   return message === 'ready' || message === 'other' ? message : null
 }
+
+// The text 50 Arms answers a report with for the model to read beside the message (what changed on the screen the agent guides, say), already worded for it; null when it has nothing to tell.
+export const contextAnswered = (body: unknown): string | null => {
+  const context = (body as { context?: unknown } | null | undefined)?.context
+  return typeof context === 'string' && context !== '' ? context : null
+}
+
+// The texts that wait for a message, as the entries that message carries
+export const contextItems = (texts: readonly string[]): Item[] => texts.flatMap(text => splitText(text, ENTRY_MAX_CHARS)).map(text => ({ text, role: false }))
+
+// The texts still waiting once a message carried `told`: one that came meanwhile stays
+export const contextsLeft = (waiting: string[], told: readonly string[]): string[] => waiting.filter(text => !told.includes(text))
 
 // What the person is told once per message while 50 Arms has not taken its report.
 export const personNotToldLine = (message: PersonMessage, why: string): string =>

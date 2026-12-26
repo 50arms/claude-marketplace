@@ -15,6 +15,9 @@ const say = ($: any, text: string, origin: object = TYPED) => $.prompt.submit({ 
 const reported = (d: any): string[] => d.world.personMessages
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', title: 'PLAN-23: 50 Arms plugin' } as any
 const modelConnect = (on: any) => on('tool.call', { tool: CONNECT.tool }, () => ({ result: {}, text: JSON.stringify(APPROVAL_REQUIRED), isError: false }) as any)
+// 50 Arms answers the report with a text for the model
+const answerWith = (d: any, context: string, delayMs?: number) => (d.world.reportReplies[ROUTE] = { status: 200, delayMs, body: { clear_withdrawn: false, context } })
+const timesTold = (r: any, text: string): number => (r.context ?? []).filter((c: string) => c === text).length
 const taken = (d: any): string[] => d.world.personMessagesTaken
 
 // the person approves the sign-in, and the round that waits for it answers
@@ -106,6 +109,60 @@ describe('a report 50 Arms did not take', () => {
     await say($, 'ready')
     await d.clock.settle()
     expect(storedMessageOf(d.stored.get(personReportKey(HOST)))).toBe('ready')
+  })
+})
+
+describe('the text 50 Arms answers a report with', () => {
+  const CHANGED = 'person: clicked SLN-16521'
+  // a message spoken on a voice call: the person's own origin, behind the note Claude Code puts in front of it
+  const SPOKEN = `<system-reminder>\nThe first line of text after this note that is not a system reminder came from a voice call that the user started from this session.\n</system-reminder>\n\n\nwhy this one?`
+
+  test('reaches the model with the typed or spoken message it answers, and with no later one', async ($, on) => {
+    const d = dashboard(on, {})
+    await startSession($, d, 'desktop')
+    for (const text of ['why this one?', SPOKEN]) {
+      answerWith(d, CHANGED)
+      expect(timesTold(await say($, text), CHANGED)).toBe(1)
+      delete d.world.reportReplies[ROUTE]
+      expect(timesTold(await say($, 'and then?'), CHANGED)).toBe(0)
+    }
+  })
+
+  // 4 s is past the message's own wait, 25 s past the send's deadline too
+  for (const late of [4 * S, 25 * S]) {
+    test(`that comes ${late / S} s after its message is told with the next message, once`, async ($, on) => {
+      const d = dashboard(on, {})
+      await startSession($, d, 'desktop')
+      answerWith(d, CHANGED, late)
+      const first = say($, 'why this one?')
+      await d.clock.advance(3 * S)
+      expect(timesTold(await first, CHANGED)).toBe(0)
+      delete d.world.reportReplies[ROUTE]
+      await d.clock.advance(late)
+      await d.clock.settle()
+      expect(timesTold(await say($, 'hello?'), CHANGED)).toBe(1)
+      expect(timesTold(await say($, 'thanks'), CHANGED)).toBe(0)
+    })
+  }
+
+  test('waits for the next message when its own did not enter the session', async ($, on) => {
+    const d = dashboard(on, {})
+    await startSession($, d, 'desktop')
+    answerWith(d, CHANGED)
+    d.relay.dropPrompts('blocked')
+    await say($, 'why this one?')
+    d.relay.acceptPrompts()
+    delete d.world.reportReplies[ROUTE]
+    expect(timesTold(await say($, 'why this one?'), CHANGED)).toBe(1)
+  })
+
+  test('is none in a refusal, whatever its body holds', async ($, on) => {
+    const d = dashboard(on, {})
+    await startSession($, d, 'desktop')
+    d.world.reportReplies[ROUTE] = { status: 503, body: { error: 'down', context: CHANGED } }
+    expect(timesTold(await say($, 'why this one?'), CHANGED)).toBe(0)
+    delete d.world.reportReplies[ROUTE]
+    expect(timesTold(await say($, 'hello?'), CHANGED)).toBe(0)
   })
 })
 
