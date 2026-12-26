@@ -149,9 +149,9 @@ describe('the text 50 Arms answers a report with', () => {
     const d = dashboard(on, {})
     await startSession($, d, 'desktop')
     answerWith(d, CHANGED)
-    d.dropPrompts('blocked')
+    d.relay.dropPrompts('blocked')
     await say($, 'why this one?')
-    d.acceptPrompts()
+    d.relay.acceptPrompts()
     delete d.world.reportReplies[ROUTE]
     expect(timesTold(await say($, 'why this one?'), CHANGED)).toBe(1)
   })
