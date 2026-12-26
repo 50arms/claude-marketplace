@@ -18,7 +18,7 @@ import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, 
 import type { Loud } from './bundle/reports'
 import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, holdEndsDelivered, hookTold, isHeard, isRoleTold, keepItems, lacksMoments, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, textsWait, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
-import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, opened, retryDelay, settled } from './permission/prompts'
+import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, isFinalRefusal, opened, retryDelay, settled } from './permission/prompts'
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
@@ -5799,7 +5799,7 @@ async function syncPrompts($: any, force = false): Promise<void> {
   await sendPrompt($)
 }
 
-// The newest unsent report goes out, single-flight, until 50 Arms takes it. A failure that may pass (the dashboard unreachable, a 5xx) keeps it and tries again; a session with no key, a revoked one or a refusal that
+// The newest unsent report goes out, single-flight, until 50 Arms takes it. A failure that may pass (the dashboard unreachable, a 5xx, another write in the way) keeps it and tries again; a session with no key, a revoked one or a refusal that
 // no retry changes ends it, the last with a toast, since a report 50 Arms does not take is never swallowed.
 async function sendPrompt($: any): Promise<void> {
   if (promptSending) return
@@ -5816,7 +5816,7 @@ async function sendPrompt($: any): Promise<void> {
         await done()
         continue
       }
-      if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) {
+      if (isFinalRefusal(r.status, r.body?.error)) {
         await done()
         $.ui.toast(`50 Arms did not take the report of an open permission prompt: ${errText(r)}`.slice(0, FAILURE_TOAST_MAX))
         continue

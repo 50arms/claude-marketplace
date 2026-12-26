@@ -67,4 +67,7 @@ export const delivered = (s: PromptState, r: PromptReport): PromptState => (s.pe
 
 export const failedSend = (s: PromptState, r: PromptReport): PromptState => (s.pending !== null && s.pending.reportedAt === r.reportedAt ? { ...s, tries: s.tries + 1 } : s)
 
+// whether 50 Arms refused a report for good, so no retry changes the answer: a 4xx, save a timeout (408), a rate limit (429) and the 409 that says another write held the session's record and nothing was saved
+export const isFinalRefusal = (status: number, error: unknown): boolean => status >= 400 && status < 500 && status !== 408 && status !== 429 && !(status === 409 && error === 'write_busy')
+
 export const retryDelay = (tries: number): number => Math.min(PROMPT_RETRY_MS * 2 ** Math.max(tries - 1, 0), PROMPT_RETRY_MAX_MS)
