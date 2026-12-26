@@ -86,6 +86,7 @@ for (const surface of SURFACES) {
       return d
     }
     const reported = (d: any) => d.world.permissionPrompts as { open_since: string | null; reported_at: string }[]
+    const reportToasts = (d: any) => d.toasts.filter((t: string) => t.startsWith('50 Arms did not take the report of an open permission prompt'))
 
     test('a prompt still open after 10 seconds is reported with the time it opened; one answered sooner is never reported', async ($, on) => {
       const d = await started($, on)
@@ -211,6 +212,30 @@ for (const surface of SURFACES) {
       const sent = reported(d).length
       await d.clock.advance(120 * S)
       expect(reported(d).length).toBe(sent)
+    })
+
+    test('a report answered 409 write_busy is kept and sent again until 50 Arms takes it', async ($, on) => {
+      const d = await started($, on)
+      const t0 = d.clock.now()
+      d.world.reportReplies['PUT /api/plan-sessions/me/permission-prompt'] = { status: 409, body: { error: 'write_busy' } }
+      await ask($)
+      await d.clock.advance(11 * S)
+      expect(reported(d)).toHaveLength(1)
+      expect(reportToasts(d)).toEqual([])
+      delete d.world.reportReplies['PUT /api/plan-sessions/me/permission-prompt']
+      await d.clock.advance(70 * S)
+      expect(d.world.permissionPromptStored?.open_since).toBe(ISO(t0))
+    })
+
+    test('a report refused with any other 409 is dropped with one toast', async ($, on) => {
+      const d = await started($, on)
+      d.world.reportReplies['PUT /api/plan-sessions/me/permission-prompt'] = { status: 409, body: { error: 'some_other_conflict' } }
+      await ask($)
+      await d.clock.advance(11 * S)
+      await d.clock.advance(120 * S)
+      expect(reported(d)).toHaveLength(1)
+      expect(reportToasts(d)).toHaveLength(1)
+      expect(reportToasts(d)[0]).toContain('some_other_conflict')
     })
 
     test('a newer report replaces one 50 Arms has not taken', async ($, on) => {
