@@ -127,8 +127,8 @@ import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
 import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
 import type { Briefs, Read } from './reports/briefs'
-import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
-import type { PersonReport } from './reports/person-message'
+import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, contextAnswered, contextItems, contextsLeft, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
+import type { PersonMessage, PersonReport } from './reports/person-message'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 
 // $.state atoms: the engine's scan reads an atom's plugin and key only from a const in the file that
@@ -365,6 +365,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     behavior: read($, behavior),
     permissionPrompts: read($, permissionPrompts),
     personReport: read($, personReport),
+    personContexts: read($, personContexts),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
 }
@@ -441,6 +442,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, behavior, () => carried.behavior),
     update($, permissionPrompts, () => carried.permissionPrompts),
     update($, personReport, () => carried.personReport),
+    update($, personContexts, () => carried.personContexts),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
@@ -5101,12 +5103,20 @@ async function onPromptStamp($: any, e: any, next: any) {
   // the clock is stamped and the start taken (`promptItems`) in the one order of arrival, before the start's own slow reads: of two prompts landing together, whoever takes the first stamp also takes the start
   // the stamp is the plugin's own line, no bundle text. It comes first, and it is no item of `hookTells`: kept for a later hook it would tell the wrong time
   const stamp = await timeLine($)
-  const told = await hookTells($, budget, MAIN_KEY, async () => ({ items: await promptItems($, e, budget) }))
-  await reporting
+  // the report's own answer can hold a text for the model, so it is waited for before what this prompt tells is settled; a text whose answer comes later waits for the next prompt
+  let answered: string[] = []
+  const told = await hookTells($, budget, MAIN_KEY, async () => {
+    const items = await promptItems($, e, budget)
+    await reporting
+    answered = await personContextsNow($)
+    return { items: [...items, ...contextItems(answered)] }
+  })
   let entered = false
   try {
     const r = await next({ ...e, context: [...(e.context ?? []), stamp, ...told.items.map(i => i.text)] })
     entered = r?.drop === undefined
+    // only a prompt that entered carried them: after any other, and one whose hook the engine gave up, they still wait
+    if (entered && answered.length > 0 && !budget.isStopped()) await update($, personContexts, cur => contextsLeft(cur, answered))
     return r
   } finally {
     // a prompt can also start no turn (a local command): what it held back is then left a moment later
@@ -5879,6 +5889,8 @@ async function endAllPrompts($: any): Promise<void> {
 
 // ---- what the session's person typed is reported to 50 Arms (hooks/reports/person-message.ts) ----------------------------------------------------------------------
 const personReport = atom({ plugin: '50arms', key: 'personReport' } as const, NO_PERSON_REPORT as PersonReport)
+// the texts those reports were answered with, until a prompt carries them to the model
+const personContexts = atom({ plugin: '50arms', key: 'personContexts' } as const, [] as string[])
 const PERSON_TASK = 'Reporting what you wrote'
 let personRetry: { cancel(): void } | null = null
 // the sends and their stored copies, one after another: what was typed last is told last
@@ -5886,6 +5898,7 @@ let personSends: Promise<unknown> = Promise.resolve()
 
 // as it stands now, asked inside an `update`: a `read` answers what stood as the hook began
 const personReportNow = ($: any): Promise<PersonReport> => update($, personReport, cur => cur)
+const personContextsNow = ($: any): Promise<string[]> => update($, personContexts, cur => cur)
 
 // A prompt the person typed is reported before it enters the session, or goes on being sent once PERSON_REPORT_WAIT_MS is over. Never throws: a fault of the report is told, and never the prompt's.
 async function reportTyped($: any, e: any): Promise<void> {
@@ -5910,7 +5923,7 @@ async function postPersonReport($: any): Promise<void> {
   if (owed === null) return
   personRetry?.cancel()
   personRetry = null
-  const r = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'POST', PERSON_MESSAGE_PATH, { body: { message: owed } }), (): Api => ({ ok: false, status: 0, body: { error: 'the dashboard did not answer in time' }, sentence: true }))
+  const r = await withinDeadline($, REPORT_TIMEOUT_MS, askPersonReport($, owed), (): Api => ({ ok: false, status: 0, body: { error: 'the dashboard did not answer in time' }, sentence: true }))
   if (r.ok) {
     await update($, personReport, cur => personReportTaken(cur, seq))
     return
@@ -5926,6 +5939,14 @@ async function postPersonReport($: any): Promise<void> {
   // toast: the person wrote and 50 Arms has not heard it, so a clear the agent agreed to may still wipe it; nothing else on screen says so
   if (first) $.ui.toast(personNotToldLine(owed, errText(r)).slice(0, FAILURE_TOAST_MAX))
   if (after.seq === seq) personRetry = $.clock.after(retryDelay(after.tries), () => detach($, PERSON_TASK, sendPersonReport($)))
+}
+
+// The text of an answer is kept as the answer comes, even past the send's deadline: 50 Arms gives each text once.
+async function askPersonReport($: any, message: PersonMessage): Promise<Api> {
+  const r = await api($, 'POST', PERSON_MESSAGE_PATH, { body: { message } })
+  const context = r.ok ? contextAnswered(r.body) : null
+  if (context !== null) await update($, personContexts, cur => [...cur, context])
+  return r
 }
 
 // The copy of an owed report a desktop session's next process finds (its processes share the host's session id); written and deleted only when it changes.

@@ -22,7 +22,7 @@ watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106]
+  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, CP-424, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -194,7 +194,7 @@ Only the plugin sees what a person types, so it tells 50 Arms with
 message, `other` for anything else. The words themselves are never sent. The pure part is
 `hooks/reports/person-message.ts`; the calls are in `register.tsx` (`reportTyped`).
 
-The report has one effect (DEC-6711). After a job the agent agrees to clear its
+The report changes one thing at 50 Arms (DEC-6711). After a job the agent agrees to clear its
 conversation, and the clear runs once nothing is running in the session. An `other` that
 arrives before that clear has run takes the agreement back, so the clear cannot wipe what
 the person just wrote; `ready` changes nothing. The report never decides which work the
@@ -216,6 +216,13 @@ and only its agent passes on a card, while it judges its person's conversation a
   to 60 s. `$.state` keeps the owed report across a reload and a clear, and `$.store`
   keeps it for the next process of the same desktop session (written only when a send left
   it owed).
+- **The answer can hold a text for the model** (`context`, CP-424), already worded: what
+  changed on the screen an agent guides, for one. The plugin adds it as it stands to the
+  message it answers. 50 Arms gives each text once, so one that comes after the wait, or
+  whose message did not enter the session, waits in `$.state.personContexts` for the next
+  prompt. A refusal, or an answer with no `context`, adds nothing.
+- **A message spoken on a voice call** is a `composer` message like a typed one, idle or in
+  the middle of a turn, and the text reaches the model in both (Claude Code 2.1.358).
 - **Before a sign-in** there is no key to report with. The newest message waits and goes
   out with the load that follows the sign-in; no `session_connect` names it.
 - Tests: `50arms/tests/person-message.test.tsx`.

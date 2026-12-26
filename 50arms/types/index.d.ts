@@ -496,6 +496,8 @@ declare module 'claude-code' {
       permissionPrompts: PromptState
       // the report of what the person typed last that 50 Arms is still owed (see hooks/reports/person-message.ts); a module reload keeps it.
       personReport: PersonReport
+      // the texts 50 Arms answered such reports with that no message has carried to the model yet, oldest first (see hooks/reports/person-message.ts).
+      personContexts: string[]
       // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/briefs.ts).
       agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
       // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled, whether the plugin started it itself, whether its last stop left a command of its own running), by agent id, the newest 200 (see hooks/context/record.ts).
