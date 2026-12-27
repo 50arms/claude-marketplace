@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # DX-5648 - runs INSIDE the test container scripts/test-in-container.mjs creates, after it copied the source in. Never run it anywhere
 # else. The arguments are test files: none runs the whole suite (the node suites, then the plugin's function-hook tests); named
-# .mjs files run under `node --test`, named .tsx files under `claude plugin test`. Either way the plugins' hooks modules are validated first.
+# .mjs files run under `node --test`, named .tsx files under `claude plugin test`. Either way the plugins' hooks modules are validated before any test.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -41,12 +41,12 @@ git -c user.name=claude-plugins-test -c user.email=test@localhost -c commit.gpgs
 
 # CP-11: every run validates the hooks modules, whatever files it names: tests can all pass on a module the engine refuses (one that
 # names a $.state key its types contract does not declare). The validator's long report is shown only when it refuses one.
-validated=0
-report="$(node scripts/check-hooks-modules.mjs 2>&1)" || validated=$?
-if [ "$validated" -ne 0 ]; then
+validation_status=0
+report="$(node scripts/check-hooks-modules.mjs 2>&1)" || validation_status=$?
+if [ "$validation_status" -ne 0 ]; then
   printf '%s\n' "$report"
   echo "test-container-entry: the hooks modules did not validate (above), so no test was run" >&2
-  exit "$validated"
+  exit "$validation_status"
 fi
 
 whole=0
