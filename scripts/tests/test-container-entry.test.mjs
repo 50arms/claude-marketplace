@@ -20,7 +20,9 @@ function repoUsingKey(t, usedKey) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     fs.writeFileSync(path.join(root, rel), text);
   };
-  fs.cpSync(path.join(REPO_ROOT, "scripts"), path.join(root, "scripts"), { recursive: true });
+  // Without this repo's own tests: a whole-suite run that wrongly got past the validator would start them all, this file included.
+  const ownTests = path.join(REPO_ROOT, "scripts", "tests");
+  fs.cpSync(path.join(REPO_ROOT, "scripts"), path.join(root, "scripts"), { recursive: true, filter: (from) => from !== ownTests });
   write(".claude-plugin/marketplace.json", JSON.stringify({ name: "m", plugins: [{ name: "p", source: "./p" }] }));
   write("p/.claude-plugin/plugin.json", JSON.stringify({ name: "p", version: "0.0.1", description: "A test plugin.", types: "./types/index.d.ts" }));
   write("p/types/index.d.ts", "export {}\ndeclare module 'claude-code' {\n  interface PluginState {\n    p: { declared: number }\n  }\n}\n");
