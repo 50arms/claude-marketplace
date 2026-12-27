@@ -648,7 +648,8 @@ describe('the ready-agent loop', () => {
         await turnEnds($, d)
         for (const ms of [60_000, 59_000]) {
           await d.clock.advance(ms)
-          await d.clock.settle()
+          // a turn's end looks at once, between two ticks
+          await turnEnds($, d)
           expect(told(d)).toEqual([])
         }
         await tick(d)
