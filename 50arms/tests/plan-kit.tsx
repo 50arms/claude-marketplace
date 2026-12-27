@@ -717,6 +717,8 @@ export function dashboard(
     restart: {} as { json?: unknown; raw?: unknown; deny?: string; delayMs?: number; hangs?: boolean },
     // DX-4508: this session's sub-agents as `$.agent.list()` answers them (the engine's own list), none by default
     agents: [] as { id: string; type: string; description: string; status: string; parentId?: string }[],
+    // CP-426: the engine cannot answer that list
+    agentsUnreadable: false,
     titleSeen: undefined as string | undefined,
     // DX-4997: what GET /api/plan-sessions/me/pause answers as `pause` (null, an agent pause, a usage pause)
     pause: null as unknown,
@@ -2041,7 +2043,10 @@ export function dashboard(
     if (sendMode.current === 'throws') throw new Error('the host dropped the send')
     return (sendMode.current === 'refused' ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }) as any
   })
-  on('agent.list', () => ({ value: world.agents }) as any)
+  on('agent.list', () => {
+    if (world.agentsUnreadable) throw new Error('agent list unavailable')
+    return { value: world.agents } as any
+  })
   // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
   const spawns: string[][] = []
   on('process.spawn', async function* (_$: any, e: any) {

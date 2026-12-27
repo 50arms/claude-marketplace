@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import * as readyLoopModule from '../hooks/ready/loop'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
+import { AGENTS_HOLD_TOLD_MS, CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { AGENT_LIMIT_TOAST, noAgentInstruction, signInStep } from '../hooks/plan/sign-in'
@@ -530,6 +530,138 @@ describe('the ready-agent loop', () => {
       expect(d.clearRuns).toHaveLength(1)
       expect(d.world.clearedReports).toEqual(['r1'])
       expect(d.world.readyMark).toBe(REPO)
+    })
+
+    describe('CP-426: sub-agents that hold an agreed clear', () => {
+      const RECORD = { description: 'Review the search box', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: false }
+      const WAITING = { ...RECORD, messageWaiting: true }
+      const listed = (status: string) => [{ id: 'a1', type: 'general-purpose', description: RECORD.description, status }]
+      const running = (d: any): string[] => d.stateWrites.filter((w: any) => w.key === 'runningAgents').at(-1)?.value ?? ['a1']
+      const told = (d: any): string[] => d.relay.submitted.filter((t: string) => t.includes('cannot clear'))
+      const finishedNamed = (d: any): string[] => d.stateWrites.filter((w: any) => w.key === 'finishedAgents').flatMap((w: any) => w.value.map((f: any) => f.id))
+      // a session whose job ended and whose model agreed to the clear, with one sub-agent counted as running
+      async function held($: any, on: any, record: object, options: { agreed?: boolean } = {}) {
+        on('turn.complete', () => ({ text: 'done' }) as any)
+        const d = dashboard(on, { connected: false })
+        d.world.agent = AGENT
+        d.seedState('spawnedAgents', { a1: record })
+        d.seedState('runningAgents', ['a1'])
+        handCard(d, 'Done')
+        if (options.agreed !== false) released(d)
+        d.world.agents = listed('running')
+        await startSession($, d, 'desktop')
+        return d
+      }
+      // the final task notice of the sub-agent, which begins and ends a turn of the main loop
+      async function finalNotice($: any, d: any) {
+        await $.prompt.submit({ text: `<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent finished</summary>\n<result>done</result>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
+        await turnEnds($, d)
+      }
+
+      for (const [what, agents] of [['calls finished', listed('completed')], ['does not list', []]] as const) {
+        test(`a session already stuck on a sub-agent Claude Code ${what} clears and rejoins by itself at the second look`, async ($, on) => {
+          const d = await held($, on, WAITING)
+          d.world.agents = [...agents]
+          await tick(d)
+          expect(running(d)).toEqual(['a1'])
+          expect(d.clearRuns).toEqual([])
+          await tick(d)
+          expect(running(d)).toEqual([])
+          expect(finishedNamed(d)).toContain('a1')
+          expect(d.clearRuns).toHaveLength(1)
+          expect(d.world.clearedReports).toEqual(['r1'])
+          expect(d.world.readyMark).toBe(REPO)
+        })
+      }
+
+      for (const [what, record, status] of [
+        ['a waiting message that Claude Code lists as running', WAITING, 'running'],
+        ['a waiting message and a background command of its own', { ...WAITING, ownWorkLeft: true }, 'completed'],
+        ['no waiting message, whose end is still to be told', RECORD, 'completed'],
+      ] as const) {
+        test(`a sub-agent with ${what} is not ended by the looks`, async ($, on) => {
+          const d = await held($, on, record)
+          d.world.agents = listed(status)
+          for (let look = 0; look < 4; look++) await tick(d)
+          expect(running(d)).toEqual(['a1'])
+          expect(d.clearRuns).toEqual([])
+        })
+      }
+
+      test('a list of sub-agents that cannot be read ends none and is said once', async ($, on) => {
+        const d = await held($, on, WAITING)
+        d.world.agentsUnreadable = true
+        for (let look = 0; look < 4; look++) await tick(d)
+        expect(running(d)).toEqual(['a1'])
+        expect(d.clearRuns).toEqual([])
+        expect(d.toasts.filter((t: string) => t.includes('reading which sub-agents run'))).toHaveLength(1)
+      })
+
+      test('a sub-agent found alive between two looks that found it ended starts over', async ($, on) => {
+        const d = await held($, on, WAITING)
+        for (const status of ['completed', 'running', 'completed']) {
+          d.world.agents = listed(status)
+          await tick(d)
+        }
+        expect(running(d)).toEqual(['a1'])
+        await tick(d)
+        expect(running(d)).toEqual([])
+      })
+
+      test('two looks that turn ends make seconds apart do not end it', async ($, on) => {
+        const d = await held($, on, WAITING)
+        d.world.agents = listed('completed')
+        await turnEnds($, d)
+        await turnEnds($, d)
+        expect(running(d)).toEqual(['a1'])
+      })
+
+      test('a working sub-agent holds the clear until its end, and the clear and the rejoin follow within two minutes', async ($, on) => {
+        const d = await held($, on, RECORD)
+        await tick(d)
+        expect(d.clearRuns).toEqual([])
+        await finalNotice($, d)
+        await tick(d)
+        await tick(d)
+        expect(d.clearRuns).toHaveLength(1)
+        expect(d.world.clearedReports).toEqual(['r1'])
+        expect(d.world.readyMark).toBe(REPO)
+      })
+
+      test('the agent is told once, by name, of a sub-agent that has held the clear for two minutes, and not before', async ($, on) => {
+        const d = await held($, on, RECORD)
+        await turnEnds($, d)
+        await d.clock.advance(AGENTS_HOLD_TOLD_MS - READY_TICK_MS)
+        await d.clock.settle()
+        expect(told(d)).toEqual([])
+        for (let look = 0; look < 5; look++) await tick(d)
+        expect(told(d)).toEqual([expect.stringContaining('"Review the search box" (a1)')])
+      })
+
+      test('a sub-agent that ends within two minutes is never told of', async ($, on) => {
+        const d = await held($, on, RECORD)
+        await turnEnds($, d)
+        await finalNotice($, d)
+        for (let look = 0; look < 4; look++) await tick(d)
+        expect(told(d)).toEqual([])
+      })
+
+      test('a sub-agent that runs while no clear was agreed to is never told of', async ($, on) => {
+        const d = await held($, on, RECORD, { agreed: false })
+        for (let look = 0; look < 5; look++) await tick(d)
+        expect(told(d)).toEqual([])
+      })
+
+      test('a background command beside a sub-agent is told at once, the sub-agent after two minutes, each once', async ($, on) => {
+        on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+        const d = await held($, on, RECORD, { agreed: false })
+        await $.tool.call({ tool: 'Bash', command: 'x', run_in_background: true, description: 'Wait for the server' } as any)
+        released(d)
+        await turnEnds($, d)
+        expect(told(d)).toEqual([expect.stringContaining('bg1')])
+        for (let look = 0; look < 5; look++) await tick(d)
+        expect(told(d)).toEqual([expect.stringContaining('bg1'), expect.stringContaining('"Review the search box" (a1)')])
+      })
     })
 
     // CP-241: a session with an update waiting replaces its server before the ready list's own clear, and the clear then reports the update's last steps

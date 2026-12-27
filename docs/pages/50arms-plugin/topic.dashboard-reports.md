@@ -22,7 +22,7 @@ watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, CP-424, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106]
+  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, CP-424, CP-426, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -183,6 +183,10 @@ end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEn
   `$.fs.read` answers at most 4 MiB and refuses a larger file whole, and the transcript of
   a long-running sub-agent is larger, so the guard reads it in ranges (`readWholeFile`).
   Before that it skipped its check on each of the six real cases (CP-415).
+- No end counts while a message waits for the sub-agent, since the engine resumes it with
+  that message (`topic.plugin-own-texts`). A message that never reaches it would keep the
+  run open for good, so a look of the ready loop ends such a run from the engine's own list
+  of sub-agents (CP-426; "A sub-agent held only by a message" on `topic.ready-loop`).
 - An agent pushed out of the spawn record (the newest 200 are kept) ends there.
 
 Tests: `50arms/tests/sub-agent-running.test.tsx`.

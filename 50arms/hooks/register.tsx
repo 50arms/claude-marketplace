@@ -22,7 +22,7 @@ import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
-import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -38,7 +38,7 @@ import { machineRegisteredNote, registrationFailedToast, registrationOf, registr
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
 import { renderBand } from './plan/band'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { AGENTS_HOLD_TOLD_MS, CLEARED_PATH, CLEAR_SPENT_PREFIX, FOUND_ENDED_FOR_MS, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyAgentsHoldClear, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, refusalPermissionRequestOf, settle } from './plan/permission'
@@ -3878,7 +3878,7 @@ async function readyAccessStop($: any, r: Api): Promise<boolean> {
   return true
 }
 
-// One look at where the session stands, and the step that follows. At most one runs; a trigger during one is answered by the next tick. Nothing moves while a turn or a sub-agent runs.
+// One look at where the session stands, and the step that follows. At most one runs; a trigger during one is answered by the next tick. Nothing moves while a turn or a sub-agent runs: with a sub-agent running, a look only tells what holds an agreed clear.
 // A look held past LOCK_STALE_MS outside a clear waits on a call that has not settled (the plugin puts no time limit on a dashboard call, and whether the engine bounds one is UNVERIFIED), so the next
 // trigger takes over, as the refresh lock does, and the loop goes on. The look taken over acts on no answer it gets after that (lookGoesOn), and a clear runs one at a time (resetSession).
 async function syncReady($: any): Promise<void> {
@@ -3916,7 +3916,9 @@ const readyIsIdle = async ($: any): Promise<boolean> => !(await read($, turn)).i
 // `token`: the look's identity in `readySyncing`. `again`: a report refused because the session's state moved (it lost its agent), the rejoin after a clear included,
 // looks once more at once instead of waiting a minute; once, so a dashboard that keeps refusing is not a tight loop.
 async function syncReadyOnce($: any, token: LookToken, again = true): Promise<void> {
-  if ((await read($, readyLoop)) === null || !(await readyIsIdle($))) return
+  if ((await read($, readyLoop)) === null || (await read($, turn)).isRunning) return
+  await endAgentsHeldByMessage($)
+  if (!(await readyIsIdle($))) return lookAtHeldClear($, token)
   let look = await readyLook($, token)
   if (look === null) return
   // a look the hold gate answered says nothing of the row, which keeps its work: only a row read after the claim decides what follows
@@ -3928,26 +3930,17 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
   }
   const { session, server } = look
   let holds: boolean
-  let ownId: string
-  let spent: string | null
   try {
     holds = holdsWork(session, server)
-    ownId = sessionIdOf(session)
   } catch (err: any) {
     await tellReadyOnce($, readyFailed('reading this session', errMessage(err)))
     return
   }
-  try {
-    spent = await spentClear($, ownId)
-  } catch (err: any) {
-    await tellReadyOnce($, readyFailed('reading the spent clear', errMessage(err)))
-    return
-  }
+  const release = await standingRelease($, session, server)
+  if (release === null) return
   await lookGoesOn($, token)
-  // the release 50 Arms stands behind right now: the job has ended and the model agreed. The row's own `release_id` is the one word on it, so the clear runs at the end of the turn that
-  // agreed, never at the stream's next frame, which the MCP's clear file waits for (up to 15 s, and the next look a minute)
-  const releaseId = server?.ended === true ? server.releaseId : null
-  if (releaseId !== null && releaseId !== spent) {
+  const { ownId, releaseId } = release
+  if (releaseId !== null && !release.isSpent) {
     if (!(await resetSession($, token, ownId, releaseId))) return
     // the clear's own turn count is the look's from here
     token.turns = readyTurns
@@ -3967,6 +3960,63 @@ async function syncReadyOnce($: any, token: LookToken, again = true): Promise<vo
   // no job: the session waits on the list the dashboard put it on (its sign-in, or the report of its clear). A session with no mark is told why by its sign-in's answer, and a lost mark comes back with the claim a look makes for a session that lost its agent
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, agentName: session.agent.name }))
   if (typeof session.ready?.repo === 'string') await becameWaiting($, session.ready.repo, session.agent.name, false)
+}
+
+// The release 50 Arms stands behind right now: the job has ended and the model agreed. The row's own `release_id` is the one word on it, so the clear runs at the end of the turn that
+// agreed, never at the stream's next frame, which the MCP's clear file waits for (up to 15 s, and the next look a minute). `isSpent`: its clear has run. Null when the session or its spent clear could not be read (told).
+async function standingRelease($: any, session: any, server: ServerLoop | null): Promise<{ ownId: string; releaseId: string | null; isSpent: boolean } | null> {
+  let ownId: string
+  try {
+    ownId = sessionIdOf(session)
+  } catch (err: any) {
+    await tellReadyOnce($, readyFailed('reading this session', errMessage(err)))
+    return null
+  }
+  try {
+    const releaseId = server?.ended === true ? server.releaseId : null
+    return { ownId, releaseId, isSpent: releaseId !== null && releaseId === (await spentClear($, ownId)) }
+  } catch (err: any) {
+    await tellReadyOnce($, readyFailed('reading the spent clear', errMessage(err)))
+    return null
+  }
+}
+
+// A look while a sub-agent runs moves nothing: it only tells what holds a clear the model agreed to.
+async function lookAtHeldClear($: any, token: LookToken): Promise<void> {
+  const look = await readyLook($, token)
+  if (look === null || look.blocked || look.session === null) return
+  const release = await standingRelease($, look.session, look.server)
+  await lookGoesOn($, token)
+  if (release !== null && release.releaseId !== null && !release.isSpent) await tellClearHeld($, release.releaseId)
+}
+
+// when the looks began to find each sub-agent ended that only a waiting message holds as running (endAgentsHeldByMessage): one a look finds alive again starts over. A reload of the module starts them all over
+let foundEndedSince: ReadonlyMap<string, number> = new Map()
+
+// A message that never reached its sub-agent (an older plugin read it as waiting after it was taken, or the engine never delivered it) would hold the sub-agent as running for good: no end counts while a message waits. The
+// engine's own list says which sub-agents live, so one it calls ended at every look over FOUND_ENDED_FOR_MS is ended here like any other.
+async function endAgentsHeldByMessage($: any): Promise<void> {
+  // both asked inside an `update`: a `read` answers what stood as the hook that began this began
+  const spawned = await update($, spawnedAgents, cur => cur)
+  const held = (await update($, runningAgents, cur => cur)).filter((id: string) => heldOnlyByMessage(spawned[id]))
+  const before = foundEndedSince
+  foundEndedSince = new Map()
+  if (held.length === 0) return
+  let listed: { id: string; status: string }[]
+  try {
+    listed = await $.agent.list()
+  } catch (err: any) {
+    await tellReadyOnce($, readyFailed('reading which sub-agents run', errMessage(err)))
+    return
+  }
+  const now = await $.clock.now()
+  const ended: [string, number][] = held.filter((id: string) => !listedAlive(listed, id)).map((id: string) => [id, before.get(id) ?? now])
+  foundEndedSince = new Map(ended)
+  for (const [id, since] of ended) {
+    if (now - since < FOUND_ENDED_FOR_MS) continue
+    await updateSpawned($, id, messageTaken)
+    await finishBackgroundAgent($, id)
+  }
 }
 
 // The session is on the ready list: told once when it first is (a sign-in's `joined`, or `rejoined` after a job's clear), and its title says it waits, so no session waiting for work keeps an old card or plan title
@@ -4121,7 +4171,7 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
     return true
   }
   if (!(await goesOn())) {
-    await tellTasksHoldClear($, releaseId)
+    await tellClearHeld($, releaseId)
     return false
   }
   try {
@@ -4138,10 +4188,35 @@ async function runReset($: any, sessionId: string, releaseId: string): Promise<b
   }
 }
 
-// Background tasks alone hold the released clear (a running turn or sub-agent ends by itself, and the look after it decides again): the model is told once per release which run and since when. Nothing here stops one.
+// What holds the released clear of an idle session, told to the model once per release: its background tasks at once, its sub-agents once they have held it for AGENTS_HOLD_TOLD_MS. A running turn ends by itself, and the
+// look after it decides again. Nothing here stops one.
+async function tellClearHeld($: any, releaseId: string): Promise<void> {
+  if ((await read($, turn)).isRunning) return
+  await tellTasksHoldClear($, releaseId)
+  await tellAgentsHoldClear($, releaseId)
+}
+
+async function tellAgentsHoldClear($: any, releaseId: string): Promise<void> {
+  const agents = await read($, runningAgents)
+  if (agents.length === 0) return
+  const spawned = await read($, spawnedAgents)
+  const now = await $.clock.now()
+  let tells = false
+  await update($, readyLoop, cur => {
+    tells = false
+    if (cur === null) return cur
+    const hold = cur.agentsHold?.releaseId === releaseId ? cur.agentsHold : { releaseId, since: now, told: false }
+    tells = !hold.told && now - hold.since >= AGENTS_HOLD_TOLD_MS
+    return { ...cur, agentsHold: { ...hold, told: hold.told || tells } }
+  })
+  const named = (id: string): string => (spawned[id] === undefined ? id : finishedAgentLabel(id, spawned[id], []))
+  if (tells) tellModelAwake($, readyAgentsHoldClear(agents.map(named).join('; ')))
+}
+
+// which background tasks run, and since when
 async function tellTasksHoldClear($: any, releaseId: string): Promise<void> {
   const shells = await read($, readyShells)
-  if (shells.length === 0 || !(await readyIsIdle($))) return
+  if (shells.length === 0) return
   const starts = await read($, shellStarts)
   let first = false
   await update($, readyLoop, cur => {
@@ -5248,8 +5323,6 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   // a background shell's start, and a working sub-agent's liveness
   detach($, '50 Arms activity report', reportShellStart($, e, r))
   if (e.agentId !== undefined) detach($, '50 Arms activity report', reportSubagentAlive($, e.agentId))
-  // the engine hands a SendMessage to a running sub-agent with its next tool result: the message no longer waits
-  if (typeof e.agentId === 'string' && (await read($, spawnedAgents))[e.agentId]?.messageWaiting === true) await updateSpawned($, e.agentId, messageTaken)
   // a call another hook or the person denied still carries the notice
   if (r.deny !== undefined) return { items: notice }
   // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told.
@@ -5723,7 +5796,11 @@ async function onSubagentStart($: any, e: any, next: any) {
 
 // the spawn record of agent `id` changed by `change`; an agent the session never recorded as spawned has none
 async function updateSpawned($: any, id: string, change: (agent: SpawnedAgent) => SpawnedAgent): Promise<void> {
-  await update($, spawnedAgents, cur => (cur[id] === undefined ? cur : { ...cur, [id]: change(cur[id] as SpawnedAgent) }))
+  await update($, spawnedAgents, cur => {
+    const agent = cur[id]
+    const changed = agent === undefined ? agent : change(agent)
+    return changed === undefined || changed === agent ? cur : { ...cur, [id]: changed }
+  })
 }
 
 // a sub-agent's run ended: the cards of the last message to it are done with (its own brief stays, for a resume)
@@ -6052,9 +6129,10 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
   return announcedBy(agent) === 'notice' && agent !== undefined ? [await finishRecord($, id, agent, refs)] : []
 }
 
-// The engine gives the first run of a start of the plugin's own no task, so its report is the one thing that says it ended. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
+// The end of a background sub-agent that no task notice tells: the engine gives the first run of a start of the plugin's own no task, so its report is the one thing that says it ended, and one a waiting message held is found ended by a look of
+// the ready loop. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
 // and the report's own text is told by `deliverOwnReports`.
-async function finishOwnStart($: any, id: string): Promise<void> {
+async function finishBackgroundAgent($: any, id: string): Promise<void> {
   const labels = await endBackgroundAgent($, id, (await read($, spawnedAgents))[id])
   if (labels.length > 0) await update($, finishedAgents, cur => [...cur, ...labels])
 }
@@ -6143,9 +6221,7 @@ function lostOwnReport($: any, owed: OwedReport, err: unknown): void {
 
 // whether the sub-agent that made a call still runs (a message to one that ended would resume it); a list that cannot be read is a failure, tried again
 async function callerRuns($: any, agentId: string): Promise<boolean> {
-  const listed: { id: string; status: string }[] = await $.agent.list()
-  const found = listed.find(a => a.id === agentId)
-  return found !== undefined && !['completed', 'failed', 'killed'].includes(found.status)
+  return listedAlive(await $.agent.list(), agentId)
 }
 
 // The uuids among `pending` that a model request of the turn carried: the engine stored the request's answer after the note's row. A read that fails
@@ -7455,9 +7531,16 @@ async function onPreCompact($: any, e: any, next: any) {
 
 // Every model request of a sub-agent notes its context: `turn.step` (streaming) hands back the response with the usage the API reported and the model that answered. Only a
 // sub-agent's request reaches this hook: the registration matches an `agentId`, and that matcher is the one place that keeps the main loop out (its size is `$.session.usage()`).
-// The bookkeeping is plain arithmetic over a typed usage and a Map; the one thing that can throw is `subagentKey` on an id Claude Code never produces, which is caught, told once and ends the note without failing the request. It returns nothing, which the typed contract of a streaming hook defines as "its last next(e)'s result
+// The request carries every message that waited for the sub-agent as it starts, so the message is taken here, before the request goes on: a tool call's end is too early to say so, since a message sent after it and before the request is carried too.
+// The rest of the bookkeeping is plain arithmetic over a typed usage and a Map; the one thing that can throw is `subagentKey` on an id Claude Code never produces, which is caught, told once and ends the note without failing the request. It returns nothing, which the typed contract of a streaming hook defines as "its last next(e)'s result
 // stands": the response the model gave passes on untouched (a test asserts the result a caller reads).
 async function* noteAgentStep($: any, e: any, next: any): any {
+  try {
+    await updateSpawned($, e.agentId, messageTaken)
+  } catch (err: any) {
+    const told = `The message sub-agent ${JSON.stringify(e.agentId)} took could not be noted: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`
+    if (firstTimeAgentFault(told)) $.ui.toast(told)
+  }
   const response = yield* next(e)
   const size = response?.usage === null || response?.usage === undefined ? null : sizeOfUsage(response.usage)
   if (size !== null) {
@@ -8539,7 +8622,7 @@ export const register: Register = (on, options) => {
     if (!waits && (first || (agent?.isOwnStart === true && !agent.direct))) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
-        await finishOwnStart($, report.agentId)
+        await finishBackgroundAgent($, report.agentId)
       } catch (err: any) {
         $.ui.toast(`A sub-agent started by the plugin could not be ended: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
       }
@@ -8564,7 +8647,7 @@ export const register: Register = (on, options) => {
       if (!answered) detach($, 'Telling a sub-agent report', deliverOwnReports($))
     }
   })
-  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's, and the message waits for the agent's next tool result or its resume. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
+  // a SendMessage resume is no spawn: the cards its text names are the resumed agent's, and the message waits for the agent's next model request or its resume. `session.send` is the SendMessage tool's own event: `to` is an agent id or name, `text` the message.
   on('session.send', async ($, e, next) => {
     if (typeof e.to === 'string' && e.to !== '') {
       const to = e.to

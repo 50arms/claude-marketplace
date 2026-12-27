@@ -88,6 +88,9 @@ for (const surface of SURFACES) {
       answerReportEvents(on)
       on('agent.spawn', (_$: any, e: any) => ({ model: 'm', agentId: e.resume?.agentId ?? e.name }) as any)
       on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
+      on('turn.step', async function* (_$: any, e: any) {
+        return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+      } as any)
       const d = dashboard(on)
       return { d, start: () => startSession($, d, surface) }
     }
@@ -99,6 +102,11 @@ for (const surface of SURFACES) {
     const notice = ($: any, id = 'a1') =>
       $.prompt.submit({ text: `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>Agent "Work" finished</summary>\n<result>done</result>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
     const reportOf = ($: any, text = 'All done.') => $.agent.report({ agentId: 'a1', subagentType: TYPE_OF_START, status: 'completed', text, provider: { plugin: '50arms', tier: 'user' } } as any)
+    // one model request of the sub-agent, run to its end
+    async function modelRequest($: any, id = 'a1') {
+      const stream = $.turn.step({ turnId: 't1', index: 0, model: 'm', messageCount: 4, agentId: id })
+      while (!(await stream.next()).done);
+    }
     const running = (d: any) => (d.stateWrites.filter((w: any) => w.key === 'runningAgents').at(-1)?.value as string[] | undefined) ?? []
     const finishedLines = (r: any) => (r.context ?? []).filter((t: string) => t.startsWith('Finished: '))
     // the sub-agent's own transcript: a background command with no completion notice, then (`closed`) its notice read by a later message
@@ -193,6 +201,59 @@ for (const surface of SURFACES) {
       await d.clock.settle()
       expect(running(d)).toEqual([])
       expect(finishes(d)).toHaveLength(2)
+    })
+
+    test('CP-426: a sub-agent that gets a message while its tool call runs takes it with its next model request, so its end is its end: it stops counting as running, its row closes and its finish is named, once', async ($, on) => {
+      const began = Promise.withResolvers<void>()
+      const ends = Promise.withResolvers<void>()
+      on('tool.call', { tool: 'Bash' }, async () => {
+        began.resolve()
+        await ends.promise
+        return { result: { stdout: '', stderr: '', interrupted: false }, text: 'ok' } as any
+      })
+      const { d, start } = await started($, on)
+      await start()
+      await spawn($, 'a1')
+      await startAgent($)
+      await modelRequest($)
+      const call = $.tool.call({ tool: 'Bash', command: 'rg x', agentId: 'a1' } as any)
+      await began.promise
+      await $.session.send({ to: 'a1', text: 'Where do you stand?' })
+      ends.resolve()
+      await call
+      await modelRequest($)
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
+      expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
+    })
+
+    test("CP-426: a message sent after the sub-agent's last model request began still waits, whatever another sub-agent requests: the run goes on until the resumed one ends", async ($, on) => {
+      const { d, start } = await started($, on)
+      await start()
+      await spawn($, 'a1')
+      await spawn($, 'a2')
+      await startAgent($)
+      await modelRequest($)
+      await $.session.send({ to: 'a1', text: 'One more thing' })
+      await modelRequest($, 'a2')
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([])
+      await d.clock.settle()
+      expect(running(d)).toEqual(['a1'])
+      expect(finishes(d)).toEqual([])
+      await spawn($, 'a1', { prompt: 'One more thing', resume: { agentId: 'a1' } })
+      await modelRequest($)
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
     })
 
     test("a start of the plugin's own, which gets no task notice, closes its row once, at its first report", async ($, on) => {
