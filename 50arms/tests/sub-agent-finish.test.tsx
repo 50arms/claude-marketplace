@@ -33,7 +33,7 @@ describe('the sub-agent finish notice (pure)', () => {
     expect(announcedBy({ ...agent, background: false, direct: false })).toBeNull()
     expect(announcedBy(undefined)).toBeNull()
   })
-  test("CP-360: a run ends once, and not while a SendMessage waits for the agent: its next tool result or its resume takes the message, and a resume starts a run that can end", () => {
+  test("CP-360: a run ends once, and not while a SendMessage waits for the agent: its next model request or its resume takes the message, and a resume starts a run that can end", () => {
     expect(endsRun(agent)).toBe(true)
     expect(endsRun(messageQueued(agent))).toBe(false)
     expect(endsRun(messageTaken(messageQueued(agent)))).toBe(true)

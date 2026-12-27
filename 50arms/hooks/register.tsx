@@ -4014,8 +4014,13 @@ async function endAgentsHeldByMessage($: any): Promise<void> {
   foundEndedSince = new Map(ended)
   for (const [id, since] of ended) {
     if (now - since < FOUND_ENDED_FOR_MS) continue
-    await updateSpawned($, id, messageTaken)
-    await finishBackgroundAgent($, id)
+    // asked again inside the write: ending the one before it takes seconds, and the engine may have resumed this one meanwhile
+    let isHeld = false
+    await updateSpawned($, id, cur => {
+      isHeld = heldOnlyByMessage(cur)
+      return isHeld ? messageTaken(cur) : cur
+    })
+    if (isHeld) await finishBackgroundAgent($, id)
   }
 }
 
@@ -4245,6 +4250,8 @@ async function resetCleared($: any, sessionId: string, releaseId: string): Promi
   await storeOp($, { op: 'set', key: clearSpentKey(sessionId), value: { releaseId, at: now } })
   detach($, 'Cleaning up old spent clears', pruneSessionRecords($, CLEAR_SPENT_PREFIX))
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, phase: 'joining', told: null }))
+  // the sub-agents of the job that ended are no news to the next one: a finish not told before the clear is dropped with the conversation it was for
+  await update($, finishedAgents, () => [])
   return true
 }
 

@@ -183,6 +183,8 @@ sub-agents that only a waiting message holds (`heldOnlyByMessage`).
   apart, because Claude Code may be about to resume it.
 - One found alive in between starts over, and so does every one at a reload of the module.
 - One whose own background command still runs is left alone, since that command wakes it.
+- A finish the clear overtakes is dropped with the conversation it was for (`resetCleared`),
+  so the next job is not told of the last one's sub-agent.
 - A list that cannot be read ends nothing and is told once.
 
 ### Leaving the list is never the loop's call (DX-9227 AC4)
