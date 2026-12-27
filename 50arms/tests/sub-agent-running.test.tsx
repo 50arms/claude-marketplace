@@ -88,8 +88,17 @@ for (const surface of SURFACES) {
       answerReportEvents(on)
       on('agent.spawn', (_$: any, e: any) => ({ model: 'm', agentId: e.resume?.agentId ?? e.name }) as any)
       on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
+      // a model request of a1 the test holds open, or none
+      const request = { held: null as { began: () => void; ends: Promise<void> } | null }
+      on('turn.step', async function* (_$: any, e: any) {
+        if (e.agentId === 'a1' && request.held !== null) {
+          request.held.began()
+          await request.held.ends
+        }
+        return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+      } as any)
       const d = dashboard(on)
-      return { d, start: () => startSession($, d, surface) }
+      return { d, request, start: () => startSession($, d, surface) }
     }
     // a sub-agent the engine started; its `name` is the id the stand-in engine answers
     const spawn = ($: any, id: string, over: Record<string, unknown> = {}) => $.agent.spawn({ name: id, prompt: 'Build DX-1', description: 'Work', subagentType: 'general-purpose', background: true, ...over } as any)
@@ -99,6 +108,14 @@ for (const surface of SURFACES) {
     const notice = ($: any, id = 'a1') =>
       $.prompt.submit({ text: `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>Agent "Work" finished</summary>\n<result>done</result>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
     const reportOf = ($: any, text = 'All done.') => $.agent.report({ agentId: 'a1', subagentType: TYPE_OF_START, status: 'completed', text, provider: { plugin: '50arms', tier: 'user' } } as any)
+    // one model request of the sub-agent, run to its end
+    async function modelRequest($: any, id = 'a1') {
+      const stream = $.turn.step({ turnId: 't1', index: 0, model: 'm', messageCount: 4, agentId: id })
+      for (;;) {
+        const step = await stream.next()
+        if (step.done) return step.value
+      }
+    }
     const running = (d: any) => (d.stateWrites.filter((w: any) => w.key === 'runningAgents').at(-1)?.value as string[] | undefined) ?? []
     const finishedLines = (r: any) => (r.context ?? []).filter((t: string) => t.startsWith('Finished: '))
     // the sub-agent's own transcript: a background command with no completion notice, then (`closed`) its notice read by a later message
@@ -193,6 +210,85 @@ for (const surface of SURFACES) {
       await d.clock.settle()
       expect(running(d)).toEqual([])
       expect(finishes(d)).toHaveLength(2)
+    })
+
+    test('CP-426: a sub-agent that gets a message while its tool call runs takes it with its next model request, so its end is its end: it stops counting as running, its row closes and its finish is named, once', async ($, on) => {
+      const began = Promise.withResolvers<void>()
+      const ends = Promise.withResolvers<void>()
+      on('tool.call', { tool: 'Bash' }, async () => {
+        began.resolve()
+        await ends.promise
+        return { result: { stdout: '', stderr: '', interrupted: false }, text: 'ok' } as any
+      })
+      const { d, start } = await started($, on)
+      await start()
+      await spawn($, 'a1')
+      await startAgent($)
+      await modelRequest($)
+      const call = $.tool.call({ tool: 'Bash', command: 'rg x', agentId: 'a1' } as any)
+      await began.promise
+      await $.session.send({ to: 'a1', text: 'Where do you stand?' })
+      ends.resolve()
+      await call
+      await modelRequest($)
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
+      expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
+    })
+
+    test('CP-426: only a model request of its own that starts after the message takes it: not the one under way, a tool call that ends or another sub-agent, so the run goes on until the resumed one ends', async ($, on) => {
+      on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false }, text: 'ok' }) as any)
+      const { d, request, start } = await started($, on)
+      await start()
+      await spawn($, 'a1')
+      await spawn($, 'a2')
+      await startAgent($)
+      const began = Promise.withResolvers<void>()
+      const ends = Promise.withResolvers<void>()
+      request.held = { began: () => began.resolve(), ends: ends.promise }
+      const underWay = modelRequest($)
+      await began.promise
+      await $.session.send({ to: 'a1', text: 'One more thing' })
+      ends.resolve()
+      await underWay
+      request.held = null
+      await $.tool.call({ tool: 'Bash', command: 'rg x', agentId: 'a1' } as any)
+      await modelRequest($, 'a2')
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([])
+      await d.clock.settle()
+      expect(running(d)).toEqual(['a1'])
+      expect(finishes(d)).toEqual([])
+      await spawn($, 'a1', { prompt: 'One more thing', resume: { agentId: 'a1' } })
+      await modelRequest($)
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
+    })
+
+    test('CP-426: a message whose taking cannot be noted fails no model request: the request is answered, the person is told, and the next request takes it', async ($, on) => {
+      const { d, start } = await started($, on)
+      await start()
+      await spawn($, 'a1')
+      await startAgent($)
+      await $.session.send({ to: 'a1', text: 'One more thing' })
+      d.refuseNextWrite('spawnedAgents')
+      expect(await modelRequest($)).toMatchObject({ stopReason: 'end_turn' })
+      expect(d.toasts.filter((t: string) => t.includes('a1') && t.includes('could not be noted'))).toHaveLength(1)
+      await modelRequest($)
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toHaveLength(1)
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
     })
 
     test("a start of the plugin's own, which gets no task notice, closes its row once, at its first report", async ($, on) => {

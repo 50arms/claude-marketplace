@@ -16,6 +16,13 @@ export const READY_STOPPED = 'You stopped this session, so it left the ready lis
 // What the model is told once when background tasks hold the clear it agreed to: it is the one that knows whether a task still matters and can stop it. The plugin's own words, since the hold is the plugin's: no event of the bundle is for it.
 export const readyTasksHoldClear = (tasks: string): string =>
   `Ready list: your job is over and you agreed to the clear, but this session cannot clear and go back on the ready list while a background task started in it still runs. Still running: ${tasks}. Stop each one you no longer need now, with TaskStop and its id. Leave alone one you still need: nothing but you or its own end stops it. Once the last one has ended, this session clears and goes back on the ready list by itself, and you agree to nothing again.`
+// How long sub-agents may hold an agreed clear before the model is told: most end by themselves within it, while a background command may never end, so that one is told at once.
+export const AGENTS_HOLD_TOLD_MS = 2 * 60_000
+// What the model is told once when sub-agents still hold the clear it agreed to after AGENTS_HOLD_TOLD_MS. The plugin's own words, for the same reason.
+export const readyAgentsHoldClear = (agents: string): string =>
+  `Ready list: your job is over and you agreed to the clear, but this session cannot clear and go back on the ready list while a sub-agent started in it still runs. Still running: ${agents}. Stop each one you no longer need now, with TaskStop and its id. Leave alone one whose work you still need. Once the last one has ended, this session clears and goes back on the ready list by itself, and you agree to nothing again.`
+// A sub-agent held as running only by a waiting message is ended once the engine called it finished at every look over at least this long: two looks of the ticker, never two that turn ends made seconds apart, since the engine may be about to wake it with the message.
+export const FOUND_ENDED_FOR_MS = READY_TICK_MS / 2
 // One running background task as that text names it. `start` is undefined for a task whose start was not recorded (it began under a plugin version that kept none).
 export const runningTask = (id: string, start: ShellStart | undefined): string => {
   if (start === undefined) return `${id} (start time not recorded)`
@@ -36,7 +43,7 @@ export const readyFailed = (what: string, why: string) => `Ready list: ${what} f
 export const READY_TITLE_ICON = '✅'
 export const readyTitle = (agentName: string): string => `${READY_TITLE_ICON} ${agentName}: Waiting for job...`
 
-export const joiningLoop = (): ReadyLoop => ({ phase: 'joining', rejoining: false, told: null, agentName: null, agentBlockTold: null, tasksHoldTold: null })
+export const joiningLoop = (): ReadyLoop => ({ phase: 'joining', rejoining: false, told: null, agentName: null, agentBlockTold: null, tasksHoldTold: null, agentsHold: null })
 
 // The words a refused command carries when a person's Stop refused it: `remote-cancel` for a command the Stop interrupted, and Claude Code's hold for one issued after it.
 export const stoppedByPerson = (failure: string): boolean => /remote-cancel/i.test(failure) || heldForInput(failure)

@@ -45,9 +45,13 @@ carries one text: `Finished: <labels>.`, then the bundle's `subagent.stop` texts
 A background agent's final task notice is that very prompt.
 
 A run is finished once (`endsRun`, in `context/record.ts`). A SendMessage to an
-agent waits until the agent's next tool result or its resume takes it, and an
-end signal while it waits ends nothing: the engine resumes the agent with that
-message, and the resumed run's end is the finish. A run's second end signal
+agent waits until the agent's next model request (`turn.step`) or its resume takes
+it, and an end signal while it waits ends nothing: the engine resumes the agent with
+that message, and the resumed run's end is the finish. The engine hands a message
+over with a tool result, but the end of the tool call is no place to note it: a
+hook's `read` answers the state as the hook began, so a message sent during the call
+was missed and the agent counted as running for good (CP-426, EV-3088), and one sent
+after the hook looked is carried by the same request. A run's second end signal
 (the report of the plugin's own start and the engine's task notice) ends
 nothing more. The plugin's own start tells the engine whether it runs in the
 background, so it is never recorded as a foreground agent, whose every stop

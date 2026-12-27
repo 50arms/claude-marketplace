@@ -24,7 +24,7 @@ watch_out_for:
   - "The test runner cannot carry a host's rejection text through $.command.run, so stoppedByPerson is tested as a pure function and its wiring is not."
   - "Release order: the dashboard that serves a change to the job take must run first. A dashboard that still offers a take and expects the plugin to take it would strand the job, and a session on an older plugin cannot serve a dashboard without the take routes."
 provenance:
-  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, CP-381, CP-410, CP-413, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
+  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, CP-381, CP-410, CP-413, CP-426, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -127,7 +127,11 @@ only pay for a summary the `/clear` throws away), once per `releaseId`.
   longer lists them). When background shells alone hold it, the model is told once
   per release (`tellTasksHoldClear`, `ReadyLoop.tasksHoldTold`) which run and since
   when (`shellStarts`) and is asked to stop the ones it no longer needs; the plugin
-  stops none, and the clear follows the turn that ends with none running.
+  stops none, and the clear follows the turn that ends with none running. The shells
+  are told at once, also beside a running sub-agent.
+- A sub-agent mostly ends by itself, so one is told only once sub-agents have held the
+  agreed clear for two minutes (`AGENTS_HOLD_TOLD_MS`), by its description and id, once
+  per release (`tellAgentsHoldClear`, `ReadyLoop.agentsHold`; CP-426).
 - A `/clear` a Stop rejected (`remote-cancel`, or Claude Code's hold,
   `stoppedByPerson`) takes the session out of the loop.
 - The fresh conversation is told `session_start`'s text (`loopReset`) on its next
@@ -141,7 +145,8 @@ only pay for a summary the `/clear` throws away), once per `releaseId`.
 
 `syncReady` is the one step, single-flight, run when the loop starts, at every
 main-loop turn end and every `READY_TICK_MS`; nothing moves while a turn or a
-sub-agent runs. It reads the row (claiming an agent first when the hold gate
+sub-agent runs. With no turn but a sub-agent running, the look only reads the row and
+tells what holds an agreed clear (`lookAtHeldClear`). Otherwise it reads the row (claiming an agent first when the hold gate
 answers or the row holds none), then the clear file, and then:
 
 - a release to run: it clears and reports it;
@@ -163,6 +168,24 @@ not settled, so the next trigger takes over, as the refresh lock does. The look
 taken over acts on no answer it gets after that, except a mark of its own that
 landed after the loop ended, which is taken back. One clear runs at a time, timed
 afresh when it ends.
+
+### A sub-agent held only by a message (CP-426, DEC-7218)
+
+An end of a sub-agent counts for nothing while a message waits for it, since Claude
+Code resumes it with that message. Should the message never reach it, the sub-agent
+would count as running for good and the session would never clear. So each look, before
+anything else, asks Claude Code's own list (`$.agent.list()`) about the running
+sub-agents that only a waiting message holds (`heldOnlyByMessage`).
+
+- One the list calls ended, or does not name, at every look over at least half a tick
+  (`FOUND_ENDED_FOR_MS`) is ended like any other: its row closes and its finish is named.
+  Half a tick means two looks of the ticker, never two that turn ends made seconds
+  apart, because Claude Code may be about to resume it.
+- One found alive in between starts over, and so does every one at a reload of the module.
+- One whose own background command still runs is left alone, since that command wakes it.
+- A finish the clear overtakes is dropped with the conversation it was for (`resetCleared`),
+  so the next job is not told of the last one's sub-agent.
+- A list that cannot be read ends nothing and is told once.
 
 ### Leaving the list is never the loop's call (DX-9227 AC4)
 
