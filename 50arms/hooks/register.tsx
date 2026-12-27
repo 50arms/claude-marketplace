@@ -4014,13 +4014,10 @@ async function endAgentsHeldByMessage($: any): Promise<void> {
   foundEndedSince = new Map(ended)
   for (const [id, since] of ended) {
     if (now - since < FOUND_ENDED_FOR_MS) continue
-    // asked again inside the write: ending the one before it takes seconds, and the engine may have resumed this one meanwhile
-    let isHeld = false
-    await updateSpawned($, id, cur => {
-      isHeld = heldOnlyByMessage(cur)
-      return isHeld ? messageTaken(cur) : cur
-    })
-    if (isHeld) await finishBackgroundAgent($, id)
+    // decided inside the write, on the newest record: ending the one before it takes seconds, and the engine may have resumed this one meanwhile
+    let freed: SpawnedAgent | null = null
+    await updateSpawned($, id, cur => (freed = heldOnlyByMessage(cur) ? messageTaken(cur) : null) ?? cur)
+    if (freed !== null) await finishBackgroundAgent($, id, freed)
   }
 }
 
@@ -6139,8 +6136,8 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
 // The end of a background sub-agent that no task notice tells: the engine gives the first run of a start of the plugin's own no task, so its report is the one thing that says it ended, and one a waiting message held is found ended by a look of
 // the ready loop. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
 // and the report's own text is told by `deliverOwnReports`.
-async function finishBackgroundAgent($: any, id: string): Promise<void> {
-  const labels = await endBackgroundAgent($, id, (await read($, spawnedAgents))[id])
+async function finishBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<void> {
+  const labels = await endBackgroundAgent($, id, agent)
   if (labels.length > 0) await update($, finishedAgents, cur => [...cur, ...labels])
 }
 
@@ -8629,7 +8626,7 @@ export const register: Register = (on, options) => {
     if (!waits && (first || (agent?.isOwnStart === true && !agent.direct))) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
-        await finishBackgroundAgent($, report.agentId)
+        await finishBackgroundAgent($, report.agentId, agent)
       } catch (err: any) {
         $.ui.toast(`A sub-agent started by the plugin could not be ended: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
       }

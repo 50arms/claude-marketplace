@@ -518,21 +518,22 @@ describe('the ready-agent loop', () => {
     describe('CP-426: sub-agents that hold an agreed clear', () => {
       const RECORD = { description: 'Review the search box', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: false }
       const WAITING = { ...RECORD, messageWaiting: true }
-      const listed = (status: string) => [{ id: 'a1', type: 'general-purpose', description: RECORD.description, status }]
+      const listed = (status: string, ids = ['a1']) => ids.map(id => ({ id, type: 'general-purpose', description: RECORD.description, status }))
       const running = (d: any): string[] => d.stateWrites.filter((w: any) => w.key === 'runningAgents').at(-1)?.value ?? ['a1']
       // what the plugin told the model of the sub-agent or the command, in any words (the engine's own task notice is no telling)
       const told = (d: any): string[] => d.relay.submitted.filter((t: string) => /\b(a1|bg1)\b/.test(t) && !t.startsWith('<task-notification>'))
       const finishedLines = async ($: any): Promise<string[]> => ((await $.prompt.submit({ text: 'next' })).context ?? []).filter((t: string) => t.startsWith('Finished: '))
-      // a session whose job ended and whose model agreed to the clear, with one sub-agent counted as running
-      async function held($: any, on: any, record: object, options: { agreed?: boolean } = {}) {
+      // a session whose job ended and whose model agreed to the clear, with a1 (and `others`) counted as running
+      async function held($: any, on: any, record: object, options: { agreed?: boolean; others?: Record<string, object> } = {}) {
         on('turn.complete', () => ({ text: 'done' }) as any)
         const d = dashboard(on, { connected: false })
         d.world.agent = AGENT
-        d.seedState('spawnedAgents', { a1: record })
-        d.seedState('runningAgents', ['a1'])
+        const agents = { a1: record, ...options.others }
+        d.seedState('spawnedAgents', agents)
+        d.seedState('runningAgents', Object.keys(agents))
         handCard(d, 'Done')
         if (options.agreed !== false) released(d)
-        d.world.agents = listed('running')
+        d.world.agents = listed('running', Object.keys(agents))
         await startSession($, d, 'desktop')
         return d
       }
@@ -600,6 +601,26 @@ describe('the ready-agent loop', () => {
         expect(running(d)).toEqual(['a1'])
         await tick(d)
         expect(running(d)).toEqual([])
+      })
+
+      test('a sub-agent Claude Code resumes while the look ends another one goes on: it stays running, is named as finished nowhere and holds the clear', async ($, on) => {
+        on('agent.spawn', (_$: any, e: any) => ({ model: 'm', agentId: e.resume.agentId }) as any)
+        const d = await held($, on, WAITING, { others: { a2: { ...WAITING, description: 'Build the search box' } } })
+        d.world.agents = listed('completed', ['a1', 'a2'])
+        await tick(d)
+        let runningAtResume: string[] = []
+        // the finish of a1 is written after a1 was ended and before a2 is looked at
+        d.beforeNextWrite('finishedAgentRecords', async () => {
+          runningAtResume = running(d)
+          await $.agent.spawn({ name: 'a2', prompt: 'One more thing', description: 'Build the search box', subagentType: 'general-purpose', background: true, resume: { agentId: 'a2' } } as any)
+        })
+        await tick(d)
+        expect(runningAtResume).toEqual(['a2'])
+        expect(running(d)).toEqual(['a2'])
+        expect(d.clearRuns).toEqual([])
+        const lines = await finishedLines($)
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).not.toContain('(a2)')
       })
 
       test('two looks that turn ends make seconds apart do not end it', async ($, on) => {
