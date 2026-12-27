@@ -18,7 +18,7 @@ rules:
 watch_out_for:
   - "A host .tsx run fails with a cannot import error for ./run-tests-with-npm-test.generated: that name is a pointer that exists only inside the container, so the fix is npm test -- <file>."
 provenance:
-  cards: [CP-3, CP-192, DX-5645, DX-5648, DX-8553]
+  cards: [CP-3, CP-11, CP-192, DX-5645, DX-5648, DX-8553]
   plans: [PLAN-151]
 ---
 
@@ -36,8 +36,9 @@ on this machine) admits it, and which ways of running a test are refused.
   `claude` CLI at the version `.claude-code-version` pins, the dependencies).
 - It streams the checkout into a container from that image as a tar archive. Nothing
   is mounted, so a container-side write never reaches a host `node_modules`.
-- It runs `scripts/test-container-entry.sh` in the container: `node --test` over the
-  `.mjs` suites, then `claude plugin test 50arms`.
+- It runs `scripts/test-container-entry.sh` in the container: the hooks module check
+  below, then `node --test` over the `.mjs` suites, then `claude plugin test` for each
+  plugin that ships a hooks module.
 - The container carries the dashboard repo's owner labels (`danxbot.kind=test-run`,
   `danxbot.release=idle:60`, and `danxbot.session` when `CLAUDE_CODE_SESSION_ID` is
   set; CP-3), so the dev machine's `make sweep-docker` releases it rather than
@@ -45,6 +46,11 @@ on this machine) admits it, and which ways of running a test are refused.
 - `npm test -- <files>` runs named files: `.mjs` files under `node --test`, `.tsx`
   files under `claude plugin test`. That command has no file filter, so the entry
   deletes the other `.test.tsx` files from the container's copy.
+- Every run, whole or with named files, first runs `scripts/check-hooks-modules.mjs`,
+  the delivery batch's own check: `claude plugin validate` for each plugin that ships
+  a hooks module (CP-11). A module it refuses, such as one that names a `$.state` key
+  its types contract does not declare, ends the run with the validator's message
+  before any test, because the tests themselves can all pass on such a module.
 
 ## The machine's test box admits every run (CP-192, DX-8553, DEC-3938 to DEC-3947)
 
