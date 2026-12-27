@@ -25,7 +25,7 @@ function repoUsingKey(t, usedKey) {
   fs.cpSync(path.join(REPO_ROOT, "scripts"), path.join(root, "scripts"), { recursive: true, filter: (from) => from !== ownTests });
   write(".claude-plugin/marketplace.json", JSON.stringify({ name: "m", plugins: [{ name: "p", source: "./p" }] }));
   write("p/.claude-plugin/plugin.json", JSON.stringify({ name: "p", version: "0.0.1", description: "A test plugin.", types: "./types/index.d.ts" }));
-  write("p/types/index.d.ts", "export {}\ndeclare module 'claude-code' {\n  interface PluginState {\n    p: { declared: number }\n  }\n}\n");
+  write("p/types/index.d.ts", "export type Count = number\ndeclare module 'claude-code' {\n  interface PluginState {\n    p: { declared: Count }\n  }\n}\n");
   write("p/hooks/hooks.json", JSON.stringify({ modules: ["./register.tsx"] }));
   write(
     "p/hooks/register.tsx",
