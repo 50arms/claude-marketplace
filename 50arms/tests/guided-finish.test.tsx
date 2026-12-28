@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 import { reportNotice, endedCallerNotice, waitingNotice } from '../hooks/builder/card-type'
 import { GUIDE_PATH, HELD_DELIVERY_CHARS, deliveriesOf, recordsOf, type StoredFinish } from '../hooks/context/guided-finish'
 import { INTERIM_NOTE } from '../hooks/context/interim-notice'
-import { test, dashboard, startSession } from './plan-kit'
+import { test, activityRows, dashboard, finishes, startSession } from './plan-kit'
 
 const ROUTE = `GET ${GUIDE_PATH}`
 const FROM_ENGINE = { kind: 'task-notification' } as const
@@ -35,12 +35,19 @@ async function started($: any, on: any, options: { guides?: boolean; env?: Recor
   return { d, spawn }
 }
 
-const notice = ($: any, text: string) => $.prompt.submit({ text, origin: FROM_ENGINE } as any)
-const typed = ($: any, text = 'go on') => $.prompt.submit({ text, origin: { kind: 'composer' } } as any)
+// the prompts the tests raise themselves, which the kit records beside the plugin's own
+const raisedHere = new Set<string>()
+const prompted = ($: any, text: string, origin: Record<string, unknown>) => {
+  raisedHere.add(text)
+  return $.prompt.submit({ text, origin } as any)
+}
+const notice = ($: any, text: string) => prompted($, text, FROM_ENGINE)
+const typed = ($: any, text = 'go on') => prompted($, text, { kind: 'composer' })
 const contextOf = (r: any): string => ((r.context ?? []) as string[]).join('\n\n')
 const tool = ($: any) => $.tool.call({ tool: 'Bash', command: 'ls' } as any)
 const kept = (d: any): string[] => [...d.stored.keys()].filter((k: string) => k.startsWith('held-finish:'))
-const delivered = (d: any): string[] => [...d.relay.submitted, ...d.relay.told]
+// what the plugin told the session: its own prompts and its notes
+const delivered = (d: any): string[] => [...d.relay.submitted.filter((text: string) => !raisedHere.has(text)), ...d.relay.told]
 const timesIn = (texts: string[], part: string): number => texts.join('\n\n').split(part).length - 1
 const finishedLines = (r: any): string[] => (r.context ?? []).filter((t: string) => t.startsWith('Finished: '))
 const record = (at: number, text: string) => ({ text, finished: [], at })
@@ -50,12 +57,15 @@ describe('the final notice of a sub-agent while the session guides', () => {
     test(`a notice of status ${status} is dropped, told nowhere, and ends the run at once`, async ($, on) => {
       const { d, spawn } = await started($, on)
       await spawn('a1')
+      await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'x' })
+      await d.clock.settle()
+      expect(activityRows(d).at(-1)).toMatchObject({ activityId: 'agent-a1', finishedAt: null })
       const r: any = await notice($, FINAL('a1', status))
       await d.clock.settle()
       expect(r.drop).toBeDefined()
       expect(delivered(d)).toEqual([])
       expect(kept(d)).toHaveLength(1)
-      expect((d.stateWrites.filter(w => w.key === 'runningAgents').at(-1)?.value as unknown[] | undefined) ?? []).toEqual([])
+      expect(finishes(d).map(row => row.activityId)).toEqual(['agent-a1'])
     })
   }
 
@@ -93,12 +103,12 @@ describe('the final notice of a sub-agent while the session guides', () => {
     expect(kept(d)).toEqual([])
   })
 
-  const faults: [string, (d: any) => void, number][] = [
-    ['answers an error', d => (d.world.routeAnswers[ROUTE] = { status: 500, body: { error: 'boom' } }), 0],
-    ['refuses the read', d => (d.world.routeAnswers[ROUTE] = { status: 403, body: { error: 'forbidden' } }), 0],
-    ['gives no answer in 3 seconds', d => (d.world.guides = 'hang'), 3_000],
+  const faults: [string, (d: any) => void, number, string][] = [
+    ['answers an error', d => (d.world.routeAnswers[ROUTE] = { status: 500, body: { error: 'boom' } }), 0, 'boom'],
+    ['refuses the read', d => (d.world.routeAnswers[ROUTE] = { status: 403, body: { error: 'forbidden' } }), 0, 'forbidden'],
+    ['gives no answer in 3 seconds', d => (d.world.guides = 'hang'), 3_000, '3 s'],
   ]
-  for (const [name, fail, waits] of faults) {
+  for (const [name, fail, waits, fault] of faults) {
     test(`when 50 Arms ${name}, the notice enters with its finish, nothing is stored and a toast shows the fault`, async ($, on) => {
       const { d, spawn } = await started($, on)
       await spawn('a1')
@@ -111,7 +121,7 @@ describe('the final notice of a sub-agent while the session guides', () => {
       expect(r.drop).toBeUndefined()
       expect(finishedLines(r)).toHaveLength(1)
       expect(kept(d)).toEqual([])
-      expect(d.toasts.length).toBeGreaterThan(before)
+      expect(d.toasts.slice(before).join('\n')).toContain(fault)
       d.release()
     })
   }
@@ -124,7 +134,7 @@ describe('the final notice of a sub-agent while the session guides', () => {
     const r: any = await notice($, FINAL('a1'))
     expect(r.drop).toBeUndefined()
     expect(finishedLines(r)).toHaveLength(1)
-    expect(d.toasts.length).toBeGreaterThan(before)
+    expect(d.toasts.slice(before).join('\n')).toContain('disk full')
   })
 })
 
@@ -182,6 +192,17 @@ describe("the report of a start of the plugin's own while the session guides", (
     expect(kept(d)).toEqual([])
   })
 
+  test('when it cannot be stored it is told once, its finish named with it, and a toast shows the fault', async ($, on) => {
+    const { d } = await started($, on, { state: state() })
+    const before = d.toasts.length
+    d.relay.breakStore('disk full')
+    await report($)
+    await d.clock.settle()
+    expect(delivered(d)).toEqual([REPORT])
+    expect(finishedLines({ context: d.relay.promptContexts })).toHaveLength(1)
+    expect(d.toasts.slice(before).join('\n')).toContain('disk full')
+  })
+
   test('a report that arrives as the telling of another finds nothing more is told too', async ($, on) => {
     const other = { to: 'a77', description: 'check', deliver: true, notice: null }
     const { d } = await started($, on, {
@@ -228,6 +249,7 @@ describe('handing the kept results over', () => {
     await Promise.all([notice($, FINAL('a1')), notice($, FINAL('a2'))])
     expect(kept(d)).toHaveLength(2)
     expect(contextOf(await notice($, FINAL('shell-1')))).not.toContain(FINAL('a1'))
+    expect(contextOf(await prompted($, 'an event', { kind: 'plugin' }))).not.toContain(FINAL('a1'))
     const r = await typed($)
     const told = contextOf(r)
     expect(told.indexOf(FINAL('a1'))).toBeGreaterThanOrEqual(0)
@@ -247,8 +269,9 @@ describe('handing the kept results over', () => {
       await spawn('a2')
       await notice($, FINAL('a1'))
       await notice($, FINAL('a2'))
-      // far past the age at which the store's usual records are pruned
-      await d.clock.advance(40 * 24 * 3_600_000)
+      // the machine asleep for 40 days: however old, a kept result waits for the end of the guide
+      d.suspend(40 * 24 * 3_600_000)
+      await d.clock.advance(5_000)
       expect(delivered(d)).toEqual([])
       if (running) await $.turn.start({ turnId: 't1' } as any)
       d.world.guides = false
@@ -409,6 +432,56 @@ describe('handing the kept results over', () => {
     expect(d.guideReads).toHaveLength(1)
   })
 
+  describe('more than one message can carry', () => {
+    const first = 'a'.repeat(100_000)
+    const second = 'b'.repeat(100_000)
+    const seeded = { env: { CLAUDE_CODE_HOST_SESSION_ID: HOST }, seed: { [`held-finish:${HOST}:1-x`]: record(1, first), [`held-finish:${HOST}:2-y`]: record(2, second) } }
+
+    test("the person's message carries the first whole and the second follows at once in its own delivery", async ($, on) => {
+      const { d } = await started($, on, seeded)
+      const told = contextOf(await typed($))
+      await d.clock.settle()
+      expect(told).toContain(first)
+      expect(told).not.toContain(second)
+      expect(timesIn(delivered(d), second)).toBe(1)
+      expect(timesIn(delivered(d), first)).toBe(0)
+      expect(kept(d)).toEqual([])
+    })
+
+    test('a message that does not enter leaves both', async ($, on) => {
+      const { d } = await started($, on, seeded)
+      d.relay.dropPrompts('busy')
+      await typed($)
+      await d.clock.settle()
+      expect(kept(d)).toHaveLength(2)
+      expect(delivered(d)).toEqual([])
+    })
+  })
+
+  test('when the store cannot be read, a message of the person enters without the results, which wait for the next', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    d.relay.breakStore('disk full')
+    const r: any = await typed($)
+    expect(r.drop).toBeUndefined()
+    expect(contextOf(r)).not.toContain('result of a1')
+    d.relay.breakStore(undefined as any)
+    expect(contextOf(await typed($))).toContain(FINAL('a1'))
+  })
+
+  test('a store that refuses the delete after a message carried a result does not tell it again', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    d.relay.failStoreDeletes('the disk is read-only')
+    expect(contextOf(await typed($))).toContain(FINAL('a1'))
+    expect(contextOf(await typed($))).not.toContain('result of a1')
+    d.world.guides = false
+    await d.clock.advance(60_000)
+    expect(timesIn(delivered(d), 'result of a1')).toBe(0)
+  })
+
   test('a store that refuses the deletes loses none of the deliveries behind it, and none is told twice', async ($, on) => {
     const first = 'a'.repeat(100_000)
     const second = 'b'.repeat(100_000)
@@ -418,6 +491,9 @@ describe('handing the kept results over', () => {
     await d.clock.advance(60_000)
     expect(timesIn(delivered(d), first)).toBe(1)
     expect(timesIn(delivered(d), second)).toBe(1)
+    const told = contextOf(await typed($))
+    expect(told).not.toContain(first)
+    expect(told).not.toContain(second)
   })
 })
 
