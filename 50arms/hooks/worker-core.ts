@@ -1,3 +1,6 @@
+// The 50arms plugin ships this file word for word to other teams, so its
+// comments name no card, plan or source file.
+
 /** Translate native hooks to SessionEvent and return the host's
  * reply format. Use context to inject instructions, notice for operator
  * feedback, resume to continue an idle turn and done when no action is due.
@@ -334,7 +337,7 @@ export function createEventPump(planId: number | null, host: DeliveryHost) {
   };
 }
 
-// ── Compaction (DX-11840, moved from the Claude plugin's compaction/control.ts) ──
+// ── Compaction: when a session may compact its conversation ──
 //
 // 50 Arms decides when a session is worth compacting, asks its agent to
 // prepare, and issues a release once the agent says ready. A release is the
@@ -465,7 +468,7 @@ export function createReleases(spent: SpentReleases) {
   };
 }
 
-// ── The report of the session's turns (moved from reports/turn-activity.ts) ──
+// ── Turn report: whether the session is working, idle or compacting ──
 //
 // 50 Arms keeps only the newest start, so each is later than the last one, and
 // the newest word is owed until 50 Arms takes it: lost, a working agent would
@@ -527,7 +530,7 @@ export const turnWordRefused = (
     ? { ...report, tries: report.tries + 1, told: report.told || tells }
     : report;
 
-// ── The report of the account's use (moved from plan/usage.ts) ──
+// ── Usage report: how much of its limits the account has used ──
 
 export const USAGE_PATH = "/api/plan-sessions/me/usage";
 
