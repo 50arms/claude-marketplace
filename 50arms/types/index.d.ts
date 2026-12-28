@@ -326,6 +326,7 @@ export type UpdateFailureReport =
   | 'install_failed'
   | `install_failed:${number}`
   | 'plugin_not_loaded'
+  | 'version_not_published'
   | 'server_start_failed'
   | `server_start_failed:${number}`
   | 'server_not_replaced'

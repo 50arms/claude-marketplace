@@ -547,6 +547,8 @@ export function dashboard(
     clearDoesNothing: false,
     // a test can hold the reset's /clear (it waits for the session to be idle, and then runs) and act meanwhile; `clearsStarted` counts the /clears begun, held or not
     clearHold: null as Promise<void> | null,
+    // a /compact that has been queued and has not run: its command comes back when this resolves
+    compactHold: null as Promise<void> | null,
     clearsStarted: 0,
     // one-shot holds: the next 50arms_api call of that method and path, and the next `$.process.run` of that command line, waits on `hold`; and what holds the plan leave on its way
     // `early`: the answer is made when the call arrives and held on its way back, so it says what the dashboard held then
@@ -2095,6 +2097,7 @@ export function dashboard(
   on('command.run', { command: 'compact' }, async (_$: any, e: any) => {
     world.readySteps.push('compact')
     compactRuns.push(e.args ?? null)
+    if (world.compactHold !== null) await world.compactHold
     if (options.compactRunFails !== undefined) throw new Error(options.compactRunFails)
     return { value: undefined } as any
   })

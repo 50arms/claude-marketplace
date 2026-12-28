@@ -9,7 +9,7 @@
 // file under the wrong id. One that does not stop in time is ended hard and the check fails.
 //
 //   node check-server-start.mjs <plugin folder> <minimum platform MCP version>
-// Prints ONE JSON line: `{ok: true, version, folder}` or `{ok: false, reason}`. Exit 0 when it passed.
+// Prints ONE JSON line: `{ok: true, version, folder}` or `{ok: false, reason}`, with the `version` it found when that is below the minimum. Exit 0 when it passed.
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -139,7 +139,7 @@ export async function checkServerStart({ folder, minimum, base = process.env, sp
             return finish({ ok: false, reason: `the start script ran the plugin folder ${printedFolder ?? "(it printed none)"}, not this session's ${folder}` });
           }
           if (version === null) return finish({ ok: false, reason: `the new version's tool list carries no version in the description of ${NOTICE_TOOL}` });
-          if (compareVersions(version, minimum) < 0) return finish({ ok: false, reason: `the new version ${version} is below the minimum ${minimum}` });
+          if (compareVersions(version, minimum) < 0) return finish({ ok: false, reason: `the new version ${version} is below the minimum ${minimum}`, version });
           finish({ ok: true, version, folder: printedFolder });
         }
       }
