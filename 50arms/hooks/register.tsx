@@ -993,6 +993,9 @@ let rowReadAsked = false
 const OWED_REPORT_WAIT_MAX_MS = 15 * 60_000
 const UPDATE_ERROR_MARKER = '[50 ARMS] Update error:'
 const UPDATE_NOT_APPLIED_MARKER = '[50 ARMS] Update not applied yet:'
+// what tries the update again: at `waiting` the session makes no try of its own (retryDue), so only the next compaction does
+const UPDATE_TRIED_BY_SESSION = 'The session tries again by itself.'
+const UPDATE_TRIED_AT_COMPACTION = 'Its next compaction through 50 Arms tries the update again.'
 // what a person does about a server no try of the session could bring to answer
 const SILENT_SERVER_FIX = 'reconnect the 50 Arms server in /mcp, or restart the session'
 // the event stream refused the session's server as outdated and the versions the session must run are not known yet
@@ -1103,7 +1106,9 @@ async function untilReported($: any, release: string, at: number, failed: number
 // The session's own row says it runs the versions it must (any row read, the plugin's or the model's): an update that holds a failure, or still waits for a compaction, is over, with the
 // reports that clear the failure on the dashboard (currentEnd). The run is dropped, not kept as done: a row that lists the session behind later starts an update again, at the same floors
 // too. A run a step is working on is left to that step, which judges its own end. A relay that stopped for the outdated server starts again on the one that runs now.
+// An owed reason is dropped by every such read, with or without a run: it outlives the process, and a new one can start on the new server.
 async function endCurrentUpdate($: any): Promise<void> {
+  await dropOwedReason($)
   let reports: UpdateStep[] | null = null
   await update($, sessionUpdate, cur => {
     reports = currentEnd(cur)
@@ -1111,7 +1116,6 @@ async function endCurrentUpdate($: any): Promise<void> {
   })
   const ended = reports as UpdateStep[] | null
   if (ended === null) return
-  await dropOwedReason($)
   for (const step of ended) await reportProgress($, step)
   if ((await update($, outdatedStop, cur => cur)) !== null) await resumeRelayAfterReplace($)
 }
@@ -1169,7 +1173,7 @@ async function failStep($: any, release: string, failure: StepFailure, stuck = f
     return
   }
   // owed before the report, so a reload in between loses neither
-  if (!rejudged && at !== 'update' && judged.kind !== 'error') await oweReason($, `${UPDATE_NOT_APPLIED_MARKER} ${failure.reason}. The session tries again by itself.`)
+  if (!rejudged && at !== 'update' && judged.kind !== 'error') await oweReason($, `${UPDATE_NOT_APPLIED_MARKER} ${failure.reason}. ${at === 'waiting' ? UPDATE_TRIED_AT_COMPACTION : UPDATE_TRIED_BY_SESSION}`)
   if (judged.kind === 'retry') {
     updateDriven = true
     // the reports go out in the order they are made: the failed step is queued before the install's `update`
@@ -1542,7 +1546,7 @@ async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'
   const action = readyAction(run, behind)
   // the update waits and this compaction tries no step of it, so no failed step is reported: the agent is still told why
   if (action === 'none' && run.step === 'waiting' && behind === null) {
-    await oweReason($, `${UPDATE_NOT_APPLIED_MARKER} no step of it was tried at this compaction, because the session's own record at 50 Arms could not be read: ${row.ok ? 'it names no version' : refusalText(row)}. The session tries again by itself.`)
+    await oweReason($, `${UPDATE_NOT_APPLIED_MARKER} no step of it was tried at this compaction, because the session's own record at 50 Arms could not be read: ${row.ok ? 'it names no version' : refusalText(row)}. ${UPDATE_TRIED_AT_COMPACTION}`)
   }
   if (action === 'none') return false
   if (action === 'install') {
@@ -1839,9 +1843,20 @@ async function resumeUpdate($: any): Promise<void> {
     detach($, UPDATE_TASK, finishCompact($, run.release, () => actOutcome($, run.release, how, run.idBefore)))
     return
   }
-  // cut off at an unknown point of the step, so no code says how far it came
-  await failStep($, run.release, { report: 'unknown', reason: `the plugin reloaded during step "${run.step}"` })
-  if (run.how !== null && run.step === 'server') await startOwedAct($, run.how)
+  // cut off at an unknown point of the step, so no code says how far it came. A compaction or clear the step still owes is guarded from before the judgement, which owes the
+  // agent the reason: no prompt may take it in between
+  const owes = run.how !== null && run.step === 'server' && !clearInProgress
+  if (owes) clearInProgress = true
+  let handedOn = false
+  try {
+    await failStep($, run.release, { report: 'unknown', reason: `the plugin reloaded during step "${run.step}"` })
+    if (owes) {
+      handedOn = true
+      await startOwedAct($, run.how!, true)
+    }
+  } finally {
+    if (owes && !handedOn) clearInProgress = false
+  }
 }
 
 // A reload after the wait for the installed plugin was given up and reported failed: the step goes on when that reload loaded it, unless the session is no longer behind (the row read
@@ -1859,12 +1874,15 @@ async function resumeGivenUpLoad($: any, release: string): Promise<void> {
 }
 
 // The compaction or clear the cut-off server step still owed. It holds `clearInProgress` until the command comes back, so no other clear starts beside it and no prompt takes what
-// the compaction would summarise away.
-async function startOwedAct($: any, how: 'compact' | 'clear'): Promise<void> {
-  if (clearInProgress || (await mainIsCompacting($)) || clearInProgress) return
-  clearInProgress = true
+// the compaction would summarise away. `guarded`: the caller took the guard already, and it is this function's to free from here on.
+async function startOwedAct($: any, how: 'compact' | 'clear', guarded = false): Promise<void> {
+  if (!guarded) {
+    if (clearInProgress) return
+    clearInProgress = true
+  }
   let started = false
   try {
+    if (await mainIsCompacting($)) return
     await noteActStarted($)
     const clears = how === 'clear' && (await sessionIsIdleForClear($))
     const holds = clears ? await heldTargets($) : []

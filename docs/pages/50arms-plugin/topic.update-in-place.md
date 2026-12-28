@@ -65,7 +65,7 @@ plugin's own `api()` call, and the model's `50arms_api` or `session_connect`.
 - **A row that says the session runs the versions it must ends the update**
   (`endCurrentUpdate`, CP-389): one that holds a failure, and one that still waits for a
   compaction, since the server may have been started again on the new version some other
-  way. An owed reason ("Why the update still waits") is dropped with it. The run is dropped, so a later row that lists the session behind starts an update
+  way. Every such row read also drops an owed reason ("Why the update still waits"), with or without a run. The run is dropped, so a later row that lists the session behind starts an update
   again, at the same floors too. The relay reads that row at a server's first answer, and at
   its first after a silence, for an update that waits or gave up.
 
@@ -116,8 +116,9 @@ it must not be silent either. `failStep` reports the failed step with its code f
 only then starts the update over through the install. 50 Arms keeps that reason beside the
 waiting update.
 
-The agent is told the words, with what npm lacked when that is the reason, and that the
-session tries again by itself. A compaction replaces the conversation with a summary, so a
+The agent is told the words, with what npm lacked when that is the reason, and what tries
+the update again: the session by itself, or, for an update left at `waiting`, only its next
+compaction. A compaction replaces the conversation with a summary, so a
 text given before it ends would be lost. The words are therefore kept in `$.store` under
 the desktop session's host id (`owedReasonKey`, `OwedReason`), the newest only, for
 `UPDATE_ORDER_PAUSE_MS`. They outlive a reload, a replaced run and a clear that ends the
@@ -132,7 +133,7 @@ process.
   while a compaction or clear is under way or owed (`owedReasonNow`) leaves it for the
   next.
 - **Dropped untold** once the update is applied: it ends `done`, a row says the session is
-  current, a clear's new process reports `done`, or a clear starts after a passed server
+  current (also in a new process with no update run), a clear's new process reports `done`, or a clear starts after a passed server
   step. Also when the update ends in an error, which is told on its own.
 
 A session with no desktop session id has no place to keep the words; it is told at once.
@@ -482,8 +483,9 @@ with the run a load finds (its task died with the old module), by its step:
   ended, the step goes on ("Loading the installed plugin"); a failed install waits on for
   its next try ("The install");
 - at `server`, the step fails, and the compaction or clear the ready chose, which was
-  never started, starts now (`startOwedAct`, which holds `clearInProgress` until the
-  command comes back);
+  never started, starts now (`startOwedAct`). `clearInProgress` is held from before the
+  step is judged until the command comes back, so no prompt takes the owed reason in
+  between;
 - at `compact`, the step is continued, not failed: the compaction or clear starts if it had
   not, and the step is judged by what it comes back with;
 - at `waiting`, nothing, unless its report is still owed, or the server step had just taken
