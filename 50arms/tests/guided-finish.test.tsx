@@ -15,7 +15,7 @@ const HOST = 'local_guided'
 // the engine's drop of a plugin's prompt while a person's Stop stands
 const STOPPED = 'the session was stopped and nobody has sent input since'
 
-async function started($: any, on: any, options: { guides?: boolean; env?: Record<string, string>; seed?: Record<string, unknown>; stateSteps?: boolean; agents?: any[]; state?: Record<string, unknown> } = {}) {
+async function started($: any, on: any, options: { guides?: boolean; answersNothing?: boolean; env?: Record<string, string>; seed?: Record<string, unknown>; stateSteps?: boolean; agents?: any[]; state?: Record<string, unknown> } = {}) {
   on('classic.SessionStart', () => ({}) as any)
   on('classic.SubagentStart', () => ({}) as any)
   on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
@@ -24,6 +24,7 @@ async function started($: any, on: any, options: { guides?: boolean; env?: Recor
   on('tool.call', () => ({ result: {}, text: 'done' }) as any)
   const d = dashboard(on, { ...(options.env === undefined ? {} : { env: options.env }), ...(options.stateSteps === true ? { stateSteps: true } : {}) })
   d.world.guides = options.guides ?? true
+  if (options.answersNothing === true) d.world.routeAnswers[ROUTE] = { status: 500, body: { error: 'boom' } }
   for (const [key, value] of Object.entries(options.state ?? {})) d.seedState(key, value)
   for (const [key, value] of Object.entries(options.seed ?? {})) d.stored.set(key, value)
   if (options.agents !== undefined) d.world.agents = options.agents
@@ -50,6 +51,8 @@ const kept = (d: any): string[] => [...d.stored.keys()].filter((k: string) => k.
 const delivered = (d: any): string[] => [...d.relay.submitted.filter((text: string) => !raisedHere.has(text)), ...d.relay.told]
 const timesIn = (texts: string[], part: string): number => texts.join('\n\n').split(part).length - 1
 const finishedLines = (r: any): string[] => (r.context ?? []).filter((t: string) => t.startsWith('Finished: '))
+// enough of a long result to know it by: a message splits one into entries, so its whole text is in none
+const PART = 1_000
 const record = (at: number, text: string) => ({ text, finished: [], at })
 
 describe('the final notice of a sub-agent while the session guides', () => {
@@ -359,7 +362,7 @@ describe('handing the kept results over', () => {
     const lines = Array.from({ length: 4_000 }, (_, i) => `line ${i} ${'.'.repeat(90)}`)
     const { d, spawn } = await started($, on)
     await spawn('a1')
-    await notice($, FINAL('a1').replace('result of a1', lines.join('\n')))
+    await notice($, FINAL('a1').replace('result of a1', `\n${lines.join('\n')}\n`))
     d.relay.dropPrompts('busy')
     d.world.guides = false
     await d.clock.advance(5_000)
@@ -433,8 +436,9 @@ describe('handing the kept results over', () => {
   })
 
   describe('more than one message can carry', () => {
-    const first = 'a'.repeat(100_000)
-    const second = 'b'.repeat(100_000)
+    // together under the limit of one delivery, but over what a message leaves them beside its other texts
+    const first = 'a'.repeat(62_000)
+    const second = 'b'.repeat(62_000)
     const seeded = { env: { CLAUDE_CODE_HOST_SESSION_ID: HOST }, seed: { [`held-finish:${HOST}:1-x`]: record(1, first), [`held-finish:${HOST}:2-y`]: record(2, second) } }
 
     test("the person's message carries the first whole and the second follows at once in its own delivery", async ($, on) => {
@@ -442,7 +446,7 @@ describe('handing the kept results over', () => {
       const told = contextOf(await typed($))
       await d.clock.settle()
       expect(told).toContain(first)
-      expect(told).not.toContain(second)
+      expect(told).not.toContain(second.slice(0, PART))
       expect(timesIn(delivered(d), second)).toBe(1)
       expect(timesIn(delivered(d), first)).toBe(0)
       expect(kept(d)).toEqual([])
@@ -455,6 +459,10 @@ describe('handing the kept results over', () => {
       await d.clock.settle()
       expect(kept(d)).toHaveLength(2)
       expect(delivered(d)).toEqual([])
+      d.relay.acceptPrompts()
+      expect(contextOf(await typed($))).toContain(first)
+      await d.clock.settle()
+      expect(timesIn(delivered(d), second)).toBe(1)
     })
   })
 
@@ -492,8 +500,8 @@ describe('handing the kept results over', () => {
     expect(timesIn(delivered(d), first)).toBe(1)
     expect(timesIn(delivered(d), second)).toBe(1)
     const told = contextOf(await typed($))
-    expect(told).not.toContain(first)
-    expect(told).not.toContain(second)
+    expect(told).not.toContain(first.slice(0, PART))
+    expect(told).not.toContain(second.slice(0, PART))
   })
 })
 
@@ -527,6 +535,14 @@ describe('what was kept survives the plugin starting again and a /clear', () => 
     d.world.guides = false
     await d.clock.advance(60_000)
     expect(delivered(d)).toEqual([])
+  })
+
+  test('a start that gets no usable answer hands the results over once 2 minutes after its first question', async ($, on) => {
+    const { d } = await started($, on, { answersNothing: true, env: { CLAUDE_CODE_HOST_SESSION_ID: HOST }, seed: { [`held-finish:${HOST}:1-x`]: record(1, 'old result') } })
+    await d.clock.advance(110_000)
+    expect(delivered(d)).toEqual([])
+    await d.clock.advance(15_000)
+    expect(timesIn(delivered(d), 'old result')).toBe(1)
   })
 
   for (const host of [true, false]) {
