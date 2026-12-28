@@ -89,8 +89,11 @@ test("a stopped box under the new name does not hide a running one under the old
   assert.equal(box.network, OLD_BOX.network);
 });
 
-test("a box that is stopped is answered as not running, and no container of either name as no box", () => {
+test("a box that is stopped is answered as not running", () => {
   assert.equal(boxOf(inspected(OLD_BOX, { Running: false, Ports: {} })).running, false);
+});
+
+test("no container of either name is no box", () => {
   assert.equal(boxOf(), null);
 });
 

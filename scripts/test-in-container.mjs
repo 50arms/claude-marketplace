@@ -177,7 +177,7 @@ function runSubject() {
 function runningBox() {
   const names = BOX_PLACES.map(({ name }) => name);
   const r = docker(["inspect", "--type", "container", ...names]);
-  // docker exits 1 when any one of the names is missing, and still prints the containers it found; a docker that could not ask prints nothing.
+  // docker exits 1 when any one of the names is missing, and still prints the containers it found; a docker that cannot start (a context it does not know) prints nothing.
   const box = boxOfInspect(r.stdout.trim() || "[]");
   if (box === null || !box.running || box.port === null) {
     const why = box?.running ? `publishes no loopback port for ${BOX_DAEMON_PORT}` : `is not running (${box ? "it is stopped" : r.stderr.trim() || `docker inspect exited ${r.status}`})`;
