@@ -62,12 +62,36 @@ test("the first line names this repo, its suite, its fixed room, the subject and
   assert.equal(EXTERNAL_RUN_PROTOCOL_VERSION, 1);
 });
 
-test("the box's loopback port and the address its run's containers find it at, its container id, are read from one docker inspect", () => {
-  const inspected = (Running, Ports) => JSON.stringify([{ Id: "1fd5f34ae971189d45259e6209d900c843b8651bec269560d9991f4abc9a563e", Name: "/danxbot-test-runner", State: { Running }, NetworkSettings: { Ports } }]);
-  const hostInContainer = "1fd5f34ae971:7358";
-  assert.deepEqual(boxOfInspect(inspected(true, { "7358/tcp": [{ HostIp: "127.0.0.1", HostPort: "49153" }] })), { running: true, port: 49153, hostInContainer });
-  assert.deepEqual(boxOfInspect(inspected(true, { "7358/tcp": [{ HostIp: "0.0.0.0", HostPort: "49153" }] })), { running: true, port: null, hostInContainer });
-  assert.deepEqual(boxOfInspect(inspected(false, {})), { running: false, port: null, hostInContainer });
+const NEW_BOX = { name: "50arms-test-runner", network: "50arms-test-net", id: "2ae6045bf082" };
+const OLD_BOX = { name: "danxbot-test-runner", network: "danxbot-test-net", id: "1fd5f34ae971" };
+const PUBLISHED = { "7358/tcp": [{ HostIp: "127.0.0.1", HostPort: "49153" }] };
+const inspected = ({ name, id }, { Running = true, Ports = PUBLISHED } = {}) => ({ Id: id.padEnd(64, "0"), Name: `/${name}`, State: { Running }, NetworkSettings: { Ports } });
+const boxOf = (...containers) => boxOfInspect(JSON.stringify(containers));
+
+for (const { name, network, id } of [NEW_BOX, OLD_BOX]) {
+  test(`a box named ${name} is found with its loopback port, its network and its container id as the address its runs' containers find it at`, () => {
+    assert.deepEqual(boxOf(inspected({ name, id })), { name, network, running: true, port: 49153, hostInContainer: `${id}:7358` });
+  });
+}
+
+test("a box that publishes no loopback port has none", () => {
+  assert.equal(boxOf(inspected(NEW_BOX, { Ports: { "7358/tcp": [{ HostIp: "0.0.0.0", HostPort: "49153" }] } })).port, null);
+});
+
+test("with a box under each name the new name's is taken, whatever order docker answers them in", () => {
+  assert.equal(boxOf(inspected(OLD_BOX), inspected(NEW_BOX)).name, NEW_BOX.name);
+  assert.equal(boxOf(inspected(NEW_BOX), inspected(OLD_BOX)).name, NEW_BOX.name);
+});
+
+test("a stopped box under the new name does not hide a running one under the old name", () => {
+  const box = boxOf(inspected(NEW_BOX, { Running: false, Ports: {} }), inspected(OLD_BOX));
+  assert.equal(box.name, OLD_BOX.name);
+  assert.equal(box.network, OLD_BOX.network);
+});
+
+test("a box that is stopped is answered as not running, and no container of either name as no box", () => {
+  assert.equal(boxOf(inspected(OLD_BOX, { Running: false, Ports: {} })).running, false);
+  assert.equal(boxOf(), null);
 });
 
 test("the hold's path carries the container's name, encoded", () => {
