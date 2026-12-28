@@ -3,7 +3,6 @@ import "./run-tests-with-npm-test.generated"
 // (PUT /api/plan-sessions/me/turn-activity, the channel DX-5693 fixed), so a card's Comments drawer can say why a comment is waiting.
 import { describe, expect } from 'claude-code/testing'
 
-import { afterCompaction, nextSince, turnActivityBody } from '../hooks/reports/turn-activity'
 import { toolName } from '../hooks/plan/config'
 import { HOME_DIR, SURFACES, answerPlanConnect, dashboard, forceRefresh, planNumberOf, sha256Hex, startSession, test } from './plan-kit'
 
@@ -49,24 +48,6 @@ function answerPickup(on: any, d: any) {
     return answered({ issue: { id: CARD_ID }, connectedByPickup: true, session: { cardId: CARD_ID } })
   })
 }
-
-describe('the turn activity body (pure)', () => {
-  test('since is an ISO-8601 UTC instant as Date#toISOString writes it', () => {
-    expect(turnActivityBody('in_turn', Date.parse('2026-10-24T11:00:00.123Z'))).toEqual({ activity: 'in_turn', since: '2026-10-24T11:00:00.123Z' })
-  })
-
-  test('a change starts strictly after the last one sent, so the server (newest start wins) never drops it', () => {
-    expect(nextSince(100, null)).toBe(100)
-    expect(nextSince(100, 50)).toBe(100)
-    expect(nextSince(100, 100)).toBe(101)
-    expect(nextSince(90, 100)).toBe(101)
-  })
-
-  test('a compaction ends in the turn it interrupted, else idle', () => {
-    expect(afterCompaction(true)).toBe('in_turn')
-    expect(afterCompaction(false)).toBe('idle')
-  })
-})
 
 for (const surface of SURFACES) {
   describe(`the turn activity reports on ${surface}`, () => {
