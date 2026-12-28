@@ -272,6 +272,14 @@ describe('handing the kept results over', () => {
     expect(kept(d)).toEqual([])
   })
 
+  test('a slash command, which can start no turn, leaves the results for the next message', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    expect(contextOf(await typed($, '/model'))).not.toContain('result of a1')
+    expect(contextOf(await typed($))).toContain(FINAL('a1'))
+  })
+
   test('a message and the end of the guide landing together deliver each result by exactly one of them', async ($, on) => {
     const { d, spawn } = await started($, on)
     await spawn('a1')
@@ -292,6 +300,17 @@ describe('handing the kept results over', () => {
     expect(delivered(d)[1]).toContain(second)
     expect(kept(d)).toEqual([])
     expect(d.guideReads).toHaveLength(1)
+  })
+
+  test('a store that refuses the deletes loses none of the deliveries behind it, and none is told twice', async ($, on) => {
+    const first = 'a'.repeat(100_000)
+    const second = 'b'.repeat(100_000)
+    const { d } = await started($, on, { env: { CLAUDE_CODE_HOST_SESSION_ID: HOST }, seed: { [`held-finish:${HOST}:1-x`]: record(1, first), [`held-finish:${HOST}:2-y`]: record(2, second) } })
+    d.relay.failStoreDeletes('the disk is read-only')
+    d.world.guides = false
+    await d.clock.advance(60_000)
+    expect(timesIn(delivered(d), first)).toBe(1)
+    expect(timesIn(delivered(d), second)).toBe(1)
   })
 })
 

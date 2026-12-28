@@ -5358,7 +5358,8 @@ async function onPromptStamp($: any, e: any, next: any) {
     await reporting
     answered = await personContextsNow($)
     const all = [...items, ...contextItems(answered)]
-    if (personMessageOf(e.origin, e.text) === null) return { items: all }
+    // a slash command can be the app's own (`/model`), which starts no turn: what it carried would never be read, so the kept results wait for the next message
+    if (personMessageOf(e.origin, e.text) === null || String(e.text).trimStart().startsWith('/')) return { items: all }
     const waiting = (await read($, behavior)).kept[MAIN_KEY] ?? []
     kept = await takeHeldForMessage($, [stamp, ...(e.context ?? []), ...all.map(i => i.text), ...waiting.map(i => i.text)])
     // their labels joined finishedAgents just now, so the `Finished:` line rides with them
@@ -6450,16 +6451,29 @@ async function restoreHeld($: any, parts: readonly HeldPart[]): Promise<void> {
 
 // Hands the taken records over in their own deliveries, one after another, each as a note in a running turn or a prompt to an idle session
 async function issueHeld($: any, deliveries: readonly HeldPart[][]): Promise<void> {
-  for (const parts of deliveries) {
-    if (parts.length === 0) continue
-    await addFinished($, parts.flatMap(p => p.finished))
-    const { done } = await issueLine($, heldDeliveryText(parts), useActiveTurn(true, (await update($, turn, cur => cur)).isRunning))
-    await settleHeld($, parts)
-    detach($, HELD_TASK, done.then(async failure => {
-      if (failure === null) return
-      await restoreHeld($, parts)
-      throw new Error(`the session refused them, and they are handed over again: ${failure}`)
-    }))
+  const left = deliveries.filter(parts => parts.length > 0)
+  try {
+    for (let parts = left[0]; parts !== undefined; parts = left[0]) {
+      const taken = parts
+      await addFinished($, taken.flatMap(p => p.finished))
+      const { done } = await issueLine($, heldDeliveryText(taken), useActiveTurn(true, (await update($, turn, cur => cur)).isRunning))
+      left.shift()
+      const settled = settleHeld($, taken)
+      // after the settling write, so a refusal's put-back is the last word on the record
+      detach($, HELD_TASK, done.then(async failure => {
+        if (failure === null) return
+        await settled.catch(() => undefined)
+        await restoreHeld($, taken)
+        throw new Error(`the session refused them, and they are handed over again: ${failure}`)
+      }))
+      await settled
+    }
+  } finally {
+    // a fault on the way: what was not handed over is owed again
+    if (left.length > 0) {
+      for (const part of left.flat()) heldClaims.delete(part.key)
+      armGuideTimer($)
+    }
   }
 }
 
@@ -6487,7 +6501,8 @@ async function settleHeldForMessage($: any, { parts, rest }: HeldForMessage, ent
     for (const part of [...parts, ...rest.flat()]) heldClaims.delete(part.key)
     return
   }
-  await settleHeld($, parts)
+  // the message has entered, so a store fault here is shown and never fails its hook. The records stay taken, so nothing hands them over again meanwhile
+  await settleHeld($, parts).catch(err => detach($, HELD_TASK, Promise.reject(err)))
   detach($, HELD_TASK, issueHeld($, rest))
 }
 
@@ -6510,7 +6525,8 @@ async function guideTick($: any): Promise<void> {
     if ('guides' in answer ? !answer.guides : now - guideAnsweredAt! >= GUIDE_UNANSWERED_MS) await issueHeld($, deliveriesOf(await claimHeld($)))
   } finally {
     guideTicking = false
-    if ((await keptCount($)) > 0) armGuideTimer($)
+    // a store that cannot be read says nothing of what is kept: it is looked at again
+    if ((await keptCount($).catch(() => 1)) > 0) armGuideTimer($)
   }
 }
 
