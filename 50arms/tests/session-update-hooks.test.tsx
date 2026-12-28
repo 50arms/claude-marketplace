@@ -26,6 +26,8 @@ const UPDATED_TOO_LOW = line({ step: 'update', ok: true, detail: 'installed', in
 const CHECK_FAILED = line({ ok: false, reason: 'the new version ended before it answered (exit 3)' }, 1)
 // what a prompt's context says about why the update still waits
 const whyIn = (context: readonly string[]): string[] => context.filter(t => t.includes('Update not applied yet') || t.includes('Update error'))
+// what a tool result of the main conversation, or of a sub-agent, says about it
+const whyInResult = async ($: any, agentId?: string): Promise<string[]> => whyIn(((await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as any)).context ?? []) as string[])
 const why = async ($: any): Promise<string[]> => whyIn(((await $.prompt.submit({ text: 'what now' })).context ?? []) as string[])
 
 const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
@@ -590,17 +592,24 @@ describe('the update of a session in place', () => {
     expect(await why($)).toHaveLength(1)
   })
 
-  test('on a plan-connected idle session the plugin\'s own resume prompt after the compaction carries the reason, once', async ($, on) => {
+  test('on a plan-connected idle session the plugin\'s own resume prompt after the compaction wakes the agent, and its first tool result carries the reason, once', async ($, on) => {
+    on('tool.call', () => ({ result: {}, text: 'done' }) as any)
     const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
     await ready($, d)
     await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: d.world.sessionId, transcript_path: '/work/main.jsonl' } as any)
     await d.clock.settle()
     expect(d.relay.submitted.filter((t: string) => t.includes(COMPACTED_MARK))).toHaveLength(1)
-    expect(whyIn(d.relay.promptContexts)).toHaveLength(1)
+    // the engine runs no hook of the plugin on the plugin's own prompt
+    expect(whyIn(d.relay.promptContexts)).toEqual([])
+    expect(await whyInResult($, 'a1')).toEqual([])
+    // results that land together: one of them carries it
+    expect((await Promise.all([whyInResult($), whyInResult($)])).flat()).toEqual([expect.stringContaining('ended before it answered')])
+    expect(await whyInResult($)).toEqual([])
     expect(await why($)).toEqual([])
   })
 
-  test('the plugin\'s own resume prompt after a clear carries the reason, once', async ($, on) => {
+  test('the plugin\'s own resume prompt after a clear wakes the agent, and its first tool result carries the reason, once', async ($, on) => {
+    on('tool.call', () => ({ result: {}, text: 'done' }) as any)
     on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }) as any)
     const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED }, d => (d.world.momentTexts.clear = clearedMoment()), COMPACTED, 'local_test', { stateSteps: true })
     let release!: () => void
@@ -625,7 +634,9 @@ describe('the update of a session in place', () => {
       await d.clock.settle()
     }
     expect(cleared()).toHaveLength(1)
-    expect(whyIn(d.relay.promptContexts)).toHaveLength(1)
+    d.holdApi(0)
+    expect(await whyInResult($)).toEqual([expect.stringContaining('ended before it answered')])
+    expect(await whyInResult($)).toEqual([])
   })
 
   test('a reason outlives the run: a higher floor read after the failed compaction does not drop it', async ($, on) => {

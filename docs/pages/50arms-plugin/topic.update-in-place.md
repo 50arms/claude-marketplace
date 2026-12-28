@@ -128,10 +128,14 @@ process.
   report; when a compaction tries nothing because the session's row gives no verdict or a
   fault comes before the server step; and for an error at `server` with a compaction still
   to come. A failure judged again by a try of the session's own is not written again.
-- **Told** at one place, the next prompt that enters (`onPromptStamp`), in its context,
-  and then deleted. A prompt dropped beneath does not use it up. A prompt that enters
-  while a compaction or clear is under way or owed (`owedReasonNow`) leaves it for the
-  next.
+- **Told** once, in the context of the next prompt that enters (`onPromptStamp`) or of the
+  main conversation's next tool result (`onToolStamp`), whichever comes first, and then
+  deleted. Both are needed: Claude Code does not run the plugin's prompt hook on a prompt
+  the plugin submits itself (EV-1145), and that is what wakes an idle agent after a
+  compaction. A hook claims the reason before it reads it (`claimOwedReason`), so tool
+  results that land together tell it once. A prompt dropped beneath does not use it up, and
+  while a compaction or clear is under way or owed (`owedReasonNow`) it is left for the
+  next. A session known to owe none reads no store at a tool call (`noReasonAt`).
 - **Dropped untold** once the update is applied: it ends `done`, a row says the session is
   current (also in a new process with no update run), a clear's new process reports `done`, or a clear starts after a passed server
   step. Also when the update ends in an error, which is told on its own.

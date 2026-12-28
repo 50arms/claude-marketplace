@@ -15,7 +15,7 @@
 // error and its update ends `done`; a behind session that an automatic step can still move on has no error either. A failed server step or compaction of such a session is
 // reported with its code first and then goes back to `waiting` for its next compaction, so 50 Arms keeps why the update still waits; a failed install waits for the session's
 // own next try. Only a behind session that no automatic step can move on stays reported failed; the session itself is told what went wrong. Where a compaction would summarise
-// that away, or comes before the agent reads anything, the words are kept (OwedReason) and told with the first prompt after it.
+// that away, or comes before the agent reads anything, the words are kept (OwedReason) and told with the first prompt or tool result after it.
 //
 // The server step: the new version is started once as a check (scripts/check-server-start.mjs); then the session's OWN server alone is ended with SIGKILL after the proof that it
 // descends from this session's engine (scripts/lib/own-server.mjs); Claude Code starts the server again by itself for the next call, through the fixed start entry
@@ -440,7 +440,7 @@ export function updateMarkOf(raw: unknown): UpdateMark | null {
 
 // ---- why the update still waits, owed to the session's agent ----
 
-// `$.store`, under the desktop session's host id: the words of the newest failed try, told once with the first prompt that enters after the compaction or clear. It outlives a
+// `$.store`, under the desktop session's host id: the words of the newest failed try, told once with the first prompt or tool result after the compaction or clear. It outlives a
 // reload, a replaced run and a clear that ends the process. `until` is when it stops counting.
 export type OwedReason = { text: string; until: number }
 export const owedReasonKey = (hostId: string): string => `update-reason:${hostId}`

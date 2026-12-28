@@ -1202,7 +1202,14 @@ async function tellUpdateError($: any, reason: string, unreachable: boolean, act
   if (!actFollows || !(await oweReason($, line))) await tellModel($, line)
 }
 
-// ---- why the update still waits, owed to the agent: kept in $.store (OwedReason) and told by one reader, the next prompt that enters (onPromptStamp) ----
+// ---- why the update still waits, owed to the agent: kept in $.store (OwedReason) and told once, by the next prompt that enters (onPromptStamp) or the main conversation's next tool result (onToolStamp) ----
+// Both, because Claude Code does not run the plugin's prompt hook on a prompt the plugin submits itself, and that is what wakes an idle agent after a compaction: its first tool result tells it.
+
+// a hook is telling the reason: another that lands meanwhile, as parallel tool results do, tells none
+let isReasonBeingTold = false
+// how many reasons this module instance wrote, and that count when the store was last found to hold none: while they are equal nothing is owed, and a tool result reads no store
+let reasonWrites = 0
+let noReasonAt = -1
 
 // The newest reason replaces an older one. False when it could not be kept. Never throws: a fault here must not leave the update's step unfinished. A store fault of these three is
 // toasted: nothing else on screen shows that the agent will not hear why, or may hear an outdated reason.
@@ -1212,6 +1219,8 @@ async function oweReason($: any, text: string): Promise<boolean> {
     if (host === null) return false
     const until = (await $.clock.now()) + UPDATE_ORDER_PAUSE_MS
     await storeOp($, { op: 'set', key: owedReasonKey(host), value: { text, until } })
+    // after the write: a read that began before it and found nothing says nothing of it
+    reasonWrites++
     return true
   } catch (err) {
     $.ui.toast(`50 Arms could not keep why the update waits: ${errMessage(err)}`.slice(0, FAILURE_TOAST_MAX))
@@ -1231,7 +1240,32 @@ async function dropOwedReason($: any): Promise<void> {
   }
 }
 
-// The reason a prompt can carry now; null when none is owed, and while a compaction or clear is under way or owed, which would summarise it away: the next prompt is asked again.
+// The reason a prompt or tool result can carry now, claimed for the caller, who gives the claim back (`isReasonBeingTold`) once it was told or was not. Null, and nothing claimed, when there is none.
+async function claimOwedReason($: any): Promise<OwedReason | null> {
+  if (isReasonBeingTold || noReasonAt === reasonWrites) return null
+  isReasonBeingTold = true
+  let found: OwedReason | null = null
+  try {
+    found = await owedReasonNow($)
+  } finally {
+    if (found === null) isReasonBeingTold = false
+  }
+  return found
+}
+
+// The reason for the tool result about to go to the model, no longer owed then.
+async function takeOwedReason($: any): Promise<string | null> {
+  const reason = await claimOwedReason($)
+  if (reason === null) return null
+  try {
+    await reasonTold($, reason)
+  } finally {
+    isReasonBeingTold = false
+  }
+  return reason.text
+}
+
+// Null when none is owed, and while a compaction or clear is under way or owed, which would summarise it away: the next prompt or tool result is asked again.
 async function owedReasonNow($: any): Promise<OwedReason | null> {
   if (!(await read($, desktopHosted)) || clearInProgress || (await mainIsCompacting($))) return null
   if ((await update($, claimedRelease, cur => cur))?.started === false) return null
@@ -1240,16 +1274,18 @@ async function owedReasonNow($: any): Promise<OwedReason | null> {
   try {
     const host = await hostSessionId($)
     if (host === null) return null
+    const writes = reasonWrites
     const reason = owedReasonOf(await storeOp($, { op: 'get', key: owedReasonKey(host) }))
-    if (reason === null || reason.until > (await $.clock.now())) return reason
-    await dropOwedReason($)
+    if (reason !== null && reason.until > (await $.clock.now())) return reason
+    if (reason !== null) await dropOwedReason($)
+    noReasonAt = writes
   } catch (err) {
     $.ui.toast(`50 Arms could not read why the update waits: ${errMessage(err)}`.slice(0, FAILURE_TOAST_MAX))
   }
   return null
 }
 
-// The prompt that carried `told` entered: the record is deleted, unless a newer reason has replaced it.
+// The reason `told` reached the conversation: the record is deleted, unless a newer reason has replaced it.
 async function reasonTold($: any, told: OwedReason): Promise<void> {
   try {
     const host = await hostSessionId($)
@@ -5317,7 +5353,7 @@ async function onPromptStamp($: any, e: any, next: any) {
     return { items: [...items, ...contextItems(answered)] }
   })
   // why the update still waits: the plugin's own line, like the stamp
-  const owed = await owedReasonNow($)
+  const owed = await claimOwedReason($)
   let entered = false
   try {
     const r = await next({ ...e, context: [...(e.context ?? []), stamp, ...(owed === null ? [] : [owed.text]), ...told.items.map(i => i.text)] })
@@ -5327,6 +5363,7 @@ async function onPromptStamp($: any, e: any, next: any) {
     if (entered && answered.length > 0 && !budget.isStopped()) await update($, personContexts, cur => contextsLeft(cur, answered))
     return r
   } finally {
+    if (owed !== null) isReasonBeingTold = false
     // a prompt can also start no turn (a local command): what it held back is then left a moment later
     $.clock.after(entered ? TURN_BEGINS_MS : 0, () => detach($, 'Leaving a card worktree', noTurnBegan($, beginning)))
     // a prompt that did not enter (a hook or a settings hook beneath blocked it, a Stop stands) told nothing
@@ -5433,8 +5470,10 @@ async function onToolStamp($: any, e: any, next: any) {
       return toolItems($, e, r, notice, budget)
     })
     if (r.deny !== undefined) return told.items.length === 0 ? r : { ...r, deny: `${r.deny}\n\n${told.items.map(i => i.text).join('\n\n')}` }
+    // why the update still waits: the plugin's own line; a call the person stopped leaves it owed
+    const owed = e.agentId === undefined && !budget.isStopped() ? await takeOwedReason($) : null
     // the loading and hold lines lead the result, as they always did
-    return { ...r, context: [...told.items.filter(i => i.lead === true).map(i => i.text), ...(r.context ?? []), ...told.items.filter(i => i.lead !== true).map(i => i.text)] }
+    return { ...r, context: [...told.items.filter(i => i.lead === true).map(i => i.text), ...(r.context ?? []), ...told.items.filter(i => i.lead !== true).map(i => i.text), ...(owed === null ? [] : [owed])] }
   } catch (err: any) {
     // what the notice holds besides moments was counted told before the call ran: a step that throws now leaves it for the context's next hook (its tries are put back by themselves)
     await update($, behavior, cur => keepItems(cur, key, notice.filter(i => i.tryId === undefined)))
