@@ -23,7 +23,7 @@ import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
-import { GUIDE_PATH, GUIDE_POLL_MS, GUIDE_READ_TIMEOUT_MS, GUIDE_UNANSWERED_MS, HELD_DELIVERY_CHARS, HELD_HEAD, deliveriesOf, guidesOf, heldDeliveryText, heldFinishReason, heldKey, heldPrefix, recordOfPart, storedFinishOf, type HeldFinish, type HeldPart, type StoredFinish } from './context/guided-finish'
+import { GUIDE_PATH, GUIDE_POLL_MS, GUIDE_READ_TIMEOUT_MS, GUIDE_UNANSWERED_MS, HELD_DELIVERY_CHARS, HELD_HEAD, deliveriesOf, guidesOf, heldDeliveryText, heldFinishReason, heldPrefix, recordsOf, storedFinishOf, type HeldFinish, type StoredFinish } from './context/guided-finish'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -5353,24 +5353,28 @@ async function onPromptStamp($: any, e: any, next: any) {
   let answered: string[] = []
   // the results kept back while the agent guided, carried by a message of the person (takeHeldForMessage)
   let kept: HeldForMessage = NO_HELD
-  const told = await hookTells($, budget, MAIN_KEY, async () => {
-    const items = await promptItems($, e, budget, guided.ended)
-    await reporting
-    answered = await personContextsNow($)
-    const all = [...items, ...contextItems(answered)]
-    // a slash command can be the app's own (`/model`), which starts no turn: what it carried would never be read, so the kept results wait for the next message
-    if (personMessageOf(e.origin, e.text) === null || String(e.text).trimStart().startsWith('/')) return { items: all }
-    const waiting = (await read($, behavior)).kept[MAIN_KEY] ?? []
-    kept = await takeHeldForMessage($, [stamp, ...(e.context ?? []), ...all.map(i => i.text), ...waiting.map(i => i.text)])
-    // their labels joined finishedAgents just now, so the `Finished:` line rides with them
-    const named = kept.parts.length === 0 ? [] : asItems(await subagentStopEntries($, budget))
-    return { items: [...all, ...named] }
-  })
-  // why the update still waits: the plugin's own line, like the stamp
-  const owed = await claimOwedReason($)
+  const isPersons = personMessageOf(e.origin, e.text) !== null
+  let told: Delivered | null = null
+  let owed: OwedReason | null = null
   let entered = false
+  // from here a fault on the way to the prompt gives back all it took (the `finally`)
   try {
-    const r = await next({ ...e, context: [...(e.context ?? []), stamp, ...(owed === null ? [] : [owed.text]), ...told.items.map(i => i.text), ...heldEntries(kept.parts)] })
+    told = await hookTells($, budget, MAIN_KEY, async () => {
+      const items = await promptItems($, e, budget, guided.ended)
+      await reporting
+      answered = await personContextsNow($)
+      const all = [...items, ...contextItems(answered)]
+      // a slash command can be the app's own (`/model`), which starts no turn: what it carried would never be read, so the kept results wait for the next message
+      if (!isPersons || String(e.text).trimStart().startsWith('/')) return { items: all }
+      const waiting = (await read($, behavior)).kept[MAIN_KEY] ?? []
+      kept = await takeHeldForMessage($, [stamp, ...(e.context ?? []), ...all.map(i => i.text), ...waiting.map(i => i.text)])
+      // their labels joined finishedAgents just now, so the `Finished:` line rides with them
+      const named = kept.records.length === 0 ? [] : asItems(await subagentStopEntries($, budget))
+      return { items: [...all, ...named] }
+    })
+    // why the update still waits: the plugin's own line, like the stamp
+    owed = await claimOwedReason($)
+    const r = await next({ ...e, context: [...(e.context ?? []), stamp, ...(owed === null ? [] : [owed.text]), ...told.items.map(i => i.text), ...heldEntries(kept.records)] })
     entered = r?.drop === undefined
     if (entered && owed !== null && !budget.isStopped()) await reasonTold($, owed)
     // only a prompt that entered carried them: after any other, and one whose hook the engine gave up, they still wait
@@ -5379,11 +5383,13 @@ async function onPromptStamp($: any, e: any, next: any) {
   } finally {
     // only a prompt that entered carried the kept results: their records go then, and after any other they wait for the next one
     await settleHeldForMessage($, kept, entered && !budget.isStopped())
+    if (entered && isPersons) personWrote($)
     if (owed !== null) isReasonBeingTold = false
     // a prompt can also start no turn (a local command): what it held back is then left a moment later
     $.clock.after(entered ? TURN_BEGINS_MS : 0, () => detach($, 'Leaving a card worktree', noTurnBegan($, beginning)))
     // a prompt that did not enter (a hook or a settings hook beneath blocked it, a Stop stands) told nothing
-    if (!entered && told.tries.length + told.wereKept.length > 0) await update($, behavior, cur => promptRefused(cur, budget, told))
+    const refused = told
+    if (!entered && refused !== null && refused.tries.length + refused.wereKept.length > 0) await update($, behavior, cur => promptRefused(cur, budget, refused))
   }
 }
 
@@ -6319,9 +6325,8 @@ async function endBackgroundAgent($: any, id: string, agent: SpawnedAgent | unde
   return announcedBy(agent) === 'notice' && agent !== undefined ? [await finishRecord($, id, agent, refs)] : []
 }
 
-// The end of a background sub-agent that no task notice tells: the engine gives the first run of a start of the plugin's own no task, so its report is the one thing that says it ended, and one a waiting message held is found ended by a look of
-// the ready loop. The finish goes through the same record as every sub-agent's (`finishedAgents`, taken by the main loop's next prompt or tool result),
-// and the report's own text is told by `deliverOwnReports`.
+// The end of a background sub-agent that neither a task notice nor a report tells: one a waiting message held is found ended by a look of the ready loop. The finish goes through the same record as every sub-agent's (`finishedAgents`,
+// taken by the main loop's next prompt or tool result). The end its report tells is `finishOwnStart`'s.
 async function finishBackgroundAgent($: any, id: string, agent: SpawnedAgent | undefined): Promise<void> {
   const labels = await endBackgroundAgent($, id, agent)
   if (labels.length > 0) await addFinished($, labels)
@@ -6356,8 +6361,15 @@ let guideAnsweredAt: number | null = null
 // the engine session id the records are stored under in a host with no session id of its own: a /clear there moves the id, and the records with it (moveHeldAfterClear)
 let heldEngineId: string | null = null
 let guideFaultTold: string | null = null
+// After a person's Stop, Claude Code refuses every prompt of the plugin until the person writes, and that message carries what is kept. So a hand-over a Stop refused is not tried again before it: the messages the person sent so far,
+// and that count as it stood at the hand-over a Stop refused (a message sent meanwhile has lifted the Stop).
+let personMessages = 0
+let stoppedAtMessage: number | null = null
+const isStopStanding = (): boolean => stoppedAtMessage === personMessages
 
 const HELD_TASK = 'Handing over sub-agent results'
+// a name of its own, so a look that went well between two refusals does not show the same refusal again
+const HELD_REFUSED = 'Handing over sub-agent results to the session'
 
 async function heldSessionId($: any): Promise<string> {
   return (await hostSessionId($)) ?? String(await $.session.id())
@@ -6388,12 +6400,21 @@ async function keepsBack($: any): Promise<boolean> {
 
 // Stores one finished result; false when it could not be, and the result then goes to the agent now
 async function keepFinish($: any, agentId: string, text: string, finished: FinishedAgent[]): Promise<boolean> {
+  const written: string[] = []
   try {
     const session = await heldSessionId($)
-    const at = await $.clock.now()
-    await storeOp($, { op: 'set', key: heldKey(session, at, agentId), value: { text, finished, at } satisfies HeldFinish })
+    const records = recordsOf(session, agentId, { text, finished, at: await $.clock.now() })
+    // taken until all are written, so no delivery takes a piece of a result that is then told whole
+    for (const { key, ...record } of records) {
+      heldClaims.add(key)
+      written.push(key)
+      await storeOp($, { op: 'set', key, value: record satisfies HeldFinish })
+    }
+    for (const { key } of records) heldClaims.delete(key)
     heldEngineId = session
   } catch (err) {
+    // they stay taken, so a piece that cannot be deleted either is not told beside the whole
+    for (const key of written) await storeOp($, { op: 'delete', key }).catch(() => undefined)
     // toast: the result goes through, so on a voice call it may be read out, and nothing else on screen says why
     $.ui.toast(`50 Arms could not keep back a sub-agent's result: ${errMessage(err)}`.slice(0, FAILURE_TOAST_MAX))
     return false
@@ -6431,83 +6452,94 @@ async function keptCount($: any): Promise<number> {
   return (await storeOp($, { op: 'keys' })).filter((key: string) => key.startsWith(prefix) && !heldClaims.has(key)).length
 }
 
-// A delivery was handed to Claude Code: a record it ended goes, one it cut keeps what is left of it, still taken by the deliveries that follow
-async function settleHeld($: any, parts: readonly HeldPart[]): Promise<void> {
-  for (const part of parts) {
-    if (part.rest === '') await storeOp($, { op: 'delete', key: part.key })
-    else await storeOp($, { op: 'set', key: part.key, value: { text: part.rest, finished: [], at: part.at } satisfies HeldFinish })
-  }
+// A delivery was handed to Claude Code: its records go
+async function settleHeld($: any, records: readonly StoredFinish[]): Promise<void> {
+  for (const { key } of records) await storeOp($, { op: 'delete', key })
+}
+
+// Taken records that were not handed over are free for the next delivery
+function releaseHeld($: any, records: readonly StoredFinish[]): void {
+  for (const { key } of records) heldClaims.delete(key)
+  if (records.length > 0) armGuideTimer($)
 }
 
 // Claude Code refused a delivery: its records are owed again
-async function restoreHeld($: any, parts: readonly HeldPart[]): Promise<void> {
-  for (const part of parts) {
-    await storeOp($, { op: 'set', key: part.key, value: recordOfPart(part) })
-    heldClaims.delete(part.key)
-    await withdrawFinished($, part.finished[0]?.id ?? '')
+async function restoreHeld($: any, records: readonly StoredFinish[]): Promise<void> {
+  for (const { key, ...record } of records) {
+    await storeOp($, { op: 'set', key, value: record satisfies HeldFinish })
+    for (const { id } of record.finished) await withdrawFinished($, id)
   }
-  armGuideTimer($)
+  releaseHeld($, records)
 }
 
 // Hands the taken records over in their own deliveries, one after another, each as a note in a running turn or a prompt to an idle session
-async function issueHeld($: any, deliveries: readonly HeldPart[][]): Promise<void> {
-  const left = deliveries.filter(parts => parts.length > 0)
+async function issueHeld($: any, deliveries: readonly StoredFinish[][]): Promise<void> {
+  const left = deliveries.filter(records => records.length > 0)
   try {
-    for (let parts = left[0]; parts !== undefined; parts = left[0]) {
-      const taken = parts
-      await addFinished($, taken.flatMap(p => p.finished))
+    for (let records = left[0]; records !== undefined; records = left[0]) {
+      const taken = records
+      await addFinished($, taken.flatMap(r => r.finished))
+      const messagesBefore = personMessages
       const { done } = await issueLine($, heldDeliveryText(taken), useActiveTurn(true, (await update($, turn, cur => cur)).isRunning))
       left.shift()
       const settled = settleHeld($, taken)
       // after the settling write, so a refusal's put-back is the last word on the record
-      detach($, HELD_TASK, done.then(async failure => {
+      detach($, HELD_REFUSED, done.then(async failure => {
         if (failure === null) return
+        const isStop = stoppedByPerson(failure)
+        if (isStop) stoppedAtMessage = messagesBefore
         await settled.catch(() => undefined)
         await restoreHeld($, taken)
+        // the person's own doing, and their next message carries the results: nothing to show
+        if (isStop) return
         throw new Error(`the session refused them, and they are handed over again: ${failure}`)
       }))
       await settled
     }
   } finally {
     // a fault on the way: what was not handed over is owed again
-    if (left.length > 0) {
-      for (const part of left.flat()) heldClaims.delete(part.key)
-      armGuideTimer($)
-    }
+    releaseHeld($, left.flat())
   }
 }
 
-type HeldForMessage = { parts: HeldPart[]; rest: HeldPart[][] }
-const NO_HELD: HeldForMessage = { parts: [], rest: [] }
+type HeldForMessage = { records: StoredFinish[]; rest: StoredFinish[][] }
+const NO_HELD: HeldForMessage = { records: [], rest: [] }
 
 // What a person's message carries: the oldest records that fit beside the `others` of its context; the rest follow in deliveries of their own
 async function takeHeldForMessage($: any, others: readonly string[]): Promise<HeldForMessage> {
   const used = others.reduce((n, text) => n + [...text].length, 0)
+  let taken: StoredFinish[] = []
   try {
-    const [parts = [], ...rest] = deliveriesOf(await claimHeld($), HELD_DELIVERY_CHARS, Math.max(HELD_DELIVERY_CHARS - used, 0))
-    await addFinished($, parts.flatMap(p => p.finished))
-    return { parts, rest }
+    taken = await claimHeld($)
+    const [records = [], ...rest] = deliveriesOf(taken, Math.max(HELD_DELIVERY_CHARS - used, 0))
+    await addFinished($, records.flatMap(r => r.finished))
+    return { records, rest }
   } catch (err) {
+    releaseHeld($, taken)
     // never the message's fault: it goes on without them, and they wait. Toast: nothing else on screen says they were not handed over
     $.ui.toast(`50 Arms could not hand over the kept sub-agent results with your message: ${errMessage(err)}`.slice(0, FAILURE_TOAST_MAX))
     return NO_HELD
   }
 }
 
-const heldEntries = (parts: readonly HeldPart[]): string[] => (parts.length === 0 ? [] : [HELD_HEAD, ...parts.flatMap(p => splitText(p.text, ENTRY_MAX_CHARS))])
+const heldEntries = (records: readonly StoredFinish[]): string[] => (records.length === 0 ? [] : [HELD_HEAD, ...records.flatMap(r => splitText(r.text, ENTRY_MAX_CHARS))])
 
-async function settleHeldForMessage($: any, { parts, rest }: HeldForMessage, entered: boolean): Promise<void> {
-  if (!entered) {
-    for (const part of [...parts, ...rest.flat()]) heldClaims.delete(part.key)
-    return
-  }
+async function settleHeldForMessage($: any, { records, rest }: HeldForMessage, entered: boolean): Promise<void> {
+  if (!entered) return releaseHeld($, [...records, ...rest.flat()])
   // the message has entered, so a store fault here is shown and never fails its hook. The records stay taken, so nothing hands them over again meanwhile
-  await settleHeld($, parts).catch(err => detach($, HELD_TASK, Promise.reject(err)))
+  await settleHeld($, records).catch(err => detach($, HELD_TASK, Promise.reject(err)))
   detach($, HELD_TASK, issueHeld($, rest))
 }
 
+// The person sent a message, which ends a Stop: what a Stop refused and this message did not carry (a slash command carries nothing) is handed over again
+function personWrote($: any): void {
+  const stood = isStopStanding()
+  personMessages++
+  if (stood) armGuideTimer($)
+}
+
 function armGuideTimer($: any): void {
-  if (guideTimer !== null || guideTicking) return
+  if (guideTimer !== null || guideTicking || isStopStanding()) return
   guideTimer = $.clock.after(GUIDE_POLL_MS, () => detach($, HELD_TASK, guideTick($)))
 }
 
@@ -6515,7 +6547,7 @@ function armGuideTimer($: any): void {
 async function guideTick($: any): Promise<void> {
   guideTimer?.cancel()
   guideTimer = null
-  if (guideTicking) return
+  if (guideTicking || isStopStanding()) return
   guideTicking = true
   try {
     if ((await keptCount($)) === 0) return
@@ -6554,6 +6586,8 @@ async function moveHeldAfterClear($: any): Promise<void> {
 
 const OWN_REPORT_RETRY_MS = 15_000
 let ownReportPump: Promise<void> | null = null
+// a report became owed since the pump last began to look: one asked for while the pump finds nothing more is looked for once more, never left to the next report
+let ownReportsAsked = false
 let ownReportRetry: { cancel: () => void } | null = null
 
 // reports the session refused, held out of every pass until the retry: a pass still running would otherwise tell a put-back report again at once
@@ -6601,49 +6635,53 @@ const REFUSED_REPORT = 'A sub-agent report the session refused'
 // and tried again. A send to a calling sub-agent that fails, or a caller list that cannot be read, leaves that report where it is for the next try and holds no other report back. A failure is shown once however often it is tried again.
 // A calling sub-agent that has ended is sent nothing, since a message would resume it: its report comes whole to the main conversation instead.
 function deliverOwnReports($: any): Promise<void> {
+  ownReportsAsked = true
   if (ownReportPump !== null) return ownReportPump
   ownReportPump = (async () => {
     const failed = new Map<string, string>()
     try {
-      for (let owed = await nextOwedReport($, failed); owed !== null; owed = await nextOwedReport($, failed)) {
-        const agentId = owed.agentId
-        try {
-          const to = owed.entry.to
-          if (to !== null && (await callerRuns($, to))) {
-            const sent = await $.session.send({ to: { agentId: to }, text: owed.notice })
-            if (sent?.isDelivered !== true) throw new Error(`the report of ${agentId} to ${to} was not delivered (${sent?.reason ?? 'no reason given'})`)
-            await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
-            continue
-          }
-          const line = to === null ? owed.notice : endedCallerNotice(to, owed.notice)
-          let entry = owed.entry
-          // while the session guides, a report of an ended run is kept instead (the label of its finish with it); a report of a sub-agent that only waits for its own command is told as ever
-          if (!isWaitingNotice(owed.notice) && (await keepsBack($))) {
-            const finished = entry.finished ?? (await withdrawFinished($, agentId))
-            if (await keepFinish($, agentId, line, finished)) {
+      while (ownReportsAsked) {
+        ownReportsAsked = false
+        for (let owed = await nextOwedReport($, failed); owed !== null; owed = await nextOwedReport($, failed)) {
+          const agentId = owed.agentId
+          try {
+            const to = owed.entry.to
+            if (to !== null && (await callerRuns($, to))) {
+              const sent = await $.session.send({ to: { agentId: to }, text: owed.notice })
+              if (sent?.isDelivered !== true) throw new Error(`the report of ${agentId} to ${to} was not delivered (${sent?.reason ?? 'no reason given'})`)
               await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
               continue
             }
-            // not kept: its finish is named with the report after all
-            entry = { ...entry, finished }
+            const line = to === null ? owed.notice : endedCallerNotice(to, owed.notice)
+            let entry = owed.entry
+            // while the session guides, a report of an ended run is kept instead (the label of its finish with it); a report of a sub-agent that only waits for its own command is told as ever
+            if (!isWaitingNotice(owed.notice) && (await keepsBack($))) {
+              const finished = entry.finished ?? (await withdrawFinished($, agentId))
+              if (await keepFinish($, agentId, line, finished)) {
+                await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
+                continue
+              }
+              // not kept: its finish is named with the report after all
+              entry = { ...entry, finished }
+            }
+            // the finish is named before the report is told, so the `Finished:` line rides with it
+            if (entry.finished !== undefined) {
+              await addFinished($, entry.finished)
+              const { finished: _named, ...named } = entry
+              entry = named
+              await update($, ownStartReports, cur => (cur[agentId] === undefined ? cur : { ...cur, [agentId]: named }))
+            }
+            // a running turn reads the report as a note, beside its next tool result: the engine keeps a prompt until that turn ends, and would then start another for work already done. An idle session is woken by a prompt.
+            // Whether a turn runs is asked of the newest state: a `read` shows it as the hook that raised the report began.
+            const asNote = useActiveTurn(true, (await update($, turn, cur => cur)).isRunning)
+            // the call is made here (a prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
+            // tells it again and its refusal goes unwatched: the one repeat, as the relay's after a reload between its call and its cursor write.
+            const { done } = await issueLine($, line, asNote)
+            await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
+            void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, { ...owed, entry }, failure))).catch(err => lostOwnReport($, owed, err))
+          } catch (err: any) {
+            failed.set(agentId, errMessage(err))
           }
-          // the finish is named before the report is told, so the `Finished:` line rides with it
-          if (entry.finished !== undefined) {
-            await addFinished($, entry.finished)
-            const { finished: _named, ...named } = entry
-            entry = named
-            await update($, ownStartReports, cur => (cur[agentId] === undefined ? cur : { ...cur, [agentId]: named }))
-          }
-          // a running turn reads the report as a note, beside its next tool result: the engine keeps a prompt until that turn ends, and would then start another for work already done. An idle session is woken by a prompt.
-          // Whether a turn runs is asked of the newest state: a `read` shows it as the hook that raised the report began.
-          const asNote = useActiveTurn(true, (await update($, turn, cur => cur)).isRunning)
-          // the call is made here (a prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
-          // tells it again and its refusal goes unwatched: the one repeat, as the relay's after a reload between its call and its cursor write.
-          const { done } = await issueLine($, line, asNote)
-          await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
-          void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, { ...owed, entry }, failure))).catch(err => lostOwnReport($, owed, err))
-        } catch (err: any) {
-          failed.set(agentId, errMessage(err))
         }
       }
     } finally {
@@ -9082,7 +9120,8 @@ export const register: Register = (on, options) => {
     } finally {
       endingOwnReports.delete(report.agentId)
     }
-    if (first) detach($, 'Telling a sub-agent report', deliverOwnReports($))
+    // for a later run too: a pump that looked while this run was being ended left its report
+    detach($, 'Telling a sub-agent report', deliverOwnReports($))
     return next(e)
   })
   // A sub-agent's hand-back call delivers its report through the engine, which raises the report's `agent.report` inside the call. While it runs, the report of a start of the plugin's own waits for the call: once it

@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { reportNotice, endedCallerNotice, waitingNotice } from '../hooks/builder/card-type'
-import { GUIDE_PATH, HELD_DELIVERY_CHARS, deliveriesOf, type StoredFinish } from '../hooks/context/guided-finish'
+import { GUIDE_PATH, HELD_DELIVERY_CHARS, deliveriesOf, recordsOf, type StoredFinish } from '../hooks/context/guided-finish'
 import { INTERIM_NOTE } from '../hooks/context/interim-notice'
 import { test, dashboard, startSession } from './plan-kit'
 
@@ -12,6 +12,8 @@ const FROM_ENGINE = { kind: 'task-notification' } as const
 const FINAL = (id: string, status = 'completed') => `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n<summary>Agent "Build it" ended</summary>\n<result>result of ${id}</result>\n</task-notification>`
 const INTERIM = (id: string) => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<note>This agent ${INTERIM_NOTE}.</note>\n<result>waiting</result>\n</task-notification>`
 const HOST = 'local_guided'
+// the engine's drop of a plugin's prompt while a person's Stop stands
+const STOPPED = 'the session was stopped and nobody has sent input since'
 
 async function started($: any, on: any, options: { guides?: boolean; env?: Record<string, string>; seed?: Record<string, unknown>; stateSteps?: boolean; agents?: any[]; state?: Record<string, unknown> } = {}) {
   on('classic.SessionStart', () => ({}) as any)
@@ -180,6 +182,34 @@ describe("the report of a start of the plugin's own while the session guides", (
     expect(kept(d)).toEqual([])
   })
 
+  test('a report that arrives as the telling of another finds nothing more is told too', async ($, on) => {
+    const other = { to: 'a77', description: 'check', deliver: true, notice: null }
+    const { d } = await started($, on, {
+      guides: false,
+      stateSteps: true,
+      agents: [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }],
+      state: { ownStartReports: { ...owed(), b1: other }, spawnedAgents: { ...spawned(), b1: { ...spawned().a1, description: 'check', direct: false, parent: 'a77' } } },
+    })
+    // b1's end waits at its own write until the telling of a1 has looked for more and found b1 not ready
+    let endB!: () => void
+    const ending = new Promise<void>(resolve => (endB = resolve))
+    d.beforeWriteWhere('spawnedAgents', (v: any) => v.b1?.runEnded === true, () => ending)
+    const reportB = $.agent.report({ agentId: 'b1', subagentType: '50arms:work-x-l-2', status: 'completed', text: 'Checked.', provider: { plugin: '50arms', tier: 'user' } } as any)
+    await d.clock.settle()
+    const isToldA = (v: any) => v.a1 === undefined
+    d.beforeWriteWhere('ownStartReports', isToldA, async () => d.beforeWriteWhere('ownStartReports', isToldA, async () => {
+      endB()
+      await reportB
+    }))
+    await report($)
+    await d.clock.settle()
+    endB()
+    await reportB
+    await d.clock.settle()
+    expect(delivered(d)).toEqual([REPORT])
+    expect(d.sends).toEqual([{ to: 'a77', text: reportNotice('check', 'b1', 'completed', 'Checked.') }])
+  })
+
   test('its finish is named with it when it is handed over with the next message', async ($, on) => {
     const { d } = await started($, on, { state: state() })
     await report($)
@@ -260,6 +290,83 @@ describe('handing the kept results over', () => {
     expect(kept(d)).toEqual([])
   })
 
+  test("a hand-over a person's Stop refuses is not tried or shown again before their next message, which carries the results", async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    const toasts = d.toasts.length
+    d.relay.dropPrompts(STOPPED)
+    d.world.guides = false
+    await d.clock.advance(5_000)
+    const reads = d.guideReads.length
+    await d.clock.advance(60_000)
+    expect(d.guideReads).toHaveLength(reads)
+    expect(d.toasts).toHaveLength(toasts)
+    expect(kept(d)).toHaveLength(1)
+    d.relay.acceptPrompts()
+    expect(contextOf(await typed($))).toContain(FINAL('a1'))
+    expect(kept(d)).toEqual([])
+  })
+
+  test('results a Stop refused are handed over after a slash command, which carries none', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    d.relay.dropPrompts(STOPPED)
+    d.world.guides = false
+    await d.clock.advance(5_000)
+    d.relay.acceptPrompts()
+    await typed($, '/model')
+    await d.clock.advance(5_000)
+    expect(timesIn(delivered(d), 'result of a1')).toBe(1)
+  })
+
+  test('a refusal that repeats is shown to the person once', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    const toasts = d.toasts.length
+    d.relay.dropPrompts('busy')
+    d.world.guides = false
+    for (let look = 0; look < 4; look++) await d.clock.advance(5_000)
+    expect(d.toasts).toHaveLength(toasts + 1)
+  })
+
+  test('a result larger than one delivery that the session refuses is later told whole, each part once', async ($, on) => {
+    const lines = Array.from({ length: 4_000 }, (_, i) => `line ${i} ${'.'.repeat(90)}`)
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1').replace('result of a1', lines.join('\n')))
+    d.relay.dropPrompts('busy')
+    d.world.guides = false
+    await d.clock.advance(5_000)
+    expect(delivered(d)).toEqual([])
+    d.relay.acceptPrompts()
+    await d.clock.advance(5_000)
+    const told = delivered(d).join('\n').split('\n').filter(l => l.startsWith('line '))
+    expect(told).toEqual(lines)
+    expect(kept(d)).toEqual([])
+  })
+
+  const FINISHES = 'finishedAgentRecords'
+  const namesOne = (v: any) => v.length > 0
+  const messageFaults: [string, (d: any) => void][] = [
+    ['while it takes the results', d => d.beforeWriteWhere(FINISHES, namesOne, async () => d.refuseNextWrite(FINISHES))],
+    ['after it took them', d => d.beforeWriteWhere(FINISHES, namesOne, async () => d.beforeNextWrite(FINISHES, async () => d.refuseNextWrite(FINISHES)))],
+  ]
+  for (const [when, fail] of messageFaults) {
+    test(`a fault of a person's message ${when} leaves them for the next one`, async ($, on) => {
+      const { d, spawn } = await started($, on, { stateSteps: true })
+      await spawn('a1')
+      await notice($, FINAL('a1'))
+      fail(d)
+      await typed($).catch(() => undefined)
+      expect(kept(d)).toHaveLength(1)
+      expect(contextOf(await typed($))).toContain(FINAL('a1'))
+      expect(kept(d)).toEqual([])
+    })
+  }
+
   test("a person's message that does not enter keeps the results for the next one", async ($, on) => {
     const { d, spawn } = await started($, on)
     await spawn('a1')
@@ -325,7 +432,7 @@ describe('what one delivery takes', () => {
 
   test('a record over the limit is split over consecutive deliveries whose parts join to the exact original', () => {
     const big = Array.from({ length: 4_000 }, (_, i) => `line ${i} ${'.'.repeat(90)}`).join('\n')
-    const deliveries = deliveriesOf([stored(1, big)])
+    const deliveries = deliveriesOf(recordsOf('s', 'a1', { text: big, finished: [], at: 1 }))
     expect(deliveries.length).toBeGreaterThan(1)
     for (const parts of deliveries) expect(parts.reduce((n, p) => n + [...p.text].length, 0)).toBeLessThanOrEqual(HELD_DELIVERY_CHARS)
     expect(deliveries.flat().map(p => p.text).join('')).toBe(big)

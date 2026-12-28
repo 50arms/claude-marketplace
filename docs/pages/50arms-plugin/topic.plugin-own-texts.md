@@ -95,8 +95,9 @@ the word that a sub-agent waits for its own command, a report sent to a caller t
 still runs and a report the engine hands back arrive as before.
 
 Each result is a `$.store` record of its own,
-`held-finish:<session>:<time>-<agent id>`, holding the text, the finish labels and
-the time. The session is the host's session id, or the engine's in a plain CLI,
+`held-finish:<session>:<time>-<agent id>-<piece>`, holding the text, the finish labels
+and the time. A result larger than one delivery is stored as several records, one per
+piece, so a piece the session refuses is owed again by itself. The session is the host's session id, or the engine's in a plain CLI,
 where a `/clear` moves the id and the records move with it. The store is their only
 home, so they outlive a reload and a restart, and none is pruned by age.
 
@@ -107,10 +108,12 @@ A record is handed over one of two ways:
 - **once no guide runs**, in a note in a running turn or a prompt. While a record
   is kept the plugin asks every 5 seconds, since not every end of a guide tells the
   session. After 2 minutes with no usable answer it hands the records over anyway.
-  A delivery the session refuses is owed again.
+  A delivery the session refuses is owed again. After a person's Stop, Claude Code
+  refuses every prompt of the plugin until the person writes, so the plugin then stops
+  asking and trying until their next message, which carries the records.
 
 One delivery stays within 132,000 characters: whole records, oldest first, the
-rest in the next one at once; a single larger record is split, never cut.
+rest in the next one at once.
 
 Tests: `50arms/tests/guided-finish.test.tsx`.
 
