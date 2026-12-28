@@ -38,11 +38,14 @@ export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", me
 export class BoxError extends Error {}
 
 /**
- * The class this run queues in: `batch-check-battery` when the environment names it (the delivery runner's check), else `builder`. A run whose environment names an agent's shell and the batch check class is refused before it asks, as the box's own
+ * The class this run queues in: `batch-check-battery` when the environment names it (the delivery runner's check), `builder` when it names that or none; any other name is refused. A run whose environment names an agent's shell and the batch check class is refused before it asks, as the box's own
  * client refuses it (DEC-3906): such a run would jump every builder's place in the one queue.
  */
 export function runClassOf(env) {
-  if ((env[POOL_CLASS_ENV] ?? "") !== BATTERY_CLASS) return BUILDER_CLASS;
+  const asked = env[POOL_CLASS_ENV] || BUILDER_CLASS;
+  if (asked === BUILDER_CLASS) return BUILDER_CLASS;
+  // CP-430: a name this client does not know once queued as a builder's run, so a rename of the batch check's class went unseen and every batch check waited behind the builders.
+  if (asked !== BATTERY_CLASS) throw new BoxError(`refused: ${POOL_CLASS_ENV} is ${JSON.stringify(asked)}, which is no class of the test box's queue for this repo (${BUILDER_CLASS}, ${BATTERY_CLASS}).`);
   const named = AGENT_SHELL_ENV_NAMES.filter((name) => (env[name] ?? "") !== "");
   if (named.length > 0)
     throw new BoxError(

@@ -70,7 +70,8 @@ no shared package. The connection names:
 - the checkout's commit and tree;
 - the card the branch `card/<id>` names;
 - the class: `batch-check-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
-  runner's check), else `builder`. An agent's shell (`CLAUDE_CODE_SESSION_ID` or
+  runner's check), `builder` when it names that or none. Any other name is refused
+  (CP-430). An agent's shell (`CLAUDE_CODE_SESSION_ID` or
   `DANX_AGENT_TOKEN`) that asks the batch check class is refused before it asks.
 
 It prints the box's wait lines and builds and starts nothing until the box answers

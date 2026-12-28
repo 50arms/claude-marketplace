@@ -39,6 +39,10 @@ test("the delivery runner's class is taken from an environment that names no age
   assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery", CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" }), "batch-check-battery");
 });
 
+test("a class the box's queue does not have is refused by its name, never queued as a builder's", () => {
+  assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: "no-such-class" }), (error) => error instanceof BoxError && error.message.includes("no-such-class"));
+});
+
 for (const name of AGENT_SHELL_ENV_NAMES) {
   test(`the batch check class from an agent's shell (${name} set) is refused, naming the variable`, () => {
     assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery", [name]: "x" }), (error) => error instanceof BoxError && error.message.includes(name) && error.message.includes("refused"));
