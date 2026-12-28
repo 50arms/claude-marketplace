@@ -299,6 +299,10 @@ background sub-agent ends.
   finish through the same `finishedAgents` record every sub-agent's finish uses
   (`endBackgroundAgent`, shared with a final task notice; the `Finished:` line names it
   and the cards its brief named).
+- While the session guides a person's screen, a report to the main conversation is kept
+  back instead, its finish label with it, and handed over later
+  (`topic.plugin-own-texts`). For that, the label waits on the owed record until the
+  report is told.
 - Then `deliverOwnReports` tells the report to the loop that made the call, under a one-line
   heading naming the sub-agent: `$.session.send` to a calling sub-agent; to the main
   conversation, by the rule of an urgent relay event (`useActiveTurn` of the shared core, `issueLine`).

@@ -22,6 +22,10 @@ Read `topic.behavior-bundle`.
 - Never read the role alone while a moment is waiting, owed or being read.
 Read `topic.conversation-moments`.
 
+## A finished sub-agent while the session guides (CP-428)
+- Tell the main conversation a sub-agent's final result only past `keepsBack`: a new path that tells one asks it first, and a result kept back is handed over exactly once (claimed before delivery, deleted only once handed to Claude Code).
+Read `topic.plugin-own-texts`.
+
 ## The role and the card's policy parts (DX-8624, CP-199)
 - Never keep a copy of the role in the plugin, and never put it in the bundle: it is fetched from `GET /api/plan-sessions/me/role`.
 - Never join the role or a card policy part with another text into one `plugin.context` entry.

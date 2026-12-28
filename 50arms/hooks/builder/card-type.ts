@@ -1,5 +1,7 @@
 import type { AgentSpawnInput, AgentSpawnResult, BuiltinToolResults } from 'claude-code'
 
+import type { FinishedAgent } from '../../types'
+
 import { serverToolName } from '../plan/config'
 import { BROWSER_SERVER } from '../relay/browser'
 
@@ -243,9 +245,12 @@ export const subAgentFailedReason = (agentId: string, status: Report['status'], 
 export const reportNotice = (description: string, agentId: string, status: Report['status'], text: string) =>
   `[50 Arms sub-agent report] "${description}" (agent ${agentId}) ${status === 'completed' ? 'finished' : status === 'stopped' ? 'was stopped' : 'failed'}.${text.trim() === '' ? '' : `\n\n${text}`}`
 
+const WAITING_HEAD = '[50 Arms sub-agent waiting]'
+export const isWaitingNotice = (notice: string): boolean => notice.startsWith(WAITING_HEAD)
+
 // What the plugin tells that loop instead when the sub-agent ended its turn with a command of its own still running: what it wrote, at once and as no end, since that command wakes it. Its first line never reads as `reportNotice`'s.
 export const waitingNotice = (description: string, agentId: string, text: string) =>
-  `[50 Arms sub-agent waiting] "${description}" (agent ${agentId}) ended its turn while a background command of its own still runs. It is not done: that command wakes it when it ends, and its end is told then.${text.trim() === '' ? '' : ` What it wrote:\n\n${text}`}`
+  `${WAITING_HEAD} "${description}" (agent ${agentId}) ended its turn while a background command of its own still runs. It is not done: that command wakes it when it ends, and its end is told then.${text.trim() === '' ? '' : ` What it wrote:\n\n${text}`}`
 
 // What the model reads for a background start, in the Agent tool's own output shape (the engine refuses any other). The plugin's start has no output file to read.
 export type AgentToolResult = BuiltinToolResults['Agent']
@@ -267,7 +272,8 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
 // when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
 // `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
 // `handback`: the sub-agent's hand-back call runs now, so the engine is delivering its report itself and the plugin tells nothing unless that call fails.
-export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true }
+// `finished`: the label of the run's finish, held on the record until the report is told, so it is named with the report or kept back with it.
+export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; finished?: FinishedAgent[] }
 export type OwnStartReports = Record<string, OwnStartReport>
 
 // the record after the engine started a sub-agent of the plugin's own start. Every entry is owed something until its report is told, so none is ever evicted: the engine reports a run that ends or is stopped, which ends the entry.

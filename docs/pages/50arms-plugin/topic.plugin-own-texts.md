@@ -11,13 +11,14 @@ why_it_matters: "Most agent texts live in 50 Arms as behavior policies. The few 
 rules:
   - "The texts on this page are the ones the plugin computes and tells itself. A text moves to the bundle wherever the policy catalog has its event and slots."
   - "The Finished head is the plugin's own text: the bundle's subagent.stop texts follow it."
+  - "While 50 Arms says the session guides a person's screen, the final result of a sub-agent starts no turn: it is stored and handed over later, exactly once. With no answer from 50 Arms, or a failed store write, it goes through."
   - "The disk notice and the rebase notice keep their own words in the plugin, because the policy catalog does not carry them."
   - "Only the usage-pacing calls ask which dashboard server the session has. Every other call uses the plugin's own server."
 watch_out_for:
   - "The disk notice keeps the plugin's own words, but its measured free bytes also fill the disk_free slot for a bundle text attached to tool.after. Change the bundle text, never the notice's wording here."
   - "Whether a tool.call fires inside a sub-agent in a real session is UNVERIFIED live."
 provenance:
-  cards: [CP-1, CP-53, CP-144, CP-146, DX-7767]
+  cards: [CP-1, CP-53, CP-144, CP-146, CP-428, DX-7767]
   plans: [PLAN-151]
 ---
 
@@ -67,6 +68,51 @@ comments, designs and the rest) are never a card.
 The catalog's `subagent.stop` has only a `sub_agent_id` slot. The plugin fills
 that slot with the ids of the finished agents. So the `Finished:` head, which
 names their labels, stays the plugin's own text.
+
+## A finished sub-agent while the session guides (CP-428)
+
+While an agent guides a person's dashboard tab on a voice call, any turn it starts
+is read out. So the plugin keeps the final result of a sub-agent back: one that
+finished, failed or was stopped. `context/guided-finish.ts` is the pure part.
+
+The plugin asks `GET /api/plan-sessions/me/held` whether the session guides
+(`guides`), with a 3-second deadline, once for each finished sub-agent. It never
+decides this itself. It keeps the result back only on a `true` answer. On an error,
+a refusal or no answer the result goes to the agent as without a guide, and a toast
+says so. A signed-out session keeps
+nothing back.
+
+Two paths tell a finish, and both are held:
+
+- the engine's final task notice of a sub-agent the main conversation started: the
+  prompt hook drops it, after closing the run, its activity row and its brief;
+- the report of a start of the plugin's own that goes to the main conversation
+  (its own start's, or one whose calling sub-agent has ended): it is stored instead
+  of being submitted or appended (`deliverOwnReports`).
+
+A notice of a background command, a nested sub-agent's notice, an interim notice,
+the word that a sub-agent waits for its own command, a report sent to a caller that
+still runs and a report the engine hands back arrive as before.
+
+Each result is a `$.store` record of its own,
+`held-finish:<session>:<time>-<agent id>`, holding the text, the finish labels and
+the time. The session is the host's session id, or the engine's in a plain CLI,
+where a `/clear` moves the id and the records move with it. The store is their only
+home, so they outlive a reload and a restart, and none is pruned by age.
+
+A record is handed over one of two ways:
+
+- **with the person's next message**, in its context, its `Finished:` line with it.
+  The record goes once the prompt entered;
+- **once no guide runs**, in a note in a running turn or a prompt. While a record
+  is kept the plugin asks every 5 seconds, since not every end of a guide tells the
+  session. After 2 minutes with no usable answer it hands the records over anyway.
+  A delivery the session refuses is owed again.
+
+One delivery stays within 132,000 characters: whole records, oldest first, the
+rest in the next one at once; a single larger record is split, never cut.
+
+Tests: `50arms/tests/guided-finish.test.tsx`.
 
 ## Session start and sub-agent start
 
