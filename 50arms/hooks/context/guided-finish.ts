@@ -13,6 +13,8 @@ export const GUIDE_POLL_MS = 5_000
 export const GUIDE_UNANSWERED_MS = 120_000
 // what one delivery takes of the kept results: the delivery bound less the room for its head and the breaks between results
 export const HELD_DELIVERY_CHARS = DELIVERY_MAX_CHARS - 2_000
+// what a person's message keeps free beside them for the texts known only after they are taken: who finished, the bundle's texts for a finish, and why an update waits
+export const MESSAGE_RESERVE_CHARS = 10_000
 
 export type HeldFinish = { text: string; finished: FinishedAgent[]; at: number }
 export type StoredFinish = HeldFinish & { key: string }

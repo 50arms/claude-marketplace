@@ -23,7 +23,7 @@ import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
-import { GUIDE_PATH, GUIDE_POLL_MS, GUIDE_READ_TIMEOUT_MS, GUIDE_UNANSWERED_MS, HELD_DELIVERY_CHARS, HELD_HEAD, deliveriesOf, guidesOf, heldDeliveryText, heldFinishReason, heldPrefix, recordsOf, storedFinishOf, type HeldFinish, type StoredFinish } from './context/guided-finish'
+import { GUIDE_PATH, GUIDE_POLL_MS, GUIDE_READ_TIMEOUT_MS, GUIDE_UNANSWERED_MS, HELD_DELIVERY_CHARS, HELD_HEAD, MESSAGE_RESERVE_CHARS, deliveriesOf, guidesOf, heldDeliveryText, heldFinishReason, heldPrefix, recordsOf, storedFinishOf, type HeldFinish, type StoredFinish } from './context/guided-finish'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
@@ -5843,7 +5843,8 @@ async function takeAgentBriefing($: any, agentId: string, budget: Budget): Promi
 async function onClassicSessionStart($: any, e: any, next: any) {
   // first, so every read below (the ended session, the start's own `loopReset`) sees what the ended conversation held
   await restoreCarried($, e.source)
-  if (e.source === 'clear') await moveHeldAfterClear($)
+  // a fault of it is shown and never stops the start, which prepares what the new conversation is told
+  if (e.source === 'clear') await moveHeldAfterClear($).catch(err => detach($, HELD_TASK, Promise.reject(err)))
   // after the restore, so a report the ended conversation still owed is kept and no prompt it had open is
   await endAllPrompts($)
   const below = await onTitle($, e, next)
@@ -6463,11 +6464,16 @@ function releaseHeld($: any, records: readonly StoredFinish[]): void {
   if (records.length > 0) armGuideTimer($)
 }
 
-// Claude Code refused a delivery: its records are owed again
+// Claude Code refused a delivery: its records are owed again. One that cannot be written back is lost: said loudly, naming it
 async function restoreHeld($: any, records: readonly StoredFinish[]): Promise<void> {
   for (const { key, ...record } of records) {
-    await storeOp($, { op: 'set', key, value: record satisfies HeldFinish })
-    for (const { id } of record.finished) await withdrawFinished($, id)
+    try {
+      await storeOp($, { op: 'set', key, value: record satisfies HeldFinish })
+      for (const { id } of record.finished) await withdrawFinished($, id)
+    } catch (err) {
+      const lost = record.finished[0]?.label ?? key
+      detach($, `A sub-agent result was lost (${lost})`, Promise.reject(new Error(`the session refused it and it could not be put back (${errMessage(err)}): ${record.text.slice(0, FAILURE_TOAST_MAX)}`)))
+    }
   }
   releaseHeld($, records)
 }
@@ -6511,7 +6517,7 @@ async function takeHeldForMessage($: any, others: readonly string[]): Promise<He
   let taken: StoredFinish[] = []
   try {
     taken = await claimHeld($)
-    const [records = [], ...rest] = deliveriesOf(taken, Math.max(HELD_DELIVERY_CHARS - used, 0))
+    const [records = [], ...rest] = deliveriesOf(taken, Math.max(HELD_DELIVERY_CHARS - MESSAGE_RESERVE_CHARS - used, 0))
     await addFinished($, records.flatMap(r => r.finished))
     return { records, rest }
   } catch (err) {
