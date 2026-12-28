@@ -1898,11 +1898,18 @@ export function dashboard(
   let storeLocked = false
   let storeDeleteFails: string | undefined
   const lockRefusal = (op: 'set' | 'delete') => (storeLocked ? ({ deny: `50arms@50arms: $.store.${op} failed: Lock file is already being held` } as any) : undefined)
+  // CP-428: the next store write of a key that passes `when` is refused with `reason`, once
+  let storeSetRefusal: { when: (key: string) => boolean; reason: string } | undefined
   const storeRefusal = () => (storeBroken === undefined ? undefined : ({ deny: storeBroken } as any))
   on('store.get', (_$: any, e: any) => storeRefusal() ?? ({ value: stored.get(e.key) }) as any)
   on('store.set', (_$: any, e: any) => {
     const refused = storeRefusal() ?? lockRefusal('set')
     if (refused !== undefined) return refused
+    if (storeSetRefusal !== undefined && storeSetRefusal.when(String(e.key))) {
+      const { reason } = storeSetRefusal
+      storeSetRefusal = undefined
+      return { deny: reason } as any
+    }
     if (storeSetFails !== undefined && String(e.key).startsWith(RELAY_CURSOR_PREFIX)) return { deny: storeSetFails } as any
     storeSets.push(String(e.key))
     return (stored.set(e.key, e.value), { value: undefined }) as any
@@ -2162,6 +2169,7 @@ export function dashboard(
     failCursorWrites: (reason: string) => void (storeSetFails = reason),
     // DX-5577: every store call is refused with `reason` (see storeBroken)
     breakStore: (reason: string) => void (storeBroken = reason),
+    refuseNextStoreSet: (when: (key: string) => boolean, reason: string) => void (storeSetRefusal = { when, reason }),
     // CP-297: another session holds the store file's lock until the returned function is called
     lockStore: () => {
       storeLocked = true

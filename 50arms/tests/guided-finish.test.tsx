@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 import { reportNotice, endedCallerNotice, waitingNotice } from '../hooks/builder/card-type'
 import { GUIDE_PATH, HELD_DELIVERY_CHARS, deliveriesOf, recordsOf, type StoredFinish } from '../hooks/context/guided-finish'
 import { INTERIM_NOTE } from '../hooks/context/interim-notice'
-import { test, activityRows, dashboard, finishes, startSession } from './plan-kit'
+import { test, activityRows, bundleEvent, dashboard, finishes, momentText, startSession } from './plan-kit'
 
 const ROUTE = `GET ${GUIDE_PATH}`
 const FROM_ENGINE = { kind: 'task-notification' } as const
@@ -15,7 +15,7 @@ const HOST = 'local_guided'
 // the engine's drop of a plugin's prompt while a person's Stop stands
 const STOPPED = 'the session was stopped and nobody has sent input since'
 
-async function started($: any, on: any, options: { guides?: boolean; answersNothing?: boolean; env?: Record<string, string>; seed?: Record<string, unknown>; stateSteps?: boolean; agents?: any[]; state?: Record<string, unknown> } = {}) {
+async function started($: any, on: any, options: { guides?: boolean; answersNothing?: boolean; storeBroken?: boolean; env?: Record<string, string>; seed?: Record<string, unknown>; stateSteps?: boolean; agents?: any[]; state?: Record<string, unknown> } = {}) {
   on('classic.SessionStart', () => ({}) as any)
   on('classic.SubagentStart', () => ({}) as any)
   on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
@@ -28,6 +28,7 @@ async function started($: any, on: any, options: { guides?: boolean; answersNoth
   for (const [key, value] of Object.entries(options.state ?? {})) d.seedState(key, value)
   for (const [key, value] of Object.entries(options.seed ?? {})) d.stored.set(key, value)
   if (options.agents !== undefined) d.world.agents = options.agents
+  if (options.storeBroken === true) d.relay.breakStore('disk full')
   await startSession($, d, 'terminal')
   const spawn = (id: string, over: Record<string, unknown> = {}) => {
     nextId = id
@@ -109,6 +110,7 @@ describe('the final notice of a sub-agent while the session guides', () => {
   const faults: [string, (d: any) => void, number, string][] = [
     ['answers an error', d => (d.world.routeAnswers[ROUTE] = { status: 500, body: { error: 'boom' } }), 0, 'boom'],
     ['refuses the read', d => (d.world.routeAnswers[ROUTE] = { status: 403, body: { error: 'forbidden' } }), 0, 'forbidden'],
+    ['answers with no word of a guide', d => (d.world.routeAnswers[ROUTE] = { status: 200, body: { events: [] } }), 0, 'its answer'],
     ['gives no answer in 3 seconds', d => (d.world.guides = 'hang'), 3_000, '3 s'],
   ]
   for (const [name, fail, waits, fault] of faults) {
@@ -138,6 +140,19 @@ describe('the final notice of a sub-agent while the session guides', () => {
     expect(r.drop).toBeUndefined()
     expect(finishedLines(r)).toHaveLength(1)
     expect(d.toasts.slice(before).join('\n')).toContain('disk full')
+  })
+
+  test('a large result of which only a part can be stored enters whole, and no part of it is told again', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    d.relay.refuseNextStoreSet(key => key.endsWith('-001'), 'disk full')
+    const whole = FINAL('a1').replace('result of a1', 'x'.repeat(HELD_DELIVERY_CHARS))
+    const r: any = await notice($, whole)
+    expect(r.drop).toBeUndefined()
+    expect(kept(d)).toEqual([])
+    d.world.guides = false
+    await d.clock.advance(5_000)
+    expect(delivered(d)).toEqual([])
   })
 })
 
@@ -393,6 +408,37 @@ describe('handing the kept results over', () => {
     })
   }
 
+  test('a refused result that cannot be stored again is shown as lost by name, and the others of its delivery are still told', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    for (const id of ['a1', 'a2']) {
+      await spawn(id)
+      await notice($, FINAL(id))
+    }
+    const before = d.toasts.length
+    d.relay.dropPrompts('busy')
+    d.relay.refuseNextStoreSet(key => key.includes('-a1-'), 'disk full')
+    d.world.guides = false
+    await d.clock.advance(5_000)
+    const shown = d.toasts.slice(before).join('\n')
+    expect(shown).toContain('(a1)')
+    expect(shown).toContain('disk full')
+    d.relay.acceptPrompts()
+    await d.clock.advance(5_000)
+    expect(timesIn(delivered(d), 'result of a2')).toBe(1)
+  })
+
+  test('a look at the end of the guide that cannot read the store is made again', async ($, on) => {
+    const { d, spawn } = await started($, on)
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    d.world.guides = false
+    d.relay.breakStore('disk full')
+    await d.clock.advance(5_000)
+    d.relay.breakStore(undefined as any)
+    await d.clock.advance(5_000)
+    expect(timesIn(delivered(d), 'result of a1')).toBe(1)
+  })
+
   test("a person's message that does not enter keeps the results for the next one", async ($, on) => {
     const { d, spawn } = await started($, on)
     await spawn('a1')
@@ -450,6 +496,18 @@ describe('handing the kept results over', () => {
       expect(timesIn(delivered(d), second)).toBe(1)
       expect(timesIn(delivered(d), first)).toBe(0)
       expect(kept(d)).toEqual([])
+    })
+
+    test("the message's other texts take room of their own: a result that fits only without them follows in its own delivery", async ($, on) => {
+      const [one, two] = ['c'.repeat(55_000), 'd'.repeat(55_000)]
+      const { d } = await started($, on, { env: seeded.env, seed: { [`held-finish:${HOST}:1-x`]: record(1, one), [`held-finish:${HOST}:2-y`]: record(2, two) } })
+      d.world.bundle.events['prompt.submit'] = bundleEvent('prompt.submit', ['e'.repeat(20_000)])
+      const told = contextOf(await typed($))
+      await d.clock.settle()
+      expect(told).toContain('e'.repeat(PART))
+      expect(told).toContain(one)
+      expect(told).not.toContain(two.slice(0, PART))
+      expect(timesIn(delivered(d), two)).toBe(1)
     })
 
     test('a message that does not enter leaves both', async ($, on) => {
@@ -543,6 +601,30 @@ describe('what was kept survives the plugin starting again and a /clear', () => 
     expect(delivered(d)).toEqual([])
     await d.clock.advance(15_000)
     expect(timesIn(delivered(d), 'old result')).toBe(1)
+  })
+
+  test('a start that cannot read the store looks again, and hands over what was kept', async ($, on) => {
+    const { d } = await started($, on, { guides: false, storeBroken: true, env: { CLAUDE_CODE_HOST_SESSION_ID: HOST }, seed: { [`held-finish:${HOST}:1-x`]: record(1, 'old result') } })
+    expect(delivered(d)).toEqual([])
+    d.relay.breakStore(undefined as any)
+    await d.clock.advance(5_000)
+    expect(timesIn(delivered(d), 'old result')).toBe(1)
+  })
+
+  test('a store fault while the results move to the new conversation is shown, and that conversation is still told its start', async ($, on) => {
+    on('session.end', () => ({}) as any)
+    const { d, spawn } = await started($, on, { stateSteps: true })
+    d.world.momentTexts.clear = [momentText('the clear moment text')]
+    await spawn('a1')
+    await notice($, FINAL('a1'))
+    await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+    d.wipeState()
+    d.world.sessionId = `${d.world.sessionId}-after`
+    const before = d.toasts.length
+    d.relay.refuseNextStoreSet(key => key.startsWith('held-finish:'), 'disk full')
+    await $.classic.SessionStart({ source: 'clear', cwd: '/work', session_id: d.world.sessionId, transcript_path: '/work/after.jsonl' })
+    expect(contextOf(await typed($))).toContain('the clear moment text')
+    expect(d.toasts.slice(before).join('\n')).toContain('disk full')
   })
 
   for (const host of [true, false]) {

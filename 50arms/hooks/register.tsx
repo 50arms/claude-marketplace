@@ -3804,7 +3804,7 @@ async function onSessionStart($: any, e: any, next: any) {
   // the reports owed to the loops that made a start of the plugin's own survive a reload (their state does); a timer does not, so they are told again from here (after this hook: the session is not bound inside it)
   $.clock.after(0, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
   // nor the timer that asks whether a guide has ended while sub-agent results are kept back
-  $.clock.after(0, () => detach($, HELD_TASK, resumeHeld($)))
+  $.clock.after(0, () => detach($, HELD_TASK, guideTick($)))
   // nor does the timer of a list of live sub-agents 50 Arms has not taken yet
   $.clock.after(0, () => detach($, LIVE_AGENTS_TASK, sendLiveAgents($)))
   // nor that of a turn activity it has not taken
@@ -6549,7 +6549,7 @@ function armGuideTimer($: any): void {
   guideTimer = $.clock.after(GUIDE_POLL_MS, () => detach($, HELD_TASK, guideTick($)))
 }
 
-// One look while a result is kept: 50 Arms is asked, and everything kept is handed over once no guide runs, or after GUIDE_UNANSWERED_MS with no answer. With nothing kept it asks nothing and ends.
+// One look while a result is kept, and one at each start for what an earlier load or process of the session kept: 50 Arms is asked, and everything kept is handed over once no guide runs, or after GUIDE_UNANSWERED_MS with no answer. With nothing kept it asks nothing and ends.
 async function guideTick($: any): Promise<void> {
   guideTimer?.cancel()
   guideTimer = null
@@ -6557,6 +6557,7 @@ async function guideTick($: any): Promise<void> {
   guideTicking = true
   try {
     if ((await keptCount($)) === 0) return
+    heldEngineId = await heldSessionId($)
     const answer = await readGuide($)
     const now = await $.clock.now()
     if ('failed' in answer) guideAnsweredAt ??= now
@@ -6566,13 +6567,6 @@ async function guideTick($: any): Promise<void> {
     // a store that cannot be read says nothing of what is kept: it is looked at again
     if ((await keptCount($).catch(() => 1)) > 0) armGuideTimer($)
   }
-}
-
-// A start finds what an earlier load or process of the session kept
-async function resumeHeld($: any): Promise<void> {
-  if ((await keptCount($)) === 0) return
-  heldEngineId = await heldSessionId($)
-  await guideTick($)
 }
 
 // In a host with no session id of its own a /clear moves the engine id: the records move to the new one, so none is left under an id nothing reads again
