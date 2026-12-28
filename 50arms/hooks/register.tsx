@@ -32,8 +32,8 @@ import type { DiskEnv, HostKind } from './context/disk'
 import { APP_VERSION_FILE, checkoutBehind, versionFaultLine } from './context/app-version'
 import { CARDS_SHOWN, COMPACTING_NOTE_TTL_MS, agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from './compaction/briefing'
 import type { BriefingAgent, BriefingCard, BriefingCards, GitState, OwedComment, Source } from './compaction/briefing'
-import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, candidateReleaseIds, parseControlFile, releaseOfReadyAnswer, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict, waitingRelease } from './compaction/control'
-import type { AgentSize, AgentVerdict, ControlFile, ReadyRelease, Verdict } from './compaction/control'
+import { AGENT_FAULT_KEY_MAX, AGENT_FAULT_TOLD_KEEP, AGENT_SIZES_KEEP, CLEAR_MARK_TTL_MS, ENGINE_VERSION_NOTICE, clearMarkOf, compactionClearMarkKey, HELD_REASON, USED_RELEASE_PREFIX, agentVerdict, armedPercentOf, controlOf, parseControlFile, runsSessionCompact, sizeOfUsage, spentReleaseId, staleReleaseKeys, staleSessionKeys, underHandshake, usedReleaseKey, verdict } from './compaction/control'
+import type { AgentSize, AgentVerdict, ControlFile, Verdict } from './compaction/control'
 import { machineRegisteredNote, registrationFailedToast, registrationOf, registrationShownNote, registrationStep } from './plan/registration'
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
@@ -64,8 +64,6 @@ import {
   SIGN_IN_DENIED_TOAST,
   SIGN_IN_MIN_ROUND_MS,
   MIN_USAGE_TICK_MS,
-  USAGE_PATH,
-  USAGE_TICK_MS,
   signInFailedToast,
   BLOCKED_LINE,
   SERVER,
@@ -102,14 +100,13 @@ import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type Br
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
 import { IDLE, noteAppended, notesCarried, relayLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
-import { idleOnlyStep, useActiveTurn } from './worker-core'
+import { NO_TURN_REPORT, TURN_ACTIVITY_PATH, USAGE_PATH, USAGE_TICK_MS, afterCompaction, candidateReleaseIds, idleOnlyStep, releaseOfReadyAnswer, turnActivityBody, turnWord, turnWordRefused, turnWordTaken, usageBody, useActiveTurn, waitingRelease } from './worker-core'
+import type { ReadyRelease, TurnActivity, TurnReport, UsageAccount, UsageBody } from './worker-core'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
 import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay, holdOverran, isLateTick, isStalePending, isStalled, markInFlight, onlyPlan, pollCursor, putBack, shouldDropResend, toPending, watchHead } from './relay/outbox'
 import type { HeadWatch, Queued } from './relay/outbox'
 import { classifierRefusal, isStaleMcpRefusal, staleMcpLine, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
-import { usageBody } from './plan/usage'
-import type { UsageBody } from './plan/usage'
 import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
@@ -117,8 +114,6 @@ import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandb
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
-import { NO_TURN_REPORT, TURN_ACTIVITY_PATH, afterCompaction, turnActivityBody, turnWord, turnWordRefused, turnWordTaken } from './reports/turn-activity'
-import type { TurnActivity, TurnReport } from './reports/turn-activity'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
 import type { Counts as BgWaitCounts, Verdict } from './reports/bg-wait-guard'
 import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENESS_MS, REPORT_RETRY_MS, agentRow, endedShells, liveAgentsBody, liveAgentsReportOf, reportWaitMs, shellRow, type LiveAgentsReport } from './reports/activity'
@@ -2498,6 +2493,11 @@ const isSignedIn = (v: any): boolean => v.phase === 'ready' || (v.phase === 'loa
 const isSignedInWithAgent = (v: any): boolean => v.phase === 'ready' && v.agentBlock === null
 const signedInWithAgent = async ($: any): Promise<boolean> => isSignedInWithAgent(await read($, view))
 
+// The account the session's rate-limit windows are of. Its uuid is set only by a desktop-hosted session.
+async function usageAccount($: any): Promise<UsageAccount> {
+  return { provider: 'anthropic', uuid: await $.env.get('CLAUDE_CODE_ACCOUNT_UUID') }
+}
+
 // send this session's rate-limit windows to 50 Arms. Every signed-in session reports, on a plan or not
 // (50 Arms places the session on an account from this report, then paces and resumes it); a session that is not signed in reports nothing and
 // toasts nothing. The whole agent tree's burn is in the session's own figure, so there is one report per session and none per sub-agent. The
@@ -2514,7 +2514,7 @@ async function reportUsage($: any, reading: UsageReading): Promise<void> {
       if ('error' in reading) failure = reading.error
       else {
         const now = await $.clock.now()
-        const body = usageBody(reading.limits, now, await read($, measuredAt), await $.env.get('CLAUDE_CODE_ACCOUNT_UUID'))
+        const body = usageBody(reading.limits, now, await read($, measuredAt), await usageAccount($))
         if (body !== null) {
           const r = await api($, 'PUT', USAGE_PATH, { body })
           if (r.unreachable) return
@@ -6721,7 +6721,7 @@ async function currentUsageBody($: any): Promise<UsageBody | null> {
   try {
     const now = await $.clock.now()
     const limits = (await $.session.usage()).rateLimits
-    return usageBody(limits, now, (await read($, measuredAt)) ?? now, await $.env.get('CLAUDE_CODE_ACCOUNT_UUID'))
+    return usageBody(limits, now, (await read($, measuredAt)) ?? now, await usageAccount($))
   } catch {
     return null
   }
@@ -7209,16 +7209,17 @@ async function mainIsCompacting($: any): Promise<boolean> {
   return liveCompacting(await read($, compacting), await $.clock.now()).main !== null
 }
 
-// The release waiting to be acted on, from the control file or the one the agent's ready call answered (heldRelease). The record of a spent release is in $.store.
+// The release waiting to be acted on, by the shared core's rule: the control file's, else the one the agent's ready call answered (heldRelease). The record of a spent release is in $.store.
 async function currentRelease($: any, file: ControlFile): Promise<ReadyRelease | null> {
   const held = await read($, heldRelease)
   const hostId = await hostSessionId($)
+  const control = controlOf(file)
   const spent = new Set<string>()
-  for (const id of candidateReleaseIds(file, held)) {
+  for (const id of candidateReleaseIds(control, held)) {
     const spentId = spentReleaseId(await storeOp($, { op: 'get', key: usedReleaseKey(hostId, id) }))
     if (spentId !== null) spent.add(spentId)
   }
-  return waitingRelease(file, held, spent, await $.clock.now())
+  return waitingRelease(control, held, spent, await $.clock.now())
 }
 
 // The file's unexpired release, if the plugin has not spent it: spent now (kept in $.store, so one release is acted on once however many turns follow) and returned. `how` is the compaction or
