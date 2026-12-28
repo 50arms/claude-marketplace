@@ -5,9 +5,9 @@ import "./run-tests-with-npm-test.generated"
 // compaction runs and `done` follows once it came back. Whatever goes wrong, the compaction runs. The root file of the session is written at its start.
 import { describe, expect } from 'claude-code/testing'
 
-import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, SERVER_TRIES_MAX, STEP_READ_TIMEOUT_MS, UPDATE_FIX, UPDATE_ORDER_PAUSE_MS, installWaitMs, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
+import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, SERVER_TRIES_MAX, STEP_READ_TIMEOUT_MS, UPDATE_FIX, UPDATE_ORDER_PAUSE_MS, installWaitMs, owedReasonKey, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
-import { CLOCK_START, HOME_DIR, OWN_SESSION, SESSION_ROOT, bundleEvent, dashboard, startSession, test } from './plan-kit'
+import { CLOCK_START, HOME_DIR, OWN_SESSION, SESSION_ROOT, bundleEvent, clearedMoment, dashboard, startSession, test } from './plan-kit'
 
 const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -20,6 +20,13 @@ const ROOT = new URL('..', import.meta.url).pathname.slice(0, -1)
 const line = (outcome: unknown, exitCode = 0) => ({ exitCode, stdout: `${JSON.stringify(outcome)}\n` })
 const INSTALLED = { platform_mcp: '0.1.648', plugin: 'skipped' }
 const UPDATED = line({ step: 'update', ok: true, detail: 'installed', installed: INSTALLED })
+// an install that got the server of the higher floor, and one that got a server below the floor
+const UPDATED_HIGHER = line({ step: 'update', ok: true, detail: 'installed', installed: { platform_mcp: '0.1.660', plugin: 'skipped' } })
+const UPDATED_TOO_LOW = line({ step: 'update', ok: true, detail: 'installed', installed: { platform_mcp: '0.1.647', plugin: 'skipped' } })
+const CHECK_FAILED = line({ ok: false, reason: 'the new version ended before it answered (exit 3)' }, 1)
+// what a prompt's context says about why the update still waits
+const whyIn = (context: readonly string[]): string[] => context.filter(t => t.includes('Update not applied yet') || t.includes('Update error'))
+const why = async ($: any): Promise<string[]> => whyIn(((await $.prompt.submit({ text: 'what now' })).context ?? []) as string[])
 
 const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
 const CURRENT = { outdated: false, mcp: { version: '0.1.648', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
@@ -92,11 +99,11 @@ const askWaited = async (d: any) => {
 describe('the update of a session in place', () => {
   // a desktop session whose row lists it behind the floor: the start's own row read starts the update
   // `hostId`: the desktop session id the engine gives the session (null: none)
-  async function started($: any, on: any, surface = 'desktop', answers: Record<string, unknown> = {}, before: (d: any) => void = () => {}, compacted: unknown = COMPACTED, hostId: string | null = 'local_test') {
+  async function started($: any, on: any, surface = 'desktop', answers: Record<string, unknown> = {}, before: (d: any) => void = () => {}, compacted: unknown = COMPACTED, hostId: string | null = 'local_test', options: Record<string, unknown> = {}) {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.PreCompact', () => ({}) as any)
     on('session.compact', () => compacted as any)
-    const d = dashboard(on, { entrypoint: surface === 'desktop' ? 'claude-desktop' : 'cli', env: hostId === null ? {} : { CLAUDE_CODE_HOST_SESSION_ID: hostId } } as any)
+    const d = dashboard(on, { entrypoint: surface === 'desktop' ? 'claude-desktop' : 'cli', env: hostId === null ? {} : { CLAUDE_CODE_HOST_SESSION_ID: hostId }, ...options } as any)
     d.world.agent = { id: 7, name: 'Wren', avatar_url: null }
     // the row lists the session behind until the server's end script ran, as the new server's own reads make it current
     Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
@@ -248,12 +255,12 @@ describe('the update of a session in place', () => {
     Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
     await ready($, d)
     const steps = progress(d)
-    expect(steps.map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'update', 'waiting'])
-    expect(steps.some((b: any) => b.failed !== undefined)).toBe(false)
+    expect(steps.map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'compact', 'update', 'waiting'])
+    expect(steps.filter((b: any) => b.failed !== undefined)).toEqual([{ step: 'compact', failed: 'compaction_failed' }])
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(2)
     // that next compaction replaces the server again
     await ready($, d, 'ready-2')
-    expect(progress(d).slice(6, 8).map((b: any) => b.step)).toEqual(['server', 'compact'])
+    expect(progress(d).slice(7, 9).map((b: any) => b.step)).toEqual(['server', 'compact'])
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(2)
   })
 
@@ -262,7 +269,7 @@ describe('the update of a session in place', () => {
     await ready($, d)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(0)
     expect(d.compactRuns).toHaveLength(1)
-    expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
+    expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'server', failed: 'server_start_failed:1' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
   })
 
   test('a server that cannot be proven to be the session\'s own is not ended: no error is reported, the compaction runs, and the session waits for its next compaction', async ($, on) => {
@@ -271,7 +278,7 @@ describe('the update of a session in place', () => {
     Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
-    expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
+    expect(progress(d).slice(2)).toEqual([{ step: 'server' }, { step: 'server', failed: 'server_not_replaced:1' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
   })
 
   test('a tool list that is still the old server\'s, on a row still behind, waits for the next compaction once the checks have been tried for their whole time; the compaction still runs', async ($, on) => {
@@ -280,7 +287,8 @@ describe('the update of a session in place', () => {
     d.world.noticeDescription = '@50arms/platform-mcp 0.1.646. Tells the agent about an update.'
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
-    expect(progress(d).slice(2).map((b: any) => b.step)).toEqual(['server', 'update', 'waiting'])
+    expect(progress(d).slice(2).map((b: any) => b.step)).toEqual(['server', 'server', 'update', 'waiting'])
+    expect(progress(d)[3]).toEqual({ step: 'server', failed: 'server_not_current' })
   })
 
   test('a server step that fails while the session\'s row says it runs the versions it must ends the update `done`, with no error', async ($, on) => {
@@ -349,6 +357,22 @@ describe('the update of a session in place', () => {
     expect(d.toasts.filter((t: string) => t.includes('Update error'))).toEqual([])
   })
 
+  test('a replaced server that answers nothing: the next prompt carries why, though the session\'s row cannot be read', async ($, on) => {
+    const d = await silentServer($, on)
+    await minutesPass(d, 1.5)
+    expect(d.compactRuns).toHaveLength(1)
+    const sent = $.prompt.submit({ text: 'what now' })
+    await d.clock.advance(STEP_READ_TIMEOUT_MS)
+    expect(whyIn(((await sent).context ?? []) as string[])).toHaveLength(1)
+  })
+
+  test('the session\'s own later try that ends `done` drops the reason untold', async ($, on) => {
+    const d = await silentServer($, on, 2)
+    await minutesPass(d, 4)
+    expect(progress(d).at(-1)).toEqual({ step: 'done' })
+    expect(await why($)).toEqual([])
+  })
+
   // CP-389: the report that the update waits is what makes 50 Arms order the compaction
   test('a `waiting` report the dashboard never answered is sent again until it is taken', async ($, on) => {
     const d = await started($, on, 'desktop', {}, d => {
@@ -387,16 +411,208 @@ describe('the update of a session in place', () => {
     expect(progress(d).slice(before)).toEqual([{ step: 'update', failed: 'install_failed:1' }])
   })
 
-  test('a behind session no update step can move on is reported failed, and the agent is told why it cannot go on', async ($, on) => {
-    // a desktop session the engine gave no desktop session id: its own server can never be named, so no try can replace it
-    const d = await started($, on, 'desktop', {}, () => {}, COMPACTED, null)
+  // the compaction still to come would summarise away what the agent is told before it
+  test('a behind session no update step can move on is reported failed, and the agent is told why with the first prompt after the compaction, once, in place of an older reason', async ($, on) => {
+    // a desktop session id that names no file: the session's own server can never be named, so no try can replace it
+    const d = await started($, on, 'desktop', {}, () => {}, COMPACTED, 'local.test')
+    d.stored.set(owedReasonKey('local.test'), { text: 'an older reason', until: CLOCK_START + UPDATE_ORDER_PAUSE_MS })
     await ready($, d)
     expect(d.compactRuns).toHaveLength(1)
     expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(0)
     expect(progress(d).at(-1)).toEqual({ step: 'server', failed: 'server_not_replaced' })
-    expect(errorsTold(d)).toEqual([expect.stringContaining('no update step can replace its server')])
+    expect(errorsTold(d)).toEqual([])
+    const told = await why($)
+    expect(told).toEqual([expect.stringContaining('no update step can replace its server')])
+    expect(await why($)).toEqual([])
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
   })
+
+  test('a session with no desktop session id has no place to keep the words, so they are told at once', async ($, on) => {
+    const d = await started($, on, 'desktop', {}, () => {}, COMPACTED, null)
+    await ready($, d)
+    expect(progress(d).at(-1)).toEqual({ step: 'server', failed: 'server_not_replaced' })
+    expect(errorsTold(d)).toEqual([expect.stringContaining('no update step can replace its server')])
+  })
+
+  // an install that got a server older than the required one is a failed install, never `waiting`
+  test('an install below the required version is tried again by the session itself, reports `waiting` only once it got the version, and the next ready updates at once', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': UPDATED_TOO_LOW })
+    expect(progress(d)).toEqual([{ step: 'update' }])
+    expect(d.relay.submitted).toEqual([])
+    // a compaction made meanwhile runs alone, and starts no pause on the order of the compaction that is due later
+    await ready($, d, 'ready-1', false)
+    expect(d.compactRuns).toHaveLength(1)
+    expect(scriptRuns(d, 'check-server-start.mjs')).toHaveLength(0)
+    d.world.processes['node update-for-restart.mjs'] = UPDATED
+    await clockPasses(d, installWaitMs(2))
+    expect(progress(d).at(-1)).toEqual({ step: 'waiting', installed: INSTALLED })
+    expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([])
+    await ready($, d, 'ready-2')
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(1)
+    expect(d.compactRuns).toHaveLength(2)
+    expect(progress(d).map((b: any) => b.step).slice(-3)).toEqual(['server', 'compact', 'done'])
+  })
+
+  test('a version npm never has is the update\'s error only once every try is used: `version_not_published`, both versions told to the agent, never `waiting`', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node update-for-restart.mjs': UPDATED_TOO_LOW })
+    for (let failed = 1; failed < INSTALL_TRIES_MAX; failed++) {
+      expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([])
+      await clockPasses(d, installWaitMs(failed))
+    }
+    expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([{ step: 'update', failed: 'version_not_published' }])
+    expect(progress(d).filter((b: any) => b.step === 'waiting')).toEqual([])
+    expect(errorsTold(d)).toEqual([expect.stringMatching(/0\.1\.648.*0\.1\.647/s)])
+    await clockPasses(d, installWaitMs(INSTALL_TRIES_MAX))
+    expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(INSTALL_TRIES_MAX)
+  })
+
+  // ---- why the update still waits ----
+
+  test('after a failed start check, the first prompt after the compaction carries the check\'s words once, and no report to 50 Arms holds them', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    await ready($, d)
+    expect(await why($)).toEqual([expect.stringMatching(/ended before it answered \(exit 3\).*tries again by itself/s)])
+    expect(await why($)).toEqual([])
+    expect(JSON.stringify(d.api)).not.toContain('ended before it answered')
+  })
+
+  test('a start check that found a server below the required version reports `version_not_published` before `update`, and tells both versions', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': line({ ok: false, reason: 'the new version 0.1.647 is below the minimum 0.1.648', version: '0.1.647' }, 1) })
+    await ready($, d)
+    expect(progress(d).slice(2, 5)).toEqual([{ step: 'server' }, { step: 'server', failed: 'version_not_published' }, { step: 'update' }])
+    expect(await why($)).toEqual([expect.stringMatching(/did not have platform MCP 0\.1\.648 yet and gave 0\.1\.647.*tries again by itself/s)])
+  })
+
+  for (const [what, compacted, options, words] of [
+    ['was skipped', SKIPPED, {}, 'the compaction was skipped'],
+    ['was refused as a command', COMPACTED, { compactRunFails: 'not now' }, 'not now'],
+  ] as const) {
+    test(`a compaction that ${what} while the session stays behind: the next prompt carries why, once`, async ($, on) => {
+      const d = await started($, on, 'desktop', {}, () => {}, compacted, 'local_test', options)
+      Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
+      await ready($, d, 'ready-1', what === 'was skipped')
+      await d.clock.settle()
+      expect(await why($)).toEqual([expect.stringContaining(words)])
+      expect(await why($)).toEqual([])
+    })
+  }
+
+  for (const [what, breaks] of [
+    ['the session\'s own row gives no verdict', (d: any) => void Object.defineProperty(d.world, 'clientVersions', { get: () => undefined, configurable: true })],
+    ['a fault comes before the server step is taken', (d: any) => void d.hookEnvFails()],
+  ] as const) {
+    test(`a compaction that leaves the update waiting because ${what}: the agent is told why, and no failure is reported`, async ($, on) => {
+      const d = await started($, on)
+      breaks(d)
+      await ready($, d, 'ready-1', false)
+      expect(d.compactRuns).toHaveLength(1)
+      expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([])
+      expect(await why($)).toHaveLength(1)
+    })
+  }
+
+  test('the next ready that succeeds before any prompt entered drops the reason untold', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    await ready($, d)
+    d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
+    await ready($, d, 'ready-2')
+    expect(progress(d).at(-1)).toEqual({ step: 'done' })
+    expect(await why($)).toEqual([])
+  })
+
+  test('a row that says the session runs the required versions drops the reason untold', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    await ready($, d)
+    Object.defineProperty(d.world, 'clientVersions', { get: () => CURRENT, configurable: true })
+    await ready($, d, 'ready-2', false)
+    expect(await why($)).toEqual([])
+  })
+
+  test('a prompt that does not enter does not use the reason up', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    await ready($, d)
+    d.relay.dropPrompts('not now')
+    await $.prompt.submit({ text: 'refused' })
+    d.relay.dropPrompts(undefined as any)
+    expect(await why($)).toHaveLength(1)
+    expect(await why($)).toEqual([])
+  })
+
+  test('a prompt that enters while the compaction runs leaves the reason for the first prompt after it', async ($, on) => {
+    let finish!: () => void
+    const held = new Promise<unknown>(resolve => (finish = () => resolve(COMPACTED)))
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED }, () => {}, held)
+    await ready($, d, 'ready-1', false)
+    const compaction = $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
+    await d.clock.settle()
+    expect(await why($)).toEqual([])
+    finish()
+    await compaction
+    expect(await why($)).toHaveLength(1)
+  })
+
+  test('a prompt that enters while the /clear is under way leaves the reason for the first prompt after it', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    let release!: () => void
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+    d.world.files[CONTROL_FILE] = control(null)
+    await $.turn.start(START)
+    d.world.files[CONTROL_FILE] = control('ready-1', 'clear', d.clock.now() + 60_000)
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+    expect(await why($)).toEqual([])
+    release()
+    await d.clock.settle()
+    expect(await why($)).toHaveLength(1)
+  })
+
+  test('on a plan-connected idle session the plugin\'s own resume prompt after the compaction carries the reason, once', async ($, on) => {
+    on('classic.SessionStart', () => ({}) as any)
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    await ready($, d)
+    await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: d.world.sessionId, transcript_path: '/work/main.jsonl' } as any)
+    await d.clock.advance(10_000)
+    await d.clock.settle()
+    expect(whyIn(d.relay.promptContexts)).toHaveLength(1)
+  })
+
+  test('the plugin\'s own resume prompt after a clear carries the reason, once', async ($, on) => {
+    on('classic.SessionStart', () => ({}) as any)
+    on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }) as any)
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED }, d => (d.world.momentTexts.clear = clearedMoment()))
+    let release!: () => void
+    d.world.clearHold = new Promise<void>(resolve => (release = resolve))
+    d.world.files[CONTROL_FILE] = control(null)
+    await $.turn.start(START)
+    d.world.files[CONTROL_FILE] = control('ready-1', 'clear', d.clock.now() + 60_000)
+    await $.turn.complete(TURN)
+    await d.clock.settle()
+    // the engine's /clear around the plugin's command: the new conversation starts, the command comes back, and the resume prompt is submitted only after its own reads of the dashboard
+    await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+    d.holdApi(1000)
+    await $.classic.SessionStart({ source: 'clear', cwd: '/work', session_id: d.world.sessionId, transcript_path: '/work/cleared.jsonl' } as any)
+    release()
+    await d.clock.advance(20_000)
+    await d.clock.settle()
+    expect(whyIn(d.relay.promptContexts)).toHaveLength(1)
+  })
+
+  test('a reason outlives the run: a higher floor read after the failed compaction does not drop it', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    await ready($, d)
+    Object.defineProperty(d.world, 'clientVersions', { get: () => HIGHER, configurable: true })
+    d.world.processes['node update-for-restart.mjs'] = UPDATED_HIGHER
+    await ready($, d, 'ready-2', false)
+    expect(await why($)).toHaveLength(1)
+  })
+
+  for (const [what, until, told] of [['is told with the first prompt of a new process', UPDATE_ORDER_PAUSE_MS, 1], ['that has expired is not told', -1, 0]] as const) {
+    test(`a stored reason with no update run ${what}`, async ($, on) => {
+      const d = await started($, on, 'desktop', {}, d => void Object.defineProperty(d.world, 'clientVersions', { get: () => CURRENT, configurable: true }))
+      d.stored.set(owedReasonKey('local_test'), { text: '[50 ARMS] Update not applied yet: an earlier try.', until: CLOCK_START + until })
+      expect(await why($)).toHaveLength(told)
+    })
+  }
 
   // CP-367: a compaction asked for before the installed plugin is loaded cannot do the update, so `waiting`, which asks for it, is reported only once the session runs that version
   const LOADED = line({ ok: true, version: '0.18.2' })
@@ -547,7 +763,7 @@ describe('one owner per step (a higher floor read while a step works)', () => {
     Object.defineProperty(d.world, 'clientVersions', { get: () => (floors === HIGHER ? HIGHER : scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : floors), configurable: true })
     newServerListed(d)
     for (const [key, value] of Object.entries({
-      'node update-for-restart.mjs': UPDATED,
+      'node update-for-restart.mjs': () => (floors === HIGHER ? UPDATED_HIGHER : UPDATED),
       'node check-reload.mjs': loaded,
       'node check-server-start.mjs': line({ ok: true, version: '0.1.648', folder: ROOT }),
       'node end-own-server.mjs': line({ ok: true, pid: 321 }),
@@ -585,14 +801,14 @@ describe('one owner per step (a higher floor read while a step works)', () => {
     await d.clock.advance(AFTER_END_WAIT_MS + 5000)
     await d.clock.settle()
     // the failure of step `server` is the old run's: the session is behind and the next compaction can try again, so it goes back to `waiting` with no error, and the compaction ran
-    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'update', 'waiting'])
-    expect(progress(d).some((b: any) => b.failed !== undefined)).toBe(false)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'server', 'update', 'waiting'])
+    expect(progress(d).filter((b: any) => b.failed !== undefined)).toEqual([{ step: 'server', failed: 'server_not_current' }])
     expect(d.compactRuns).toHaveLength(1)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(2)
     // the step has ended: the next row read starts the higher floor's own run, which nothing of the old one touched
     await readRow($, d)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(3)
-    expect(progress(d).slice(5).map((b: any) => b.step)).toEqual(['update', 'waiting'])
+    expect(progress(d).slice(6).map((b: any) => b.step)).toEqual(['update', 'waiting'])
   })
 
   test('while the session waits for the app to load the installed plugin, a higher floor starts its own install at once', async ($, on) => {
@@ -775,10 +991,40 @@ describe('a reload in the middle of an update, and a clear that ended the proces
 
   test('a reload at `server` ends the step with no error (the behind session goes back to `waiting` for its next compaction) and starts the compaction the ready chose, which the earlier module never started', async ($, on) => {
     const d = await seeded($, on, RUN({ step: 'server' }))
-    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
+    expect(progress(d)).toEqual([{ step: 'server', failed: 'unknown' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
     expect(d.compactRuns).toHaveLength(1)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
   })
+
+  test('a prompt entering after the plugin queued the cut-off compaction and before it ran leaves the reason for the first prompt after it', async ($, on) => {
+    let ran!: () => void
+    const d = await startedWith($, on, d => {
+      d.seedState('sessionUpdate', RUN({ step: 'server' }))
+      d.world.compactHold = new Promise<void>(resolve => (ran = resolve))
+    })
+    expect(d.compactRuns).toHaveLength(1)
+    expect(await why($)).toEqual([])
+    ran()
+    await d.clock.settle()
+    expect(await why($)).toEqual([expect.stringContaining('the plugin reloaded during step "server"')])
+  })
+
+  for (const [what, clearFails] of [['has ended', undefined], ['was refused', 'the engine said no']] as const) {
+    test(`after a reload cut off the server step of a clear, once that /clear ${what} the next prompt carries the reason and a later ready compacts`, async ($, on) => {
+      const d = await startedWith($, on, d => {
+        d.seedState('sessionUpdate', RUN({ step: 'server', how: 'clear' }))
+        d.world.clearFails = clearFails
+      })
+      expect(d.world.clearsStarted).toBe(1)
+      expect(await why($)).toHaveLength(1)
+      d.world.files[CONTROL_FILE] = control(null)
+      await $.turn.start(START)
+      d.world.files[CONTROL_FILE] = control('ready-1', 'compact', d.clock.now() + 60_000)
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.compactRuns).toHaveLength(1)
+    })
+  }
 
   // CP-354: a reload during step `compact` is no failure by itself: the step is judged by what the compaction or clear came back with, whichever module instance sees it
   const compactionResult = async ($: any, d: any) => {
@@ -806,12 +1052,12 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     const d = await seeded($, on, RUN({ step: 'compact', acted: true }))
     await d.clock.advance(COMPACT_RESULT_WAIT_MS + 2000)
     await d.clock.settle()
-    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
+    expect(progress(d)).toEqual([{ step: 'compact', failed: 'compaction_failed' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
   })
 
   test('a reload at `compact` whose compaction came back skipped, on a behind session, goes back to `waiting` for the next compaction, with no error', async ($, on) => {
     const d = await seeded($, on, RUN({ step: 'compact', acted: true, compacted: { ok: false, reason: 'the compaction was skipped: held' } }))
-    expect(progress(d)).toEqual([{ step: 'update' }, { step: 'waiting', installed: INSTALLED }])
+    expect(progress(d)).toEqual([{ step: 'compact', failed: 'compaction_failed' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
   })
 
   test('a reload at `compact` whose compaction never comes back, on a session that runs the versions it must, ends the update `done`', async ($, on) => {
@@ -1290,6 +1536,7 @@ describe('a session whose server the event stream refused', () => {
     expect(noticesTold(d)).toHaveLength(1)
     // a higher version is required while the update waits, and a connect reads the session's row
     versions = HIGHER
+    d.world.processes['node update-for-restart.mjs'] = UPDATED_HIGHER
     await $.tool.call({ tool: CONNECT_TOOL, target: 'PLAN-23' } as any)
     await d.clock.settle()
     expect(progress(d).filter((b: any) => b.step === 'waiting')).toHaveLength(2)

@@ -21,7 +21,7 @@ watch_out_for:
   - "A resumed command-line session, a resumed session whose previous engine crashed, two engines running one session id, and a session whose hooks module does not load each hit a known limit, listed below."
   - "The proof walk is best effort and never ends a server that is not a descendant of the session's engine."
 provenance:
-  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385, CP-387, CP-389, CP-413]
+  cards: [CP-241, CP-307, CP-343, CP-367, CP-378, CP-384, CP-385, CP-387, CP-389, CP-413, CP-427]
   plans: [PLAN-169]
 ---
 
@@ -65,7 +65,7 @@ plugin's own `api()` call, and the model's `50arms_api` or `session_connect`.
 - **A row that says the session runs the versions it must ends the update**
   (`endCurrentUpdate`, CP-389): one that holds a failure, and one that still waits for a
   compaction, since the server may have been started again on the new version some other
-  way. The run is dropped, so a later row that lists the session behind starts an update
+  way. An owed reason ("Why the update still waits") is dropped with it. The run is dropped, so a later row that lists the session behind starts an update
   again, at the same floors too. The relay reads that row at a server's first answer, and at
   its first after a silence, for an update that waits or gave up.
 
@@ -78,7 +78,7 @@ itself, or an error.
 | The update stops because | What moves it on |
 |---|---|
 | the event stream refuses the server before any row read named a release | the row is read at once, and again on the relay's backoff until it answers (`stoppedForUpdate`) |
-| an install failed | 7 tries ("The install"), then an error |
+| an install failed, or got a server older than the required version | 7 tries ("The install"), then an error |
 | the app did not load the plugin | 5 asks ("Loading the installed plugin"), then an error |
 | the dashboard did not take a report the session depends on, whatever the reason: `waiting`, which makes it order the compaction, or the failure of a step with no try left | the report is owed from the write that moves the run there (`unreported`), and is sent again after growing waits, at most 15 minutes, until it is taken (`untilReported`), also after a reload; a `waiting` refused because the `update` report was lost is sent after that one again |
 | the notice of a refused session was not told (no bundle, a prompt not taken, a reload on the way), or its 4 hour pause runs | the notice counts as told only once Claude Code's prompt call was made, is owed again when that call is refused, and the idle check runs while one is owed (`owesNotice`) |
@@ -90,12 +90,15 @@ itself, or an error.
 a failure, which can quote a program's output (`hooks/reports/failure-codes.ts`). The
 session keeps both on the run (`failed: {report, reason}`), and tells its agent the words
 (`tellUpdateError`). When the row could not be read either, the dashboard can show
-nothing, so a toast tells the person too.
+nothing, so a toast tells the person too. An error at `server` with a compaction or clear
+still to come is kept for after it instead ("Why the update still waits"), since that
+compaction would summarise it away.
 
 | Code (`failed`) | The step failed because |
 |---|---|
 | `install_failed` | the install script failed or could not run |
 | `plugin_not_loaded` | the app did not load the installed plugin |
+| `version_not_published` | npm did not have the required version yet: the install, or the start check, found an older server (CP-427) |
 | `server_start_failed` | the new server did not pass its start check |
 | `server_not_replaced` | the session's own server could not be named, proven or ended |
 | `server_not_current` | the new server did not pass the checks after the end |
@@ -105,6 +108,34 @@ nothing, so a toast tells the person too.
 `install_failed`, `server_start_failed` and `server_not_replaced` carry the failed
 script's exit status after a colon (`install_failed:1`). The sets are the platform MCP
 package's (`reported-failures.ts` in 50 Arms); 50 Arms keeps any other value as `unknown`.
+
+## Why the update still waits (CP-427)
+
+A failed server step or compaction of a session that is still behind is not an error, but
+it must not be silent either. `failStep` reports the failed step with its code first, and
+only then starts the update over through the install. 50 Arms keeps that reason beside the
+waiting update.
+
+The agent is told the words, with what npm lacked when that is the reason, and that the
+session tries again by itself. A compaction replaces the conversation with a summary, so a
+text given before it ends would be lost. The words are therefore kept in `$.store` under
+the desktop session's host id (`owedReasonKey`, `OwedReason`), the newest only, for
+`UPDATE_ORDER_PAUSE_MS`. They outlive a reload, a replaced run and a clear that ends the
+process.
+
+- **Written** (`oweReason`) when a failed server step or compaction is judged, before the
+  report; when a compaction tries nothing because the session's row gives no verdict or a
+  fault comes before the server step; and for an error at `server` with a compaction still
+  to come. A failure judged again by a try of the session's own is not written again.
+- **Told** at one place, the next prompt that enters (`onPromptStamp`), in its context,
+  and then deleted. A prompt dropped beneath does not use it up. A prompt that enters
+  while a compaction or clear is under way or owed (`owedReasonNow`) leaves it for the
+  next.
+- **Dropped untold** once the update is applied: it ends `done`, a row says the session is
+  current, a clear's new process reports `done`, or a clear starts after a passed server
+  step. Also when the update ends in an error, which is told on its own.
+
+A session with no desktop session id has no place to keep the words; it is told at once.
 
 ## The steps and their reports
 
@@ -118,6 +149,11 @@ reported, or that step failed, or a failed step again.
   `distTagChoice`), and then waits until the session runs the installed plugin
   ("Loading the installed plugin" below). A failed install is tried again ("The
   install" below).
+- An install that got a platform MCP below the version the row requires, or names none,
+  is a failed install (`installedServerFailure`, CP-427): a newly released version can
+  reach npm after 50 Arms orders the update. It is never reported `waiting`, which would
+  order a compaction that cannot apply it, and no other one for 4 hours. Only the server
+  is compared, never the plugin's version.
 - `waiting` is reported only then. It carries what the install got (`installed: {platform_mcp, plugin}`), which
   makes 50 Arms tell the agent. The plugin sends the agent no text of its own, and
   nobody is asked anything. A session that waits for its next compaction shows
@@ -170,6 +206,8 @@ moves a failed one on. The session tries it again by itself:
 - **The error:** the last try failed, or the script marked the reason `final: true` (the
   record lists no install of the plugin). `update` is then reported failed with its
   code, and the agent is told the reason. The next ready still makes one more try.
+- A version npm never gets is such an error (`version_not_published`) after the last try;
+  only the next compaction or a reload of the plugin tries again.
 
 ## Loading the installed plugin (CP-367)
 
@@ -237,6 +275,10 @@ It reads the session's own row first, and `readyAction` decides:
 - an install still running, or not loaded yet, means the compaction or clear runs
   alone.
 
+When this compaction tries nothing and the update stays `waiting` because the row gave no
+verdict, or a fault came before the server step, the agent is still told why ("Why the
+update still waits").
+
 After a failed or skipped update the compaction or clear reports nothing (no
 `compact`, no `done`): the route would accept them after a failed `server` and the
 retry's `server` would be refused 409. Whatever goes wrong, the compaction or clear
@@ -262,7 +304,8 @@ parts, in order.
    `tools/list`, announce a version at or above the row's floor, and stop cleanly
    when its input closes (waited for until gone). Otherwise the whole tree is ended
    (`taskkill /T /F` or the process group's SIGKILL, because the launcher runs the
-   server as its own child) and the step fails.
+   server as its own child) and the step fails. A version below the floor is named in the
+   script's outcome (`version`), and the step fails as `version_not_published`.
 2. The root file is written once more (see "The root file" below).
 3. `end-own-server.mjs` ends the session's own server and no other. The pointer file
    `~/.config/danxbot/session-hosts/<CLAUDE_CODE_HOST_SESSION_ID>.json` names the
@@ -439,7 +482,8 @@ with the run a load finds (its task died with the old module), by its step:
   ended, the step goes on ("Loading the installed plugin"); a failed install waits on for
   its next try ("The install");
 - at `server`, the step fails, and the compaction or clear the ready chose, which was
-  never started, starts now (`startOwedAct`);
+  never started, starts now (`startOwedAct`, which holds `clearInProgress` until the
+  command comes back);
 - at `compact`, the step is continued, not failed: the compaction or clear starts if it had
   not, and the step is judged by what it comes back with;
 - at `waiting`, nothing, unless its report is still owed, or the server step had just taken
@@ -547,6 +591,8 @@ Anything new goes into the launcher.
 
 - `50arms/tests/session-update.test.tsx` (pure), `plugin-update.test.mjs` (the install
   script).
+- In the kit, `compactHold` and `clearHold` hold a `/compact` or `/clear` command, and the
+  context a prompt answers shows an owed reason.
 - `50arms/tests/session-update-hooks.test.tsx` (the kit: `d.world.processes['node
   <script file>']` answers each script, `noticeDescription`, `clientVersions`,
   `apiHangs` for a server that answers no call; a

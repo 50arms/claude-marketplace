@@ -39,6 +39,7 @@ describe("checkServerStart", () => {
     const outcome = await check({ FAKE_VERSION: "0.1.699" });
     assert.equal(outcome.ok, false);
     assert.match(outcome.reason, /0\.1\.699 is below the minimum 0\.1\.700/);
+    assert.equal(outcome.version, "0.1.699");
   });
 
   test("a start script that ran another plugin folder fails the check: the very launcher the session will run is what is checked", async () => {

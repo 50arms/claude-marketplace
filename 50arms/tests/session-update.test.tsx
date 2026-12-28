@@ -16,6 +16,7 @@ import {
   failureOutcome,
   holdOf,
   installOutcomeOf,
+  installedServerFailure,
   isFileSegment,
   loadWaitEnds,
   newRun,
@@ -315,5 +316,25 @@ describe('versions', () => {
     expect(compareVersions('0.1.10', '0.1.9')).toBe(1)
     expect(compareVersions('0.2.0', '0.10.0')).toBe(-1)
     expect(() => compareVersions('0.1', '0.1.0')).toThrow()
+  })
+})
+
+// an install that got a server older than the required one is a failed install, never one to report `waiting`
+describe('what an install got, against the required version', () => {
+  const got = (platform_mcp: string | null) => ({ platform_mcp, plugin: null })
+
+  test('a lower version is `version_not_published`, naming both; the required one or a higher one passes, compared as numbers', () => {
+    expect(installedServerFailure(got('0.1.9'), '0.1.10')).toEqual({ report: 'version_not_published', reason: 'npm did not have platform MCP 0.1.10 yet and gave 0.1.9' })
+    expect(installedServerFailure(got('0.1.10'), '0.1.10')).toBeNull()
+    expect(installedServerFailure(got('0.1.11'), '0.1.10')).toBeNull()
+  })
+
+  test('with no required version anything passes, no server version included', () => {
+    expect(installedServerFailure(got('0.1.1'), null)).toBeNull()
+    expect(installedServerFailure(got(null), null)).toBeNull()
+  })
+
+  test('with a required version, an install that names no server version is a failed install with its own reason', () => {
+    expect(installedServerFailure(got(null), '0.1.10')).toEqual({ report: 'install_failed', reason: 'the install named no platform MCP version, and 0.1.10 is required' })
   })
 })
