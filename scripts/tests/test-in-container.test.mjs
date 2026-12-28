@@ -108,14 +108,14 @@ test("the runner asks the box for the suite's fixed room, runs the container und
 
 test("the delivery runner's class goes on the first line when the environment names it and no agent's shell", async (t) => {
   const box = await withBox(t);
-  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "lander-battery", CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" } });
+  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "batch-check-battery", CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" } });
   assert.equal((await s.done).code, 0);
-  assert.equal((await theRun(box)).state.first.class, "lander-battery");
+  assert.equal((await theRun(box)).state.first.class, "batch-check-battery");
 });
 
 test("the batch check class from an agent's shell is refused before the box is asked and before any docker command", async (t) => {
   const box = await withBox(t);
-  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "lander-battery", CLAUDE_CODE_SESSION_ID: "a-session" } });
+  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "batch-check-battery", CLAUDE_CODE_SESSION_ID: "a-session" } });
   const { code } = await s.done;
   assert.equal(code, 79);
   assert.match(s.stderr(), /CLAUDE_CODE_SESSION_ID/);

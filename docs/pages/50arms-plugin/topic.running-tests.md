@@ -69,7 +69,7 @@ no shared package. The connection names:
   peak, never learned by the box);
 - the checkout's commit and tree;
 - the card the branch `card/<id>` names;
-- the class: `lander-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
+- the class: `batch-check-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
   runner's check), else `builder`. An agent's shell (`CLAUDE_CODE_SESSION_ID` or
   `DANX_AGENT_TOKEN`) that asks the batch check class is refused before it asks.
 

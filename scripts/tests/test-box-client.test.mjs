@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import {
   AGENT_SHELL_ENV_NAMES,
-  BATTERY_CLASS,
   BoxError,
   EXTERNAL_RUN_PROTOCOL_VERSION,
   SUITE,
@@ -36,13 +35,13 @@ test("a run with no batch-check-class variable queues as a builder's", () => {
 });
 
 test("the delivery runner's class is taken from an environment that names no agent's shell", () => {
-  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS }), BATTERY_CLASS);
-  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS, CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" }), BATTERY_CLASS);
+  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery" }), "batch-check-battery");
+  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery", CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" }), "batch-check-battery");
 });
 
 for (const name of AGENT_SHELL_ENV_NAMES) {
   test(`the batch check class from an agent's shell (${name} set) is refused, naming the variable`, () => {
-    assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS, [name]: "x" }), (error) => error instanceof BoxError && error.message.includes(name) && error.message.includes("refused"));
+    assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery", [name]: "x" }), (error) => error instanceof BoxError && error.message.includes(name) && error.message.includes("refused"));
   });
 }
 

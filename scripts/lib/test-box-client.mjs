@@ -20,8 +20,8 @@ export const BOX_RUN_ID_ENV = "TEST_BOX_RUN_ID";
 /** The one command this repo's tests run through, named by every refusal. */
 export const TEST_COMMAND = "npm test [-- <test files>]";
 
-/** The class of the delivery runner's check (`BATTERY_POOL_CLASS`), the first in the box's queue, which the delivery runner names in `POOL_CLASS_ENV` and an agent's shell never asks (DEC-3906, DEC-4350). */
-export const BATTERY_CLASS = "lander-battery";
+/** The class of the delivery runner's check (`BATCH_CHECK_BATTERY_POOL_CLASS` of danxbot), the first in the box's queue, which the delivery runner names in `POOL_CLASS_ENV` and an agent's shell never asks (DEC-3906, DEC-4350). */
+export const BATTERY_CLASS = "batch-check-battery";
 export const BUILDER_CLASS = "builder";
 export const POOL_CLASS_ENV = "DANXBOT_TEST_POOL_CLASS";
 /** The variables that name an agent's shell: a session's and a dispatched agent's (`AGENT_SHELL_ENV_NAMES` of danxbot's `src/test-pool/agent-shell.mjs`). */
@@ -38,7 +38,7 @@ export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", me
 export class BoxError extends Error {}
 
 /**
- * The class this run queues in: `lander-battery` when the environment names it (the delivery runner's check), else `builder`. A run whose environment names an agent's shell and the batch check class is refused before it asks, as the box's own
+ * The class this run queues in: `batch-check-battery` when the environment names it (the delivery runner's check), else `builder`. A run whose environment names an agent's shell and the batch check class is refused before it asks, as the box's own
  * client refuses it (DEC-3906): such a run would jump every builder's place in the one queue.
  */
 export function runClassOf(env) {
