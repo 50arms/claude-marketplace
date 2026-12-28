@@ -22,7 +22,7 @@ watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, CP-424, CP-426, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106]
+  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, CP-424, CP-426, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106, CP-425]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -90,7 +90,7 @@ that would lose the result of a background command the sub-agent started.
   - a running sub-agent's own tool calls re-post it as alive, at most once per 60 s;
   - a new process's list of live sub-agents, described next.
 - **Turn activity** (`PUT /api/plan-sessions/me/turn-activity`,
-  `hooks/reports/turn-activity.ts`): whether the session is idle, in a turn or compacting,
+  the shared core's rules in `hooks/worker-core.ts`): whether the session is idle, in a turn or compacting,
   and since when; described below.
 - **Relay hold** (`PUT /api/plan-sessions/me/relay-hold`, `hooks/reports/relay-hold.ts`): a
   session a person stopped holds the relay's messages until that person writes. The report
