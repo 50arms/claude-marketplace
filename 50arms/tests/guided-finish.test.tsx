@@ -48,8 +48,8 @@ const typed = ($: any, text = 'go on') => prompted($, text, { kind: 'composer' }
 const contextOf = (r: any): string => ((r.context ?? []) as string[]).join('\n\n')
 const tool = ($: any) => $.tool.call({ tool: 'Bash', command: 'ls' } as any)
 const kept = (d: any): string[] => [...d.stored.keys()].filter((k: string) => k.startsWith('held-finish:'))
-// what the plugin told the session: its own prompts and its notes
-const delivered = (d: any): string[] => [...d.relay.submitted.filter((text: string) => !raisedHere.has(text)), ...d.relay.told]
+// what the plugin told the session: its own prompts and its notes, but for the event relay's lines about itself (it stalls on a long wait of the fake clock, and stops on a broken store)
+const delivered = (d: any): string[] => [...d.relay.submitted.filter((text: string) => !raisedHere.has(text)), ...d.relay.told].filter(text => !text.startsWith('[50 Arms plan event]'))
 const timesIn = (texts: string[], part: string): number => texts.join('\n\n').split(part).length - 1
 const finishedLines = (r: any): string[] => (r.context ?? []).filter((t: string) => t.startsWith('Finished: '))
 // enough of a long result to know it by: a message splits one into entries, so its whole text is in none
@@ -210,13 +210,14 @@ describe("the report of a start of the plugin's own while the session guides", (
     expect(kept(d)).toEqual([])
   })
 
-  test('when it cannot be stored it is told once, its finish named with it, and a toast shows the fault', async ($, on) => {
+  test('when it cannot be stored it is told once, its finish is named once, and a toast shows the fault', async ($, on) => {
     const { d } = await started($, on, { state: state() })
     const before = d.toasts.length
     d.relay.breakStore('disk full')
     await report($)
     await d.clock.settle()
     expect(delivered(d)).toEqual([REPORT])
+    await typed($)
     expect(finishedLines({ context: d.relay.promptContexts })).toHaveLength(1)
     expect(d.toasts.slice(before).join('\n')).toContain('disk full')
   })
@@ -612,7 +613,7 @@ describe('what was kept survives the plugin starting again and a /clear', () => 
   })
 
   test('a store fault while the results move to the new conversation is shown, and that conversation is still told its start', async ($, on) => {
-    on('session.end', () => ({}) as any)
+    on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }) as any)
     const { d, spawn } = await started($, on, { stateSteps: true })
     d.world.momentTexts.clear = [momentText('the clear moment text')]
     await spawn('a1')
@@ -629,7 +630,7 @@ describe('what was kept survives the plugin starting again and a /clear', () => 
 
   for (const host of [true, false]) {
     test(`a result kept before a /clear is delivered once after it, ${host ? 'under the host session id' : 'though the engine session id moves'}`, async ($, on) => {
-      on('session.end', () => ({}) as any)
+      on('session.end', (_$: any, e: any) => ({ sessionId: e.sessionId }) as any)
       const { d, spawn } = await started($, on, { stateSteps: true, ...(host ? { env: { CLAUDE_CODE_HOST_SESSION_ID: HOST } } : {}) })
       await spawn('a1')
       await notice($, FINAL('a1'))
