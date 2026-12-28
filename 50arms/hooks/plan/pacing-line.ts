@@ -1,7 +1,7 @@
 import { errText } from './load'
 import type { Api } from './load'
 import { isSignedOut } from './mcp'
-import type { UsageBody } from './usage'
+import type { UsageBody } from '../worker-core'
 import type { WorkflowPart } from '../bundle/floor'
 
 // the ONE pacing cache. 50 Arms serves the calling session's own account's verdict, and the one-sentence line

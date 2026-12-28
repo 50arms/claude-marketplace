@@ -22,7 +22,7 @@
 // writes it at every load, whenever the session's id changes, and right before the server is ended; the start script skips a file whose writer (the engine's pid) has ended.
 
 import type { OutdatedStop, StepFailure, UpdateFailureReport, UpdateHold, UpdateRun, UpdateStep } from '../../types'
-import { COMPACTION_READY_PATH } from '../compaction/control'
+import { COMPACTION_READY_PATH } from '../worker-core'
 
 export type { StepFailure, UpdateHold, UpdateRun, UpdateStep }
 

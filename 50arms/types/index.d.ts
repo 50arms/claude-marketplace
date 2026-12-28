@@ -123,7 +123,7 @@ export type PromptState = { open: { key: string; tool: string; at: number }[]; w
 // what the session's person typed last, as 50 Arms is still owed it (null: it has it), which message that is, whether the person was told it has not arrived, its failed sends, and the copy kept in $.store for the session's next process (hooks/reports/person-message.ts).
 export type PersonReport = { owed: 'ready' | 'other' | null; seq: number; told: boolean; tries: number; saved: 'ready' | 'other' | null }
 
-// the session's newest turn activity (hooks/reports/turn-activity.ts): the word 50 Arms has not taken yet (`owed`, null once it has), when the newest word began (epoch ms, null before the first; the next one begins strictly later), how many tries failed, and whether the person was told of one
+// the session's newest turn activity: the word 50 Arms has not taken yet (`owed`, null once it has), when the newest word began (epoch ms, null before the first; the next one begins strictly later), how many tries failed, and whether the person was told of one. The shared core's `TurnReport` (hooks/worker-core.ts), written out here because Claude Code refuses a contract that imports.
 export type TurnReport = { owed: 'idle' | 'in_turn' | 'compacting' | null; since: number | null; tries: number; told: boolean }
 
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null; agentsHold: { releaseId: string; since: number; told: boolean } | null }
@@ -370,7 +370,7 @@ export type UpdateRun = {
   compacted: { ok: boolean; reason: string | null } | null
 }
 
-// A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs (hooks/compaction/control.ts).
+// A release the plugin acts on for a compaction or the clear the agent chose: its id, when it expires (epoch ms) and what it runs. The shared core's `ReadyRelease`, written out here for the same reason as `TurnReport`.
 export type ReadyRelease = { releaseId: string; untilMs: number; mode: 'compact' | 'clear' }
 
 // The release the plugin claimed to start a compaction or clear with, what it starts, and whether that was started: a reload in between finds it owed and starts it.

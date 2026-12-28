@@ -22,7 +22,7 @@ watch_out_for:
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377, CP-425]
   plans: [PLAN-151]
 ---
 
@@ -289,9 +289,21 @@ is toasted once.
 
 `hooks/worker-core.ts` is one pinned copy of the shared worker core's single source file (no
 imports, no install), the code Claude and Codex both make these decisions with. The plugin
-takes three of them from it and keeps its own copies of none: `useActiveTurn` (note or prompt,
-`issueLine`), `idleOnlyStep` (`lookAtHeldNudge`) and `isIssuedRetry` (`shouldDropResend`). It
-stays Claude's own: the courier, notes and `pending`, `ackInFlight` and its cap, and the receipts.
+keeps its own copy of none of the rules it takes from it:
+
+- **Message delivery** (this page): `useActiveTurn` (note or prompt, `issueLine`),
+  `idleOnlyStep` (`lookAtHeldNudge`) and `isIssuedRetry` (`shouldDropResend`).
+- **Which release a compaction may act on** (CP-425, `topic.compaction-handshake`):
+  `waitingRelease`, `candidateReleaseIds` and `releaseOfReadyAnswer`.
+- **The turn activity report** (CP-425, `topic.dashboard-reports`): the word owed, its start
+  and its body.
+- **The usage report** (CP-425): `usageBody`, the account's 5-hour and weekly limits. The
+  plugin names the account (`usageAccount`): always one of Anthropic's, with its uuid when the
+  desktop app gives it.
+
+The rules' own cases are tested with the core; the plugin's suites test what a session does
+with them. It stays Claude's own: the courier, notes and `pending`, `ackInFlight` and its cap,
+the receipts, the spent-release record in `$.store` with its claim, and every sub-agent gate.
 
 - The copy is never edited here. `scripts/worker-core-pin.json` (outside `50arms/`, which may
   not name the internal repo) records the core's commit and the copy's SHA-256;
@@ -299,11 +311,11 @@ stays Claude's own: the courier, notes and `pending`, `ackInFlight` and its cap,
   <checkout>` also fails when that checkout's source differs. A new core is copied byte for byte
   and restamped. Every delivery batch runs `make worker-core-pin` as a checks step of board 9's
   `Merge only` profile (CP-408), so an in-place edit of the copy turns the batch red.
-- A broken import fails `claude plugin validate 50arms`. Revert is one change: restore
-  `relay/delivery.ts`, `relay/outbox.ts` and the imports in `register.tsx`, and drop the copy,
-  its stamp and the Makefile target together. First remove the `worker-core-pin` step from the
-  profile and the command from the repo's registered delivery commands: a batch without the
-  target fails that step.
+- The copy ships to other teams, so the audience check reads its comments too: one that names
+  a card or a source file is reworded in the core itself, never here.
+- A broken import fails `claude plugin validate 50arms`. To go back to an earlier core, revert
+  the commit that took the newer one: the copy, its stamp and the plugin code that uses it
+  change in one commit.
 
 ## Plan load deadlines (DX-4233)
 
