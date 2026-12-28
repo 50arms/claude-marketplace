@@ -1,6 +1,5 @@
 import "../../50arms/tests/designated-test-container.mjs";
-// CP-2, CP-192 (DX-8553): the runner behind `npm test`, against a stub `docker` on PATH and a stand-in test box. `build` succeeds (or exits STUB_BUILD_EXIT), `inspect` answers the box's container under the one name it has (STUB_BOX_NAME), its id and loopback port, and exits 1 as docker does for a
-// name it was asked and does not find (every name when STUB_INSPECT_FAIL),
+// CP-2, CP-192 (DX-8553): the runner behind `npm test`, against a stub `docker` on PATH and a stand-in test box. `build` succeeds (or exits STUB_BUILD_EXIT), `inspect` answers the box's container, its id and loopback port (or fails when STUB_INSPECT_FAIL),
 // `run` records its argv and stdin, prints what the container would (and its measure line) and either exits with STUB_EXIT or waits for a signal, and `rm` records the container it was asked to remove. Every docker call is logged.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -31,10 +30,8 @@ function stubbedRunner(t, { box, args = ["scripts/tests/ustar.test.mjs"], env = 
     `#!/bin/bash
 echo "$1" >> ${log("calls")}
 case "$1" in
-  inspect) if [ -n "$STUB_INSPECT_FAIL" ]; then echo "[]"; echo "Error response from daemon: No such container" >&2; exit 1; fi
-        case " $* " in *" $STUB_BOX_NAME "*) ;; *) echo "[]"; exit 1 ;; esac
-        echo '[{"Id":"${BOX_ID}","Name":"/'"$STUB_BOX_NAME"'","State":{"Running":true},"NetworkSettings":{"Ports":{"7358/tcp":[{"HostIp":"127.0.0.1","HostPort":"'"$STUB_BOX_PORT"'"}]}}}]'
-        [ "$#" -eq 4 ] || exit 1 ;;
+  inspect) if [ -n "$STUB_INSPECT_FAIL" ]; then echo "Error response from daemon: No such container: 50arms-test-runner" >&2; exit 1; fi
+        echo '[{"Id":"${BOX_ID}","State":{"Running":true},"NetworkSettings":{"Ports":{"7358/tcp":[{"HostIp":"127.0.0.1","HostPort":"'"$STUB_BOX_PORT"'"}]}}}]' ;;
   build) exit "\${STUB_BUILD_EXIT:-0}" ;;
   run) printf '%s\\n' "$@" > ${log("run.argv")}
        cat > ${log("run.stdin")}
@@ -52,7 +49,6 @@ esac
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
-      STUB_BOX_NAME: "50arms-test-runner",
       STUB_BOX_PORT: box ? String(box.port) : "",
       DANXBOT_TEST_POOL_CLASS: "",
       ...env,
@@ -110,28 +106,16 @@ test("the runner asks the box for the suite's fixed room, runs the container und
   assert.equal(s.read("rm.argv")[2], nameOf(argv));
 });
 
-for (const [name, network] of [["50arms-test-runner", "50arms-test-net"], ["danxbot-test-runner", "danxbot-test-net"]]) {
-  test(`a box named ${name} admits the run, whose container joins ${network} and asks that same box for its hold`, async (t) => {
-    const box = await withBox(t);
-    const s = stubbedRunner(t, { box, env: { STUB_BOX_NAME: name } });
-    assert.equal((await s.done).code, 0, s.stderr());
-    const argv = s.read("run.argv");
-    assert.equal(argv[argv.indexOf("--network") + 1], network);
-    assert.ok(argv.includes("TEST_BOX_HOST=1fd5f34ae971:7358"));
-    assert.deepEqual(s.calls().filter((call) => call === "inspect"), ["inspect"], "the box is looked up once, so a box that moves later changes nothing of this run");
-  });
-}
-
 test("the delivery runner's class goes on the first line when the environment names it and no agent's shell", async (t) => {
   const box = await withBox(t);
-  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "lander-battery", CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" } });
+  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "batch-check-battery", CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" } });
   assert.equal((await s.done).code, 0);
-  assert.equal((await theRun(box)).state.first.class, "lander-battery");
+  assert.equal((await theRun(box)).state.first.class, "batch-check-battery");
 });
 
 test("the batch check class from an agent's shell is refused before the box is asked and before any docker command", async (t) => {
   const box = await withBox(t);
-  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "lander-battery", CLAUDE_CODE_SESSION_ID: "a-session" } });
+  const s = stubbedRunner(t, { box, env: { DANXBOT_TEST_POOL_CLASS: "batch-check-battery", CLAUDE_CODE_SESSION_ID: "a-session" } });
   const { code } = await s.done;
   assert.equal(code, 79);
   assert.match(s.stderr(), /CLAUDE_CODE_SESSION_ID/);
@@ -169,7 +153,7 @@ test("with no box running the run exits non-zero naming it and starts nothing", 
   const s = stubbedRunner(t, { box: null, env: { STUB_INSPECT_FAIL: "1" } });
   const { code } = await s.done;
   assert.equal(code, 79);
-  assert.match(s.stderr(), /no test box: the container 50arms-test-runner or danxbot-test-runner is not running/);
+  assert.match(s.stderr(), /no test box: the container 50arms-test-runner is not running/);
   assert.match(s.stderr(), /no container was started/);
   assert.deepEqual(s.calls(), ["inspect"]);
 });

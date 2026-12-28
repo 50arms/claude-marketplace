@@ -55,14 +55,8 @@ on this machine) admits it, and which ways of running a test are refused.
 ## The machine's test box admits every run (CP-192, DX-8553, DEC-3938 to DEC-3947)
 
 50 Arms is one project over several repos on this machine, and its one test box (the
-danxbot repo's test daemon) admits every test run of every repo, so none competes for
-the machine outside its queue (dan, DEC-3916).
-
-The box's container is named `50arms-test-runner` and shares the network
-`50arms-test-net` with its runs. Until the danxbot repo has moved it there (DX-12293) it
-is `danxbot-test-runner` on `danxbot-test-net`. `npm test` looks for both names in one
-`docker inspect` and takes the first that runs, the new name before the old (CP-429,
-`BOX_PLACES`). CP-430 removes the old pair once the box has moved.
+danxbot repo's `50arms-test-runner` daemon) admits every test run of every repo, so
+none competes for the machine outside its queue (dan, DEC-3916).
 
 Before it builds the source archive or starts a container, `npm test` (every mode,
 and as the delivery runner's test check runs it) opens one connection to the box's
@@ -75,8 +69,9 @@ no shared package. The connection names:
   peak, never learned by the box);
 - the checkout's commit and tree;
 - the card the branch `card/<id>` names;
-- the class: `lander-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
-  runner's check), else `builder`. An agent's shell (`CLAUDE_CODE_SESSION_ID` or
+- the class: `batch-check-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
+  runner's check), `builder` when it names that or none. Any other name is refused
+  (CP-430). An agent's shell (`CLAUDE_CODE_SESSION_ID` or
   `DANX_AGENT_TOKEN`) that asks the batch check class is refused before it asks.
 
 It prints the box's wait lines and builds and starts nothing until the box answers
@@ -84,12 +79,11 @@ It prints the box's wait lines and builds and starts nothing until the box answe
 
 The container is then capped to the grant (`--memory` and `--memory-swap`), pinned to
 the box's core set, named on the box before it starts (the name is also its hostname)
-and joined to the network of the box that granted it. It finds the box by the box's
+and joined to the box's network (`50arms-test-net`). It finds the box by the box's
 container id, never by its name: a box that is replaced while a run builds its image is
 renamed and keeps the runs it granted until they end, and its name goes to the new box,
-which answers 409 for a run it never granted. The port the run asks on, that id and the
-network come from one `docker inspect`, so all three name the same box, also when the box
-moves to its new names in between. The container's first step,
+which answers 409 for a run it never granted. The port the run asks on and that id come
+from one `docker inspect`, so both name the same box. The container's first step,
 `scripts/test-container-hold.mjs`, opens the box's hold for that run and name before
 any test and stops the tests (exit 3) when the box closes it. A container started by
 hand from the test image is refused by the hold (exit 2) and runs no test.
