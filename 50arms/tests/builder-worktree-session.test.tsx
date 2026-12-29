@@ -154,6 +154,23 @@ describe('a card session in its repo\'s main checkout', () => {
     expect(makeRuns(d)).toHaveLength(1)
   })
 
+  // CP-433
+  test('on a Node the machine names, the process a start waits on while another moves the session runs on that Node', async ($, on) => {
+    const NODE = '/opt/fifty-arms/bin/node'
+    const { d } = build(on)
+    d.setEnv('FIFTY_ARMS_NODE', NODE)
+    d.world.files[NODE] = ''
+    // the worktree is made only once another start waits for it, on whatever program it waits
+    let waits = () => {}
+    const waited = new Promise<void>(resolve => (waits = resolve))
+    for (const program of [NODE, 'node']) d.world.processes[`${program} -e`] = () => (waits(), { stdout: '' })
+    d.world.processes['make'] = async () => (await waited, { stdout: `${WORKTREE}\n` })
+    await startSession($, d, 'desktop')
+    await Promise.all([spawn($), spawn($)])
+    const programs = d.runCalls.filter((argv: string[]) => argv[1] === '-e').map((argv: string[]) => argv[0])
+    expect([...new Set(programs)]).toEqual([NODE])
+  })
+
   test('the same three are refused with no slot claimed when the worktree cannot be made', async ($, on) => {
     const { d, app } = build(on)
     d.world.processes['make'] = { exitCode: 2, stdout: '', stderr: 'damaged install' }

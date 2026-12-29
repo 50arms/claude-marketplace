@@ -5,7 +5,7 @@ dashboard MCP server, and the hooks that tell a session the workflow texts and r
 
 ## Install
 
-Needs `node` on the PATH Claude Code itself starts with, not just on the PATH of a shell you open later (on WSL, a login shell that has not loaded nvm has no `node`, and the server then fails to start with `ENOENT`).
+Needs `node` on the PATH Claude Code itself starts with, not just on the PATH of a shell you open later (on WSL, a login shell that has not loaded nvm has no `node`, and the server then fails to start with `ENOENT`). A machine that brings a Node of its own for the plugin names its full path in `FIFTY_ARMS_NODE` instead: the plugin then runs on that Node, with its npm, and needs none on the PATH.
 
 In a Claude Code session:
 

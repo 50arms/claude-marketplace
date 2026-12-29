@@ -76,7 +76,8 @@ const newServerListed = (d: any) => {
     configurable: true,
   })
 }
-const scriptRuns = (d: any, name: string) => d.runCalls.filter((argv: string[]) => argv[0] === 'node' && String(argv[1]).endsWith(`/scripts/${name}`))
+// whatever Node each ran on: a script started on another program than the test's answer names gets no answer of its own
+const scriptRuns = (d: any, name: string) => d.runCalls.filter((argv: string[]) => String(argv[1]).endsWith(`/scripts/${name}`))
 
 const INSTALL_FAILED = line({ step: 'update', ok: false, detail: 'npm exited 1' }, 1)
 // `ms` pass on the wall clock, as over a computer's sleep, and the next look at it comes
@@ -169,9 +170,8 @@ describe('the update of a session in place', () => {
     }
     const d = await started($, on, 'desktop', {}, named, COMPACTED, 'local_test', { env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test', FIFTY_ARMS_NODE: NODE } })
     await ready($, d)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
     const scripts = d.runCalls.filter((argv: string[]) => String(argv[1]).endsWith('.mjs'))
-    const names = new Set(scripts.map((argv: string[]) => argv[1].split('/').pop()))
-    for (const name of ['update-for-restart.mjs', 'check-reload.mjs', 'check-server-start.mjs', 'end-own-server.mjs', 'session-roots.mjs']) expect(names).toContain(name)
     expect([...new Set(scripts.map((argv: string[]) => argv[0]))]).toEqual([NODE])
   })
 

@@ -59,7 +59,7 @@ export const REGISTRY_TIMEOUT_ENV = "DASHBOARD_MCP_REGISTRY_TIMEOUT_MS";
 /** Tests only: a JS file this node runs in place of npm (the detached refresh is a real process, so no spawn seam reaches it). */
 export const NPM_CLI_ENV = "DASHBOARD_MCP_NPM_CLI";
 /** The variable in which a machine names the Node the plugin runs on (hooks/context/node.ts): the start entry runs this launcher on it, so `process.execPath` is that Node. */
-export const NODE_ENV = "FIFTY_ARMS_NODE";
+export const NAMED_NODE_ENV = "FIFTY_ARMS_NODE";
 /** Bounds the one registry request. */
 export const REGISTRY_TIMEOUT_MS = 5_000;
 /** an unreachable registry cannot wedge an install for longer than this. */
@@ -288,7 +288,7 @@ export function noVersionLine(reason) {
  * on Windows the node running this runs npm's own CLI script, which every Windows node install (the official installer,
  * nvm-windows, a zip) keeps beside `node.exe` at `node_modules/npm/bin/`. Elsewhere `npm` on PATH is an
  * executable (a link to that same CLI script, or a distribution's script) that the OS starts directly, except on a Node the
- * machine named (`NODE_ENV`): PATH then holds the repo's npm or none, so the named Node runs its own npm's CLI script, which
+ * machine named (`NAMED_NODE_ENV`): PATH then holds the repo's npm or none, so the named Node runs its own npm's CLI script, which
  * every Node install keeps at `../lib/node_modules/npm/bin/` from its `bin` folder.
  * Throws, naming the path, when a node that must have its own npm has none.
  */
@@ -296,7 +296,7 @@ export function npmCommand(platform = process.platform, execPath = process.execP
   // the tests' seam: the detached refresh is a real process, so a test names the npm it runs
   if (env[NPM_CLI_ENV]) return { command: execPath, args: [env[NPM_CLI_ENV]] };
   const isWindows = platform === "win32";
-  if (!isWindows && env[NODE_ENV] === undefined) return { command: "npm", args: [] };
+  if (!isWindows && env[NAMED_NODE_ENV] === undefined) return { command: "npm", args: [] };
   const cliInNpm = ["node_modules", "npm", "bin", "npm-cli.js"];
   const cli = isWindows ? path.win32.join(path.win32.dirname(execPath), ...cliInNpm) : path.posix.join(path.posix.dirname(execPath), "..", "lib", ...cliInNpm);
   if (!exists(cli)) throw new Error(`npm_not_found: the node running this (${execPath}) has no npm beside it at ${cli}`);

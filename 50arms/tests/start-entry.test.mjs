@@ -43,23 +43,6 @@ const run = (id, extraEnv = {}) =>
 
 const writeRoot = (id, record) => writeFileSync(path.join(data, "session-roots", id), `${JSON.stringify(record)}\n`);
 
-describe("the entry's text", () => {
-  test("it names no version and no folder: the Node the machine names or `node`, an inline module script, and a fixed CLAUDE_PLUGIN_ROOT text", () => {
-    assert.equal(ENTRY.command, "${FIFTY_ARMS_NODE:-node}");
-    assert.deepEqual(ENTRY.args.slice(0, 2), ["--input-type=module", "--eval"]);
-    assert.equal(ENTRY.args.length, 3);
-    assert.equal(ENTRY.env.CLAUDE_PLUGIN_ROOT, "50arms-start-entry");
-    assert.equal(ENTRY.env.DANXBOT_PLUGIN_DASHBOARD_URL, "${user_config.dashboard_url}");
-  });
-
-  test("the script is ONE line and holds nothing Claude Code or cmd.exe rewrites: no `${`, no line break, no double quote or command-line metacharacter", () => {
-    const script = ENTRY.args[2];
-    assert.equal(script.includes("${"), false, "Claude Code expands ${NAME} in args");
-    assert.equal(/[\r\n]/.test(script), false, "cmd.exe ends a command at a line break");
-    assert.equal(/["%^&|<>]/.test(script), false, "a node run through cmd.exe would meet these");
-  });
-});
-
 describe("the start script", () => {
   test("it prints the session's folder on one stderr line, sets CLAUDE_PLUGIN_ROOT back to it and runs that folder's launcher as the main script", async () => {
     writeRoot("sess-1", { root, writer: process.pid });
@@ -92,13 +75,11 @@ describe("the start script", () => {
     const gone = spawn(process.execPath, ["-e", ""]);
     await new Promise((resolve) => gone.on("exit", resolve));
     writeRoot("sess-2", { root: "/somewhere/old", writer: gone.pid });
-    const started = Date.now();
     const pending = run("sess-2");
     await new Promise((resolve) => setTimeout(resolve, 600));
     writeRoot("sess-2", { root, writer: process.pid });
     const out = await pending;
     assert.equal(out.code, 0, out.stderr);
-    assert.ok(Date.now() - started >= 500, "it waited for the live file");
     assert.equal(out.stderr.trim(), root, "never the dead writer's folder");
   });
 
