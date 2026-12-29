@@ -4,7 +4,6 @@ import type { PacingVerdict } from '../../types'
 import type { WorkflowPart } from '../bundle/floor'
 import { briefOf } from '../builder/card-type'
 import { claimSlot, releaseClaim, reportClaimFailure, type ClaimTicket, type RefusalCause } from './pacing-line'
-import { PACING_READ_DEADLINE_MS, reachDashboard } from './pacing-line'
 import type { PacingEnv } from './pacing-line'
 
 // The usage-pacing guard on sub-agent spawns. The budget is a STRICT cap on SUB-AGENTS: N means exactly N sub-agents at all times; main threads are never paced.
@@ -15,12 +14,12 @@ import type { PacingEnv } from './pacing-line'
 //
 // A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`designerStartOf`): a structured brief whose `profile` is it (`briefOf`, the one reader of that brief;
 // the retired plain-text brief is refused by the Agent call's own hook, and is no designer here). A design is always drawn by Opus or a better model, whatever the
-// board says, so its floor is the higher of Opus and the model of the board's plan-design review grade, at that grade's effort: the model and effort that
-// `GET /api/issues/<card>/quality-gates/plan-design/instruction` answers. The floor is judged on the model's own Agent call (`designerCallCheck`), in the Agent call's
-// `tool.call` hook (`CardTypes.onAgentCall`, before the start's type is registered; the engine's check of the plugin's own start after it carries no effort and is not judged), and in
-// the `tool.check` hook for a call no such hook answers, because the start hook is never given the call's `effort` but the call holds it all: its `model`, its `effort` and its brief. A designer call below the floor
-// on model or effort, or naming no model or no effort, is refused there before anything starts, with a reason naming the model and effort to pass; a grade that cannot be read
-// refuses it too (`designerGradeFailedReason`): no default floor stands in for it. This module's start guard (`spawnGuard`) only claims the slot and picks the haiku downgrade,
+// board says, so its floor is the higher of Opus and the model the designer's instruction for the card names, at the effort it names: the `hints` of
+// `GET /api/agent-profiles/gate-designer/instruction`. The floor is judged on the model's own Agent call (`designerCallCheck`), in the Agent call's
+// `tool.call` hook (`CardTypes.onAgentCall`, on the instruction it reads for the start anyway, before the start's type is registered; the engine's check of the plugin's own start after it carries no effort and is not judged), and in
+// the `tool.check` hook for a call no such hook answers (a fork), because the start hook is never given the call's `effort` but the call holds it all: its `model`, its `effort` and its brief. A designer call below the floor
+// on model or effort, or naming no model or no effort, is refused there before anything starts, with a reason naming the model and effort to pass; hints that cannot be read, or that name
+// no model or no effort, refuse it too (`designerGradeFailedReason`): no default floor stands in for them. This module's start guard (`spawnGuard`) only claims the slot and picks the haiku downgrade,
 // and `decideSpawn` never downgrades a designer. A designer refusal is not a pacing refusal (it does not start with the prefix below).
 //
 // The Agent tool's name, as the tool check sees it: `Agent`, and `Task` for an engine that still names it so.
@@ -102,7 +101,7 @@ export function decideSpawn(verdict: PacingVerdict | null, requested: string | u
 }
 
 // The designer profile's name: a start whose structured brief's `profile` is it.
-const DESIGNER_PROFILE = 'gate-designer'
+export const DESIGNER_PROFILE = 'gate-designer'
 
 // A designer start: the card it names (null when its target is no card). Null for any other start: a structured brief of another profile, one that cannot be read or a
 // brief that is not structured (its own Agent call hook refuses or passes it) is no designer whatever it says.
@@ -118,7 +117,7 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 type Effort = (typeof EFFORTS)[number]
 const effortOf = (v: unknown): Effort | null => EFFORTS.find(x => x === String(v).toLowerCase()) ?? null
 
-// The board's plan-design review grade: a model tier and an effort.
+// The designer's grade: the model tier and the effort its instruction for the card names.
 export type DesignerGrade = { model: Tier; effort: Effort }
 
 // The designer's floor: the higher of Opus and the grade's model, at the grade's effort.
@@ -126,33 +125,25 @@ export function designerFloor(grade: DesignerGrade): DesignerGrade {
   return { model: TIERS.indexOf(grade.model) < TIERS.indexOf('opus') ? 'opus' : grade.model, effort: grade.effort }
 }
 
-// Why a designer start is refused when the board's grade cannot be read (fail closed: no default floor stands in for it).
+// Why a designer start is refused when its grade cannot be read (fail closed: no default floor stands in for it).
 export function designerGradeFailedReason(card: string, failure: string): string {
-  return `The plan-design review grade of the board of ${card} could not be read (${failure}), so this designer start cannot be judged against it and is refused. Start it again once the dashboard answers.`
+  return `The model and effort the designer of ${card} must run on could not be read from its instruction (${failure}), so this designer start cannot be judged against them and is refused. Start it again once 50 Arms answers them.`
 }
 
-// Reads the grade of the board the card lives on: one dashboard call under the one pacing deadline, waiting for a server still connecting as the slot
-// claim does. Never rejects.
-async function readDesignerGrade(env: PacingEnv, card: string): Promise<{ grade: DesignerGrade } | { deny: string }> {
-  const failed = (why: string) => ({ deny: designerGradeFailedReason(card, why) })
+// The grade the hints of the designer's instruction name, or the refusal of a start whose hints cannot be read or name no known model or effort. Never rejects.
+async function designerGradeOf(card: string, hintsOf: (card: string) => Promise<unknown>): Promise<{ grade: DesignerGrade } | { deny: string }> {
   try {
-    const reached = await reachDashboard(env, await env.now(), `the grade read took longer than its ${PACING_READ_DEADLINE_MS} ms deadline`, () =>
-      env.call('GET', `/api/issues/${encodeURIComponent(card)}/quality-gates/plan-design/instruction`),
-    )
-    if (reached.kind === 'failed') return failed(reached.failure)
-    if (reached.kind === 'unloaded') return failed('the plugin was unloaded while waiting')
-    const gate = reached.r
-    if (!gate.ok) return failed(`the gate instruction was not answered: status ${gate.status}`)
-    const model = tierOf(typeof gate.body?.model === 'string' ? gate.body.model : undefined)
-    const effort = effortOf(gate.body?.effort)
-    if (model === null || effort === null) return failed(`the grade names model ${JSON.stringify(gate.body?.model)} and effort ${JSON.stringify(gate.body?.effort)}`)
-    return { grade: { model, effort } }
+    const hints = ((await hintsOf(card)) ?? {}) as Record<string, unknown>
+    const model = tierOf(typeof hints.model === 'string' ? hints.model : undefined)
+    const effort = effortOf(hints.effort)
+    if (model !== null && effort !== null) return { grade: { model, effort } }
+    return { deny: designerGradeFailedReason(card, `its hints name model ${JSON.stringify(hints.model)} and effort ${JSON.stringify(hints.effort)}`) }
   } catch (err) {
-    return failed(err instanceof Error ? err.message : String(err))
+    return { deny: designerGradeFailedReason(card, err instanceof Error ? err.message : String(err)) }
   }
 }
 
-// A designer whose spawn runs below the floor (`designerFloor` of the board's grade), on model or effort: the event saying how with its slots, or null when it does not. An
+// A designer whose spawn runs below the floor (`designerFloor` of its grade), on model or effort: the event saying how with its slots, or null when it does not. An
 // unknown model name is not on the tier list, so it is left alone. A call naming no model (it would inherit the session's, which the check cannot see) or no effort (null) is refused: the plugin cannot tell it.
 export function designerShortfall(grade: DesignerGrade, requestedModel: string | undefined, requestedEffort: string | null, subagentType: string): WorkflowPart | null {
   const floor = designerFloor(grade)
@@ -182,16 +173,16 @@ export function claimFailedReason(failure: string): string {
   )
 }
 
-// The `tool.check` of the Agent tool: the designer floor, judged on the call itself. `input` is the call's whole input (`prompt`, `model`, `effort`, `subagent_type`). Null when the call
-// may go on (not a designer, or at or above the floor); otherwise the verdict that refuses it, worded by the bundle's texts (`refusalWords`).
+// The designer floor, judged on the Agent call itself. `input` is the call's whole input (`prompt`, `model`, `effort`, `subagent_type`); `hintsOf` gives the `hints` of the designer's instruction
+// for the card, and is asked only for a designer start. Null when the call may go on (not a designer, or at or above the floor); otherwise the verdict that refuses it, worded by the bundle's texts (`refusalWords`).
 export type DesignerVerdict = { decision: 'deny'; reason: string }
-export async function designerCallCheck(env: PacingEnv, input: unknown, agentId?: string): Promise<DesignerVerdict | null> {
+export async function designerCallCheck(env: Pick<PacingEnv, 'refusalWords'>, input: unknown, hintsOf: (card: string) => Promise<unknown>, agentId?: string): Promise<DesignerVerdict | null> {
   const call = (input !== null && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const designer = designerStartOf(call.prompt)
   if (designer === null) return null
   const card = designer.card
-  if (card === null) return { decision: 'deny', reason: 'A designer brief names its card ("card": "<card id>"); this one names none, so its board\'s grade cannot be read and the start is refused.' }
-  const graded = await readDesignerGrade(env, card)
+  if (card === null) return { decision: 'deny', reason: 'A designer brief names its card ("card": "<card id>"); this one names none, so the model and effort it must run on cannot be read and the start is refused.' }
+  const graded = await designerGradeOf(card, hintsOf)
   if ('deny' in graded) return { decision: 'deny', reason: graded.deny }
   const shortfall = designerShortfall(graded.grade, typeof call.model === 'string' ? call.model : undefined, typeof call.effort === 'string' ? call.effort : null, typeof call.subagent_type === 'string' ? call.subagent_type : 'the built-in agent')
   if (shortfall === null) return null

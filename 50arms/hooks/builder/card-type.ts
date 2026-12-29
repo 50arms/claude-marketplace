@@ -29,10 +29,13 @@ import { BROWSER_SERVER } from '../relay/browser'
 
 export type Registered = { agent: string; dispose: () => Promise<void> }
 
+// What the instruction route answers of a profile, as it came but for the text, which is whole.
+export type InstructionRead = { instruction: string; tools: unknown; hints: unknown }
+
 export type CardTypeEnv = {
-  // the agent profile instruction of the profile for the instruction query (`instructionQuery`: the target, and the gate a gate reviewer's names), whole, and the answer's `tools` as it
-  // came (`toolsOf` reads it); throws with the reason when it cannot be read (an unknown profile, target or gate is one)
-  instruction: (profile: string, query: Record<string, string>) => Promise<{ instruction: string; tools: unknown }>
+  // the agent profile instruction of the profile for the instruction query (`instructionQuery`: the target, and the gate a gate reviewer's names), whole, and the answer's `tools` and
+  // `hints` as they came (`toolsOf` reads the tools, the designer check the hints); throws with the reason when it cannot be read (an unknown profile, target or gate is one)
+  instruction: (profile: string, query: Record<string, string>) => Promise<InstructionRead>
   // the session's own dashboard MCP server, whose names the role's platform tools take (an operator session's is the plugin's, a dispatched agent's `platform`)
   server: () => Promise<string>
   // the plugin's base text that opens the type's system prompt
@@ -43,9 +46,9 @@ export type CardTypeEnv = {
   statusOf: (card: string) => Promise<string>
   // a fault that refuses nothing (a type of a finished card that could not be checked stays until the session ends)
   warn: (text: string) => void
-  // the screen designer's floor (`designerCallCheck`), judged on the model's own Agent call, the one place its `effort` is: the refusal, or null when the call may go on (not a designer, or at or
+  // the screen designer's floor (`designerCallCheck`), judged on the model's own Agent call, the one place its `effort` is, against the `hints` of the instruction read for the start: the refusal, or null when the call may go on (not a designer, or at or
   // above the floor). The engine's check of the plugin's own start below sees no effort (`StartInput` has none: the type carries it), so it never judges the designer there.
-  designerCheck: (call: Record<string, unknown>) => Promise<{ deny: string } | null>
+  designerCheck: (call: Record<string, unknown>, hints: unknown) => Promise<{ deny: string } | null>
   // whether the session is signed in to 50 Arms (its dashboard server holds a key): only there is an ordinary Agent call that names no model or no effort refused
   inFiftyArmsSession: () => Promise<boolean>
   // the plugin's own start of a sub-agent (`$.agent.spawn`): it raises the `agent.spawn` hooks, then answers once the sub-agent has started, or with the refusal. Throws with the engine's reason.
@@ -367,10 +370,7 @@ export class CardTypes {
     const { brief } = read
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
     if (e.isolation !== undefined) return { deny: isolationRefusedReason(brief, String(e.isolation)) }
-    const designer = await env.designerCheck(e)
-    if (designer !== null) return designer
-    const effort = e.effort as string
-    const made = await this.prepare(env, brief, effort)
+    const made = await this.prepare(env, brief, e)
     if ('deny' in made) return made
     const type = made.agent
     const description = typeof e.description === 'string' ? e.description : ''
@@ -450,9 +450,9 @@ export class CardTypes {
     await Promise.allSettled(all.map(async t => t.dispose()))
   }
 
-  // reads the instruction and the role's tools, removes the types of finished cards and registers the start's own type
-  private async prepare(env: CardTypeEnv, brief: Brief, effort: string): Promise<Registered | { deny: string }> {
-    let read: { instruction: string; tools: unknown }
+  // reads the instruction, judges a designer's call against its hints, reads the role's tools, removes the types of finished cards and registers the start's own type
+  private async prepare(env: CardTypeEnv, brief: Brief, call: Record<string, unknown>): Promise<Registered | { deny: string }> {
+    let read: InstructionRead
     let server: string
     try {
       read = await env.instruction(brief.profile, instructionQuery(brief))
@@ -460,13 +460,15 @@ export class CardTypes {
     } catch (err) {
       return { deny: instructionFailedReason(brief, messageOf(err)) }
     }
+    const belowFloor = await env.designerCheck(call, read.hints)
+    if (belowFloor !== null) return belowFloor
     const tools = toolsOf(read.tools, server)
     if ('refuse' in tools) return { deny: toolsFailedReason(brief, tools.refuse) }
     const card = cardOf(brief.target)
     await this.removeFinished(env, card)
     try {
       this.startCount += 1
-      const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), read.instruction, tools.tools, effort)
+      const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), read.instruction, tools.tools, call.effort as string)
       const registered = await env.register(spec)
       // the engine's handle carries its drop as a function that is not one of its own enumerable keys, so a copy of its keys would lose it: the drop is called on the handle itself
       this.types.set(spec.name, { agent: registered.agent, dispose: () => registered.dispose(), card })
