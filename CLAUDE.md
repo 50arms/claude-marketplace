@@ -50,6 +50,7 @@ Read `topic.plugin-own-texts`.
 - Release the team agent (`DELETE /api/plan-sessions/me/agent`) only when the process really ends, never on a `/clear` or `/resume`.
 - Run every write of the desktop app's session title under `underTitleLock`.
 - Add a toast only for an event nothing else on screen shows, and name the event and why in the toast's code; never toast a step that is only not up yet: report it to the one `startupControl` record.
+- Never show, prompt, toast, log or report the one-time code of `/50arms connect`, its secret, the start command or Docker's error text: they stay in `$.state` and the program's arguments.
 Read `topic.team-agent-and-band`.
 
 ## A card session is in its card's worktree

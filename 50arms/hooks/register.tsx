@@ -38,7 +38,10 @@ import type { AgentSize, AgentVerdict, ControlFile, Verdict } from './compaction
 import { machineRegisteredNote, registrationFailedToast, registrationOf, registrationShownNote, registrationStep } from './plan/registration'
 import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/approval'
 import type { ApprovalRequest } from './plan/approval'
+import type { ComputerConnect, ComputerMachine, ComputerProblem } from '../types'
 import { renderBand } from './plan/band'
+import { COMPUTER_CLAIM_PATH, COMPUTER_DONE_SHOWN_MS, COMPUTER_FAILURE_PATH, COMPUTER_REQUEST_WORKS_MS, COMPUTER_REQUESTS_PATH, COMPUTER_SECRET_BYTES, COMPUTER_USAGE, CONNECT_ARGUMENT, CONNECT_COMMAND, DOCKER_REPLY, DOCKER_VERSION_ARGS, DOCKER_VERSION_TIMEOUT_MS, MAX_COMPUTER_TEXT, NO_FEATURE, NO_TEAM_AGENT, NOT_ANSWERED, NOT_SIGNED_IN, OPEN_REPLY, alreadyReply, askedOf, askedReply, claimOf, computerPart, dockerCandidates, dockerFailureOf, isMissingProgram, isNameInUse, isPassing, isWatched, machineSecretOf, secretOf, signedInOn, startArgvOf, systemWords } from './plan/computer'
+import type { DockerProblem } from './plan/computer'
 import { AGENTS_HOLD_TOLD_MS, CLEARED_PATH, CLEAR_SPENT_PREFIX, FOUND_ENDED_FOR_MS, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyAgentsHoldClear, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
@@ -148,6 +151,8 @@ const modelPlan = atom({ plugin: '50arms', key: 'modelPlan' } as const, null as 
 // code the moment it exists. Also what tells a watch is running.
 const signInRequest = atom({ plugin: '50arms', key: 'signInRequest' } as const, null as ApprovalRequest | null)
 // when the window of a completed sign-in ends (epoch ms): until then a session whose tool list lacks the dashboard tools is not read as signed out (serverStanding). $.state, so a reload of the module keeps it.
+// the request of `/50arms connect`: $.state, so a /clear and a reload of the module go on with it
+const computerConnect = atom({ plugin: '50arms', key: 'computerConnect' } as const, null as ComputerConnect | null)
 const signInDueUntil = atom({ plugin: '50arms', key: 'signInDueUntil' } as const, null as number | null)
 // the machine's registration while the person has not accepted it (its link and claim code, drawn by the band; `noted`: the model was told to send the person to it,
 // so it is woken once when the person accepts). The same answer on every session of the machine. Cleared when the machine is registered or the conversation ended.
@@ -307,6 +312,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     modelPlan: read($, modelPlan),
     connectHeld: read($, connectHeld),
     signInRequest: read($, signInRequest),
+    computerConnect: read($, computerConnect),
     signInDueUntil: read($, signInDueUntil),
     machineRegistration: read($, machineRegistration),
     permissionRequests: read($, permissionRequests),
@@ -384,6 +390,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, modelPlan, () => carried.modelPlan),
     update($, connectHeld, () => carried.connectHeld),
     update($, signInRequest, () => carried.signInRequest),
+    update($, computerConnect, () => carried.computerConnect),
     update($, signInDueUntil, () => carried.signInDueUntil),
     update($, machineRegistration, () => carried.machineRegistration),
     update($, permissionRequests, () => carried.permissionRequests),
@@ -2630,6 +2637,307 @@ async function showPlan($: any): Promise<void> {
 // The band's close control: the band hides until the footer button or /50arms-plan is used.
 async function dismissBand($: any): Promise<void> {
   await update($, dismissed, () => true)
+  await closeComputer($)
+}
+
+// ---- connecting this computer (`/50arms connect`, hooks/plan/computer.ts) ----------------------------------------------------------------------------------------
+//
+// One request at a time, kept in the `computerConnect` atom. A ticker claims what became of it; a /clear keeps the ticker (module) and carries the atom, a reload
+// keeps the atom and arms a new ticker at session.start. The one-time code is inside the command a claim answers: it is run and dropped, never stored or shown.
+
+// an `already` answer names no cadence: it is asked again at the one a request is polled at
+const COMPUTER_ALREADY_POLL_MS = 3_000
+// the claim ticker of the open request
+let computerTicker: { cancel: () => void } | null = null
+// a tick is skipped while the last one's claim is still out
+let computerTickBusy = false
+// the secret of the client start that is running, and of the last one that made the container: both say `started` when a /clear's carried atom cannot
+let computerStarting: string | null = null
+let computerStarted: string | null = null
+
+function stopComputerTicker(): void {
+  computerTicker?.cancel()
+  computerTicker = null
+}
+
+function armComputerTicker($: any, pollMs: number): void {
+  stopComputerTicker()
+  computerTicker = $.clock.every(pollMs, () => detach($, 'Connecting this computer', computerTick($)))
+}
+
+// Changes the request `attempt` names, and no later one.
+async function changeComputer($: any, attempt: string, change: (cur: ComputerConnect) => ComputerConnect | null): Promise<void> {
+  await update($, computerConnect, cur => (cur === null || cur.attempt !== attempt ? cur : change(cur)))
+}
+
+// a late answer of an earlier request never stops the ticker of the current one
+async function stopTickerOf($: any, attempt: string): Promise<void> {
+  if ((await read($, computerConnect))?.attempt === attempt) stopComputerTicker()
+}
+
+// The request is over: a problem the person sees until they try again or close the band; with the band closed there is nobody to show it to.
+async function endComputer($: any, attempt: string, problem: ComputerProblem, why: string | null = null): Promise<void> {
+  await stopTickerOf($, attempt)
+  await changeComputer($, attempt, cur => (cur.closed ? null : { attempt, closed: false, step: 'problem', problem, why }))
+}
+
+async function dropComputer($: any, attempt: string): Promise<void> {
+  await stopTickerOf($, attempt)
+  await changeComputer($, attempt, () => null)
+}
+
+// Closing the band ends the part and its claims. A request still on its way to a client goes on unseen: only its claims tell that the person confirmed.
+async function closeComputer($: any): Promise<void> {
+  const cur: ComputerConnect | null = await read($, computerConnect)
+  if (cur === null) return
+  if (cur.step === 'connected' || cur.step === 'problem') return dropComputer($, cur.attempt)
+  await changeComputer($, cur.attempt, c => ({ ...c, closed: true }))
+}
+
+// Windows itself; a WSL session, Linux and a Mac are not
+async function isWindows($: any): Promise<boolean> {
+  return hostKindOf({ SystemDrive: await $.env.get('SystemDrive'), WSL_DISTRO_NAME: await $.env.get('WSL_DISTRO_NAME') }) === 'windows'
+}
+
+type DockerFound = { ok: true; program: string; version: string } | { ok: false; problem: DockerProblem }
+
+// Runs `docker version`, on PATH first and then where Docker installs itself.
+async function findDocker($: any): Promise<DockerFound> {
+  const run = async (program: string): Promise<DockerFound | null> => {
+    try {
+      const out = await $.process.run([program, ...DOCKER_VERSION_ARGS], { timeoutMs: DOCKER_VERSION_TIMEOUT_MS })
+      const version = String(out.stdout).trim()
+      return out.exitCode === 0 && version !== '' ? { ok: true, program, version } : { ok: false, problem: dockerFailureOf(String(out.stderr)) }
+    } catch (err) {
+      return isMissingProgram(errMessage(err)) ? null : { ok: false, problem: 'docker-stopped' }
+    }
+  }
+  const onPath = await run('docker')
+  if (onPath !== null) return onPath
+  const candidates = dockerCandidates(await isWindows($), { ProgramFiles: await $.env.get('ProgramFiles'), LOCALAPPDATA: await $.env.get('LOCALAPPDATA'), HOME: await $.env.get('HOME') })
+  for (const path of candidates) {
+    if (!(await $.fs.exists(path))) continue
+    const found = await run(path)
+    if (found !== null) return found
+  }
+  return { ok: false, problem: 'no-docker' }
+}
+
+// The secret that links this computer to its people: the file the platform server made for the dashboard it was started with. Read only, never made here.
+async function readMachineSecret($: any): Promise<string> {
+  const address = (await $.env.get('DANXBOT_DASHBOARD_URL')) || dashboardOption
+  if (!address) throw new Error('no dashboard URL is set')
+  const home = (await isWindows($)) ? await $.env.get('USERPROFILE') : await $.env.get('HOME')
+  if (!home) throw new Error('no home folder is set')
+  const path = `${home}/.config/danxbot/machine-secrets/${sha256Hex(address.replace(/\/+$/, '')).slice(0, 12)}.json`
+  try {
+    return machineSecretOf(String(await $.fs.read(path)), address)
+  } catch (err) {
+    throw new Error(`the computer's secret file ${path} cannot be used: ${errMessage(err)}`)
+  }
+}
+
+async function computerName($: any): Promise<string> {
+  const named = (await $.env.get('COMPUTERNAME')) || (await $.env.get('HOSTNAME'))
+  if (named) return named
+  return (await $.fs.exists('/etc/hostname')) ? String(await $.fs.read('/etc/hostname')).trim() || 'Computer' : 'Computer'
+}
+
+// The repo the session stands in, as 50 Arms has it; null for none.
+async function sessionRepoName($: any): Promise<string | null> {
+  const me = await api($, 'GET', '/api/plan-sessions/me')
+  if (!me.ok) throw new Error(`50 Arms could not be read: ${errText(me)}`)
+  return me.body?.ready_loop?.repo ?? me.body?.session?.ready?.repo ?? null
+}
+
+// Why the session may not ask at all, or null. 50 Arms stores the asking team agent, so a session without one asks nothing.
+function mayNotAsk(v: PlanView): string | null {
+  if (v.phase === 'signed-out' || v.phase === 'key-revoked') return NOT_SIGNED_IN
+  if (v.agentBlock !== null) return NO_TEAM_AGENT
+  if (v.agent === null) return v.phase === 'ready' ? NO_TEAM_AGENT : NOT_ANSWERED
+  return null
+}
+
+// The command `/50arms connect` and the band's Try again: answers the command's reply. `press`: the button, whose only answer is the band.
+async function connectComputer($: any, press: boolean): Promise<string> {
+  const existing: ComputerConnect | null = await read($, computerConnect)
+  const now = await $.clock.now()
+  if (existing !== null && isWatched(existing, now)) {
+    await changeComputer($, existing.attempt, c => ({ ...c, closed: false }))
+    return existing.step === 'confirm' ? `${OPEN_REPLY} ${askedReply(existing.url, existing.code)}` : OPEN_REPLY
+  }
+  const attempt = `${now}:${Math.random().toString(36).slice(2)}`
+  const refused = mayNotAsk(await read($, view))
+  if (refused !== null) {
+    if (press) await update($, computerConnect, () => ({ attempt, closed: false, step: 'problem' as const, problem: 'error' as const, why: refused }))
+    return refused
+  }
+  await update($, computerConnect, cur => (cur !== null && isWatched(cur, now) ? cur : { attempt, closed: false, step: 'asking' as const }))
+  if ((await read($, computerConnect))?.attempt !== attempt) return OPEN_REPLY
+  // a command's reply says why nothing was asked, and the band keeps nothing; a press has only the band
+  const fail = async (why: string): Promise<string> => {
+    if (press) await endComputer($, attempt, 'error', why)
+    else await dropComputer($, attempt)
+    return why
+  }
+  try {
+    const docker = await findDocker($)
+    if (!docker.ok) {
+      await endComputer($, attempt, docker.problem)
+      return DOCKER_REPLY[docker.problem]
+    }
+    const secret = secretOf(crypto.getRandomValues(new Uint8Array(COMPUTER_SECRET_BYTES)))
+    const system = await $.session.machine()
+    const ask = {
+      secret,
+      machine_secret: await readMachineSecret($),
+      computer_name: (await computerName($)).slice(0, MAX_COMPUTER_TEXT),
+      system: systemWords(system.sysname, system.release).slice(0, MAX_COMPUTER_TEXT),
+      docker_version: docker.version.slice(0, MAX_COMPUTER_TEXT),
+      repo: await sessionRepoName($),
+    }
+    const answer = await api($, 'POST', COMPUTER_REQUESTS_PATH, { body: ask })
+    if (!answer.ok) return fail(answer.status === 403 ? NO_FEATURE : `50 Arms refused the request: ${errText(answer)}`)
+    const asked = askedOf(answer.body)
+    if (asked.state === 'already') {
+      await computerConnected($, attempt, { secret, pollMs: COMPUTER_ALREADY_POLL_MS, already: true, ask, machine: asked.machine, until: (await $.clock.now()) + COMPUTER_REQUEST_WORKS_MS })
+      return alreadyReply(asked.machine.name)
+    }
+    await changeComputer($, attempt, c => ({ attempt, closed: c.closed, step: 'confirm', secret, url: asked.url, code: asked.code, pollMs: asked.pollMs, expiresAt: asked.expiresAt, docker: docker.program }))
+    armComputerTicker($, asked.pollMs)
+    return askedReply(asked.url, asked.code)
+  } catch (err) {
+    return fail(errMessage(err))
+  }
+}
+
+type Connected = Omit<Extract<ComputerConnect, { step: 'connected' }>, 'attempt' | 'closed' | 'step' | 'goneAt'>
+
+// The computer is connected. The part leaves a minute after somebody has signed in on the machine; until then the sign-in is looked for while the request's time lasts.
+async function computerConnected($: any, attempt: string, connected: Connected): Promise<void> {
+  const now = await $.clock.now()
+  const goneAt = signedInOn(connected.machine) ? now + COMPUTER_DONE_SHOWN_MS : null
+  // a late answer of an earlier request changes nothing and arms nothing
+  if ((await read($, computerConnect))?.attempt !== attempt) return
+  let shown = false
+  await changeComputer($, attempt, c => {
+    shown = !c.closed
+    return c.closed ? null : { attempt, closed: false, step: 'connected', ...connected, goneAt: c.step === 'connected' && c.goneAt !== null ? c.goneAt : goneAt }
+  })
+  if (!shown) return stopComputerTicker()
+  if (computerTicker === null) armComputerTicker($, connected.pollMs)
+}
+
+async function computerTick($: any): Promise<void> {
+  if (computerTickBusy) return
+  computerTickBusy = true
+  try {
+    const cur: ComputerConnect | null = await read($, computerConnect)
+    // null in the moment a /clear has emptied $.state and not yet written it back: nothing is ended by it
+    if (cur === null || cur.step === 'asking') return
+    const now = await $.clock.now()
+    if (cur.step === 'connected' && cur.goneAt !== null) {
+      if (now >= cur.goneAt) await dropComputer($, cur.attempt)
+      return
+    }
+    if (cur.step === 'problem' || !isWatched(cur, now)) return stopComputerTicker()
+    if (cur.step === 'connected' && cur.ask !== null) return await watchAlready($, cur)
+    await claimComputer($, cur)
+  } finally {
+    computerTickBusy = false
+  }
+}
+
+// An `already` answer stored no request, so there is nothing to claim: the same secret asks again, to see whether somebody has signed in.
+async function watchAlready($: any, cur: Extract<ComputerConnect, { step: 'connected' }>): Promise<void> {
+  const answer = await api($, 'POST', COMPUTER_REQUESTS_PATH, { body: cur.ask! })
+  if (!answer.ok) {
+    if (!isPassing(answer.status) || isSignedOut(answer)) await endComputer($, cur.attempt, 'error', errText(answer))
+    return
+  }
+  const asked = askedOf(answer.body)
+  // the machine's client is gone: the computer is no longer the connected one the band named
+  if (asked.state !== 'already') return dropComputer($, cur.attempt)
+  await computerConnected($, cur.attempt, { ...cur, machine: asked.machine })
+}
+
+async function claimComputer($: any, cur: Extract<ComputerConnect, { step: 'confirm' | 'starting' | 'connected' }>): Promise<void> {
+  const answer = await api($, 'POST', COMPUTER_CLAIM_PATH, { body: { secret: cur.secret } })
+  const claim = answer.ok ? claimOf(answer.body) : null
+  if (claim === null) {
+    if (!answer.ok && (isSignedOut(answer) || outcomeRevokedBy(answer) !== null)) return endComputer($, cur.attempt, 'error', 'signed out of 50 Arms')
+    if (answer.ok) return endComputer($, cur.attempt, 'error', `bad_response: POST ${COMPUTER_CLAIM_PATH}`)
+    if (answer.sentence || !isPassing(answer.status)) {
+      const why = answer.status === 404 ? '50 Arms no longer has this request' : answer.status === 403 ? 'your team can no longer connect machines' : errText(answer)
+      return endComputer($, cur.attempt, 'error', why)
+    }
+  }
+  if (cur.step === 'confirm' && (claim === null || claim.state === 'waiting') && (await $.clock.now()) >= cur.expiresAt) return endComputer($, cur.attempt, 'ended')
+  if (claim === null || claim.state === 'waiting') return
+  if (claim.state === 'denied' || claim.state === 'ended' || claim.state === 'failed') return endComputer($, cur.attempt, claim.state)
+  if (claim.state === 'confirmed') {
+    if (cur.step === 'connected') return
+    await startComputer($, cur, claim.command)
+    return
+  }
+  if (!('machine' in claim)) return
+  const until = cur.step === 'connected' ? cur.until : (await $.clock.now()) + COMPUTER_REQUEST_WORKS_MS
+  await computerConnected($, cur.attempt, { secret: cur.secret, pollMs: cur.pollMs, already: claim.state === 'already', ask: null, machine: claim.machine, until })
+}
+
+// The person confirmed: the client is started once. A start a reload cut off is made again (its container then exists already and counts as started).
+async function startComputer($: any, cur: Extract<ComputerConnect, { step: 'confirm' | 'starting' }>, command: string): Promise<void> {
+  const started = (cur.step === 'starting' && cur.started) || computerStarted === cur.secret
+  await changeComputer($, cur.attempt, c => ({ attempt: c.attempt, closed: c.closed, step: 'starting', secret: cur.secret, pollMs: cur.pollMs, docker: cur.docker, started }))
+  if (started || computerStarting === cur.secret) return
+  computerStarting = cur.secret
+  detach($, 'Starting the 50 Arms client', runClientStart($, cur.attempt, cur.secret, startArgvOf(command, cur.docker)))
+}
+
+// Streamed, not `$.process.run`: the first start downloads the image, which can pass that call's ten minutes. Docker's error text holds the command, and so the code: it is read only to spot the container that is there already.
+async function runClientStart($: any, attempt: string, secret: string, argv: string[] | null): Promise<void> {
+  try {
+    let made = false
+    if (argv !== null) {
+      try {
+        const child = $.process.spawn({ argv })
+        let stderr = ''
+        for await (const chunk of child) if (chunk.stream === 'stderr') stderr = (stderr + chunk.text).slice(-4000)
+        made = (await child.result).code === 0 || isNameInUse(stderr)
+      } catch {
+        made = false
+      }
+    }
+    if (made) {
+      computerStarted = secret
+      await changeComputer($, attempt, c => (c.step === 'starting' ? { ...c, started: true } : c))
+      return
+    }
+    const told = await api($, 'POST', COMPUTER_FAILURE_PATH, { body: { secret, reason: 'start_failed' } })
+    // a client that connected meanwhile stays: the claims go on and say so
+    if (!(told.ok && told.body?.state === 'connected')) await endComputer($, attempt, 'failed')
+  } finally {
+    computerStarting = null
+  }
+}
+
+// A reload of this module kept the atom and lost the ticker.
+async function resumeComputer($: any): Promise<void> {
+  stopComputerTicker()
+  const cur: ComputerConnect | null = await read($, computerConnect)
+  if (cur === null || cur.step === 'problem') return
+  // the command that was looking for Docker or asking was cut off with the old module
+  if (cur.step === 'asking') {
+    await update($, computerConnect, () => null)
+    return
+  }
+  armComputerTicker($, cur.pollMs)
+}
+
+async function onConnectCommand($: any, e: any) {
+  if (String(e.args ?? '').trim() !== CONNECT_ARGUMENT) return { text: COMPUTER_USAGE }
+  await showPlan($)
+  return { text: await connectComputer($, false) }
 }
 
 function handlers($: any): Handlers {
@@ -2639,6 +2947,7 @@ function handlers($: any): Handlers {
     disconnect: hold => personDisconnect($, hold),
     revoke: hold => personRevoke($, hold),
     signIn: () => startSignIn($),
+    connectComputer: () => connectComputer($, true),
   }
 }
 
@@ -3821,6 +4130,7 @@ async function onSessionStart($: any, e: any, next: any) {
   // never a command named after one of the plugin's skills: the engine refuses it (`"/50arms:ready" refused: it is the plugin's /50arms:ready`),
   // and the throw ends this hook here, before the usage ticker and everything below it start. The plugin has no `ready` skill or command: the word is read from the prompt (onPromptStamp).
   await $.command.register({ name: COMMAND, description: 'Show the 50 Arms plan band (connection + cards that need you)' })
+  await $.command.register({ name: CONNECT_COMMAND, argumentHint: CONNECT_ARGUMENT, description: 'Connect this computer to 50 Arms' })
   // a new process or a reload cannot have a write in flight: no key claimed before it is still held
   await update($, busy, () => [])
   await update($, modelPlan, () => null)
@@ -3855,6 +4165,8 @@ async function onSessionStart($: any, e: any, next: any) {
   detach($, PERSON_TASK, restorePersonReport($))
   // a reload empties the update's tasks; a step that was cut off fails, or starts again (resumeUpdate)
   await resumeUpdate($)
+  // an open `/50arms connect` goes on being claimed
+  await resumeComputer($)
   // and the compaction or clear a ready agreed to runs, when the reload came before it started
   await resumeClaimedAct($)
   // a new session starts with no pacing state (never the previous session's last good answer) and reads the verdict now; later reads are a sub-agent start when the cache is a minute old, and every spawn
@@ -3960,6 +4272,7 @@ async function onSessionEnd($: any, e: any, next: any) {
     permissionTicker?.cancel()
     permissionTicker = null
     stopReadyTicker()
+    stopComputerTicker()
   } else if (e.reason === 'clear' || e.reason === 'resume') {
     // another conversation: its sub-agents and transcript are not this one's
     // nor is the plan its model named
@@ -6588,6 +6901,7 @@ async function drawBand($: any, e: any, next: any) {
     held,
     await read($, machineRegistration),
     shownStatus(v, await read($, startup)),
+    computerPart(await read($, computerConnect)),
   )
 }
 
@@ -8693,6 +9007,7 @@ export const register: Register = (on, options) => {
   // the engine's own conversation swapped (/resume, /clear, /branch, /btw, /rewind, a plan): the session's new id gets a root file
   on('session.load', onSessionLoad)
   on('command.run', { command: COMMAND }, onCommand)
+  on('command.run', { command: CONNECT_COMMAND }, onConnectCommand)
   // the plugin ships the permission its own calls to its own server need (ownServerCheck, hooks/relay/refusal.ts)
   on('tool.check', async ($, e, next) => {
     // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort). A structured brief's call is judged

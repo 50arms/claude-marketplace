@@ -1,5 +1,6 @@
 import type { PlanView } from '../../types'
 import { APPROVE_SIGN_IN_LABEL, codeLabel } from './approval'
+import type { ComputerPart } from './computer'
 import type { ApprovalRequest } from './approval'
 import { BLOCKED_LINE, DANGER, DISCONNECTING_LABEL, DISCONNECT_GLYPH, DONUT_BAND_PX, REVOKE_GLYPH, REVOKING_LABEL, SIGNING_IN_LABEL, boardCardUrl, SIGN_IN_LABEL, SUCCESS, WARNING, busyKey, needsYouUrl, planUrl } from './config'
 import { REGISTER_MACHINE_LABEL } from './registration'
@@ -26,6 +27,7 @@ function idUrl(plan: PlanView['connected'], card: PlanView['card'], dashboardUrl
 // opens a page is a Markdown link (links.tsx), so the app opens it in the in-app browser the way it opens a link in the thread.
 // The held plan's `PLAN-NN` (or a card-only session's card id) in the label is that link: there is no separate Open control.
 // `hasSvg`: the surface draws an Svg (the desktop; the terminal shows the glyph as text).
+// While this computer is being connected (`/50arms connect`), a part of the plan's line says how far it is.
 export function renderBand(
   E: any,
   hd: Handlers,
@@ -45,6 +47,8 @@ export function renderBand(
   shownRegistration: MachineRegistration | null = null,
   // what the start-up says (startup.ts `shownStatus`): a step the band waits for, or one down at its deadline; null once every step is up.
   start: StartupStatus | null = null,
+  // how far connecting this computer is (computer.ts `computerPart`); null outside it.
+  computer: ComputerPart | null = null,
 ): any {
   const { Box, Text, Button } = E
   const close = (
@@ -76,8 +80,9 @@ export function renderBand(
   const disconnectOffered = holdsPlanOrCard(hold)
   const revokeOffered = holdsAnything(hold)
   // The band draws no events
-  // status: the band is sign-in, the plan and Disconnect (operator, 2026-10-22); a relay fault reaches the person as its toast. The one exception
-  // is events held until the person sends a message (operator, 2026-10-25): that is the person's step, so it stays on the band until done.
+  // status: the band is sign-in, the plan and Disconnect; a relay fault reaches the person as its toast. The two exceptions
+  // are events held until the person sends a message (the person's step, so it stays on the band until done), and connecting
+  // this computer, drawn only while it is being connected.
   const disconnecting = busyKey.isDisconnecting(busy)
   // Disconnect is the glyph in the theme's error color. A Button's `label`, when set, is what the desktop draws (ButtonProps.label), so it carries
   // none: the `Text` child is its text (children of strings and Text are drawn in the label's place) and the Button is keyed instead.
@@ -91,6 +96,7 @@ export function renderBand(
     ...(showBadge ? [{ label: badge, isButton: false }] : []),
     ...(permission !== null ? [{ label: permissionLabel, isButton: false }] : []),
     ...(permission !== null ? [{ label: codeLabel(permission.newest), isButton: false }] : []),
+    ...(computer === null ? [] : [{ label: `● ${computer.words}`, isButton: false }, ...computer.links.map(l => ({ label: l.label, isButton: false })), ...(computer.code === null ? [] : [{ label: computer.code, isButton: false }]), ...(computer.retry === null ? [] : [{ label: computer.retry, isButton: true }])]),
     ...(disconnectOffered ? [{ label: disconnectShown, isButton: true }] : []),
     ...(revokeOffered ? [{ label: revokeShown, isButton: true }] : []),
     { label: CLOSE_LABEL, isButton: true },
@@ -117,8 +123,9 @@ export function renderBand(
     )
   const content = bandContent(v, labelCols, start)
   const parts = 'parts' in content ? content.parts : null
+  const toneColor = computer === null || computer.tone === 'quiet' ? undefined : computer.tone === 'good' ? SUCCESS : computer.tone === 'warn' ? WARNING : DANGER
   const line = (
-    <Box key="band-line" flexDirection="row" gap={1} minWidth={0}>
+    <Box key="band-line" flexDirection="row" flexWrap={computer === null ? 'nowrap' : 'wrap'} gap={1} minWidth={0}>
       <Box flexShrink={0}>{indicator}</Box>
       {/* the Needs You card count leads the plan link: a call to action that opens the plan's Needs You tab. */}
       {showBadge && plan !== null && <Box flexShrink={0}>{mdLink(E, 'needs-you', badge, needsYouUrl(plan))}</Box>}
@@ -133,6 +140,18 @@ export function renderBand(
           {'parts' in content ? bandNameText(content.parts) : content.state}
         </Text>
       </Box>
+      {computer !== null && (
+        <Box key="computer" flexDirection="row" flexWrap="wrap" gap={1} flexShrink={0}>
+          <Text key="computer-words" color={toneColor} dimColor={computer.tone === 'quiet'}>{`● ${computer.words}`}</Text>
+          {computer.links.map(l => mdLink(E, l.key, l.label, l.url))}
+          {computer.code !== null && <Text key="computer-code">{computer.code}</Text>}
+          {computer.retry !== null && (
+            <Button key="computer-retry" variant="primary" onPress={() => hd.connectComputer()}>
+              {computer.retry}
+            </Button>
+          )}
+        </Box>
+      )}
       <Box flexGrow={1} />
       <Box flexDirection="row" gap={1} flexShrink={0}>
         {offerSignIn && (

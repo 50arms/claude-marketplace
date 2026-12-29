@@ -380,6 +380,24 @@ export type ClaimedRelease = { releaseId: string; how: 'compact' | 'clear'; star
 // The event relay stopped because the session's platform MCP server is below the dashboard's event stream floor: the server's own detail and fix, and whether the agent was told something for it.
 export type OutdatedStop = { detail: string; fix: string; told: boolean }
 
+// A connected machine as 50 Arms names it to the plugin: its page's address, and the sign-ins of its client (null once it has none).
+export type ComputerMachine = { id: string; name: string; url: string; client: { signed_in: boolean | null } | null }
+
+export type ComputerProblem = 'no-docker' | 'docker-stopped' | 'docker-refused' | 'ended' | 'denied' | 'failed' | 'error'
+
+// The request of `/50arms connect` to connect this computer, from the first Docker look to its end; `closed`: the person closed the band, so nothing of it is drawn.
+// `attempt` names one request, so a late answer of an earlier one changes nothing. `secret` is the request's own secret: it lives here and nowhere else.
+export type ComputerConnect = { attempt: string; closed: boolean } & (
+  // looking for Docker and asking 50 Arms
+  | { step: 'asking' }
+  | { step: 'confirm'; secret: string; url: string; code: string; pollMs: number; expiresAt: number; docker: string }
+  // the person confirmed; `started`: the client's container was made
+  | { step: 'starting'; secret: string; pollMs: number; docker: string; started: boolean }
+  // `already`: the computer was connected before, so there is no request to claim and `ask` is sent again for the sign-in; `until`: when the sign-in is no longer looked for; `goneAt`: when the part leaves the band (set once somebody has signed in)
+  | { step: 'connected'; secret: string; pollMs: number; already: boolean; ask: Record<string, unknown> | null; machine: ComputerMachine | null; until: number; goneAt: number | null }
+  | { step: 'problem'; problem: ComputerProblem; why: string | null }
+)
+
 declare module 'claude-code' {
   interface PluginState {
     '50arms': {
@@ -392,6 +410,8 @@ declare module 'claude-code' {
       busy: string[]
       // The session's title as the app last reported it, passed to `session_connect`.
       title: string | null
+      // the open (or ended) request of `/50arms connect`, drawn by the band; null with none
+      computerConnect: ComputerConnect | null
       // the sign-in request waiting for the person (its approval link and confirm code), drawn by the band; null when none.
       signInRequest: { url: string; code: string } | null
       // when the window of a completed sign-in ends (epoch ms): until then a session whose tool list lacks the dashboard tools is not read as signed out; null when no window is open.
