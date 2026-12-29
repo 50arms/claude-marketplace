@@ -16,6 +16,8 @@ const TYPE = '50arms:work-cp-200-l-1'
 const nth = (n: number, name = 'work-cp-200') => `50arms:${name}-l-${n}`
 const INSTRUCTION = '# The mantra\n\nThe role and the card behavior policies at pin number 1.'
 const BRIEF: Brief = { profile: 'work', target: { kind: 'card', id: 'CP-200' } }
+// the model and effort the instruction names for the role
+const HINTS = { name: 'high', model: 'opus', effort: 'medium' }
 // the role's tools as the instruction route answers them, and as the type takes them in an operator session (the plugin's own platform server)
 const TOOLS_ANSWER = { builtin: ['Bash', 'Read', 'Edit', 'Task'], platform: ['50arms_api', 'docs_read'] }
 const TOOLS = ['Bash', 'PowerShell', 'Read', 'Edit', 'Agent', 'mcp__plugin_50arms_platform__50arms_api', 'mcp__plugin_50arms_platform__docs_read', 'mcp__Claude_Browser__*']
@@ -44,7 +46,7 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
   const w: World = { registered: [], disposed: [], reads: [], statusReads: [], warned: [], started: [], seenPrompts: [], known: new Set() }
   let n = 0
   const env: CardTypeEnv = {
-    instruction: async (profile, query) => (w.reads.push([profile, ...Object.entries(query).map(([k, v]) => `${k}=${v}`)].join(' ')), { instruction: INSTRUCTION, tools: TOOLS_ANSWER }),
+    instruction: async (profile, query) => (w.reads.push([profile, ...Object.entries(query).map(([k, v]) => `${k}=${v}`)].join(' ')), { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: HINTS }),
     server: async () => 'plugin:50arms:platform',
     baseText: () => CARD_TYPE_BASE,
     register: async spec => {
@@ -250,24 +252,25 @@ describe('a start with a structured brief', () => {
     expect(w.seenPrompts).toEqual([brief({ system_message: 'Keep to the card.' })])
   })
 
-  // CP-312: the designer floor is judged on the model's own call, the one place its effort is, before the type is registered; the start then runs as a type carrying that effort
-  test("is judged by the designer check on the model's own call, with its model and effort: a refusal reads, registers and starts nothing; a pass starts a type at the call's effort", async () => {
+  // CP-312: the designer floor is judged on the model's own call, the one place its effort is, before the type is registered; the start then runs as a type carrying that effort. It is judged against
+  // the hints of the one instruction read for the start (CP-434)
+  test("is judged by the designer check on the model's own call, against the hints of the instruction read for it: a refusal registers and starts nothing; a pass starts a type at the call's effort", async () => {
     const types = fresh()
-    const judged: Record<string, unknown>[] = []
-    const { env, w } = worldOf(types, { designerCheck: async c => (judged.push(c), c.effort === 'low' ? { deny: 'below the floor' } : null) })
-    const design = brief({ profile: 'gate-designer', gate: 'plan-design' })
+    const judged: unknown[] = []
+    const { env, w } = worldOf(types, { designerCheck: async (c, hints) => (judged.push([c, hints]), c.effort === 'low' ? { deny: 'below the floor' } : null) })
+    const design = brief({ profile: 'gate-designer' })
     const low = call({ prompt: design, model: 'opus', effort: 'low' })
     expect((await agentCall(types, env, w, low)).out).toEqual({ deny: 'below the floor' })
-    expect(judged).toEqual([low])
-    expect(w.reads).toEqual([])
+    expect(judged).toEqual([[low, HINTS]])
+    expect(w.reads).toEqual(['gate-designer card=CP-200'])
     expect(w.registered).toEqual([])
     expect(w.started).toEqual([])
     const medium = call({ prompt: design, model: 'opus', effort: 'medium' })
     expect((await agentCall(types, env, w, medium)).out.deny).toBeUndefined()
-    expect(judged).toEqual([low, medium])
+    expect(judged).toEqual([[low, HINTS], [medium, HINTS]])
     expect(w.registered.map(s => s.effort)).toEqual(['medium'])
-    expect(w.started.map(s => [s.subagentType, s.model])).toEqual([[nth(1, 'gate-designer-cp-200-plan-design'), 'opus']])
-    expect(types.isOwnStart(nth(1, 'gate-designer-cp-200-plan-design'))).toBe(true)
+    expect(w.started.map(s => [s.subagentType, s.model])).toEqual([[nth(1, 'gate-designer-cp-200'), 'opus']])
+    expect(types.isOwnStart(nth(1, 'gate-designer-cp-200'))).toBe(true)
     expect(types.isOwnStart('general-purpose')).toBe(false)
   })
 
@@ -1188,14 +1191,14 @@ for (const surface of SURFACES) {
   })
 }
 
-// CP-312: a screen designer started from a structured brief, through the whole plugin and the kit's stand-in dashboard (the board's plan-design grade is Opus at medium). The plugin answers the model's
+// CP-312: a screen designer started from a structured brief, through the whole plugin and the kit's stand-in dashboard (the designer's instruction names Opus at medium). The plugin answers the model's
 // Agent call itself and starts the sub-agent with `$.agent.spawn`; the engine then checks that start's own Agent run, whose input names the registered type and no effort (the spawn takes none). The
 // test engine raises no such check, so the test asks it with `$.tool.check` while the held engine keeps the start open. On 0.24.0 that check refused every designer as naming no effort.
 describe('a designer start with a structured brief, through the whole plugin', () => {
-  const DESIGN_BRIEF = JSON.stringify({ profile: 'gate-designer', card: 'CP-200', gate: 'plan-design', message: 'Draw the screen.' })
+  const DESIGN_BRIEF = JSON.stringify({ profile: 'gate-designer', card: 'CP-200', message: 'Draw the screen.' })
   const designCall = (effort: string) => ({ tool_use_id: 'toolu_d', subagent_type: 'general-purpose', prompt: DESIGN_BRIEF, description: 'design', model: 'opus', effort })
 
-  async function designerSession($: any, on: any) {
+  async function designerSession($: any, on: any, answer: { status: number; body: unknown } = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: HINTS } }) {
     on('classic.SessionStart', () => ({}) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
@@ -1203,18 +1206,18 @@ describe('a designer start with a structured brief, through the whole plugin', (
     on('tool.check', () => ({ decision: 'allow' }) as any)
     const registered: { agent: string; effort: unknown }[] = []
     on('agent.register', (_$: any, e: any) => (registered.push({ agent: `50arms:${e.name}`, effort: e.effort }), { value: { agent: `50arms:${e.name}` } }) as any)
-    const d = dashboard(on, { designerGrade: { model: 'opus', effort: 'medium' } })
-    d.world.routeAnswers['GET /api/agent-profiles/gate-designer/instruction'] = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER } }
+    const d = dashboard(on)
+    d.world.routeAnswers['GET /api/agent-profiles/gate-designer/instruction'] = answer
     await startSession($, d, 'desktop')
     return { d, registered }
   }
 
-  testWithHeldEngine("a call at the board's grade starts as a type at the call's effort, and the engine's check of the plugin's own start, which names no effort, does not refuse it", async ($, on) => {
+  testWithHeldEngine("a call at the grade its instruction names starts as a type at the call's effort, and the engine's check of the plugin's own start, which names no effort, does not refuse it", async ($, on) => {
     const { d, registered } = await designerSession($, on)
     const running = $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)
     await d.clock.settle()
     expect(registered).toHaveLength(1)
-    expect(registered[0].agent).toMatch(/^50arms:gate-designer-cp-200-plan-design-/)
+    expect(registered[0].agent).toMatch(/^50arms:gate-designer-cp-200-/)
     expect(registered[0].effort).toBe('medium')
     // the engine's check of the start's own Agent run, as it names it: the registered type, the brief, the model and no effort
     const checked = await $.tool.check({ tool: 'Agent', input: { subagent_type: registered[0].agent, prompt: DESIGN_BRIEF, description: 'design', model: 'opus' } } as any)
@@ -1225,13 +1228,30 @@ describe('a designer start with a structured brief, through the whole plugin', (
     expect(((await running) as any).deny).toBe(startFailedReason((briefOf(DESIGN_BRIEF) as { brief: Brief }).brief, 'the engine answered no agent id'))
   })
 
-  test("a call below the board's grade on effort is refused naming the effort it named, before anything is registered", async ($, on) => {
-    const { registered } = await designerSession($, on)
+  test('a call below the grade its instruction names on effort is refused naming the effort it named, on that one read, before anything is registered', async ($, on) => {
+    const { d, registered } = await designerSession($, on)
     const out: any = await $.tool.call({ tool: 'Agent', ...designCall('low') } as any)
-    expect(out.deny).toMatch(/grade is opus at medium effort/)
+    expect(out.deny).toMatch(/instruction for this card names opus at medium effort/)
     expect(out.deny).toMatch(/runs on opus at low effort/)
     expect(out.deny).not.toMatch(/names no effort/)
     expect(registered).toEqual([])
+    expect(d.api.map(a => a.path).filter(p => p.endsWith('/instruction'))).toEqual(['/api/agent-profiles/gate-designer/instruction'])
+  })
+
+  test('a call is refused with the cause when the instruction names no model or effort, and when it cannot be read', async ($, on) => {
+    const { d, registered } = await designerSession($, on, { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: {} } })
+    expect(((await $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)) as any).deny).toMatch(/its hints name model undefined and effort undefined/)
+    d.world.routeAnswers['GET /api/agent-profiles/gate-designer/instruction'] = { status: 500, body: { error: 'instruction boom' } }
+    expect(((await $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)) as any).deny).toMatch(/instruction boom/)
+    expect(registered).toEqual([])
+  })
+
+  // a fork's call is answered by no `tool.call` hook, so the tool check reads the designer's instruction and judges it
+  test("a fork given a designer's brief is judged by the tool check against the same instruction", async ($, on) => {
+    await designerSession($, on)
+    const checked = await $.tool.check({ tool: 'Agent', input: { ...designCall('low'), subagent_type: 'fork' } } as any)
+    expect(checked.decision).toBe('deny')
+    expect(String(checked.reason)).toMatch(/runs on opus at low effort/)
   })
 })
 

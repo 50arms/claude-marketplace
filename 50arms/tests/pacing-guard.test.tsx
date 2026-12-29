@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { REFUSAL_PREFIX, designerFloor, decideSpawn, designerCallCheck, designerFix, designerShortfall, designerStartOf, isAgentTool, pacingRefusal, isTight, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
-// boards' plan-design review grades the designer floor follows
+// the grades a designer's instruction may name, which the designer floor follows
 const SONNET_MEDIUM = { model: 'sonnet', effort: 'medium' } as const
 const OPUS_HIGH = { model: 'opus', effort: 'high' } as const
 
@@ -140,7 +140,7 @@ describe('decideSpawn (the decision table)', () => {
     }
   })
 
-  // the floor is the board's plan-design review grade, never a fixed model
+  // the floor follows the grade the designer's instruction names, never a fixed model
 
   test('a designer below the grade on model is refused with an event carrying the grade, the floor and what it runs on; it is not a pacing refusal', () => {
     for (const model of ['haiku', 'claude-haiku-5-5']) {
@@ -158,7 +158,7 @@ describe('decideSpawn (the decision table)', () => {
     expect(designerShortfall(OPUS_HIGH, 'fable', 'max', 'x')).toBeNull()
   })
 
-  test('the floor is the higher of Opus and the grade\'s model, at the grade\'s effort: a board naming Sonnet still refuses a designer below Opus', () => {
+  test('the floor is the higher of Opus and the grade\'s model, at the grade\'s effort: an instruction naming Sonnet still refuses a designer below Opus', () => {
     expect(designerFloor(SONNET_MEDIUM)).toEqual({ model: 'opus', effort: 'medium' })
     expect(designerFloor({ model: 'haiku', effort: 'low' })).toEqual({ model: 'opus', effort: 'low' })
     expect(designerFloor({ model: 'fable', effort: 'high' })).toEqual({ model: 'fable', effort: 'high' })
@@ -169,7 +169,7 @@ describe('decideSpawn (the decision table)', () => {
     expect(designerShortfall({ model: 'fable', effort: 'high' }, 'opus', 'high', 'x')).not.toBeNull()
   })
 
-  test('the refusal names the model and effort to pass in the Agent call: the floor, whatever the board grade', () => {
+  test('the refusal names the model and effort to pass in the Agent call: the floor, whatever the grade', () => {
     const fix = (model: string, effort: string) => ({ event: 'subagent.refused.designer_fix_call', slots: { design_floor_model: model, design_floor_effort: effort } })
     expect(designerFix({ model: 'opus', effort: 'medium' })).toEqual(fix('opus', 'medium'))
     expect(designerFix(SONNET_MEDIUM)).toEqual(fix('opus', 'medium'))
@@ -189,29 +189,27 @@ describe('decideSpawn (the decision table)', () => {
     expect(isAgentTool('mcp__x__Agent')).toBe(false)
   })
 
-  // the board's grade (Opus at high), the words of the floor lines and no claim: the tool check makes none
-  const checkEnv = (grade: unknown = OPUS_HIGH, asked: [string[], string | undefined][] = []): PacingEnv => ({
-    now: () => Promise.resolve(0), within: (_ms, work) => work, reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true),
-    call: ((_method: string, path: string) =>
-      path.endsWith('/quality-gates/plan-design/instruction') ? Promise.resolve({ ok: true, status: 200, body: grade }) : Promise.reject(new Error('the tool check claims nothing'))) as PacingEnv['call'],
-    sleep: () => Promise.resolve(), toast: () => {},
+  // the words of the floor lines
+  const checkEnv = (asked: [string[], string | undefined][] = []): Pick<PacingEnv, 'refusalWords'> => ({
     refusalWords: async (parts, agentId) => { asked.push([parts.map(p => p.event), agentId]); return parts.map(p => workflowText(p, null)).join('\n\n') },
   })
+  // the hints of the designer's instruction, as read for the card
+  const hints = (given: unknown) => async () => given
   const DRAW = JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' })
 
-  test('a designer call at or above the board grade passes the check', async () => {
+  test('a designer call at or above the grade its instruction names passes the check', async () => {
     const env = checkEnv()
     for (const call of [{ model: 'opus', effort: 'high' }, { model: 'claude-opus-4-8', effort: 'xhigh' }, { model: 'fable', effort: 'max' }]) {
-      expect(await designerCallCheck(env, { prompt: DRAW, ...call })).toBeNull()
+      expect(await designerCallCheck(env, { prompt: DRAW, ...call }, hints(OPUS_HIGH))).toBeNull()
     }
   })
 
   test('a designer call below the grade on model, or on effort, is refused naming the model and effort to pass; it is no pacing refusal', async () => {
     const env = checkEnv()
     for (const call of [{ model: 'sonnet', effort: 'high' }, { model: 'opus', effort: 'medium' }, { model: 'haiku', effort: 'max' }]) {
-      const r = await designerCallCheck(env, { prompt: DRAW, ...call })
+      const r = await designerCallCheck(env, { prompt: DRAW, ...call }, hints(OPUS_HIGH))
       expect(r?.decision).toBe('deny')
-      expect(r?.reason).toMatch(/grade is opus at high effort/)
+      expect(r?.reason).toMatch(/instruction for this card names opus at high effort/)
       expect(r?.reason).toContain(`runs on ${call.model} at ${call.effort} effort`)
       expect(r?.reason).toMatch(/model of opus or better and an effort of high or higher/)
       expect(r?.reason.startsWith(REFUSAL_PREFIX)).toBe(false)
@@ -220,40 +218,44 @@ describe('decideSpawn (the decision table)', () => {
 
   test('a designer call naming no effort, or no model, is refused', async () => {
     const env = checkEnv()
-    const noEffort = await designerCallCheck(env, { prompt: DRAW, model: 'opus', subagent_type: 'general-purpose' })
+    const noEffort = await designerCallCheck(env, { prompt: DRAW, model: 'opus', subagent_type: 'general-purpose' }, hints(OPUS_HIGH))
     expect(noEffort?.reason).toMatch(/\(general-purpose\) names no effort/)
-    expect((await designerCallCheck(env, { prompt: DRAW, effort: 'high' }))?.decision).toBe('deny')
-    expect((await designerCallCheck(env, { prompt: DRAW }))?.decision).toBe('deny')
+    expect((await designerCallCheck(env, { prompt: DRAW, effort: 'high' }, hints(OPUS_HIGH)))?.decision).toBe('deny')
+    expect((await designerCallCheck(env, { prompt: DRAW }, hints(OPUS_HIGH)))?.decision).toBe('deny')
   })
 
-  test('a board naming Sonnet at medium still refuses a designer below Opus, and passes an Opus one at that effort', async () => {
-    const env = checkEnv(SONNET_MEDIUM)
-    expect((await designerCallCheck(env, { prompt: DRAW, model: 'sonnet', effort: 'high' }))?.decision).toBe('deny')
-    expect(await designerCallCheck(env, { prompt: DRAW, model: 'opus', effort: 'medium' })).toBeNull()
+  test('an instruction naming Sonnet at medium still refuses a designer below Opus, and passes an Opus one at that effort', async () => {
+    const env = checkEnv()
+    expect((await designerCallCheck(env, { prompt: DRAW, model: 'sonnet', effort: 'high' }, hints(SONNET_MEDIUM)))?.decision).toBe('deny')
+    expect(await designerCallCheck(env, { prompt: DRAW, model: 'opus', effort: 'medium' }, hints(SONNET_MEDIUM))).toBeNull()
   })
 
-  test('a designer call whose target is no card is refused: no board grade can be read for it', async () => {
-    const r = await designerCallCheck(checkEnv(), { prompt: JSON.stringify({ profile: 'gate-designer', plan: 'PLAN-4' }), model: 'opus', effort: 'high' })
+  test('a designer call whose target is no card is refused: no grade can be read for it', async () => {
+    const r = await designerCallCheck(checkEnv(), { prompt: JSON.stringify({ profile: 'gate-designer', plan: 'PLAN-4' }), model: 'opus', effort: 'high' }, hints(OPUS_HIGH))
     expect(r?.decision).toBe('deny')
     expect(r?.reason).toContain('A designer brief names its card ("card": "<card id>")')
   })
 
-  test('a grade the plugin cannot read refuses the designer call: no default floor stands in', async () => {
-    expect((await designerCallCheck(checkEnv({ model: 'mystery', effort: 'high' }), { prompt: DRAW, model: 'opus', effort: 'high' }))?.reason).toMatch(/could not be read \(the grade names model "mystery"/)
-    const failing: PacingEnv = { ...checkEnv(), call: (() => Promise.resolve({ ok: false, status: 500, body: null })) as PacingEnv['call'] }
-    expect((await designerCallCheck(failing, { prompt: DRAW, model: 'opus', effort: 'high' }))?.reason).toMatch(/plan-design review grade of the board of CP-1 could not be read/)
+  test('hints that name no known model or effort, or cannot be read, refuse the designer call with the cause: no default floor stands in', async () => {
+    const at = { prompt: DRAW, model: 'opus', effort: 'high' }
+    const reasonFor = async (hintsOf: () => Promise<unknown>) => (await designerCallCheck(checkEnv(), at, hintsOf))?.reason
+    expect(await reasonFor(hints({ model: 'mystery', effort: 'high' }))).toMatch(/could not be read from its instruction \(its hints name model "mystery"/)
+    for (const empty of [{}, null, undefined]) expect(await reasonFor(hints(empty))).toMatch(/designer of CP-1 .*its hints name model undefined and effort undefined/)
+    expect(await reasonFor(() => Promise.reject(new Error('boom 500')))).toMatch(/could not be read from its instruction \(boom 500\)/)
   })
 
-  test('a call that is not a designer start reads no grade and passes, whatever model and effort it names', async () => {
-    const env = checkEnv({ unreadable: true })
+  test('a call that is not a designer start asks for no hints and passes, whatever model and effort it names', async () => {
+    const env = checkEnv()
+    const asked: string[] = []
     for (const input of [{ prompt: 'work CP-1', model: 'haiku', effort: 'low' }, { prompt: 'work CP-1\ngate-designer CP-1' }, {}, null, 'text']) {
-      expect(await designerCallCheck(env, input)).toBeNull()
+      expect(await designerCallCheck(env, input, async card => (asked.push(card), OPUS_HIGH))).toBeNull()
     }
+    expect(asked).toEqual([])
   })
 
   test('the reason asks for the words of the shortfall event, then of the fix event', async () => {
     const asked: [string[], string | undefined][] = []
-    const r = await designerCallCheck(checkEnv(OPUS_HIGH, asked), { prompt: DRAW, model: 'sonnet', effort: 'high' }, 'a7')
+    const r = await designerCallCheck(checkEnv(asked), { prompt: DRAW, model: 'sonnet', effort: 'high' }, hints(OPUS_HIGH), 'a7')
     expect(r?.decision).toBe('deny')
     expect(asked).toEqual([[['subagent.refused.designer_below_floor', 'subagent.refused.designer_fix_call'], 'a7']])
   })
@@ -382,20 +384,20 @@ describe('the agent.spawn hook', () => {
 
   const DESIGN = { prompt: JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw the screen.' }) }
 
-  // the designer floor is the Agent tool's tool check (`designerCallCheck`): the start hook reads no grade and no agent file, and only claims the slot
-  test('a designer start claims its slot and reads no board grade: the floor was judged on the call before the start', async ($, on) => {
-    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) }, designerGrade: OPUS_HIGH })
+  // the designer floor is the Agent tool's tool check and call (`designerCallCheck`): the start hook reads no instruction and no agent file, and only claims the slot
+  test('a designer start claims its slot and reads no instruction: the floor was judged on the call before the start', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
     const r = await spawn($, { ...DESIGN, model: 'sonnet' })
     expect(r.deny).toBeUndefined()
     expect(d.claimsAllowed).toHaveLength(1)
-    expect(d.designerGradeReads).toEqual([])
+    expect(d.api.filter(a => a.path.endsWith('/instruction'))).toEqual([])
   })
 
-  test('a non-designer on a non-plugin agent type is unchanged and reads no grade', async ($, on) => {
+  test('a non-designer on a non-plugin agent type is unchanged and reads no instruction', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
     expect((await spawn($, { subagentType: 'general-purpose', parentModel: 'sonnet' })).deny).toBeUndefined()
     expect(d.claimsAllowed).toHaveLength(1)
-    expect(d.designerGradeReads).toEqual([])
+    expect(d.api.filter(a => a.path.endsWith('/instruction'))).toEqual([])
   })
 
   test('a start with free slots is allowed', async ($, on) => {

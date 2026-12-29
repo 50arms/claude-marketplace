@@ -107,10 +107,10 @@ import { StalePendingError, ackedEventId, clearInFlight, fromPending, headDelay,
 import type { HeadWatch, Queued } from './relay/outbox'
 import { classifierRefusal, isStaleMcpRefusal, staleMcpLine, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
-import { designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
+import { DESIGNER_PROFILE, designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
-import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type OwedReport, type OwnStartReports } from './builder/card-type'
+import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
@@ -6803,17 +6803,19 @@ async function leaveCardsPlace($: any, left: CardWorktree, root: string): Promis
 const cardTypes = new CardTypes(Math.random().toString(36).slice(2, 8))
 const CARD_TYPE_FAULT = 'A 50 Arms card agent type'
 
+// One text for every caller: the profile's instruction for the target (and a gate reviewer's gate), read whole from its reply file, with the role's tools and hints as answered (card-type.ts
+// `toolsOf` reads the tools, pacing-guard.ts `designerCallCheck` the hints); a profile, target or gate the dashboard does not know answers its refusal
+async function readInstruction($: any, profile: string, query: Record<string, string>): Promise<InstructionRead> {
+  const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query, reply_to_file: true })
+  if (!r.ok) throw new Error(errText(r))
+  const text = r.body?.instruction
+  if (typeof text !== 'string' || text === '') throw new Error('bad_response: the answer carried no instruction')
+  return { instruction: text, tools: r.body?.tools, hints: r.body?.hints }
+}
+
 function cardTypeEnv($: any): CardTypeEnv {
   return {
-    // one text for every caller: the profile's instruction for the target (and a gate reviewer's gate), read whole from its reply file, with the role's tools as answered (card-type.ts
-    // `toolsOf` reads them); a profile, target or gate the dashboard does not know answers its refusal
-    instruction: async (profile: string, query: Record<string, string>) => {
-      const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query, reply_to_file: true })
-      if (!r.ok) throw new Error(errText(r))
-      const text = r.body?.instruction
-      if (typeof text !== 'string' || text === '') throw new Error('bad_response: the answer carried no instruction')
-      return { instruction: text, tools: r.body?.tools }
-    },
+    instruction: (profile, query) => readInstruction($, profile, query),
     // the role's platform tools are named for the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
     server: () => liveServer($),
     baseText: () => CARD_TYPE_BASE,
@@ -6826,8 +6828,8 @@ function cardTypeEnv($: any): CardTypeEnv {
       return status
     },
     warn: (text: string) => void $.ui.toast(`${CARD_TYPE_FAULT}: ${text}`),
-    designerCheck: async call => {
-      const refused = await designerCallCheck(pacingEnv($, null), call, typeof call.agentId === 'string' ? call.agentId : undefined)
+    designerCheck: async (call, hints) => {
+      const refused = await designerCallCheck(pacingEnv($, null), call, async () => hints, typeof call.agentId === 'string' ? call.agentId : undefined)
       return refused === null ? null : { deny: refused.reason }
     },
     // signed in: the session's dashboard server lists the tools of a session with a key (or its list cannot be read, which the call itself would say)
@@ -8670,7 +8672,7 @@ export const register: Register = (on, options) => {
     // the screen-designer floor is judged on the Agent call itself: only here are its model and effort visible (the start hook is never given the effort). A structured brief's call is judged
     // in its own `tool.call` hook (`CardTypes.onAgentCall`) before its type is registered; the engine's check of the plugin's own start that follows carries no effort, so it is not judged again here
     if (isAgentTool(String(e.tool)) && !cardTypes.isOwnStart((e as any).input?.subagent_type)) {
-      const refused = await designerCallCheck(pacingEnv($, null), (e as any).input, (e as any).agentId)
+      const refused = await designerCallCheck(pacingEnv($, null), (e as any).input, async card => (await readInstruction($, DESIGNER_PROFILE, { card })).hints, (e as any).agentId)
       if (refused !== null) return refused
     }
     return ownServerCheck(e, next)

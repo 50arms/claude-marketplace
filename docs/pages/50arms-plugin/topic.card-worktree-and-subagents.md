@@ -270,10 +270,14 @@ earlier turn is).
   call's own model. A resume (`resume` set) is left as it is.
 - A designer start keeps the floor through the same brief reader (`designerStartOf` in
   `hooks/plan/pacing-guard.ts`: a structured brief whose `profile` is `gate-designer`, its
-  card the target; a target that is no card is refused there, since no board grade can be
-  read for it). The floor is judged on the Agent call's own `model` and `effort` in the
-  `tool.check` hook (`designerCallCheck`), the one hook that sees the call's effort,
-  before the call's own hook starts anything.
+  card the target; a target that is no card is refused there, since no grade can be read
+  for it). The floor is Opus or the model the designer's instruction names, whichever is
+  higher, at the effort it names (the `hints` of the profile instruction). The Agent
+  call's own `tool.call` hook judges the call's `model` and `effort` (`designerCallCheck`)
+  against the instruction it reads for the start anyway, before it registers anything.
+  The `tool.check` hook judges a call that hook does not answer (a fork) and reads the
+  instruction for it. Hints that cannot be read, or name no model or effort, refuse the
+  start.
 - **An ordinary Agent call names its model and effort too (CP-327, EV-1391):** in a
   session signed in to 50 Arms (its dashboard server lists `50arms_api`, or a sign-in is
   due), the Agent call's own `tool.call` hook (`CardTypes.onAgentCall`) refuses a
