@@ -1238,11 +1238,17 @@ describe('a designer start with a structured brief, through the whole plugin', (
     expect(d.api.map(a => a.path).filter(p => p.endsWith('/instruction'))).toEqual(['/api/agent-profiles/gate-designer/instruction'])
   })
 
-  test('a call is refused with the cause when the instruction names no model or effort, and when it cannot be read', async ($, on) => {
-    const { d, registered } = await designerSession($, on, { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: {} } })
-    expect(((await $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)) as any).deny).toMatch(/its hints name model undefined and effort undefined/)
-    d.world.routeAnswers['GET /api/agent-profiles/gate-designer/instruction'] = { status: 500, body: { error: 'instruction boom' } }
-    expect(((await $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)) as any).deny).toMatch(/instruction boom/)
+  test('a call is refused with the cause when its instruction names no model and no effort', async ($, on) => {
+    const { registered } = await designerSession($, on, { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: {} } })
+    const out: any = await $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)
+    expect(out.deny).toMatch(/its hints name model undefined and effort undefined/)
+    expect(registered).toEqual([])
+  })
+
+  test('a call is refused with the cause when its instruction cannot be read', async ($, on) => {
+    const { registered } = await designerSession($, on, { status: 500, body: { error: 'instruction boom' } })
+    const out: any = await $.tool.call({ tool: 'Agent', ...designCall('medium') } as any)
+    expect(out.deny).toMatch(/instruction boom/)
     expect(registered).toEqual([])
   })
 
