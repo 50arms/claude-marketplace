@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // the started program's arguments.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, testWithOptions, DASHBOARD_URL, browserCalls, dashboard, engineClears, answerEngineClear, CLEARED_SESSION_ID, forceRefresh, holdAgent, linksOf, sha256Hex, startSession } from './plan-kit'
+import { test, testWithOptions, DASHBOARD_URL, browserCalls, dashboard, engineClears, answerEngineClear, CLASSIFIER_REFUSAL, CLEARED_SESSION_ID, forceRefresh, holdAgent, linksOf, sha256Hex, startSession } from './plan-kit'
 
 const MACHINE_SECRET = 'm'.repeat(64)
 const CODE = 'CODE-abc123'
@@ -22,6 +22,8 @@ const SECRET_PATTERN = /^[A-Za-z0-9_-]{48}$/
 const connect = async ($: any, args = 'connect') => ((await $.command.run({ command: '50arms', args })) as { text: string }).text
 const texts = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).join(' ')
 const posts = (d: any, path: string) => d.api.filter((a: any) => a.method === 'POST' && a.path === path)
+// every call sent for the path, one that Claude Code blocked included (d.api holds only those 50 Arms got)
+const sent = (d: any, path: string) => d.calls.filter((c: any) => c.args?.path === path).length
 const docker = (d: any) => d.runCalls.filter((c: string[]) => /docker(\.exe)?$/.test(c[0]!))
 const words = async ($: any) => texts(await band($))
 
@@ -169,7 +171,31 @@ describe('the request and the start', () => {
   })
 })
 
+describe('the computer the ask names', () => {
+  for (const [name, env, file, machine, asked] of [
+    ['Linux with HOSTNAME set', { HOSTNAME: 'devbox' }, undefined, { sysname: 'Linux', release: '6.8.0' }, { computer_name: 'devbox', system: 'Linux 6.8.0' }],
+    ['Linux with only /etc/hostname', {}, 'filebox\n', { sysname: 'Linux', release: '6.8.0' }, { computer_name: 'filebox', system: 'Linux 6.8.0' }],
+    ['a Mac that says no name', {}, undefined, { sysname: 'Darwin', release: '24.1.0' }, { computer_name: 'Computer', system: 'macOS (Darwin 24.1.0)' }],
+  ] as const) {
+    test(`${name} is sent as it names itself`, async ($, on) => {
+      const d = await ready($, on, { env: { COMPUTERNAME: '', ...env } })
+      if (file !== undefined) d.world.files['/etc/hostname'] = file
+      d.world.hostSystem = machine
+      await connect($)
+      expect(posts(d, ASK)[0].body).toMatchObject(asked)
+    })
+  }
+})
+
 describe('who may ask', () => {
+  test('a session 50 Arms has not answered yet is told to wait and asks nothing', async ($, on) => {
+    const d = dashboard(on, { mcp: 'flaky' })
+    await startSession($, d, 'desktop')
+    expect(await connect($)).toContain('has not answered yet')
+    expect(docker(d)).toEqual([])
+    expect(sent(d, ASK)).toBe(0)
+  })
+
   test('a signed-out session is told why; no docker look, no request, nothing in the band', async ($, on) => {
     const d = dashboard(on, { signedOut: 'signed-out' })
     await startSession($, d, 'desktop')
@@ -311,6 +337,18 @@ describe('waiting for the answer', () => {
       expect(d.spawns).toEqual([])
     })
   }
+
+  test('a claim that auto mode blocks ends the request, with the fix in one toast and no more claims', async ($, on) => {
+    const d = await ready($, on)
+    await connect($)
+    d.world.routeThrows[`POST ${CLAIM}`] = CLASSIFIER_REFUSAL
+    await tick(d)
+    expect(await words($)).toContain('Not connected: could not ask 50 Arms')
+    expect(d.toasts.filter((t: string) => t.includes('Connecting this computer ended: Auto mode blocks 50 Arms'))).toHaveLength(1)
+    const count = sent(d, CLAIM)
+    await tick(d, 9_000)
+    expect(sent(d, CLAIM)).toBe(count)
+  })
 
   test('a request 50 Arms no longer has ends with a stated failure and no more claims', async ($, on) => {
     const d = await ready($, on)
@@ -530,7 +568,11 @@ describe('one request', () => {
     expect(d.spawns).toHaveLength(1)
   })
 
-  for (const [name, late] of [['a refusal of the old request', { state: 'ended' }], ['a connection of the old request', { state: 'connected', machine: MACHINE(false) }]] as const) {
+  for (const [name, late] of [
+    ['the end of the old request', (d: any) => void (d.world.computerClaim = { state: 'ended' })],
+    ['a connection of the old request', (d: any) => void (d.world.computerClaim = { state: 'connected', machine: MACHINE(false) })],
+    ['a refusal of the old request', (d: any) => void (d.world.routeAnswers[`POST ${CLAIM}`] = { status: 409, body: { error: 'the late boom' } })],
+  ] as const) {
     test(`${name} that arrives after a new request was made neither stops nor replaces it`, async ($, on) => {
       let failStart!: () => void
       let answerClaim!: () => void
@@ -544,10 +586,12 @@ describe('one request', () => {
       failStart()
       await d.clock.settle()
       await (await band($)).press({ key: 'computer-retry' })
-      d.world.computerClaim = late
+      late(d)
       answerClaim()
       await d.clock.settle()
+      delete d.world.routeAnswers[`POST ${CLAIM}`]
       d.world.computerClaim = { state: 'waiting' }
+      expect(d.toasts.filter((t: string) => t.includes('Connecting this computer ended'))).toEqual([])
       await tick(d)
       expect(await words($)).toContain('Connect computer')
       expect(posts(d, CLAIM).at(-1).body).toEqual({ secret: posts(d, ASK).at(-1).body.secret })
@@ -702,6 +746,25 @@ describe('the machine after it connected', () => {
       expect(posts(d, ASK)).toHaveLength(count)
     })
   }
+
+  test('a repeated ask refused because the team lost the workers feature says so, with no toast', async ($, on) => {
+    const d = await already($, on)
+    d.world.routeAnswers[`POST ${ASK}`] = { status: 403, body: { feature: 'workers' } }
+    await tick(d)
+    expect(await words($)).toContain('Not connected: your team can no longer connect machines')
+    expect(d.toasts.filter((t: string) => t.includes('Connecting this computer ended'))).toEqual([])
+  })
+
+  test('a repeated ask that auto mode blocks ends it, with the fix in one toast and no more asks', async ($, on) => {
+    const d = await already($, on)
+    d.world.routeThrows[`POST ${ASK}`] = CLASSIFIER_REFUSAL
+    await tick(d)
+    expect(await words($)).toContain('Not connected: could not ask 50 Arms')
+    expect(d.toasts.filter((t: string) => t.includes('Connecting this computer ended: Auto mode blocks 50 Arms'))).toHaveLength(1)
+    const count = sent(d, ASK)
+    await tick(d, 9_000)
+    expect(sent(d, ASK)).toBe(count)
+  })
 
   test('the part goes when 50 Arms no longer answers already', async ($, on) => {
     const d = await already($, on)

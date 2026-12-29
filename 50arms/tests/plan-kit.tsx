@@ -513,6 +513,7 @@ export function dashboard(
     computerAsk: { ok: true, state: 'asked', url: 'https://app.example.test/connect/computer/abc', confirm_code: '7KQ2-M9', poll_ms: 3_000, expires_at: '2026-10-03T09:00:00.000Z' } as object,
     computerClaim: { state: 'waiting' } as object,
     computerFailure: { ok: true, state: 'failed' } as object,
+    hostSystem: { sysname: 'Windows_NT', release: '10.0.26300' },
     spawnAnswer: { code: 0 } as { code: number; stderr?: string; throws?: string; hold?: Promise<void> },
     clearedRefusal: null as { status: number; body: any } | null,
     // the agent the next plan-less claim hands out, when not the one it held
@@ -2059,7 +2060,7 @@ export function dashboard(
     await answer.hold
     return { value: { code: answer.code, signal: null } }
   } as any)
-  on('session.machine', () => ({ value: { sysname: 'Windows_NT', release: '10.0.26300', machine: 'x86_64', packageManagers: [], runtimes: [] } }) as any)
+  on('session.machine', () => ({ value: { ...world.hostSystem, machine: 'x86_64', packageManagers: [], runtimes: [] } }) as any)
   // what the engine draws above the prompt when no plugin does: nothing
   on('ui.render', { component: 'AbovePrompt' }, ($: any, e: any) => {
     const { Box } = $.ui.resolve(e)

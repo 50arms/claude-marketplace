@@ -2898,7 +2898,8 @@ async function judgeWaited<T extends object>($: any, attempt: string, path: stri
     // the claim route names a lost feature in `refusal`, the ask route in `feature`
     if (answer.status === 404) await endComputer($, attempt, 'error', '50 Arms no longer has this request')
     else if (answer.status === 403 && (answer.body?.refusal === 'feature_lost' || answer.body?.feature !== undefined)) await endComputer($, attempt, 'error', 'your team can no longer connect machines')
-    else await endToldComputer($, attempt, '50 Arms refused it', errText(answer))
+    // a call Claude Code or an outdated platform server refused never reached 50 Arms
+    else await endToldComputer($, attempt, answer.sentence ? 'could not ask 50 Arms' : '50 Arms refused it', errText(answer))
     return 'over'
   }
   let why = `bad_response: POST ${path} answered in no known shape`
