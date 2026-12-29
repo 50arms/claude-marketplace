@@ -151,9 +151,9 @@ const modelPlan = atom({ plugin: '50arms', key: 'modelPlan' } as const, null as 
 // code the moment it exists. Also what tells a watch is running.
 const signInRequest = atom({ plugin: '50arms', key: 'signInRequest' } as const, null as ApprovalRequest | null)
 // when the window of a completed sign-in ends (epoch ms): until then a session whose tool list lacks the dashboard tools is not read as signed out (serverStanding). $.state, so a reload of the module keeps it.
+const signInDueUntil = atom({ plugin: '50arms', key: 'signInDueUntil' } as const, null as number | null)
 // the request of `/50arms connect`: $.state, so a /clear and a reload of the module go on with it
 const computerConnect = atom({ plugin: '50arms', key: 'computerConnect' } as const, null as ComputerConnect | null)
-const signInDueUntil = atom({ plugin: '50arms', key: 'signInDueUntil' } as const, null as number | null)
 // the machine's registration while the person has not accepted it (its link and claim code, drawn by the band; `noted`: the model was told to send the person to it,
 // so it is woken once when the person accepts). The same answer on every session of the machine. Cleared when the machine is registered or the conversation ended.
 const machineRegistration = atom({ plugin: '50arms', key: 'machineRegistration' } as const, null as { url: string; code: string; noted: boolean } | null)
@@ -2813,7 +2813,7 @@ async function connectComputer($: any, press: boolean): Promise<string> {
 
 type Connected = Omit<Extract<ComputerConnect, { step: 'connected' }>, 'attempt' | 'closed' | 'step' | 'goneAt'>
 
-// The computer is connected. The part leaves a minute after somebody has signed in on the machine; until then the sign-in is looked for while the request's time lasts.
+// The computer is connected. The part leaves a minute after somebody has signed in on the machine; until then the sign-in is looked for while the request's time lasts, and the part leaves with it.
 async function computerConnected($: any, attempt: string, connected: Connected): Promise<void> {
   const now = await $.clock.now()
   const goneAt = signedInOn(connected.machine) ? now + COMPUTER_DONE_SHOWN_MS : null
@@ -2840,7 +2840,9 @@ async function computerTick($: any): Promise<void> {
       if (now >= cur.goneAt) await dropComputer($, cur.attempt)
       return
     }
-    if (cur.step === 'problem' || !isWatched(cur, now)) return stopComputerTicker()
+    if (cur.step === 'problem') return stopComputerTicker()
+    // nobody signed in while the request's time lasted: the part leaves, it is no lasting piece of the band
+    if (!isWatched(cur, now)) return await dropComputer($, cur.attempt)
     if (cur.step === 'connected' && cur.ask !== null) return await watchAlready($, cur)
     await claimComputer($, cur)
   } finally {

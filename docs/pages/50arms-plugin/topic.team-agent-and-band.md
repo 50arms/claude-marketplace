@@ -246,7 +246,7 @@ The part is one more piece of the plan's line, drawn only while this happens:
 | Asking | Asking 50 Arms | |
 | Waiting for the person | Connect computer | `Confirm in 50 Arms` link, the code |
 | Starting | Starting the client | |
-| Connected | Computer connected (or Already connected) | `Sign in on the machine`, or `Open machine` once somebody signed in; it leaves a minute after that |
+| Connected | Computer connected (or Already connected) | `Sign in on the machine`, or `Open machine` once somebody signed in; it leaves a minute after that, or after an hour when nobody signs in |
 | Docker | No Docker here, Docker is not running, Docker refused this user | `Get Docker` (first only), `Try again` |
 | Over | Request ended (`Ask again`), Not connected (denied), Client did not start (`Try again`) | |
 
@@ -256,5 +256,6 @@ The part is one more piece of the plan's line, drawn only while this happens:
 - One request is open at a time: the command typed again shows it.
 - The request is an atom (`computerConnect`), so a `/clear` and a reload of the plugin go on
   with it; a start a reload cut off is made again, and a container name already in use
-  means it was started.
+  means it was started. The old copy reports no failed start: a reload stops the program and
+  every later call of that copy is refused (EV-3270).
 - Tests: `50arms/tests/computer-connect.test.tsx`, `computer-band.test.tsx`.

@@ -92,6 +92,21 @@ for (const surface of SURFACES) {
       expect(claims(d)).toBe(count)
     })
 
+    test('a connected machine nobody signs in on leaves the band after an hour, with no more claims', async ($, on) => {
+      const d = await ready($, on, surface)
+      const ui = await mount($, surface)
+      await connect($)
+      d.world.computerClaim = { state: 'connected', machine: MACHINE(false) }
+      await tick(d)
+      await tick(d, 3_540_000)
+      expect(await texts(ui)).toContain('Computer connected')
+      await tick(d, 120_000)
+      expect(await texts(ui)).not.toContain('Computer connected')
+      const count = claims(d)
+      await tick(d, 9_000)
+      expect(claims(d)).toBe(count)
+    })
+
     test('a connected answer with no machine draws no link', async ($, on) => {
       const d = await ready($, on, surface)
       const ui = await mount($, surface)

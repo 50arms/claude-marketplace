@@ -14,7 +14,7 @@ export const COMPUTER_FAILURE_PATH = '/api/computer-requests/failure'
 
 // how long the good end stays in the band once the computer takes work
 export const COMPUTER_DONE_SHOWN_MS = 60_000
-// how long a confirmed request's one-time code works, and so how long a sign-in on the machine is looked for
+// how long a confirmed request's one-time code works, and so how long a sign-in on the machine is looked for and the connected computer stays in the band without one
 export const COMPUTER_REQUEST_WORKS_MS = 3_600_000
 export const COMPUTER_SECRET_BYTES = 36
 export const DOCKER_VERSION_ARGS = ['version', '--format', '{{.Server.Version}}']
