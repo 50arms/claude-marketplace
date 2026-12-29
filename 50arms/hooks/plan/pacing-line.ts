@@ -295,10 +295,10 @@ export function parseClaim(body: any, clientToken: string): Claim {
   return { kind: 'failed', failure: 'the claim answer has no valid outcome' }
 }
 
-// One deadline-bound dashboard call that waits for a server still connecting (the claim's and the designer grade read's one rule). `late` is the failure
+// One deadline-bound dashboard call that waits for a server still connecting (the claim's rule). `late` is the failure
 // when the deadline passes. `answered` is any answer but the server being unreachable; `unloaded` is the plugin unloading while it waited.
-export type Reached = { kind: 'answered'; r: Api } | { kind: 'failed'; failure: string } | { kind: 'unloaded' }
-export async function reachDashboard(env: PacingEnv, startedAt: number, late: string, call: () => Promise<Api>): Promise<Reached> {
+type Reached = { kind: 'answered'; r: Api } | { kind: 'failed'; failure: string } | { kind: 'unloaded' }
+async function reachDashboard(env: PacingEnv, startedAt: number, late: string, call: () => Promise<Api>): Promise<Reached> {
   for (;;) {
     const left = PACING_READ_DEADLINE_MS - ((await env.now()) - startedAt)
     if (left <= 0) return { kind: 'failed', failure: late }

@@ -138,7 +138,7 @@ const fillFloor = (text: string, values: FloorValues): string => text.replace(/\
 // bundle. The line here is its floor, told only when no bundle text arrives (a bundle that cannot be read, a context held, an event with no policy on it), with the same slots filled. Never read back from the app.
 const PACING_STOP = 'Put all outstanding work on its cards or plan, push unpushed code, pause with PUT /api/plan-sessions/me/pause {waits_on: "pacing"}, do not do the work yourself, and wait until you are told to continue.'
 const DESIGNER_HEAD =
-  "The board's plan-design review grade is {{slot:design_grade_model}} at {{slot:design_grade_effort}} effort, so a screen design runs on {{slot:design_floor_model}} or better at {{slot:design_floor_effort}} effort or higher"
+  "The designer's instruction for this card names {{slot:design_grade_model}} at {{slot:design_grade_effort}} effort, so a screen design runs on {{slot:design_floor_model}} or better at {{slot:design_floor_effort}} effort or higher"
 
 export const WORKFLOW_FLOORS = {
   'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
