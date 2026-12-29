@@ -160,6 +160,21 @@ describe('the update of a session in place', () => {
     expect(scriptRuns(d, 'check-reload.mjs').map((argv: string[]) => argv[3])).toEqual([SESSION_ROOT])
   })
 
+  // CP-433
+  test('on a Node the machine names, every script of the update runs on that Node', async ($, on) => {
+    const NODE = '/opt/fifty-arms/bin/node'
+    const named = (d: any) => {
+      d.world.files[NODE] = ''
+      for (const key of Object.keys(d.world.processes)) if (key.startsWith('node ')) d.world.processes[key.replace('node', NODE)] = d.world.processes[key]
+    }
+    const d = await started($, on, 'desktop', {}, named, COMPACTED, 'local_test', { env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test', FIFTY_ARMS_NODE: NODE } })
+    await ready($, d)
+    const scripts = d.runCalls.filter((argv: string[]) => String(argv[1]).endsWith('.mjs'))
+    const names = new Set(scripts.map((argv: string[]) => argv[1].split('/').pop()))
+    for (const name of ['update-for-restart.mjs', 'check-reload.mjs', 'check-server-start.mjs', 'end-own-server.mjs', 'session-roots.mjs']) expect(names).toContain(name)
+    expect([...new Set(scripts.map((argv: string[]) => argv[0]))]).toEqual([NODE])
+  })
+
   test('the same release again installs nothing more', async ($, on) => {
     const d = await started($, on)
     await $.turn.start(START)

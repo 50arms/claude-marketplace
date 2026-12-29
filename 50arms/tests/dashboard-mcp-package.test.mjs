@@ -21,6 +21,7 @@ import {
   installVersion,
   installedBin,
   leaseVersion,
+  NODE_ENV,
   npmCommand,
   pruneInstalls,
   recordedVersionOrNull,
@@ -336,6 +337,20 @@ describe("npmCommand: npm with no shell (DX-4235)", () => {
   test("elsewhere `npm` from PATH, which the OS starts directly", () => {
     assert.deepEqual(npmCommand("linux", "/usr/bin/node", () => assert.fail("no lookup")), { command: "npm", args: [] });
     assert.deepEqual(npmCommand("darwin", "/opt/homebrew/bin/node", () => assert.fail("no lookup")), { command: "npm", args: [] });
+  });
+
+  test("elsewhere a Node the machine named runs its own npm, whatever npm PATH holds", () => {
+    const node = "/opt/fifty-arms/bin/node";
+    const cli = "/opt/fifty-arms/lib/node_modules/npm/bin/npm-cli.js";
+    for (const platform of ["linux", "darwin"]) {
+      const seen = [];
+      assert.deepEqual(npmCommand(platform, node, (f) => (seen.push(f), true), { [NODE_ENV]: node }), { command: node, args: [cli] });
+      assert.deepEqual(seen, [cli]);
+    }
+  });
+
+  test("elsewhere a named Node with no npm of its own is a loud failure naming both paths, never the npm on PATH", () => {
+    assert.throws(() => npmCommand("linux", "/n/bin/node", () => false, { [NODE_ENV]: "/n/bin/node" }), /^Error: npm_not_found: the node running this \(\/n\/bin\/node\) has no npm beside it at \/n\/lib\/node_modules\/npm\/bin\/npm-cli\.js$/);
   });
 
   test("this machine's own answer exists (the command a real install runs)", () => {

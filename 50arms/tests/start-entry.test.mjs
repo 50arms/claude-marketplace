@@ -5,11 +5,14 @@ import "./designated-test-container.mjs";
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { startEntryOf } from "../scripts/check-server-start.mjs";
 
-const MANIFEST = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
+const MANIFEST_PATH = fileURLToPath(new URL("../.claude-plugin/plugin.json", import.meta.url));
+const MANIFEST = JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
 const ENTRY = MANIFEST.mcpServers.platform;
 
 let dir;
@@ -22,14 +25,15 @@ beforeEach(() => {
   mkdirSync(path.join(data, "session-roots"), { recursive: true });
   mkdirSync(path.join(root, "scripts"), { recursive: true });
   // a stand-in launcher: it says which folder and main script it was given, as the real launcher reads them
-  writeFileSync(path.join(root, "scripts", "dashboard-mcp-server.mjs"), "console.log(JSON.stringify({ root: process.env.CLAUDE_PLUGIN_ROOT, main: process.argv[1] }));\n");
+  writeFileSync(path.join(root, "scripts", "dashboard-mcp-server.mjs"), "console.log(JSON.stringify({ root: process.env.CLAUDE_PLUGIN_ROOT, main: process.argv[1], path: process.env.PATH }));\n");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const run = (id, extraEnv = {}) =>
   new Promise((resolve) => {
     // the environment of a real start: the manifest's own env over Claude Code's (the fixed root text replaces the version folder), the session id and the data folder
-    const child = spawn(ENTRY.command, ENTRY.args, { env: { ...process.env, CLAUDE_PLUGIN_DATA: data, ...(id === undefined ? {} : { CLAUDE_CODE_SESSION_ID: id }), ...ENTRY.env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+    const env = { ...process.env, CLAUDE_PLUGIN_DATA: data, ...(id === undefined ? {} : { CLAUDE_CODE_SESSION_ID: id }), ...ENTRY.env, ...extraEnv };
+    const child = spawn(startEntryOf(MANIFEST_PATH, env).command, ENTRY.args, { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (c) => (stdout += c));
@@ -40,8 +44,8 @@ const run = (id, extraEnv = {}) =>
 const writeRoot = (id, record) => writeFileSync(path.join(data, "session-roots", id), `${JSON.stringify(record)}\n`);
 
 describe("the entry's text", () => {
-  test("it names no version and no folder: node, an inline module script, and a fixed CLAUDE_PLUGIN_ROOT text", () => {
-    assert.equal(ENTRY.command, "node");
+  test("it names no version and no folder: the Node the machine names or `node`, an inline module script, and a fixed CLAUDE_PLUGIN_ROOT text", () => {
+    assert.equal(ENTRY.command, "${FIFTY_ARMS_NODE:-node}");
     assert.deepEqual(ENTRY.args.slice(0, 2), ["--input-type=module", "--eval"]);
     assert.equal(ENTRY.args.length, 3);
     assert.equal(ENTRY.env.CLAUDE_PLUGIN_ROOT, "50arms-start-entry");
@@ -62,7 +66,16 @@ describe("the start script", () => {
     const out = await run("sess-1");
     assert.equal(out.code, 0, out.stderr);
     assert.equal(out.stderr.trim(), root);
-    assert.deepEqual(JSON.parse(out.stdout), { root, main: path.join(root, "scripts", "dashboard-mcp-server.mjs") });
+    assert.deepEqual(JSON.parse(out.stdout), { root, main: path.join(root, "scripts", "dashboard-mcp-server.mjs"), path: process.env.PATH });
+  });
+
+  test("on a Node the machine names, the server starts with no `node` on PATH, and PATH stays as it was", async () => {
+    const named = path.join(dir, "own-node");
+    symlinkSync(process.execPath, named);
+    writeRoot("sess-own", { root, writer: process.pid });
+    const out = await run("sess-own", { FIFTY_ARMS_NODE: named, PATH: path.join(dir, "no-programs") });
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(JSON.parse(out.stdout).path, path.join(dir, "no-programs"));
   });
 
   test("a session id that is absent or is not a file name segment fails the start at once, naming it", async () => {

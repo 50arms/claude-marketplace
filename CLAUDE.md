@@ -155,6 +155,10 @@ Read `topic.plugin-store`.
 - When a running session cannot work with a change, set the release size above the smallest.
 Read `topic.platform-mcp-version`.
 
+## The Node the plugin runs on (CP-433)
+- Start a script of the plugin from a hook only with the program `nodeProgram($)` answers, never a bare `node`; never put the named Node on `PATH` and never fall back when it is missing.
+Read `topic.plugin-node`.
+
 ## The compaction handshake (DX-5231, DX-5222)
 - Never run a second compaction for one release: one session spends one release once (a compare-and-set on `claimedRelease` before any other await), keyed by `usedReleaseKey(hostId, releaseId)`, never by the engine id, which a clear moves.
 - Never set `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, and never arm the main agent to compact: only sub-agents are armed (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`), only while `hostRunsSessionCompact` holds, and the variable is taken back when the handshake ends.

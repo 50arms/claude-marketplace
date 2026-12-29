@@ -9,7 +9,7 @@
   "types": "./types/index.d.ts",
   "mcpServers": {
     "platform": {
-      "command": "node",
+      "command": "${FIFTY_ARMS_NODE:-node}",
       "args": [
         "--input-type=module",
         "--eval",

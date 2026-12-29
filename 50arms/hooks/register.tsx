@@ -24,6 +24,7 @@ import { stamp as nextStamp } from './context/stamp'
 import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
+import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
 import type { HeldNotice, TaskNotice } from './context/interim-notice'
@@ -1304,10 +1305,34 @@ async function takeStep($: any, release: string, step: UpdateStep): Promise<bool
   return true
 }
 
+// The Node a machine names for the plugin (context/node.ts), null where it names none; `isMissing`: there is no file at that path.
+async function namedNode($: any): Promise<{ path: string; isMissing: boolean } | null> {
+  const path = await $.env.get('FIFTY_ARMS_NODE')
+  if (typeof path !== 'string') return null
+  return { path, isMissing: path === '' || !(await $.fs.exists(path)) }
+}
+
+// The program every script of the plugin is started with. Throws the line naming the variable and the path when the named Node is missing, and never falls back to another.
+async function nodeProgram($: any): Promise<string> {
+  const named = await namedNode($)
+  if (named === null) return ENVIRONMENT_NODE
+  if (named.isMissing) throw new Error(missingNodeLine(named.path))
+  return named.path
+}
+
+// At every session start: a named Node that is missing is told to the person and the agent, because the platform server cannot start then and no other text says why.
+async function tellMissingNode($: any): Promise<void> {
+  const named = await namedNode($)
+  if (named === null || !named.isMissing) return
+  const line = missingNodeLine(named.path)
+  $.ui.toast(line)
+  await tellModel($, line)
+}
+
 // One of the plugin's scripts (`node <script> <args>`), its last printed line read as its outcome.
 async function runUpdateScript($: any, args: string[], env: unknown, timeoutMs: number, what: string): Promise<ScriptOutcome> {
   try {
-    const r = await $.process.run(['node', ...args], { env, timeoutMs })
+    const r = await $.process.run([await nodeProgram($), ...args], { env, timeoutMs })
     return scriptOutcomeOf(what, r.exitCode, r.stdout)
   } catch (err) {
     return { ok: false, reason: `${what} could not run: ${errMessage(err)}` }
@@ -1434,7 +1459,7 @@ async function untilLoadMissed($: any, until: number): Promise<void> {
 async function runInstall($: any): Promise<ReturnType<typeof installOutcomeOf>> {
   try {
     const env = await $.process.hookEnv()
-    const r = await $.process.run(['node', `${$.plugin.root}/scripts/update-for-restart.mjs`, await $.session.root()], { env, timeoutMs: UPDATE_TIMEOUT_MS })
+    const r = await $.process.run([await nodeProgram($), `${$.plugin.root}/scripts/update-for-restart.mjs`, await $.session.root()], { env, timeoutMs: UPDATE_TIMEOUT_MS })
     return installOutcomeOf(r.exitCode, r.stdout)
   } catch (err) {
     return { ok: false, reason: `the update step could not run: ${errMessage(err)}` }
@@ -1981,7 +2006,7 @@ async function tidyRootFiles($: any, mode: 'sweep' | 'drop'): Promise<void> {
     const data = await pluginDataDir($, env)
     const engine = enginePidOf(env)
     if (data === null || (mode === 'drop' && engine === null)) return
-    await $.process.run(['node', `${$.plugin.root}/scripts/session-roots.mjs`, mode, data, ...(mode === 'drop' ? [String(engine)] : [])], { env, timeoutMs: 10_000 })
+    await $.process.run([await nodeProgram($), `${$.plugin.root}/scripts/session-roots.mjs`, mode, data, ...(mode === 'drop' ? [String(engine)] : [])], { env, timeoutMs: 10_000 })
   } catch {
     // housekeeping: a file left behind is swept by the next load
   }
@@ -3837,6 +3862,7 @@ async function onSessionStart($: any, e: any, next: any) {
   dashboardAnswered = false
   detach($, 'Usage pacing', primePacing($))
   detach($, 'Foreground lock timeout', applyForegroundLockTimeout($))
+  detach($, 'Looking for the Node this machine names', tellMissingNode($))
   detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => ensureReadyLoop($)).then(() => waitForMcp($)).then(() => ensureReadyLoop($)))
   // the relay does not wait for that load: it starts from the plan the session is on, and is looked for again while the read fails
   detach($, 'Plan event relay start', startRelayWhenKnown($))
@@ -6654,11 +6680,11 @@ async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string }
 
 // Waits for what another hook is doing. A hook's own 10 s stand still only while a `$` call of its own is in flight, and `$.clock.sleep` is the one call that does not stop them, so the wait is a process that does nothing
 // for a minute, again until the other hook is done (the wait ends the moment that hook does: the process left behind only finishes its minute). Where that process does not run, what is left of the 10 s is the wait.
-const WAIT_ARGV = ['node', '-e', 'setTimeout(() => {}, 60000)']
+const WAIT_ARGS = ['-e', 'setTimeout(() => {}, 60000)']
 const WAIT_RUN = { timeoutMs: 90_000 }
 async function waitForHook<T>($: any, run: Promise<T>): Promise<T> {
   const done = run.then(() => 'done', () => 'done')
-  const waited = () => $.process.run(WAIT_ARGV, WAIT_RUN).then((r: any) => (r.exitCode === 0 ? 'waited' : 'broken'), () => 'broken')
+  const waited = () => nodeProgram($).then(node => $.process.run([node, ...WAIT_ARGS], WAIT_RUN)).then((r: any) => (r.exitCode === 0 ? 'waited' : 'broken'), () => 'broken')
   while ((await Promise.race([done, waited()])) === 'waited');
   return run
 }

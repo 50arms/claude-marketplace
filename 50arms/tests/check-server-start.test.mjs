@@ -85,6 +85,13 @@ describe("the pieces", () => {
     assert.equal(startEntryOf(manifest, { CLAUDE_PLUGIN_OPTION_DASHBOARD_URL: "http://localhost:5555" }).env.DANXBOT_PLUGIN_DASHBOARD_URL, "http://localhost:5555");
   });
 
+  test("startEntryOf fills the command's variable in as Claude Code does: its value when it is set, else the default", () => {
+    const manifest = path.join(folder, ".claude-plugin", "plugin.json");
+    writeFileSync(manifest, JSON.stringify({ mcpServers: { platform: { command: "${FIFTY_ARMS_NODE:-node}", args: [FAKE] } } }));
+    assert.equal(startEntryOf(manifest, { PATH: "p" }).command, "node");
+    assert.equal(startEntryOf(manifest, { PATH: "p", FIFTY_ARMS_NODE: "/opt/own/node" }).command, "/opt/own/node");
+  });
+
   test("announcedVersionOf reads only a description that starts exactly `@50arms/platform-mcp <version>. `", () => {
     assert.equal(announcedVersionOf([{ name: "restart_notice", description: "@50arms/platform-mcp 0.1.5. Tells" }]), "0.1.5");
     assert.equal(announcedVersionOf([{ name: "restart_notice", description: "Version @50arms/platform-mcp 0.1.5. " }]), null);

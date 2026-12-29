@@ -562,7 +562,8 @@ UNVERIFIED live, since no record shows it:
 folder, so no new plugin version (this plugin's install, a person's or Claude Code's
 auto-update) restarts an open session's server: Claude Code restarts a server at a
 plugin reload only when its compared settings (command, args, env) differ.
-`command` is `node`, `args` are `--input-type=module --eval <the start script>`, and
+`command` is `${FIFTY_ARMS_NODE:-node}` (the Node a machine names for the plugin, else
+`node`: `topic.plugin-node`), `args` are `--input-type=module --eval <the start script>`, and
 `env` sets `CLAUDE_PLUGIN_ROOT` to the fixed text `50arms-start-entry` (replacing
 Claude Code's own value, the version folder) and `DANXBOT_PLUGIN_DASHBOARD_URL` as
 before.
