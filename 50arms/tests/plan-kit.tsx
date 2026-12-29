@@ -54,6 +54,8 @@ const personStops = {
   },
 }
 export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
+/** `test` with the plugin's `userConfig` values standing as `userConfig`. */
+export const testWithOptions = (userConfig: Record<string, unknown>) => makeTest((name, options, body) => (baseTest as any)(name, { ...options, options: userConfig }, body))
 
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x

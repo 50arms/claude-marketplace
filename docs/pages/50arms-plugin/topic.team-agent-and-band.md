@@ -226,20 +226,26 @@ and the one-time code never enters the conversation. The pure part is
 `50arms/hooks/plan/computer.ts`; every call is in `register.tsx`.
 
 1. A session that may not ask (signed out, or with no team agent) is told why in the
-   command's reply and nothing is asked.
+   command's reply and nothing is asked. A press of the band's button has no reply, so the
+   band says the next step in a few whole words.
 2. `docker version` runs first, on the PATH and then where Docker installs itself (a Docker
    installed while Claude Code is open is not on the running process's PATH).
 3. The plugin makes a secret and posts it with the computer's machine secret (read, never
    written, from `<home>/.config/danxbot/machine-secrets/`), name, system, Docker version and
-   the session's repo to `POST /api/computer-requests`. A team without the `workers` feature
-   is refused.
+   the session's ready repo (null when 50 Arms holds none, as for a session connected
+   straight to a card or plan) to `POST /api/computer-requests`. A team without the `workers`
+   feature is refused: the words about it are given only when the refusal names a `feature`.
 4. The band shows a link and a code. The person confirms in 50 Arms.
 5. The plugin claims the request every `poll_ms`. Once confirmed, the answer holds the
    `docker run` command with the code in it, which the plugin runs once with no shell,
    streamed (the first download of the image can pass ten minutes), and drops. A failed start
-   is reported as `start_failed` only.
+   is reported as `start_failed` only. A report 50 Arms does not take is told in a toast,
+   because the request and its code then stay good there. The client is started only while
+   the request still waits for it, so a `confirmed` answer that arrives late starts nothing.
 
-The part is one more piece of the plan's line, drawn only while this happens:
+The part is one more piece of the plan's line, drawn only while this happens. The plan's
+side and the connection then wrap inside a box of their own, a long name cut first, and the
+controls stand beside it so the close mark keeps the top right corner:
 
 | State | Words | Also shown |
 | --- | --- | --- |
@@ -253,7 +259,9 @@ The part is one more piece of the plan's line, drawn only while this happens:
 - A problem stays until the person tries again or closes the band. Closing the band ends
   the part; a request still waiting goes on being claimed unseen, because only its claims
   tell that the person confirmed, and the client is still started.
-- One request is open at a time: the command typed again shows it.
+- One request is open at a time: the command typed again shows it. It also gives a request
+  whose timer is gone its timer back, and asks anew for one still marked as asking with no
+  ask running (a `/clear` can lose an answer).
 - The request is an atom (`computerConnect`), so a `/clear` and a reload of the plugin go on
   with it; a start a reload cut off is made again, and a container name already in use
   means it was started. The old copy reports no failed start: a reload stops the program and

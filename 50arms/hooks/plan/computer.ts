@@ -23,7 +23,6 @@ export const DOCKER_INSTALL_URL = 'https://docs.docker.com/get-started/get-docke
 export const MAX_COMPUTER_TEXT = 200
 export const MACHINE_SECRET_SCHEMA_VERSION = 1
 const MACHINE_SECRET_MIN_LENGTH = 32
-const WHY_MAX = 80
 
 /** 36 random bytes as base64url: the secret half of the code to be. */
 export const secretOf = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -141,15 +140,35 @@ export function claimOf(body: any): Claim | null {
 /** A claim that got no answer, or a passing one, is asked again; any other refusal ends the request. */
 export const isPassing = (status: number): boolean => status === 0 || status === 429 || status >= 500
 
-export const whyShort = (why: string): string => (why.length > WHY_MAX ? `${why.slice(0, WHY_MAX - 1)}…` : why)
-
 // ── The words ──
 
 export const OPEN_REPLY = 'A request to connect this computer is open already. The band shows it.'
-export const NOT_SIGNED_IN = 'This session is not signed in to 50 Arms. Sign in from the band, then type /50arms connect again.'
-export const NO_TEAM_AGENT = 'This session holds no team agent. Call session_connect (or sign in from the band), then type /50arms connect again.'
-export const NOT_ANSWERED = '50 Arms has not answered yet. Wait until the band shows it, then type /50arms connect again.'
-export const NO_FEATURE = 'Your team cannot connect machines: it does not hold the workers feature.'
+
+/** Why nothing could be asked: the command's reply in full, and the band's few words for a press, which has no reply. Both name the next step. */
+export type CannotAsk = { reply: string; words: string }
+
+export const NOT_SIGNED_IN: CannotAsk = { reply: 'This session is not signed in to 50 Arms. Sign in from the band, then type /50arms connect again.', words: 'sign in first' }
+export const NO_TEAM_AGENT: CannotAsk = { reply: 'This session holds no team agent. Call session_connect (or sign in from the band), then type /50arms connect again.', words: 'get a team agent first' }
+export const NOT_ANSWERED: CannotAsk = { reply: '50 Arms has not answered yet. Wait until the band shows it, then type /50arms connect again.', words: 'wait for 50 Arms, then try again' }
+export const NO_FEATURE: CannotAsk = { reply: 'Your team cannot connect machines: it does not hold the workers feature. Ask 50 Arms to turn the workers feature on for your team.', words: 'ask 50 Arms for the workers feature' }
+
+// a reason only the command's reply can tell in full
+export const SEE_WHY_WORDS = 'type /50arms connect to see why'
+
+export const secretFileFault = (path: string, why: string): CannotAsk => ({
+  reply: `The computer's secret file ${path} cannot be used: ${why}. Fix or delete that file, call session_connect, then type /50arms connect again.`,
+  words: 'fix the secret file, /50arms connect names it',
+})
+
+/** A reason thrown on the way to the ask. */
+export class AskFault extends Error {
+  readonly words: string
+  constructor(fault: CannotAsk) {
+    super(fault.reply)
+    this.words = fault.words
+  }
+}
+
 export const askedReply = (url: string, code: string) => `Open ${url}, check that it shows code ${code} and confirm. The band shows how far it is.`
 export const alreadyReply = (name: string) => `This computer is already connected to 50 Arms as ${name}.`
 
@@ -189,6 +208,6 @@ export function computerPart(s: ComputerConnect | null): ComputerPart | null {
       return part(signedIn || s.machine === null ? 'good' : 'warn', s.already ? 'Already connected' : 'Computer connected', { links })
     }
     case 'problem':
-      return s.problem === 'error' ? part('bad', `Not connected: ${whyShort(s.why ?? '')}`, { retry: 'Try again' }) : PROBLEM_PARTS[s.problem]
+      return s.problem === 'error' ? part('bad', `Not connected: ${s.why ?? ''}`, { retry: 'Try again' }) : PROBLEM_PARTS[s.problem]
   }
 }

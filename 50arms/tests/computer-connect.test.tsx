@@ -3,12 +3,15 @@ import "./run-tests-with-npm-test.generated"
 // the started program's arguments.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, DASHBOARD_URL, dashboard, engineClears, answerEngineClear, holdAgent, sha256Hex, startSession } from './plan-kit'
+import { test, testWithOptions, DASHBOARD_URL, browserCalls, dashboard, engineClears, answerEngineClear, holdAgent, linksOf, sha256Hex, startSession } from './plan-kit'
 
 const MACHINE_SECRET = 'm'.repeat(64)
 const CODE = 'CODE-abc123'
 const COMMAND = `docker run -d --name 50arms-abcdefgh --restart always ghcr.io/50arms/client:1 https://app.example.test ${CODE}`
-const SECRET_FILE = `/home/u/.config/danxbot/machine-secrets/${sha256Hex(DASHBOARD_URL).slice(0, 12)}.json`
+const secretFileOf = (address: string) => `/home/u/.config/danxbot/machine-secrets/${sha256Hex(address).slice(0, 12)}.json`
+const SECRET_FILE = secretFileOf(DASHBOARD_URL)
+const secretRecord = (address: string, secret: string) => JSON.stringify({ schemaVersion: 1, dashboardUrl: address, secret, createdAt: '2026-10-01T00:00:00.000Z' })
+const DOCKER_VERSION = ['docker', 'version', '--format', '{{.Server.Version}}']
 const ASK = '/api/computer-requests'
 const CLAIM = '/api/computer-requests/claim'
 const FAILURE = '/api/computer-requests/failure'
@@ -20,10 +23,11 @@ const connect = async ($: any, args = 'connect') => ((await $.command.run({ comm
 const texts = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).join(' ')
 const posts = (d: any, path: string) => d.api.filter((a: any) => a.method === 'POST' && a.path === path)
 const docker = (d: any) => d.runCalls.filter((c: string[]) => /docker(\.exe)?$/.test(c[0]!))
+const words = async ($: any) => texts(await band($))
 
 async function ready($: any, on: any, options: any = {}) {
   const d = dashboard(on, { ...options, env: { DANXBOT_DASHBOARD_URL: DASHBOARD_URL, COMPUTERNAME: 'maya', ...(options.env ?? {}) } })
-  d.world.files[SECRET_FILE] = JSON.stringify({ schemaVersion: 1, dashboardUrl: DASHBOARD_URL, secret: MACHINE_SECRET, createdAt: '2026-10-01T00:00:00.000Z' })
+  d.world.files[SECRET_FILE] = secretRecord(DASHBOARD_URL, MACHINE_SECRET)
   d.world.processes.docker = { stdout: '29.1.1\n' }
   d.world.readyMark = 'danxbot'
   await startSession($, d, 'desktop')
@@ -39,9 +43,10 @@ const tick = async (d: any, ms = 3_000) => {
 describe('the request and the start', () => {
   test('connect asks once with Docker looked at first, claims with the secret alone and runs the confirmed command once, with no shell', async ($, on) => {
     const d = await ready($, on)
+    const before = d.runCalls.length
     const reply = await connect($)
     expect(reply).toContain('https://app.example.test/connect/computer/abc')
-    expect(docker(d)).toEqual([['docker', 'version', '--format', '{{.Server.Version}}']])
+    expect(docker(d)).toEqual([DOCKER_VERSION])
     expect(posts(d, ASK)).toHaveLength(1)
     const ask = posts(d, ASK)[0].body
     expect(ask.secret).toMatch(SECRET_PATTERN)
@@ -53,7 +58,9 @@ describe('the request and the start', () => {
     await tick(d)
     await tick(d)
     expect(d.spawns).toEqual([COMMAND.split(' ')])
-    expect(d.calls.filter((c: any) => c.server === 'Claude_Browser')).toEqual([])
+    // every program run since the command: Docker alone, so no window can open
+    expect(d.runCalls.slice(before)).toEqual([DOCKER_VERSION])
+    expect(browserCalls(d)).toEqual([])
   })
 
   test('any other argument, or none, answers how to use it and asks nothing', async ($, on) => {
@@ -67,10 +74,73 @@ describe('the request and the start', () => {
     const d = await ready($, on)
     delete d.world.files[SECRET_FILE]
     expect(await connect($)).toContain('cannot be used')
-    d.world.files[SECRET_FILE] = '{"schemaVersion":2}'
-    expect(await connect($)).toContain('cannot be used')
+    const unusable = ['not json', '{"schemaVersion":2}', secretRecord('http://elsewhere.example', MACHINE_SECRET), secretRecord(DASHBOARD_URL, 'short')]
+    for (const text of unusable) {
+      d.world.files[SECRET_FILE] = text
+      expect(await connect($)).toContain('cannot be used')
+      expect(d.world.files[SECRET_FILE]).toBe(text)
+    }
     expect(posts(d, ASK)).toHaveLength(0)
-    expect(d.world.files[SECRET_FILE]).toBe('{"schemaVersion":2}')
+  })
+
+  test('the file is named for the address the platform server was started with, not the one an answer names, a trailing slash aside', async ($, on) => {
+    const address = 'http://localhost:7777'
+    const d = await ready($, on, { env: { DANXBOT_DASHBOARD_URL: `${address}/` } })
+    d.world.files[secretFileOf(address)] = secretRecord(address, 'o'.repeat(64))
+    await connect($)
+    expect(posts(d, ASK)[0].body.machine_secret).toBe('o'.repeat(64))
+  })
+
+  testWithOptions({ dashboard_url: 'http://opt.example/' })('with no address in the environment the file is named for the dashboard_url option', async ($: any, on: any) => {
+    const d = await ready($, on, { env: { DANXBOT_DASHBOARD_URL: '' } })
+    d.world.files[secretFileOf('http://opt.example')] = secretRecord('http://opt.example', 'p'.repeat(64))
+    await connect($)
+    expect(posts(d, ASK)[0].body.machine_secret).toBe('p'.repeat(64))
+  })
+
+  test('a session that stands in no repo sends repo as null', async ($, on) => {
+    const d = await ready($, on)
+    d.world.readyMark = null
+    await connect($)
+    expect(posts(d, ASK)[0].body.repo).toBeNull()
+  })
+
+  for (const [name, answer, said] of [
+    ['another refusal', { status: 500, body: { error: 'boom' } }, '50 Arms refused the request'],
+    ['a 403 that names no feature', { status: 403, body: { error: "only a Claude session's key may ask this" } }, "only a Claude session's key may ask this"],
+    ['an answer with no request', { status: 200, body: {} }, 'bad_response'],
+  ] as const) {
+    test(`${name} is told in the reply and the band keeps nothing`, async ($, on) => {
+      const d = await ready($, on)
+      d.world.routeAnswers[`POST ${ASK}`] = answer
+      const reply = await connect($)
+      expect(reply).toContain(said)
+      expect(reply).not.toContain('workers feature')
+      expect(await (await band($)).find({ key: 'computer-words' })).toBeUndefined()
+    })
+  }
+
+  test('a press that 50 Arms refuses draws where to read why, whole', async ($, on) => {
+    const d = await ready($, on)
+    d.world.processes.docker = { exitCode: 1, stdout: '', stderr: 'error during connect' }
+    await connect($)
+    d.world.processes.docker = { stdout: '29.1.1\n' }
+    d.world.routeAnswers[`POST ${ASK}`] = { status: 500, body: { error: 'boom' } }
+    const ui = await band($)
+    await ui.press({ key: 'computer-retry' })
+    expect(await texts(ui)).toContain('Not connected: type /50arms connect to see why')
+  })
+
+  test('a press with an unusable secret file draws the short words, the command replies in full', async ($, on) => {
+    const d = await ready($, on)
+    d.world.processes.docker = { exitCode: 1, stdout: '', stderr: 'error during connect' }
+    await connect($)
+    d.world.processes.docker = { stdout: '29.1.1\n' }
+    delete d.world.files[SECRET_FILE]
+    const ui = await band($)
+    await ui.press({ key: 'computer-retry' })
+    expect(await texts(ui)).toContain('Not connected: fix the secret file, /50arms connect names it')
+    expect(await connect($)).toContain(SECRET_FILE)
   })
 
   test('on Windows the secret is read below USERPROFILE although HOME is set', async ($, on) => {
@@ -101,8 +171,10 @@ describe('who may ask', () => {
 
   test('a team without the workers feature is told so: no claim, no start, nothing in the band', async ($, on) => {
     const d = await ready($, on)
-    d.world.routeAnswers[`POST ${ASK}`] = { status: 403, body: {} }
-    expect(await connect($)).toContain('workers feature')
+    d.world.routeAnswers[`POST ${ASK}`] = { status: 403, body: { feature: 'workers' } }
+    const reply = await connect($)
+    expect(reply).toContain('workers feature')
+    expect(reply).toContain('Ask 50 Arms to turn')
     await tick(d, 9_000)
     expect(posts(d, CLAIM)).toHaveLength(0)
     expect(d.spawns).toEqual([])
@@ -112,16 +184,18 @@ describe('who may ask', () => {
 
 describe('Docker before the ask', () => {
   const CASES = [
-    ['missing', { throws: "failed to start: ENOENT: Command 'docker' not found" }, 'No Docker here'],
-    ['not running', { exitCode: 1, stdout: '', stderr: 'error during connect: the target machine actively refused it' }, 'Docker is not running'],
-    ['refusing this user', { exitCode: 1, stdout: '', stderr: 'permission denied while trying to connect to the Docker daemon socket' }, 'Docker refused this user'],
+    ['missing', { throws: "failed to start: ENOENT: Command 'docker' not found" }, 'No Docker here', 'Install it'],
+    ['not running', { exitCode: 1, stdout: '', stderr: 'error during connect: the target machine actively refused it' }, 'Docker is not running', 'Start it'],
+    ['refusing this user', { exitCode: 1, stdout: '', stderr: 'permission denied while trying to connect to the Docker daemon socket' }, 'Docker refused this user', 'docker group'],
   ] as const
-  for (const [name, answer, words] of CASES) {
+  for (const [name, answer, words, next] of CASES) {
     test(`a Docker ${name} is drawn with Try again and stays; no request is made`, async ($, on) => {
       const d = await ready($, on)
       d.world.processes.docker = answer as any
-      await connect($)
+      const reply = await connect($)
+      expect(reply).toContain(next)
       const ui = await band($)
+      expect((await linksOf(ui)).some(l => l.key === 'get-docker' && l.href === 'https://docs.docker.com/get-started/get-docker/')).toBe(name === 'missing')
       expect(await texts(ui)).toContain(words)
       expect((await ui.findAll({ type: 'Button' })).map((b: any) => b.text)).toContain('Try again')
       await tick(d, 300_000)
@@ -130,6 +204,32 @@ describe('Docker before the ask', () => {
       d.world.processes.docker = { stdout: '29.1.1\n' }
       await ui.press({ key: 'computer-retry' })
       expect(posts(d, ASK)).toHaveLength(1)
+    })
+  }
+
+  test('a Docker that does not answer in time is one that is not running', async ($, on) => {
+    const d = await ready($, on)
+    d.world.processes.docker = { throws: '$.process.run: docker timed out after 30000ms' } as any
+    await connect($)
+    expect(await words($)).toContain('Docker is not running')
+  })
+
+  for (const path of [
+    '/Program Files/Docker/Docker/resources/bin/docker.exe',
+    '/Users/u/AppData/Local/Programs/DockerDesktop/resources/bin/docker.exe',
+    '/Users/u/AppData/Local/Programs/Docker/Docker/resources/bin/docker.exe',
+  ]) {
+    test(`on Windows a Docker found only at ${path} is used`, async ($, on) => {
+      const d = await ready($, on, { env: { SystemDrive: 'C:', USERPROFILE: '/Users/u', ProgramFiles: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' } })
+      d.world.files[SECRET_FILE.replace('/home/u', '/Users/u')] = d.world.files[SECRET_FILE]!
+      const program = `C:${path.replaceAll('/', '\\')}`
+      d.world.processes.docker = { throws: "failed to start: ENOENT: Command 'docker' not found" } as any
+      d.world.processes[program] = { stdout: '29.1.1\n' }
+      d.world.files[path] = 'x'
+      await connect($)
+      d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+      await tick(d)
+      expect(d.spawns[0]![0]).toBe(program)
     })
   }
 
@@ -158,6 +258,37 @@ describe('waiting for the answer', () => {
     })
   }
 
+  test('a claim with no answer is asked again', async ($, on) => {
+    const d = await ready($, on)
+    await connect($)
+    d.world.routeThrows[`POST ${CLAIM}`] = 'socket hang up'
+    await tick(d)
+    await tick(d)
+    expect(await words($)).toContain('Connect computer')
+    delete d.world.routeThrows[`POST ${CLAIM}`]
+    d.world.computerClaim = { state: 'ended' }
+    await tick(d)
+    expect(await words($)).toContain('Request ended')
+  })
+
+  for (const [name, arrange, said] of [
+    ['a lost workers feature', (d: any) => void (d.world.routeAnswers[`POST ${CLAIM}`] = { status: 403, body: { feature: 'workers' } }), 'your team can no longer connect machines'],
+    ['a signed-out session', (d: any) => void (d.world.signedOut = 'lapsed'), 'signed out of 50 Arms'],
+    ['an answer with an unknown state', (d: any) => void (d.world.computerClaim = { state: 'weird' }), 'bad_response'],
+  ] as const) {
+    test(`${name} ends the request with a stated failure and no more claims`, async ($, on) => {
+      const d = await ready($, on)
+      await connect($)
+      arrange(d)
+      await tick(d)
+      expect(await words($)).toContain(said)
+      const count = posts(d, CLAIM).length
+      await tick(d, 9_000)
+      expect(posts(d, CLAIM)).toHaveLength(count)
+      expect(d.spawns).toEqual([])
+    })
+  }
+
   test('a request 50 Arms no longer has ends with a stated failure and no more claims', async ($, on) => {
     const d = await ready($, on)
     await connect($)
@@ -178,6 +309,7 @@ describe('waiting for the answer', () => {
       const count = posts(d, CLAIM).length
       await tick(d, 9_000)
       expect(await texts(await band($))).toContain(words)
+      expect((await (await band($)).findAll({ type: 'Button' })).map((b: any) => b.text).includes('Ask again')).toBe(state === 'ended')
       expect(posts(d, CLAIM)).toHaveLength(count)
       expect(d.spawns).toEqual([])
     })
@@ -233,6 +365,57 @@ describe('the start', () => {
     expect(d.spawns).toHaveLength(1)
   })
 
+  test('a start that fails after 50 Arms saw the client connect is no failure: the claims go on', async ($, on) => {
+    const d = await ready($, on)
+    d.world.spawnAnswer = { code: 125 }
+    d.world.computerFailure = { ok: true, state: 'connected' }
+    await connect($)
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d)
+    d.world.computerClaim = { state: 'connected', machine: MACHINE(false) }
+    await tick(d)
+    expect(await words($)).toContain('Computer connected')
+    expect(await words($)).not.toContain('Client did not start')
+  })
+
+  test('a program that cannot be started reports start_failed', async ($, on) => {
+    const d = await confirmed($, on, { code: 0, throws: 'ENOENT' })
+    expect(posts(d, FAILURE)[0].body.reason).toBe('start_failed')
+  })
+
+  test('a failure report 50 Arms does not take is told, with its reason and no secret', async ($, on) => {
+    const d = await ready($, on)
+    d.world.spawnAnswer = { code: 125, stderr: `docker: Error: ${COMMAND}` }
+    d.world.routeAnswers[`POST ${FAILURE}`] = { status: 500, body: { error: 'the report boom' } }
+    await connect($)
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d)
+    const told = d.toasts.filter((t: string) => t.includes('was not told'))
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain('the report boom')
+    for (const hidden of [CODE, COMMAND, posts(d, ASK)[0].body.secret]) expect(told[0]).not.toContain(hidden)
+    expect(await words($)).toContain('Client did not start')
+  })
+
+  test('a confirmed answer that arrives after the start failed starts nothing again', async ($, on) => {
+    let failStart!: () => void
+    let answerClaim!: () => void
+    const d = await ready($, on)
+    d.world.spawnAnswer = { code: 125, hold: new Promise<void>(r => { failStart = r }) }
+    await connect($)
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d)
+    d.world.apiHolds.push({ method: 'POST', path: CLAIM, hold: new Promise<void>(r => { answerClaim = r }) })
+    await tick(d)
+    failStart()
+    await d.clock.settle()
+    answerClaim()
+    await d.clock.settle()
+    await tick(d, 9_000)
+    expect(d.spawns).toHaveLength(1)
+    expect(await words($)).toContain('Client did not start')
+  })
+
   test('a command that is no docker run is not run', async ($, on) => {
     const d = await confirmed($, on, { code: 0 }, 'rm -rf /')
     expect(d.spawns).toEqual([])
@@ -258,7 +441,7 @@ describe('one request', () => {
     expect(posts(d, ASK)).toHaveLength(1)
   })
 
-  test('a /clear and a reload go on with the same secret, and the client is started once, also after the confirmation', async ($, on) => {
+  test('a /clear goes on with the same secret, and the client is started once, also after the confirmation', async ($, on) => {
     answerEngineClear(on)
     const d = await ready($, on, { stateSteps: true })
     await connect($)
@@ -266,43 +449,119 @@ describe('one request', () => {
     await engineClears($, d)
     await tick(d)
     expect(posts(d, CLAIM).at(-1).body).toEqual({ secret })
-    await startSession($, d, 'desktop')
-    await tick(d)
-    expect(await texts(await band($))).toContain('code 7KQ2-M9')
     d.world.computerClaim = { state: 'confirmed', command: COMMAND }
     await tick(d)
     await engineClears($, d)
     await tick(d)
-    await startSession($, d, 'desktop')
-    await tick(d)
     expect(d.spawns).toHaveLength(1)
+    expect(posts(d, ASK)).toHaveLength(1)
+  })
+
+  test('the command finds a request whose answer a /clear lost and asks anew', async ($, on) => {
+    const d = dashboard(on, { stateSteps: true, env: { DANXBOT_DASHBOARD_URL: DASHBOARD_URL, COMPUTERNAME: 'maya' } })
+    d.world.files[SECRET_FILE] = secretRecord(DASHBOARD_URL, MACHINE_SECRET)
+    d.world.processes.docker = { stdout: '29.1.1\n' }
+    await startSession($, d, 'desktop')
+    await holdAgent($, d)
+    // what the carried state holds then: a request still asking that no running ask and no timer drive
+    d.seedState('computerConnect', { attempt: 'lost', closed: false, step: 'asking' })
+    await connect($)
+    expect(posts(d, ASK)).toHaveLength(1)
+    expect(await words($)).toContain('Connect computer')
+  })
+})
+
+// what a reload of the plugin finds: the state Claude Code kept, and none of the module's own timers and markers
+describe('a reload of the plugin', () => {
+  const HELD = { attempt: 'held', closed: false, pollMs: 3_000 }
+  async function reloaded($: any, on: any, state: object) {
+    const d = dashboard(on, { env: { DANXBOT_DASHBOARD_URL: DASHBOARD_URL, COMPUTERNAME: 'maya' } })
+    d.world.files[SECRET_FILE] = secretRecord(DASHBOARD_URL, MACHINE_SECRET)
+    d.world.processes.docker = { stdout: '29.1.1\n' }
+    d.seedState('computerConnect', state)
+    await startSession($, d, 'desktop')
+    return d
+  }
+
+  test('a waiting request is claimed again with the same secret', async ($, on) => {
+    const d = await reloaded($, on, { ...HELD, step: 'confirm', secret: 's'.repeat(48), url: 'https://app.example.test/c', code: 'AAAA-11', expiresAt: Date.parse('2026-10-03T09:00:00.000Z'), docker: 'docker' })
+    await tick(d)
+    expect(posts(d, CLAIM).at(-1).body).toEqual({ secret: 's'.repeat(48) })
+  })
+
+  for (const [started, starts] of [[true, 0], [false, 1]] as const) {
+    test(`a confirmed request whose client was ${started ? '' : 'not '}recorded as started is started ${starts} times`, async ($, on) => {
+      const d = await reloaded($, on, { ...HELD, step: 'starting', secret: `${starts}`.repeat(48), docker: 'docker', started })
+      d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+      await tick(d)
+      await tick(d)
+      expect(d.spawns).toHaveLength(starts)
+    })
+  }
+
+  test('a request cut off while asking is dropped, so the command asks anew', async ($, on) => {
+    const d = await reloaded($, on, { attempt: 'cut', closed: false, step: 'asking' })
+    await holdAgent($, d)
+    expect(await (await band($)).find({ key: 'computer-words' })).toBeUndefined()
+    await connect($)
     expect(posts(d, ASK)).toHaveLength(1)
   })
 })
 
 describe('the code and the secrets stay private', () => {
-  test('a connect and a failed start leave none of them in a reply, a prompt, a toast, the store, the band or another call', async ($, on) => {
-    const d = await ready($, on)
-    d.world.spawnAnswer = { code: 125, stderr: `docker: Error: ${COMMAND}` }
-    const reply = await connect($)
-    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
-    await tick(d)
-    const secret = posts(d, ASK)[0].body.secret
-    const seen = JSON.stringify([reply, d.relay.delivered, d.relay.told, d.toasts, [...d.stored], await texts(await band($)), d.api.filter((a: any) => ![ASK, CLAIM, FAILURE].includes(a.path))])
-    for (const hidden of [CODE, secret, MACHINE_SECRET, COMMAND]) expect(seen).not.toContain(hidden)
-  })
+  for (const [name, spawn] of [['a successful connect', { code: 0 }], ['a failed start', { code: 125, stderr: `docker: Error: ${COMMAND}` }]] as const) {
+    test(`${name} leaves none of them in a reply, a prompt, a toast, the store, a file, the band, a report or another call`, async ($, on) => {
+      const d = await ready($, on)
+      d.world.spawnAnswer = spawn
+      const reply = await connect($)
+      d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+      await tick(d)
+      d.world.computerClaim = { state: 'connected', machine: MACHINE(true) }
+      await tick(d)
+      const secret = posts(d, ASK)[0].body.secret
+      const { [SECRET_FILE]: _read, ...written } = d.world.files
+      const seen = JSON.stringify([reply, d.relay.delivered, d.relay.attempts, d.relay.told, d.toasts, [...d.stored], written, d.reports, await words($), await linksOf(await band($)), d.api.filter((a: any) => ![ASK, CLAIM, FAILURE].includes(a.path))])
+      for (const hidden of [CODE, secret, MACHINE_SECRET, COMMAND]) expect(seen).not.toContain(hidden)
+    })
+  }
 })
 
 describe('the machine after it connected', () => {
-  test('an already answer is shown with no claim and no start, and the sign-in is watched by asking again', async ($, on) => {
+  async function already($: any, on: any) {
     const d = await ready($, on)
     d.world.computerAsk = { ok: true, state: 'already', machine: MACHINE(false) }
     expect(await connect($)).toContain('already connected')
+    return d
+  }
+  const link = async ($: any, key: string) => (await linksOf(await band($))).find(l => l.key === key)
+
+  test('an already answer is shown with a link to sign in, no claim and no start, and the sign-in is watched by asking again', async ($, on) => {
+    const d = await already($, on)
     await tick(d)
     expect(posts(d, ASK).length).toBeGreaterThan(1)
     expect(posts(d, ASK).at(-1).body.secret).toBe(posts(d, ASK)[0].body.secret)
     expect(posts(d, CLAIM)).toHaveLength(0)
     expect(d.spawns).toEqual([])
-    expect(await texts(await band($))).toContain('Already connected')
+    expect(await words($)).toContain('Already connected')
+    expect(await link($, 'sign-in-machine')).toMatchObject({ href: MACHINE(false).url })
+  })
+
+  test('a sign-in the repeated answer reports changes the link, and the part leaves a minute later', async ($, on) => {
+    const d = await already($, on)
+    d.world.computerAsk = { ok: true, state: 'already', machine: MACHINE(true) }
+    await tick(d)
+    expect(await link($, 'open-machine')).toMatchObject({ href: MACHINE(true).url })
+    await tick(d, 63_000)
+    expect(await words($)).not.toContain('Already connected')
+  })
+
+  test('the part goes when 50 Arms no longer answers already', async ($, on) => {
+    const d = await already($, on)
+    d.world.computerAsk = { ok: true, state: 'asked', url: 'https://app.example.test/c', confirm_code: 'AAAA-11', poll_ms: 3_000, expires_at: '2026-10-03T09:00:00.000Z' }
+    await tick(d)
+    expect(await words($)).not.toContain('Already connected')
+    const count = posts(d, ASK).length
+    await tick(d, 9_000)
+    expect(posts(d, ASK)).toHaveLength(count)
   })
 })

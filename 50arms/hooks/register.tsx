@@ -40,8 +40,8 @@ import { approvalRequestOf, permissionShownNote, signInShownNote } from './plan/
 import type { ApprovalRequest } from './plan/approval'
 import type { ComputerConnect, ComputerMachine, ComputerProblem } from '../types'
 import { renderBand } from './plan/band'
-import { COMPUTER_CLAIM_PATH, COMPUTER_DONE_SHOWN_MS, COMPUTER_FAILURE_PATH, COMPUTER_REQUEST_WORKS_MS, COMPUTER_REQUESTS_PATH, COMPUTER_SECRET_BYTES, COMPUTER_USAGE, CONNECT_ARGUMENT, CONNECT_COMMAND, DOCKER_REPLY, DOCKER_VERSION_ARGS, DOCKER_VERSION_TIMEOUT_MS, MAX_COMPUTER_TEXT, NO_FEATURE, NO_TEAM_AGENT, NOT_ANSWERED, NOT_SIGNED_IN, OPEN_REPLY, alreadyReply, askedOf, askedReply, claimOf, computerPart, dockerCandidates, dockerFailureOf, isMissingProgram, isNameInUse, isPassing, isWatched, machineSecretOf, secretOf, signedInOn, startArgvOf, systemWords } from './plan/computer'
-import type { DockerProblem } from './plan/computer'
+import { COMPUTER_CLAIM_PATH, COMPUTER_DONE_SHOWN_MS, COMPUTER_FAILURE_PATH, COMPUTER_REQUEST_WORKS_MS, COMPUTER_REQUESTS_PATH, COMPUTER_SECRET_BYTES, COMPUTER_USAGE, CONNECT_ARGUMENT, CONNECT_COMMAND, DOCKER_REPLY, DOCKER_VERSION_ARGS, DOCKER_VERSION_TIMEOUT_MS, MAX_COMPUTER_TEXT, NO_FEATURE, NO_TEAM_AGENT, NOT_ANSWERED, NOT_SIGNED_IN, OPEN_REPLY, alreadyReply, askedOf, askedReply, claimOf, computerPart, dockerCandidates, dockerFailureOf, isMissingProgram, isNameInUse, isPassing, secretFileFault, AskFault, SEE_WHY_WORDS, isWatched, machineSecretOf, secretOf, signedInOn, startArgvOf, systemWords } from './plan/computer'
+import type { CannotAsk, DockerProblem } from './plan/computer'
 import { AGENTS_HOLD_TOLD_MS, CLEARED_PATH, CLEAR_SPENT_PREFIX, FOUND_ENDED_FOR_MS, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyAgentsHoldClear, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
@@ -2654,6 +2654,8 @@ let computerTickBusy = false
 // the secret of the client start that is running, and of the last one that made the container: both say `started` when a /clear's carried atom cannot
 let computerStarting: string | null = null
 let computerStarted: string | null = null
+// the attempts whose ask is running in this instance of the module: an `asking` state that none of them owns is driven by nothing
+const computerAsks = new Set<string>()
 
 function stopComputerTicker(): void {
   computerTicker?.cancel()
@@ -2733,7 +2735,7 @@ async function readMachineSecret($: any): Promise<string> {
   try {
     return machineSecretOf(String(await $.fs.read(path)), address)
   } catch (err) {
-    throw new Error(`the computer's secret file ${path} cannot be used: ${errMessage(err)}`)
+    throw new AskFault(secretFileFault(path, errMessage(err)))
   }
 }
 
@@ -2743,7 +2745,7 @@ async function computerName($: any): Promise<string> {
   return (await $.fs.exists('/etc/hostname')) ? String(await $.fs.read('/etc/hostname')).trim() || 'Computer' : 'Computer'
 }
 
-// The repo the session stands in, as 50 Arms has it; null for none.
+// The repo of the session's ready loop, else of its ready mark, as 50 Arms has it. null when it has neither, which is also so for a session connected straight to a card or plan, though it stands in a repo.
 async function sessionRepoName($: any): Promise<string | null> {
   const me = await api($, 'GET', '/api/plan-sessions/me')
   if (!me.ok) throw new Error(`50 Arms could not be read: ${errText(me)}`)
@@ -2751,7 +2753,7 @@ async function sessionRepoName($: any): Promise<string | null> {
 }
 
 // Why the session may not ask at all, or null. 50 Arms stores the asking team agent, so a session without one asks nothing.
-function mayNotAsk(v: PlanView): string | null {
+function mayNotAsk(v: PlanView): CannotAsk | null {
   if (v.phase === 'signed-out' || v.phase === 'key-revoked') return NOT_SIGNED_IN
   if (v.agentBlock !== null) return NO_TEAM_AGENT
   if (v.agent === null) return v.phase === 'ready' ? NO_TEAM_AGENT : NOT_ANSWERED
@@ -2760,25 +2762,41 @@ function mayNotAsk(v: PlanView): string | null {
 
 // The command `/50arms connect` and the band's Try again: answers the command's reply. `press`: the button, whose only answer is the band.
 async function connectComputer($: any, press: boolean): Promise<string> {
-  const existing: ComputerConnect | null = await read($, computerConnect)
+  let existing: ComputerConnect | null = await read($, computerConnect)
   const now = await $.clock.now()
+  // a /clear can carry an `asking` whose answer it lost: nothing would ever move it on, so it is dropped and asked anew
+  if (existing?.step === 'asking' && !computerAsks.has(existing.attempt)) {
+    await dropComputer($, existing.attempt)
+    existing = null
+  }
   if (existing !== null && isWatched(existing, now)) {
     await changeComputer($, existing.attempt, c => ({ ...c, closed: false }))
+    // ... and a later step whose timer is gone gets it back
+    if (existing.step !== 'asking' && existing.step !== 'problem' && computerTicker === null) armComputerTicker($, existing.pollMs)
     return existing.step === 'confirm' ? `${OPEN_REPLY} ${askedReply(existing.url, existing.code)}` : OPEN_REPLY
   }
   const attempt = `${now}:${Math.random().toString(36).slice(2)}`
   const refused = mayNotAsk(await read($, view))
   if (refused !== null) {
-    if (press) await update($, computerConnect, () => ({ attempt, closed: false, step: 'problem' as const, problem: 'error' as const, why: refused }))
-    return refused
+    if (press) await update($, computerConnect, () => ({ attempt, closed: false, step: 'problem' as const, problem: 'error' as const, why: refused.words }))
+    return refused.reply
   }
+  computerAsks.add(attempt)
+  try {
+    return await askToConnect($, press, attempt, now)
+  } finally {
+    computerAsks.delete(attempt)
+  }
+}
+
+async function askToConnect($: any, press: boolean, attempt: string, now: number): Promise<string> {
   await update($, computerConnect, cur => (cur !== null && isWatched(cur, now) ? cur : { attempt, closed: false, step: 'asking' as const }))
   if ((await read($, computerConnect))?.attempt !== attempt) return OPEN_REPLY
   // a command's reply says why nothing was asked, and the band keeps nothing; a press has only the band
-  const fail = async (why: string): Promise<string> => {
-    if (press) await endComputer($, attempt, 'error', why)
+  const fail = async ({ reply, words }: CannotAsk): Promise<string> => {
+    if (press) await endComputer($, attempt, 'error', words)
     else await dropComputer($, attempt)
-    return why
+    return reply
   }
   try {
     const docker = await findDocker($)
@@ -2797,7 +2815,8 @@ async function connectComputer($: any, press: boolean): Promise<string> {
       repo: await sessionRepoName($),
     }
     const answer = await api($, 'POST', COMPUTER_REQUESTS_PATH, { body: ask })
-    if (!answer.ok) return fail(answer.status === 403 ? NO_FEATURE : `50 Arms refused the request: ${errText(answer)}`)
+    // only a refusal that names the feature is about the feature: 50 Arms answers 403 for other reasons too
+    if (!answer.ok) return await fail(answer.status === 403 && answer.body?.feature !== undefined ? NO_FEATURE : { reply: `50 Arms refused the request: ${errText(answer)}`, words: SEE_WHY_WORDS })
     const asked = askedOf(answer.body)
     if (asked.state === 'already') {
       await computerConnected($, attempt, { secret, pollMs: COMPUTER_ALREADY_POLL_MS, already: true, ask, machine: asked.machine, until: (await $.clock.now()) + COMPUTER_REQUEST_WORKS_MS })
@@ -2807,7 +2826,7 @@ async function connectComputer($: any, press: boolean): Promise<string> {
     armComputerTicker($, asked.pollMs)
     return askedReply(asked.url, asked.code)
   } catch (err) {
-    return fail(errMessage(err))
+    return fail({ reply: errMessage(err), words: err instanceof AskFault ? err.words : SEE_WHY_WORDS })
   }
 }
 
@@ -2870,7 +2889,7 @@ async function claimComputer($: any, cur: Extract<ComputerConnect, { step: 'conf
     if (!answer.ok && (isSignedOut(answer) || outcomeRevokedBy(answer) !== null)) return endComputer($, cur.attempt, 'error', 'signed out of 50 Arms')
     if (answer.ok) return endComputer($, cur.attempt, 'error', `bad_response: POST ${COMPUTER_CLAIM_PATH}`)
     if (answer.sentence || !isPassing(answer.status)) {
-      const why = answer.status === 404 ? '50 Arms no longer has this request' : answer.status === 403 ? 'your team can no longer connect machines' : errText(answer)
+      const why = answer.status === 404 ? '50 Arms no longer has this request' : answer.status === 403 && answer.body?.feature !== undefined ? 'your team can no longer connect machines' : errText(answer)
       return endComputer($, cur.attempt, 'error', why)
     }
   }
@@ -2889,9 +2908,16 @@ async function claimComputer($: any, cur: Extract<ComputerConnect, { step: 'conf
 
 // The person confirmed: the client is started once. A start a reload cut off is made again (its container then exists already and counts as started).
 async function startComputer($: any, cur: Extract<ComputerConnect, { step: 'confirm' | 'starting' }>, command: string): Promise<void> {
-  const started = (cur.step === 'starting' && cur.started) || computerStarted === cur.secret
-  await changeComputer($, cur.attempt, c => ({ attempt: c.attempt, closed: c.closed, step: 'starting', secret: cur.secret, pollMs: cur.pollMs, docker: cur.docker, started }))
-  if (started || computerStarting === cur.secret) return
+  // judged inside the write: the answer that said `confirmed` may come after the request ended (a failed start), and then nothing is written and nothing started
+  let applied = false
+  let started = false
+  await changeComputer($, cur.attempt, c => {
+    applied = c.step === 'confirm' || c.step === 'starting'
+    if (!applied) return c
+    started = (c.step === 'starting' && c.started) || computerStarted === cur.secret
+    return { attempt: c.attempt, closed: c.closed, step: 'starting', secret: cur.secret, pollMs: cur.pollMs, docker: cur.docker, started }
+  })
+  if (!applied || started || computerStarting === cur.secret) return
   computerStarting = cur.secret
   detach($, 'Starting the 50 Arms client', runClientStart($, cur.attempt, cur.secret, startArgvOf(command, cur.docker)))
 }
@@ -2916,10 +2942,13 @@ async function runClientStart($: any, attempt: string, secret: string, argv: str
       return
     }
     const told = await api($, 'POST', COMPUTER_FAILURE_PATH, { body: { secret, reason: 'start_failed' } })
+    // a toast, because the band says only that the client did not start: nothing else shows that 50 Arms was not told, so that the request and its one-time code stay good there
+    if (!told.ok) $.ui.toast(`50 Arms was not told that the client did not start: ${errText(told)}`.slice(0, FAILURE_TOAST_MAX))
     // a client that connected meanwhile stays: the claims go on and say so
     if (!(told.ok && told.body?.state === 'connected')) await endComputer($, attempt, 'failed')
   } finally {
-    computerStarting = null
+    // an older start that ends late must not free a newer request's lock
+    if (computerStarting === secret) computerStarting = null
   }
 }
 
