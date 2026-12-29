@@ -387,9 +387,16 @@ key, and an error override), `world.eventText[name]` (the old registry event
 names map to catalog keys by `BUNDLE_EVENT_KEY`), `world.deliveryReports`,
 `world.floorSends` and `world.bundleReads`, all in `50arms/tests/plan-kit.tsx`.
 
-The hold, the owed delivery and the reports are tested in
-`50arms/tests/behavior-bundle-hooks.test.tsx`. The pure parts are tested in
-`50arms/tests/bundle-pure.test.tsx`. The moment read has its own tests (see
+The tests are apart by subject, and share `50arms/tests/behavior-bundle-kit.tsx`:
+
+- `behavior-bundle-hooks.test.tsx`: the start texts, a bundle that cannot be had and
+  the reports.
+- `behavior-bundle-role.test.tsx`: the role from `session.bind`.
+- `behavior-bundle-file.test.tsx`: a bundle of the hosted size, read as a file.
+- `behavior-bundle-holds.test.tsx`: a running session's stale, late or signed-out
+  answers, its holds, and its end while it holds.
+
+The pure parts are tested in `50arms/tests/bundle-pure.test.tsx`. The moment read has its own tests (see
 `topic.conversation-moments`).
 
 The `GET /api/reminders/event/:event` route is no longer called. DX-7810 deletes it.

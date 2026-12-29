@@ -107,6 +107,14 @@ retry by another route (DEC-3947).
 - The whole suite (`npm test` with no files) is only for a broad change across many
   parts of the hooks module.
 
+## A test file over ten minutes is killed
+
+Claude Code's plugin test runner kills a `.tsx` file whose run passes 600,000 ms. All its
+results are lost, and the log says `(fail) the file did not load` and `it did not finish`.
+That can be a loop with no `await`, or only a file with too many tests: the same file took
+323 to 511 s in green batch checks and passed 600 s on a busier machine (DLVR-BTCH-947).
+Compare the file's time in earlier runs first, then split a slow file by subject.
+
 ## What is refused
 
 - Never run a test file, `node --test` or `claude plugin test` on the Windows
