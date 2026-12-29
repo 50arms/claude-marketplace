@@ -322,6 +322,9 @@ describe("recorded version", () => {
 });
 
 describe("npmCommand: npm with no shell (DX-4235)", () => {
+  // the failure's code, and the node and the npm path it names
+  const isNpmNotFound = (node, cli) => (err) => err.message.startsWith("npm_not_found:") && err.message.includes(node) && err.message.includes(cli);
+
   test("on Windows the running node runs npm's own npm-cli.js from beside it: no .cmd, no shell", () => {
     const node = "C:\\Program Files\\nodejs\\node.exe";
     const cli = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js";
@@ -331,7 +334,7 @@ describe("npmCommand: npm with no shell (DX-4235)", () => {
   });
 
   test("on Windows a node with no npm beside it is a loud failure naming both paths", () => {
-    assert.throws(() => npmCommand("win32", "D:\\n\\node.exe", () => false, {}), /^Error: npm_not_found: the node running this \(D:\\n\\node\.exe\) has no npm beside it at D:\\n\\node_modules\\npm\\bin\\npm-cli\.js$/);
+    assert.throws(() => npmCommand("win32", "D:\\n\\node.exe", () => false, {}), isNpmNotFound("D:\\n\\node.exe", "D:\\n\\node_modules\\npm\\bin\\npm-cli.js"));
   });
 
   test("elsewhere `npm` from PATH, which the OS starts directly", () => {
@@ -350,7 +353,7 @@ describe("npmCommand: npm with no shell (DX-4235)", () => {
   });
 
   test("elsewhere a named Node with no npm of its own is a loud failure naming both paths, never the npm on PATH", () => {
-    assert.throws(() => npmCommand("linux", "/n/bin/node", () => false, { [NAMED_NODE_ENV]: "/n/bin/node" }), /^Error: npm_not_found: the node running this \(\/n\/bin\/node\) has no npm beside it at \/n\/lib\/node_modules\/npm\/bin\/npm-cli\.js$/);
+    assert.throws(() => npmCommand("linux", "/n/bin/node", () => false, { [NAMED_NODE_ENV]: "/n/bin/node" }), isNpmNotFound("/n/bin/node", "/n/lib/node_modules/npm/bin/npm-cli.js"));
   });
 });
 

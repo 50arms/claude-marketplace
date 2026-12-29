@@ -58,12 +58,12 @@ for (const surface of SURFACES) {
     })
 
     // CP-146 (DEC-1453): the sign-in and outage floor is more than the hold lines: what to do when the session is not connected to 50 Arms, and how to report an error to the person
-    test('the floor send carries the relay failure lines, the revoke and sign-in notes, the expired permission, the failed report, the foreground-lock notice and the disk fault lines, each with its placeholders and no one session value', async ($, on) => {
+    test('the floor send carries the relay failure lines, the revoke and sign-in notes, the expired permission, the failed report, the foreground-lock notice, the disk fault lines and the missing Node, each with its placeholders and no one session value', async ($, on) => {
       const d = await started($, on)
       await firstPrompt($, 'startup')
       await d.clock.settle()
       const sent = d.world.floorSends[0].body.lines as { reason: string; event: string; text: string }[]
-      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable', 'card_type_base']
+      const NOTICE_REASONS = ['relay_stopped', 'relay_refused', 'relay_delayed', 'relay_stalled', 'revoke_note', 'revoke_note_failed', 'sign_in_note_no_target', 'sign_in_note_refused', 'sign_in_note_connected', 'sign_in_approved', 'sign_in_approved_no_target', 'sign_in_denied', 'sign_in_expired', 'permission_expired', 'report_failed', 'foreground_lock', 'disk_check_failed', 'disk_floors_unavailable', 'node_missing', 'card_type_base']
       for (const reason of NOTICE_REASONS) {
         const line = sent.find(l => l.reason === reason)
         expect(line, `the floor send lacks ${reason}`).toBeDefined()
@@ -74,6 +74,7 @@ for (const surface of SURFACES) {
       expect(sent.find(l => l.reason === 'relay_stopped')!.text).toContain('{{slot:detail}}')
       expect(sent.find(l => l.reason === 'sign_in_denied')!.text).toContain('{{slot:code}}')
       expect(sent.find(l => l.reason === 'disk_check_failed')!.text).toContain('{{slot:detail}}')
+      expect(sent.find(l => l.reason === 'node_missing')!.text).toContain('{{slot:node_path}}')
       // the set sent is the set the plugin holds, one line per (reason, event)
       expect(sent).toEqual(floorLines())
       // CP-196: no line is reported under an event 50 Arms' catalog retires

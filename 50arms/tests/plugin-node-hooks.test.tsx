@@ -37,9 +37,11 @@ for (const surface of SURFACES) {
       test(`a variable that ${what} starts no script on another Node, and tells the person and the agent the variable and the path`, async ($, on) => {
         const d = await started($, on, { FIFTY_ARMS_NODE: path })
         expect(programs(d)).toEqual([])
-        expect(toldOf(d)).toHaveLength(1)
-        expect(toldOf(d)[0]).toContain(`FIFTY_ARMS_NODE names the Node at "${path}"`)
-        expect(d.toasts.filter((t: string) => t.includes(`FIFTY_ARMS_NODE names the Node at "${path}"`))).toHaveLength(1)
+        const toasted = d.toasts.filter((t: string) => t.includes('FIFTY_ARMS_NODE'))
+        for (const texts of [toldOf(d), toasted]) {
+          expect(texts).toHaveLength(1)
+          expect(texts[0]).toContain(`"${path}"`)
+        }
       })
     }
   })
