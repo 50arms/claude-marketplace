@@ -2,7 +2,7 @@
 id: topic.team-agent-and-band
 type: Topic
 title: "The session's team agent and the plan band: what the band shows, Disconnect and Revoke, the one connect tool, the title lock, toasts, start-up and the machine's registration"
-summary: "How a 50 Arms session signs in as a team agent and what the band draws for it, the two band buttons, the agent gate, the title lock, when a toast is allowed, the start-up record and machine registration."
+summary: "How a 50 Arms session signs in as a team agent and what the band draws for it, the two band buttons, the agent gate, the title lock, when a toast is allowed, the start-up record, machine registration and connecting this computer."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
@@ -16,6 +16,7 @@ rules:
   - "A toast is kept only for an event with no other visual indicator. A new toast names the event it is for and why nothing else shows it."
   - "A step that is only not up yet is never a toast. Every start-up step reports to the one startupControl record."
   - "The only session_connect a timer may make is the registration watch's, with registration_only: true."
+  - "The one-time code of /50arms connect, the secret behind it, the start command and Docker's error text are never shown, prompted, toasted, stored outside $.state or reported."
 watch_out_for:
   - "Which session id the MCP sends on a /clear's end is UNVERIFIED live."
   - "The plugin names no MCP version. The registry's latest decides which MCP a session runs, so release this plugin right after latest moves to the first MCP that has session_connect."
@@ -31,8 +32,8 @@ Every Claude Code session on a machine that uses 50 Arms can sign in to the
 row above the prompt, that says who the session is and what it holds, and it
 keeps the sign-in, the holding and the title of the session true. This page
 explains the band, its two buttons, the agent gate, how the agent is released,
-the one connect tool, the title lock, the rules for toasts, the start-up record
-and the machine's registration. The code is `50arms/hooks/register.tsx` (every
+the one connect tool, the title lock, the rules for toasts, the start-up record,
+the machine's registration and `/50arms connect`. The code is `50arms/hooks/register.tsx` (every
 `$` call) and `50arms/hooks/plan/*` (pure drawing, shaping and constants).
 
 ## What the band shows (DX-5554)
@@ -53,6 +54,10 @@ cannot fetch, and the desktop has no image element for a URL.
 A session holding a card draws that card's checklist progress as the plan donut. It
 reads `GET /api/issues/<id>` with `fields {checklists: true}`; the donut is the items
 with status `passing` over all items, and none is drawn for a card without items.
+
+The band holds sign-in, the plan and Disconnect (operator, 2026-10-22). Two things
+join it only while a person has a step: events held until a message is sent, and
+connecting this computer (below), which leaves once it is done.
 
 ## Two band buttons, two jobs
 
@@ -211,3 +216,58 @@ A machine must be registered with 50 Arms before a session on it can sign in.
   and starts the same watch.
 - It needs a platform MCP that accepts `registration_only` (0.1.449 or later).
 - Tests: `50arms/tests/plan-machine-registration.test.tsx`.
+
+## Connecting this computer (`/50arms connect`)
+
+The **client** is a program run in Docker that connects a computer to 50 Arms, so agents
+can run on it without a window. A person in Claude Code connects the computer they are on
+by typing `/50arms connect`. The plugin does every step itself, so the agent takes no part
+and the one-time code never enters the conversation. The pure part is
+`50arms/hooks/plan/computer.ts`; every call is in `register.tsx`.
+
+1. A session that may not ask (signed out, or with no team agent) is told why in the
+   command's reply and nothing is asked. A press of the band's button has no reply, so the
+   band says the next step in a few whole words.
+2. `docker version` runs first, on the PATH and then where Docker installs itself (a Docker
+   installed while Claude Code is open is not on the running process's PATH).
+3. The plugin makes a secret and posts it with the computer's machine secret (read, never
+   written, from `<home>/.config/danxbot/machine-secrets/`), name, system, Docker version and
+   the session's ready repo (null when 50 Arms holds none, as for a session connected
+   straight to a card or plan) to `POST /api/computer-requests`. A team without the `workers`
+   feature is refused: the words about it are given only when the refusal names a `feature`.
+4. The band shows a link and a code. The person confirms in 50 Arms.
+5. The plugin claims the request every `poll_ms`. Once confirmed, the answer holds the
+   `docker run` command with the code in it, which the plugin runs once with no shell,
+   streamed (the first download of the image can pass ten minutes), and drops. A failed start
+   is reported as `start_failed` only. A report 50 Arms does not take is told in a toast,
+   because the request and its code then stay good there. The client is started only while
+   the request still waits for it, so a `confirmed` answer that arrives late starts nothing.
+
+A waiting request ends on a refusal or an answer in no known shape (a passing failure is
+asked again), the claim and the repeated ask of a connected computer alike: the band says
+a few words and a toast carries 50 Arms' whole reason.
+
+The part is one more piece of the plan's line, drawn only while this happens. The plan's
+side and the connection then wrap inside a box of their own, a long name cut first, and the
+controls stand beside it so the close mark keeps the top right corner:
+
+| State | Words | Also shown |
+| --- | --- | --- |
+| Asking | Asking 50 Arms | |
+| Waiting for the person | Connect computer | `Confirm in 50 Arms` link, the code |
+| Starting | Starting the client | |
+| Connected | Computer connected (or Already connected) | `Sign in on the machine`, or `Open machine` once somebody signed in; it leaves a minute after that, or after an hour when nobody signs in |
+| Docker | No Docker here, Docker is not running, Docker refused this user | `Get Docker` (first only), `Try again` |
+| Over | Request ended (`Ask again`), Not connected (denied), Client did not start (`Try again`) | |
+
+- A problem stays until the person tries again or closes the band. Closing the band ends
+  the part; a request still waiting goes on being claimed unseen, because only its claims
+  tell that the person confirmed, and the client is still started.
+- One request is open at a time: the command typed again shows it. It also gives a request
+  whose timer is gone its timer back, and asks anew for one still marked as asking with no
+  ask running (a `/clear` can lose an answer).
+- The request is an atom (`computerConnect`), so a `/clear` and a reload of the plugin go on
+  with it; a start a reload cut off is made again, and a container name already in use
+  means it was started. The old copy reports no failed start: a reload stops the program and
+  every later call of that copy is refused (EV-3270).
+- Tests: `50arms/tests/computer-connect.test.tsx`, `computer-band.test.tsx`.

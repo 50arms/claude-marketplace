@@ -9,4 +9,5 @@ export type Handlers = {
   disconnect: (hold: BandHold) => Promise<unknown>
   revoke: (hold: BandHold) => Promise<unknown>
   signIn: () => Promise<unknown>
+  connectComputer: () => Promise<unknown>
 }

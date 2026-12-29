@@ -54,6 +54,8 @@ const personStops = {
   },
 }
 export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
+/** `test` with the plugin's `userConfig` values standing as `userConfig`. */
+export const testWithOptions = (userConfig: Record<string, unknown>) => makeTest((name, options, body) => (baseTest as any)(name, { ...options, options: userConfig }, body))
 
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x
@@ -507,6 +509,13 @@ export function dashboard(
     readyMark: null as string | null,
     agentClaim: null as object | null,
     clearedReports: [] as string[],
+    // `/50arms connect`: what the three computer-request routes answer (a test scripts another with `routeAnswers`), how the spawned client start ends, and
+    // the system the computer says it runs (`hostSystem`)
+    computerAsk: { ok: true, state: 'asked', url: 'https://app.example.test/connect/computer/abc', confirm_code: '7KQ2-M9', poll_ms: 3_000, expires_at: '2026-10-03T09:00:00.000Z' } as object,
+    computerClaim: { state: 'waiting' } as object,
+    computerFailure: { ok: true, state: 'failed' } as object,
+    hostSystem: { sysname: 'Windows_NT', release: '10.0.26300' },
+    spawnAnswer: { code: 0 } as { code: number; stderr?: string; throws?: string; hold?: Promise<void> },
     clearedRefusal: null as { status: number; body: any } | null,
     // the agent the next plan-less claim hands out, when not the one it held
     agentNext: null as { id: number; name: string; avatar_url: null } | null,
@@ -807,6 +816,9 @@ export function dashboard(
     const answers = world.routeAnswers[`${method} ${path}`]
     const scripted = typeof answers === 'function' ? answers(body) : answers
     if (scripted !== undefined && scripted !== null) return reply(scripted.body, scripted.status)
+    if (method === 'POST' && path === '/api/computer-requests') return reply(world.computerAsk)
+    if (method === 'POST' && path === '/api/computer-requests/claim') return reply(world.computerClaim)
+    if (method === 'POST' && path === '/api/computer-requests/failure') return reply(world.computerFailure)
     if (method === 'GET' && path === '/api/plan-sessions/me') {
       // DX-4233: GET /api/plan-sessions/me answers this as its body, whatever its shape (a string makes the plugin's session read throw)
       if (world.plansBody !== undefined) return reply(world.plansBody)
@@ -2038,12 +2050,18 @@ export function dashboard(
     if (world.agentsUnreadable) throw new Error('agent list unavailable')
     return { value: world.agents } as any
   })
-  // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
+  // every `$.process.spawn` the plugin makes, as its argv: the one child it spawns starts the 50 Arms client of `/50arms connect`. `world.spawnAnswer` says what it writes to
+  // stderr and how it ends (`hold` keeps it running until it resolves)
   const spawns: string[][] = []
   on('process.spawn', async function* (_$: any, e: any) {
     spawns.push([...e.argv])
-    return { value: { code: 0, signal: null } }
+    const answer = world.spawnAnswer
+    if (answer.throws !== undefined) throw new Error(answer.throws)
+    if (answer.stderr !== undefined) yield { stream: 'stderr', text: answer.stderr }
+    await answer.hold
+    return { value: { code: answer.code, signal: null } }
   } as any)
+  on('session.machine', () => ({ value: { ...world.hostSystem, machine: 'x86_64', packageManagers: [], runtimes: [] } }) as any)
   // what the engine draws above the prompt when no plugin does: nothing
   on('ui.render', { component: 'AbovePrompt' }, ($: any, e: any) => {
     const { Box } = $.ui.resolve(e)
