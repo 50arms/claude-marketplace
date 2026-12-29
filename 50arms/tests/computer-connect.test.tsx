@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // the started program's arguments.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, testWithOptions, DASHBOARD_URL, browserCalls, dashboard, engineClears, answerEngineClear, CLASSIFIER_REFUSAL, CLEARED_SESSION_ID, forceRefresh, holdAgent, linksOf, sha256Hex, startSession } from './plan-kit'
+import { test, testWithOptions, DASHBOARD_URL, browserCalls, dashboard, engineClears, answerEngineClear, CLASSIFIER_REFUSAL, CLEARED_SESSION_ID, CLOCK_START, forceRefresh, holdAgent, linksOf, sha256Hex, startSession } from './plan-kit'
 
 const MACHINE_SECRET = 'm'.repeat(64)
 const CODE = 'CODE-abc123'
@@ -485,7 +485,13 @@ describe('the start', () => {
 
   test('a start that takes longer than ten minutes is neither cut off nor reported', async ($, on) => {
     let finish!: () => void
-    const d = await confirmed($, on, { code: 0, hold: new Promise<void>(r => { finish = r }) })
+    const d = await ready($, on)
+    d.world.spawnAnswer = { code: 0, hold: new Promise<void>(r => { finish = r }) }
+    // a slower cadence: the eleven minutes are a few claims
+    d.world.computerAsk = { ...(d.world.computerAsk as object), poll_ms: 120_000 }
+    await connect($)
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d, 120_000)
     await tick(d, 11 * 60_000)
     expect(posts(d, FAILURE)).toHaveLength(0)
     expect(d.spawns).toHaveLength(1)
@@ -607,6 +613,14 @@ describe('one request', () => {
     expect(held).toMatchObject({ step: 'starting', secret: posts(d, ASK)[0].body.secret, pollMs: 3_000, docker: 'docker', started: true })
   })
 
+  test('a computer that connected with nobody signed in is looked at for an hour', async ($, on) => {
+    const d = await ready($, on)
+    await connect($)
+    d.world.computerClaim = { state: 'connected', machine: MACHINE(false) }
+    await tick(d)
+    expect(d.stateWrites.filter((w: any) => w.key === 'computerConnect').at(-1)!.value).toMatchObject({ step: 'connected', until: d.clock.now() + 3_600_000 })
+  })
+
   test('a /clear goes on with the same secret, and the client is started once, also after the confirmation', async ($, on) => {
     answerEngineClear(on)
     const d = await ready($, on, { stateSteps: true })
@@ -664,6 +678,18 @@ describe('a reload of the plugin', () => {
       expect(d.spawns).toHaveLength(starts)
     })
   }
+
+  test('a connected computer nobody signs in on leaves the band once the time to look for a sign-in is over, with no more claims', async ($, on) => {
+    const d = await reloaded($, on, { ...HELD, step: 'connected', secret: 'c'.repeat(48), already: false, ask: null, machine: MACHINE(false), until: CLOCK_START + 60_000, goneAt: null })
+    d.world.computerClaim = { state: 'connected', machine: MACHINE(false) }
+    await tick(d)
+    expect(await words($)).toContain('Computer connected')
+    await tick(d, 60_000)
+    expect(await words($)).not.toContain('Computer connected')
+    const count = posts(d, CLAIM).length
+    await tick(d, 9_000)
+    expect(posts(d, CLAIM)).toHaveLength(count)
+  })
 
   test('a request cut off while asking is dropped, so the command asks anew', async ($, on) => {
     const d = await reloaded($, on, { attempt: 'cut', closed: false, step: 'asking' })

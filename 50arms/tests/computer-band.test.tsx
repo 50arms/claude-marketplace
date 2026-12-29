@@ -93,37 +93,22 @@ for (const surface of SURFACES) {
     test('a connected machine with no sign-in links to sign in and stays; once signed in it leaves a minute later', async ($, on) => {
       const d = await ready($, on, surface)
       const ui = await mount($, surface)
+      // a slower cadence: the minutes below are a few claims
+      d.world.computerAsk = { ...(d.world.computerAsk as object), poll_ms: 15_000 }
       await connect($)
       d.world.computerClaim = { state: 'connected', machine: MACHINE(false) }
-      await tick(d)
+      await tick(d, 15_000)
       expect(await link(ui, 'sign-in-machine')).toMatchObject({ label: 'Sign in on the machine ↗', href: URL })
       await tick(d, 120_000)
       expect(await texts(ui)).toContain('Computer connected')
       d.world.computerClaim = { state: 'connected', machine: MACHINE(true) }
-      await tick(d)
+      await tick(d, 15_000)
       expect(await link(ui, 'open-machine')).toMatchObject({ href: URL })
       const count = claims(d)
-      await tick(d, 54_000)
+      await tick(d, 45_000)
       expect(await texts(ui)).toContain('Computer connected')
-      await tick(d, 9_000)
+      await tick(d, 15_000)
       expect(await texts(ui)).not.toContain('Computer connected')
-      expect(claims(d)).toBe(count)
-    })
-
-    test('a connected machine nobody signs in on leaves the band after an hour, with no more claims', async ($, on) => {
-      const d = await ready($, on, surface)
-      const ui = await mount($, surface)
-      // a long cadence: the hour is some sixty claims
-      d.world.computerAsk = { ...(d.world.computerAsk as object), poll_ms: 60_000 }
-      await connect($)
-      d.world.computerClaim = { state: 'connected', machine: MACHINE(false) }
-      await tick(d, 60_000)
-      await tick(d, 3_540_000)
-      expect(await texts(ui)).toContain('Computer connected')
-      await tick(d, 120_000)
-      expect(await texts(ui)).not.toContain('Computer connected')
-      const count = claims(d)
-      await tick(d, 180_000)
       expect(claims(d)).toBe(count)
     })
 

@@ -509,7 +509,8 @@ export function dashboard(
     readyMark: null as string | null,
     agentClaim: null as object | null,
     clearedReports: [] as string[],
-    // `/50arms connect`: what the three computer-request routes answer (a test scripts another with `routeAnswers`), and how the spawned client start ends
+    // `/50arms connect`: what the three computer-request routes answer (a test scripts another with `routeAnswers`), how the spawned client start ends, and
+    // the system the computer says it runs (`hostSystem`)
     computerAsk: { ok: true, state: 'asked', url: 'https://app.example.test/connect/computer/abc', confirm_code: '7KQ2-M9', poll_ms: 3_000, expires_at: '2026-10-03T09:00:00.000Z' } as object,
     computerClaim: { state: 'waiting' } as object,
     computerFailure: { ok: true, state: 'failed' } as object,
