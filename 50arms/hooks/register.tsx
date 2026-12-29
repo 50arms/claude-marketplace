@@ -2871,30 +2871,52 @@ async function computerTick($: any): Promise<void> {
 
 // An `already` answer stored no request, so there is nothing to claim: the same secret asks again, to see whether somebody has signed in.
 async function watchAlready($: any, cur: Extract<ComputerConnect, { step: 'connected' }>): Promise<void> {
-  const answer = await api($, 'POST', COMPUTER_REQUESTS_PATH, { body: cur.ask! })
-  if (!answer.ok) {
-    if (!isPassing(answer.status) || isSignedOut(answer)) await endComputer($, cur.attempt, 'error', errText(answer))
-    return
-  }
-  const asked = askedOf(answer.body)
+  const asked = await judgeWaited($, cur.attempt, COMPUTER_REQUESTS_PATH, await api($, 'POST', COMPUTER_REQUESTS_PATH, { body: cur.ask! }), askedOf)
+  if (asked === 'over' || asked === 'again') return
   // the machine's client is gone: the computer is no longer the connected one the band named
   if (asked.state !== 'already') return dropComputer($, cur.attempt)
   await computerConnected($, cur.attempt, { ...cur, machine: asked.machine })
 }
 
-async function claimComputer($: any, cur: Extract<ComputerConnect, { step: 'confirm' | 'starting' | 'connected' }>): Promise<void> {
-  const answer = await api($, 'POST', COMPUTER_CLAIM_PATH, { body: { secret: cur.secret } })
-  const claim = answer.ok ? claimOf(answer.body) : null
-  if (claim === null) {
-    if (!answer.ok && (isSignedOut(answer) || outcomeRevokedBy(answer) !== null)) return endComputer($, cur.attempt, 'error', 'signed out of 50 Arms')
-    if (answer.ok) return endComputer($, cur.attempt, 'error', `bad_response: POST ${COMPUTER_CLAIM_PATH}`)
-    if (answer.sentence || !isPassing(answer.status)) {
-      const why = answer.status === 404 ? '50 Arms no longer has this request' : answer.status === 403 && answer.body?.feature !== undefined ? 'your team can no longer connect machines' : errText(answer)
-      return endComputer($, cur.attempt, 'error', why)
-    }
+// The request is over for a reason 50 Arms words in more than the band holds: the band says `words`, the toast the whole reason.
+async function endToldComputer($: any, attempt: string, words: string, why: string): Promise<void> {
+  if ((await read($, computerConnect))?.attempt !== attempt) return
+  // a toast, because the band has room for a few words: nothing else shows 50 Arms' reason for ending the request, and no command reply carries it
+  $.ui.toast(`Connecting this computer ended: ${why}`)
+  await endComputer($, attempt, 'error', words)
+}
+
+// The one judge of an answer a waiting request gets, the claim's and the repeated ask's alike: what `readBody` makes of it; 'again' after a passing failure;
+// 'over' once the request was ended for it.
+async function judgeWaited<T extends object>($: any, attempt: string, path: string, answer: Api, readBody: (body: unknown) => T | null): Promise<T | 'again' | 'over'> {
+  if (isSignedOut(answer) || outcomeRevokedBy(answer) !== null) {
+    await endComputer($, attempt, 'error', 'signed out of 50 Arms')
+    return 'over'
   }
-  if (cur.step === 'confirm' && (claim === null || claim.state === 'waiting') && (await $.clock.now()) >= cur.expiresAt) return endComputer($, cur.attempt, 'ended')
-  if (claim === null || claim.state === 'waiting') return
+  if (!answer.ok) {
+    if (!answer.sentence && isPassing(answer.status)) return 'again'
+    // the claim route names a lost feature in `refusal`, the ask route in `feature`
+    if (answer.status === 404) await endComputer($, attempt, 'error', '50 Arms no longer has this request')
+    else if (answer.status === 403 && (answer.body?.refusal === 'feature_lost' || answer.body?.feature !== undefined)) await endComputer($, attempt, 'error', 'your team can no longer connect machines')
+    else await endToldComputer($, attempt, '50 Arms refused it', errText(answer))
+    return 'over'
+  }
+  let why = `bad_response: POST ${path} answered in no known shape`
+  try {
+    const made = readBody(answer.body)
+    if (made !== null) return made
+  } catch (err) {
+    why = errMessage(err)
+  }
+  await endToldComputer($, attempt, 'an unreadable answer from 50 Arms', why)
+  return 'over'
+}
+
+async function claimComputer($: any, cur: Extract<ComputerConnect, { step: 'confirm' | 'starting' | 'connected' }>): Promise<void> {
+  const claim = await judgeWaited($, cur.attempt, COMPUTER_CLAIM_PATH, await api($, 'POST', COMPUTER_CLAIM_PATH, { body: { secret: cur.secret } }), claimOf)
+  if (claim === 'over') return
+  if (cur.step === 'confirm' && (claim === 'again' || claim.state === 'waiting') && (await $.clock.now()) >= cur.expiresAt) return endComputer($, cur.attempt, 'ended')
+  if (claim === 'again' || claim.state === 'waiting') return
   if (claim.state === 'denied' || claim.state === 'ended' || claim.state === 'failed') return endComputer($, cur.attempt, claim.state)
   if (claim.state === 'confirmed') {
     if (cur.step === 'connected') return

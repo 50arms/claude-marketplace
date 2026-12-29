@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // the started program's arguments.
 import { describe, expect } from 'claude-code/testing'
 
-import { test, testWithOptions, DASHBOARD_URL, browserCalls, dashboard, engineClears, answerEngineClear, holdAgent, linksOf, sha256Hex, startSession } from './plan-kit'
+import { test, testWithOptions, DASHBOARD_URL, browserCalls, dashboard, engineClears, answerEngineClear, CLEARED_SESSION_ID, forceRefresh, holdAgent, linksOf, sha256Hex, startSession } from './plan-kit'
 
 const MACHINE_SECRET = 'm'.repeat(64)
 const CODE = 'CODE-abc123'
@@ -74,6 +74,7 @@ describe('the request and the start', () => {
     const d = await ready($, on)
     delete d.world.files[SECRET_FILE]
     expect(await connect($)).toContain('cannot be used')
+    expect(d.world.files[SECRET_FILE]).toBeUndefined()
     const unusable = ['not json', '{"schemaVersion":2}', secretRecord('http://elsewhere.example', MACHINE_SECRET), secretRecord(DASHBOARD_URL, 'short')]
     for (const text of unusable) {
       d.world.files[SECRET_FILE] = text
@@ -130,6 +131,23 @@ describe('the request and the start', () => {
     await ui.press({ key: 'computer-retry' })
     expect(await texts(ui)).toContain('Not connected: type /50arms connect to see why')
   })
+
+  for (const [name, change, said] of [
+    ['is signed out', async ($: any, d: any) => { d.world.signedOut = 'lapsed'; await forceRefresh($, d) }, 'sign in first'],
+    ['holds no team agent', async ($: any, d: any) => { d.world.agent = null; await forceRefresh($, d) }, 'get a team agent first'],
+    ['has a team without the workers feature', async (_$: any, d: any) => { d.world.routeAnswers[`POST ${ASK}`] = { status: 403, body: { feature: 'workers' } } }, 'ask 50 Arms for the workers feature'],
+  ] as const) {
+    test(`a press in a session that ${name} draws the next step`, async ($, on) => {
+      const d = await ready($, on)
+      d.world.processes.docker = { exitCode: 1, stdout: '', stderr: 'error during connect' }
+      await connect($)
+      d.world.processes.docker = { stdout: '29.1.1\n' }
+      await change($, d)
+      const ui = await band($)
+      await ui.press({ key: 'computer-retry' })
+      expect(await texts(ui)).toContain(`Not connected: ${said}`)
+    })
+  }
 
   test('a press with an unusable secret file draws the short words, the command replies in full', async ($, on) => {
     const d = await ready($, on)
@@ -271,10 +289,12 @@ describe('waiting for the answer', () => {
     expect(await words($)).toContain('Request ended')
   })
 
-  for (const [name, arrange, said] of [
-    ['a lost workers feature', (d: any) => void (d.world.routeAnswers[`POST ${CLAIM}`] = { status: 403, body: { feature: 'workers' } }), 'your team can no longer connect machines'],
-    ['a signed-out session', (d: any) => void (d.world.signedOut = 'lapsed'), 'signed out of 50 Arms'],
-    ['an answer with an unknown state', (d: any) => void (d.world.computerClaim = { state: 'weird' }), 'bad_response'],
+  const claimRefused = (status: number, body: object) => (d: any) => void (d.world.routeAnswers[`POST ${CLAIM}`] = { status, body })
+  for (const [name, arrange, said, toasted] of [
+    ['a lost workers feature', claimRefused(403, { error: 'this team does not have the workers feature', refusal: 'feature_lost' }), 'your team can no longer connect machines', null],
+    ['a signed-out session', (d: any) => void (d.world.signedOut = 'lapsed'), 'signed out of 50 Arms', null],
+    ['another refusal', claimRefused(409, { error: 'the claim boom' }), '50 Arms refused it', 'the claim boom'],
+    ['an answer with an unknown state', (d: any) => void (d.world.computerClaim = { state: 'weird' }), 'an unreadable answer from 50 Arms', 'bad_response'],
   ] as const) {
     test(`${name} ends the request with a stated failure and no more claims`, async ($, on) => {
       const d = await ready($, on)
@@ -282,6 +302,9 @@ describe('waiting for the answer', () => {
       arrange(d)
       await tick(d)
       expect(await words($)).toContain(said)
+      const told = d.toasts.filter((t: string) => t.startsWith('Connecting this computer ended'))
+      expect(told).toHaveLength(toasted === null ? 0 : 1)
+      if (toasted !== null) expect(told[0]).toContain(toasted)
       const count = posts(d, CLAIM).length
       await tick(d, 9_000)
       expect(posts(d, CLAIM)).toHaveLength(count)
@@ -441,6 +464,105 @@ describe('one request', () => {
     expect(posts(d, ASK)).toHaveLength(1)
   })
 
+  test('the command typed again while the first request is still being made makes no second one', async ($, on) => {
+    let answerAsk!: () => void
+    const d = await ready($, on)
+    d.world.apiHolds.push({ method: 'POST', path: ASK, hold: new Promise<void>(r => { answerAsk = r }) })
+    const first = connect($)
+    await d.clock.settle()
+    expect(await connect($)).toContain('open already')
+    answerAsk()
+    await first
+    expect(posts(d, ASK)).toHaveLength(1)
+  })
+
+  test('the command gives a waiting request whose timer is gone its timer back', async ($, on) => {
+    const d = dashboard(on, { stateSteps: true })
+    await startSession($, d, 'desktop')
+    d.seedState('computerConnect', { attempt: 'idle', closed: false, step: 'confirm', secret: 't'.repeat(48), url: 'https://app.example.test/c', code: 'AAAA-11', pollMs: 3_000, expiresAt: Date.parse('2026-10-03T09:00:00.000Z'), docker: 'docker' })
+    expect(await connect($)).toContain('open already')
+    await tick(d)
+    expect(posts(d, CLAIM).at(-1).body).toEqual({ secret: 't'.repeat(48) })
+  })
+
+  test('an older start that ends late frees nothing of the newer request: its client is not started twice', async ($, on) => {
+    let endFirst!: () => void
+    let endSecond!: () => void
+    const d = await ready($, on)
+    d.world.spawnAnswer = { code: 0, hold: new Promise<void>(r => { endFirst = r }) }
+    await connect($)
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d)
+    d.world.computerClaim = { state: 'ended' }
+    await tick(d)
+    d.world.spawnAnswer = { code: 0, hold: new Promise<void>(r => { endSecond = r }) }
+    d.world.computerClaim = { state: 'waiting' }
+    await (await band($)).press({ key: 'computer-retry' })
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d)
+    expect(d.spawns).toHaveLength(2)
+    endFirst()
+    await d.clock.settle()
+    await tick(d)
+    expect(d.spawns).toHaveLength(2)
+    endSecond()
+    await d.clock.settle()
+  })
+
+  test('a start that ends while a /clear has emptied the state is not made again', async ($, on) => {
+    let endStart!: () => void
+    answerEngineClear(on)
+    const d = await ready($, on, { stateSteps: true })
+    d.world.spawnAnswer = { code: 0, hold: new Promise<void>(r => { endStart = r }) }
+    await connect($)
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d)
+    // the clear reads the state (not started yet), and the start ends before the new conversation writes it back
+    await $.session.end({ reason: 'clear', sessionId: d.world.sessionId } as any)
+    d.wipeState()
+    endStart()
+    await d.clock.settle()
+    d.world.sessionId = CLEARED_SESSION_ID
+    await $.classic.SessionStart({ source: 'clear', cwd: '/work', session_id: CLEARED_SESSION_ID, transcript_path: '/work/cleared.jsonl' })
+    await d.clock.settle()
+    await tick(d)
+    await tick(d)
+    expect(d.spawns).toHaveLength(1)
+  })
+
+  for (const [name, late] of [['a refusal of the old request', { state: 'ended' }], ['a connection of the old request', { state: 'connected', machine: MACHINE(false) }]] as const) {
+    test(`${name} that arrives after a new request was made neither stops nor replaces it`, async ($, on) => {
+      let failStart!: () => void
+      let answerClaim!: () => void
+      const d = await ready($, on)
+      d.world.spawnAnswer = { code: 125, hold: new Promise<void>(r => { failStart = r }) }
+      await connect($)
+      d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+      await tick(d)
+      d.world.apiHolds.push({ method: 'POST', path: CLAIM, hold: new Promise<void>(r => { answerClaim = r }) })
+      await tick(d)
+      failStart()
+      await d.clock.settle()
+      await (await band($)).press({ key: 'computer-retry' })
+      d.world.computerClaim = late
+      answerClaim()
+      await d.clock.settle()
+      d.world.computerClaim = { state: 'waiting' }
+      await tick(d)
+      expect(await words($)).toContain('Connect computer')
+      expect(posts(d, CLAIM).at(-1).body).toEqual({ secret: posts(d, ASK).at(-1).body.secret })
+    })
+  }
+
+  test('a started client is left in the state as started, which is what a reload reads', async ($, on) => {
+    const d = await ready($, on)
+    await connect($)
+    d.world.computerClaim = { state: 'confirmed', command: COMMAND }
+    await tick(d)
+    const held = d.stateWrites.filter((w: any) => w.key === 'computerConnect').at(-1)!.value
+    expect(held).toMatchObject({ step: 'starting', secret: posts(d, ASK)[0].body.secret, pollMs: 3_000, docker: 'docker', started: true })
+  })
+
   test('a /clear goes on with the same secret, and the client is started once, also after the confirmation', async ($, on) => {
     answerEngineClear(on)
     const d = await ready($, on, { stateSteps: true })
@@ -554,6 +676,32 @@ describe('the machine after it connected', () => {
     await tick(d, 63_000)
     expect(await words($)).not.toContain('Already connected')
   })
+
+  test('a repeated ask answered with a passing failure keeps the line and asks again', async ($, on) => {
+    const d = await already($, on)
+    d.world.routeAnswers[`POST ${ASK}`] = { status: 503, body: {} }
+    await tick(d)
+    expect(await words($)).toContain('Already connected')
+    const count = posts(d, ASK).length
+    await tick(d)
+    expect(posts(d, ASK).length).toBeGreaterThan(count)
+  })
+
+  for (const [name, answer, said, toasted] of [
+    ['a refusal', { status: 409, body: { error: 'the watch boom' } }, '50 Arms refused it', 'the watch boom'],
+    ['an answer in no known shape', { status: 200, body: {} }, 'an unreadable answer from 50 Arms', 'bad_response'],
+  ] as const) {
+    test(`a repeated ask answered with ${name} ends it, with the reason in a toast`, async ($, on) => {
+      const d = await already($, on)
+      d.world.routeAnswers[`POST ${ASK}`] = answer
+      await tick(d)
+      expect(await words($)).toContain(`Not connected: ${said}`)
+      expect(d.toasts.filter((t: string) => t.includes(toasted))).toHaveLength(1)
+      const count = posts(d, ASK).length
+      await tick(d, 9_000)
+      expect(posts(d, ASK)).toHaveLength(count)
+    })
+  }
 
   test('the part goes when 50 Arms no longer answers already', async ($, on) => {
     const d = await already($, on)

@@ -243,6 +243,10 @@ and the one-time code never enters the conversation. The pure part is
    because the request and its code then stay good there. The client is started only while
    the request still waits for it, so a `confirmed` answer that arrives late starts nothing.
 
+A waiting request ends on a refusal or an answer in no known shape (a passing failure is
+asked again), the claim and the repeated ask of a connected computer alike: the band says
+a few words and a toast carries 50 Arms' whole reason.
+
 The part is one more piece of the plan's line, drawn only while this happens. The plan's
 side and the connection then wrap inside a box of their own, a long name cut first, and the
 controls stand beside it so the close mark keeps the top right corner:

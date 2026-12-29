@@ -98,7 +98,6 @@ export function renderBand(
     ...(showBadge ? [{ label: badge, isButton: false }] : []),
     ...(permission !== null ? [{ label: permissionLabel, isButton: false }] : []),
     ...(permission !== null ? [{ label: codeLabel(permission.newest), isButton: false }] : []),
-    ...(computer === null ? [] : [{ label: `● ${computer.words}`, isButton: false }, ...computer.links.map(l => ({ label: l.label, isButton: false })), ...(computer.code === null ? [] : [{ label: computer.code, isButton: false }]), ...(computer.retry === null ? [] : [{ label: computer.retry, isButton: true }])]),
     ...(disconnectOffered ? [{ label: disconnectShown, isButton: true }] : []),
     ...(revokeOffered ? [{ label: revokeShown, isButton: true }] : []),
     { label: CLOSE_LABEL, isButton: true },
@@ -195,15 +194,19 @@ export function renderBand(
             {needsYouBox}
             {nameBox}
           </Box>
-          <Box key="computer" flexDirection="row" flexWrap="wrap" flexShrink={1} minWidth={0} gap={1}>
-            <Text key="computer-words" color={toneColor} dimColor={computer.tone === 'quiet'}>{`● ${computer.words}`}</Text>
-            {computer.links.map(l => mdLink(E, l.key, l.label, l.url))}
-            {computer.code !== null && <Text key="computer-code">{computer.code}</Text>}
-            {computer.retry !== null && (
-              <Button key="computer-retry" variant="primary" onPress={() => hd.connectComputer()}>
-                {computer.retry}
-              </Button>
-            )}
+          {/* the dot stands beside the box that wraps, so whatever wraps starts under the words */}
+          <Box key="computer" flexDirection="row" flexShrink={1} minWidth={0} gap={1}>
+            <Text color={toneColor} dimColor={computer.tone === 'quiet'}>●</Text>
+            <Box flexDirection="row" flexWrap="wrap" flexShrink={1} minWidth={0} gap={1}>
+              <Text key="computer-words" color={toneColor} dimColor={computer.tone === 'quiet'}>{computer.words}</Text>
+              {computer.links.map(l => mdLink(E, l.key, l.label, l.url))}
+              {computer.code !== null && <Text key="computer-code">{computer.code}</Text>}
+              {computer.retry !== null && (
+                <Button key="computer-retry" variant="primary" onPress={() => hd.connectComputer()}>
+                  {computer.retry}
+                </Button>
+              )}
+            </Box>
           </Box>
         </Box>
         {controlsBox}

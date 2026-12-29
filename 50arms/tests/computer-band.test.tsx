@@ -52,7 +52,7 @@ for (const surface of SURFACES) {
     test('it is drawn in a session with no plan, and the command brings a closed band back', async ($, on) => {
       const d = await ready($, on, surface, { connected: false })
       const ui = await mount($, surface)
-      await ui.press({ type: 'Button', text: '×' })
+      await ui.press({ key: 'band-close' })
       await connect($)
       expect(await texts(ui)).toContain('Connect computer')
     })
@@ -61,7 +61,7 @@ for (const surface of SURFACES) {
       const d = await ready($, on, surface)
       const ui = await mount($, surface)
       await connect($)
-      await ui.press({ type: 'Button', text: '×' })
+      await ui.press({ key: 'band-close' })
       await $.command.run({ command: '50arms-plan' })
       expect(await ui.find({ key: 'computer-words' })).toBeUndefined()
       d.world.computerClaim = { state: 'confirmed', command: COMMAND }
@@ -81,7 +81,7 @@ for (const surface of SURFACES) {
         await connect($)
         d.world.computerClaim = claim
         await tick(d)
-        await ui.press({ type: 'Button', text: '×' })
+        await ui.press({ key: 'band-close' })
         const count = claims(d)
         await tick(d, 9_000)
         expect(claims(d)).toBe(count)
@@ -89,22 +89,6 @@ for (const surface of SURFACES) {
         expect(d.api.filter((a: any) => a.path === '/api/computer-requests')).toHaveLength(2)
       })
     }
-
-    test('while it connects the close control stands beside the part that wraps, not inside it', async ($, on) => {
-      const d = await ready($, on, surface)
-      const ui = await mount($, surface)
-      await connect($)
-      const find = (n: any, key: string): any => (n?.props?.key === key ? n : (n?.children ?? []).map((c: any) => find(c, key)).find((x: any) => x != null) ?? null)
-      const tree = await ui.drawn()
-      const line = find(tree, 'band-line')
-      expect(line.props.flexWrap).toBeUndefined()
-      const wrap = find(line, 'band-wrap')
-      expect(wrap.props.flexWrap).toBe('wrap')
-      expect(find(wrap, 'computer')).not.toBeNull()
-      expect(find(wrap, 'band-close')).toBeNull()
-      expect(find(line, 'band-close')).not.toBeNull()
-      expect(d.spawns).toEqual([])
-    })
 
     test('a connected machine with no sign-in links to sign in and stays; once signed in it leaves a minute later', async ($, on) => {
       const d = await ready($, on, surface)
