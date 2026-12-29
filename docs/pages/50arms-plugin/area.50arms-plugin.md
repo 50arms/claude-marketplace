@@ -41,6 +41,7 @@ main conversation. The plugin keeps only the text that keeps itself working
   plan-tab keepalive and the plugin's own permission check.
 - **Compaction** — the per-agent compaction handshake.
 - **Updates, the store and the platform MCP** — restarting onto a new
-  version, the store file, and how the platform MCP's version is chosen.
+  version, the store file, how the platform MCP's version is chosen, and which Node
+  the plugin's programs run on.
 - **Testing, delivery and release** — the one test container, the batch
   checks and how a release reaches this machine.

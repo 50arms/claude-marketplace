@@ -1,5 +1,6 @@
 import { foregroundLockNotice } from '../context/foreground'
 import { diskFaultLine, floorsUnavailableLine } from '../context/disk'
+import { missingNodeLine } from '../context/node'
 import { STALE_MCP_FIX, delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
 import { machineRegisteredNote } from '../plan/registration'
 import { permissionExpiredNote, revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from '../plan/notes'
@@ -84,7 +85,7 @@ export type NoticeReason =
   | 'revoke_note' | 'revoke_note_failed'
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
   | 'permission_expired' | 'machine_registered'
-  | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
+  | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable' | 'node_missing'
   | 'card_type_base'
 
 const NOTICES: { reason: NoticeReason; text: string }[] = [
@@ -108,6 +109,7 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
   { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
+  { reason: 'node_missing', text: missingNodeLine(slot('node_path')) },
   { reason: 'card_type_base', text: CARD_TYPE_BASE },
 ]
 

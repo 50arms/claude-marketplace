@@ -59,6 +59,9 @@ export function killTree(child, { platform = process.platform, run = spawnSync, 
   }
 }
 
+/** A manifest text with its `${NAME:-default}` filled in from `env`, as Claude Code fills it in: the default stands only for a variable that is not set. */
+const filledIn = (text, env) => text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}/g, (_all, name, fallback) => env[name] ?? fallback);
+
 /** The start entry of the manifest, with its environment as Claude Code builds it: `base`, then the manifest's own `env` over it. */
 export function startEntryOf(manifestPath, base) {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -68,7 +71,7 @@ export function startEntryOf(manifestPath, base) {
   const dashboard = base.DANXBOT_PLUGIN_DASHBOARD_URL ?? base.CLAUDE_PLUGIN_OPTION_DASHBOARD_URL ?? manifest?.userConfig?.dashboard_url?.default;
   const env = { ...base, ...(dashboard === undefined ? {} : { DANXBOT_PLUGIN_DASHBOARD_URL: dashboard }) };
   for (const [key, value] of Object.entries(entry.env ?? {})) if (typeof value === "string" && !value.includes("${")) env[key] = value;
-  return { command: entry.command, args: entry.args, env };
+  return { command: filledIn(entry.command, base), args: entry.args, env };
 }
 
 /** Runs the check. Seams: `spawnFn`, `timeoutMs`, `stopWaitMs`, `base` (the environment). Never throws: `{ok: false, reason}`. */

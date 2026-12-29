@@ -51,7 +51,7 @@ child is started with the tag as its last argument.
 
 The MCP server launcher (`50arms/scripts/dashboard-mcp-server.mjs`, through
 `50arms/scripts/lib/dashboard-mcp-package.mjs`) is the one thing that refreshes and
-installs it.
+installs it. Which Node and npm it runs on is `topic.plugin-node`.
 
 ## The refresh and the install
 

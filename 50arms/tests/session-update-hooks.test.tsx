@@ -76,7 +76,8 @@ const newServerListed = (d: any) => {
     configurable: true,
   })
 }
-const scriptRuns = (d: any, name: string) => d.runCalls.filter((argv: string[]) => argv[0] === 'node' && String(argv[1]).endsWith(`/scripts/${name}`))
+// whatever Node each ran on: a script started on another program than the test's answer names gets no answer of its own
+const scriptRuns = (d: any, name: string) => d.runCalls.filter((argv: string[]) => String(argv[1]).endsWith(`/scripts/${name}`))
 
 const INSTALL_FAILED = line({ step: 'update', ok: false, detail: 'npm exited 1' }, 1)
 // `ms` pass on the wall clock, as over a computer's sleep, and the next look at it comes
@@ -158,6 +159,20 @@ describe('the update of a session in place', () => {
     const d = await started($, on, 'desktop', {}, d => (d.world.cwd = '/elsewhere'))
     expect(scriptRuns(d, 'update-for-restart.mjs').map((argv: string[]) => argv[2])).toEqual([SESSION_ROOT])
     expect(scriptRuns(d, 'check-reload.mjs').map((argv: string[]) => argv[3])).toEqual([SESSION_ROOT])
+  })
+
+  // CP-433
+  test('on a Node the machine names, every script of the update runs on that Node', async ($, on) => {
+    const NODE = '/opt/fifty-arms/bin/node'
+    const named = (d: any) => {
+      d.world.files[NODE] = ''
+      for (const key of Object.keys(d.world.processes)) if (key.startsWith('node ')) d.world.processes[key.replace('node', NODE)] = d.world.processes[key]
+    }
+    const d = await started($, on, 'desktop', {}, named, COMPACTED, 'local_test', { env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test', FIFTY_ARMS_NODE: NODE } })
+    await ready($, d)
+    expect(progress(d).map((b: any) => b.step)).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
+    const scripts = d.runCalls.filter((argv: string[]) => String(argv[1]).endsWith('.mjs'))
+    expect([...new Set(scripts.map((argv: string[]) => argv[0]))]).toEqual([NODE])
   })
 
   test('the same release again installs nothing more', async ($, on) => {
