@@ -127,6 +127,12 @@ function slotFree(v: PacingVerdict): boolean {
   return v.level === 'on_pace' && (v.budget === null || v.budget > v.subAgents + v.reservedAgents)
 }
 
+// Whether usage pacing shows no slot free for a sub-agent. A session whose pacing is unknown (50 Arms answered none, or it could not be read) is not held to any.
+export function noSlotFree(nowMs: number): boolean {
+  const pacing = peekPacing(nowMs)
+  return pacing !== null && !slotFree(pacing.verdict)
+}
+
 // One toast per distinct failure text, for every failure pacing has (a read, the clock, a hook error).
 export function report(env: PacingEnv, failure: string): void {
   failure = failure.slice(0, ERROR_MAX)

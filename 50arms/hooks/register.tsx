@@ -115,7 +115,7 @@ import { DESIGNER_PROFILE, designerCallCheck, isAgentTool, spawnGuard } from './
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
-import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
+import { noSlotFree, pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
@@ -126,8 +126,10 @@ import type { ActivityChange } from './reports/activity'
 import { labelOf } from './reports/label'
 import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
 import type { Briefs, Read } from './reports/briefs'
-import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, contextAnswered, contextItems, contextsLeft, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
+import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, contextAnswered, contextItems, contextsLeft, fromPerson, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
 import type { PersonMessage, PersonReport } from './reports/person-message'
+import { WORKED_ALONE_EVENT, callCounted, isDue, newRequest, subAgentStarted } from './context/worked-alone'
+import type { SoloRequest } from './context/worked-alone'
 import type { OwedReason } from './update/session-update'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
 
@@ -258,6 +260,8 @@ const reports = atom({ plugin: '50arms', key: 'reports' } as const, { agents: {}
 const agentBriefs = atom({ plugin: '50arms', key: 'agentBriefs' } as const, NO_BRIEFS as Briefs)
 // what the plugin kept of each sub-agent when it spawned: its description, whether it runs in the background, whether the main loop spawned it (context/record.ts); the finish notice reads it.
 const spawnedAgents = atom({ plugin: '50arms', key: 'spawnedAgents' } as const, {} as SpawnedAgents)
+// the person request the main conversation is working on (context/worked-alone.ts)
+const soloRequest = atom({ plugin: '50arms', key: 'soloRequest' } as const, null as SoloRequest)
 // the policy bundle's state: the bundle held, what each agent context was told, the holds, the start to be told, the owed start events and moments, and the report queue (hooks/bundle/state.ts).
 // The start to be told (`pendingStart`): on a desktop or headless startup, resume and fork the engine has not bound the session when SessionStart runs, so `$.mcp.call` and `$.tool.list` throw there. SessionStart only records
 // the start, and the next prompt.submit or tool result (bound) takes it and tells the model what the start has to say.
@@ -369,6 +373,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     permissionPrompts: read($, permissionPrompts),
     personReport: read($, personReport),
     personContexts: read($, personContexts),
+    soloRequest: read($, soloRequest),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
 }
@@ -447,6 +452,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, permissionPrompts, () => carried.permissionPrompts),
     update($, personReport, () => carried.personReport),
     update($, personContexts, () => carried.personContexts),
+    update($, soloRequest, () => carried.soloRequest),
   ])
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
@@ -5723,6 +5729,8 @@ async function wslHome($: any): Promise<string | null> {
 async function onPromptStamp($: any, e: any, next: any) {
   const held = await holdInterimNotice($, e)
   if (held !== null) return { drop: held }
+  // a person's prompt is a new request, counted from here (context/worked-alone.ts)
+  if (fromPerson(e.origin)) await update($, soloRequest, () => newRequest())
   // runs beside the reads below, and is over, or past its wait, before the prompt enters: an agreed clear that has not run is taken back before the turn its person starts
   const reporting = reportTyped($, e)
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts detached, so it never holds the prompt
@@ -5771,7 +5779,9 @@ async function promptItems($: any, e: any, budget: Budget): Promise<Item[]> {
   // the finish this prompt announces waits with the others before anything is told, so a held context's line counts it as owed
   const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
   if (finished.length > 0) await update($, finishedAgents, cur => [...cur, ...finished])
-  const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
+  const waitMs = pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS
+  // the `prompt.submit` text is for a person's request only; any other prompt is still told a held context's line
+  const bundled = !signedIn ? [] : fromPerson(e.origin) ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs })) : await heldLineAtPrompt($, budget, waitMs)
   // the moments the conversation still owes ride with the prompt, as the start events it was owed did
   const owed = await owedMomentEntries($, budget)
   const owedItems = [...owed.items, ...(owed.held === null || owed.held.text === null ? [] : asItems([owed.held.text]))]
@@ -5779,6 +5789,15 @@ async function promptItems($: any, e: any, budget: Budget): Promise<Item[]> {
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
   const stopped = await subagentStopEntries($, budget)
   return [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped)]
+}
+
+// The line a held main conversation is due at a prompt that tells no `prompt.submit` text; with a current bundle, a hold that owes nothing more ends, as after any event told
+async function heldLineAtPrompt($: any, budget: Budget, waitMs: number): Promise<string[]> {
+  const ensured = await ensureBundle($, MAIN_KEY, waitMs, budget)
+  if (ensured.kind === 'ready') await releaseWhenDelivered($, MAIN_KEY)
+  if (ensured.kind !== 'held') return []
+  const line = await holdNotice($, MAIN_KEY, ensured.hold, await $.clock.now())
+  return line === null ? [] : [line]
 }
 
 // An interim sub-agent notice (the sub-agent ended a turn with a command of its own still running) is kept from the model: it notifies again with its
@@ -5888,8 +5907,9 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   // a background shell's start, and a working sub-agent's liveness
   detach($, '50 Arms activity report', reportShellStart($, e, r))
   if (e.agentId !== undefined) detach($, '50 Arms activity report', reportSubagentAlive($, e.agentId))
+  const isDueNow = await countOwnCall($, e, r)
   // a call another hook or the person denied still carries the notice
-  if (r.deny !== undefined) return { items: notice }
+  if (r.deny !== undefined) return { items: [...notice, ...asItems(isDueNow ? await workedAloneTexts($, budget) : [])] }
   // the model's own connect whose reply carries the role whole has told it: it is not told again beside that very result, and the next hook finds it told.
   // It is counted before anything else of this result is told, so a held context's line never calls that role owed
   const connected = e.agentId === undefined ? await noteConnect($, e, r, budget) : { told: false, notice: [] as Item[] }
@@ -5899,9 +5919,31 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
   const bundled = await toolBundleTexts($, e, budget)
   // a finished sub-agent's reminder to record its result is the MAIN session's, handed with its next action
   const stopped = e.agentId === undefined ? await subagentStopEntries($, budget) : []
+  const alone = isDueNow ? await workedAloneTexts($, budget) : []
   const start = e.agentId === undefined ? await noticeStartEntries($, await takeTry($, budget, takeStart), 'tool', MAIN_AGENT, budget) : await noticeStartEntries($, null, 'tool', e.agentId, budget)
   // a connect's result whose role is whole is already large, and how much one result and the plugin's entries may carry together is unmeasured: all of these ride the next hook
-  return { items: [...notice, ...connected.notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped)], defers: connected.told }
+  return { items: [...notice, ...connected.notice, ...start, ...asItems(briefing === null ? [] : [briefing]), ...asItems(bundled), ...asItems(stopped), ...asItems(alone)], defers: connected.told }
+}
+
+// One more tool call of the main conversation for the person's request, and whether that makes the question due. A call the plugin raised never gets here (`onToolStamp`); a sub-agent's or a fork's carries an `agentId`; an Agent
+// call that was refused started nothing and is not counted.
+async function countOwnCall($: any, e: any, r: any): Promise<boolean> {
+  if (e.agentId !== undefined || (e.tool === 'Agent' && (r.deny !== undefined || r.isError === true))) return false
+  return isDue(await update($, soloRequest, callCounted))
+}
+
+// The bundle's question to a main conversation that has worked alone on a request: told once per request, and only while usage pacing shows a slot free for a sub-agent (else the next call looks again)
+async function workedAloneTexts($: any, budget: Budget): Promise<string[]> {
+  if (!(await signedInWithAgent($))) return []
+  await refreshPacing(pacingEnv($, null))
+  if (noSlotFree(await $.clock.now())) return []
+  // taken inside the write, so two calls landing together ask once, and a sub-agent started meanwhile is not asked about
+  let calls: number | null = null
+  await update($, soloRequest, cur => {
+    calls = isDue(cur) ? cur.calls : null
+    return isDue(cur) ? { ...cur, asked: true } : cur
+  })
+  return calls === null ? [] : textsOrNotice(await tellEvent($, WORKED_ALONE_EVENT, undefined, budget, { extra: { tool_call_count: String(calls) } }))
 }
 
 // what the dashboard says of this session's plan. `signed-out`: the session holds no usable key (never approved, or lapsed): a session start gives it the one sign-in invitation. `silent`:
@@ -9118,6 +9160,8 @@ export const register: Register = (on, options) => {
     // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
     const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
     if (started.deny === undefined) {
+      // the main conversation split its request (context/worked-alone.ts)
+      if (e.parentAgentId === undefined) await update($, soloRequest, subAgentStarted)
       // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
       // Whether the start has already reported is asked inside the write, the same step the report's own write takes, so a report that lands first (and may already be told) is never followed by a fresh entry.
       if (typeof started.agentId === 'string' && started.agentId !== '') {

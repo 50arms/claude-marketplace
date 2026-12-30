@@ -27,9 +27,12 @@ const PERSON_ORIGINS: readonly unknown[] = ['composer', 'bridge']
 const APP_NOTES = /<system-reminder>[\s\S]*?<\/system-reminder>/g
 const READY_WORD = /^ready[.!]*$/i
 
+// Whether a person sent the prompt, told by where it came from and never by its words
+export const fromPerson = (origin: { kind?: unknown } | undefined): boolean => PERSON_ORIGINS.includes(origin?.kind)
+
 // What a prompt reports, or null when no person typed it.
 export function personMessageOf(origin: { kind?: unknown } | undefined, text: unknown): PersonMessage | null {
-  if (!PERSON_ORIGINS.includes(origin?.kind)) return null
+  if (!fromPerson(origin)) return null
   return READY_WORD.test(String(text).replace(APP_NOTES, '').trim()) ? 'ready' : 'other'
 }
 

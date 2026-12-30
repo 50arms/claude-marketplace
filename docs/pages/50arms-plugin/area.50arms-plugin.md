@@ -30,6 +30,8 @@ main conversation. The plugin keeps only the text that keeps itself working
   the delivery size limits, the role and card policies.
 - **What the plugin still tells on its own** — finished sub-agents, the
   disk notice, the rebase notice, the interim sub-agent notice.
+- **The sub-agent rule** — when a request is told to be split between
+  sub-agents, and the question to an agent that works alone.
 - **The team agent, the band and sign-in** — the band, its buttons, the
   agent gate, machine registration, toasts and the title lock.
 - **Card worktrees and sub-agent starts** — how a card session stands in its
