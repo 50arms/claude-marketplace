@@ -81,7 +81,7 @@ Read `topic.ready-loop`.
 
 ## The reports are function hooks (DX-4235)
 - Make every `50arms_api` call a hook makes through `api()` (it passes `background: true`); never pass `background` on the agent's own calls, and keep `d.unmarked` in the test kit empty.
-- Never swallow a report the dashboard refuses: toast it. The one exception is a `text_sizes` report refused as an unknown kind (CP-440).
+- Never swallow a report the dashboard refuses: toast it. The one exception is a failed `text_sizes` report, dropped with a debug log line: its loss costs only an older figure, the next session start sends a fresh one, and the person has nothing to do (CP-440).
 - Never send 50 Arms a command, its output, Claude Code's refusal or other text of a failure: send a code of `hooks/reports/failure-codes.ts` and tell the words to the session's own agent (CP-413).
 - Post every owed close before a leave or move to another plan, in one call bounded by `LEAVE_CLOSE_DEADLINE_MS`.
 - Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `staleMcpLine`.

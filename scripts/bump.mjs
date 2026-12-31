@@ -2,8 +2,7 @@
 // The bump command (`make bump RELEASE_SIZE=<patch|minor|major>`), a command step of the repo's delivery profile that runs before the merge: the delivery
 // runner runs it in a clean worktree at the batch's head and commits what it changed into the batch's one release commit, so the version rides in the checked batch.
 // For each plugin whose directory the batch changed (its files between the merge base with origin/main and HEAD) it raises `version` in that plugin's
-// manifest above the highest version origin/main ever carried for it, by the size, and writes into the plugin when each file that holds a text of its own was last changed
-// (`refreshTextDates`); it changes nothing else. A batch that changed no plugin's directory changes
+// manifest above the highest version origin/main ever carried for it, by the size, and changes nothing else. A batch that changed no plugin's directory changes
 // nothing. A plugin whose manifest version at HEAD is already above that highest one was raised by this batch and is left as it is, so running it again changes nothing.
 // It commits, pushes, tests and validates nothing: the batch checks judge the batch and the runner merges it.
 // Exit 0 done (nothing to bump included), 1 refused or failed, with the reason on stderr. The last line it prints names what was raised.
@@ -42,23 +41,7 @@ export function withVersion(text, from, to, where) {
   return text.replace(pattern, `$1${to}$2`);
 }
 
-/** The plugin's record of when each file that holds a text of its own last changed: one `'<file>': '<time>',` line a file. */
-export const TEXT_DATES_FILE = "hooks/reports/own-text-dates.ts";
-
-/** Writes the time of each listed file's last commit into the plugin's record: an installed plugin has no history to ask. A plugin with no record has none written. */
-export function refreshTextDates(root, dir) {
-  const file = path.join(root, dir, TEXT_DATES_FILE);
-  if (!fs.existsSync(file)) return;
-  const text = fs.readFileSync(file, "utf8");
-  const dated = text.replace(/^( {2}')([^']+)(': ')[^']*(',)$/gm, (_line, open, name, middle, close) => {
-    const at = git(root, "log", "-1", "--format=%cI", "HEAD", "--", `${dir}/${name}`).trim();
-    if (at === "") throw new Error(`${dir}/${TEXT_DATES_FILE} lists ${name}, which no commit holds`);
-    return `${open}${name}${middle}${new Date(at).toISOString()}${close}`;
-  });
-  if (dated !== text) fs.writeFileSync(file, dated);
-}
-
-/** Raises each changed plugin's manifest and refreshes its text dates; returns `[{plugin, from, to}]` for what it raised. Throws on a tree that is not clean. */
+/** Raises each changed plugin's manifest; returns `[{plugin, from, to}]` for what it raised. Throws on a tree that is not clean. */
 export function bump(root, size) {
   if (!RELEASE_SIZES.includes(size)) throw new Error(`the release size must be one of ${RELEASE_SIZES.join(", ")} (got ${JSON.stringify(size)}); run it as make bump RELEASE_SIZE=<size>`);
   // CP-194: the runner commits whatever the bump changed, so a tree that already differs would fold unrelated changes into the release commit.
@@ -68,7 +51,6 @@ export function bump(root, size) {
   const marketplace = readMarketplace(root);
   const raised = [];
   for (const plugin of changedPlugins(marketplace, changedPaths(root, baseRev))) {
-    refreshTextDates(root, plugin.dir);
     const manifest = manifestPath(plugin.dir);
     const file = path.join(root, manifest);
     const text = fs.readFileSync(file, "utf8");

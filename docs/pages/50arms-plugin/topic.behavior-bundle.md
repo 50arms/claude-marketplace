@@ -348,7 +348,8 @@ never awaits them. There are four kinds:
   answer`: its words can be the machine's, and stay in the session (CP-413).
 
 - `kind: "text_sizes"`: the sizes of the repo's instruction files and of the
-  plugin's own texts (see "The text sizes" below).
+  plugin's own texts (see "The text sizes" below). It is never retried and never
+  loud, unlike what follows.
 
 They go to `POST /api/plan-sessions/me/behavior-events`. A failed report is kept
 in `$.state`, so a hot reload keeps it. It is retried at 1, 2 and 4 minutes. It is
@@ -364,24 +365,21 @@ sign nothing (DX-7947, acceptance criterion 76319).
 it cannot see: the instruction files of a connected repo, which Claude Code loads
 from the checkout, and the plugin's own texts. `reportTextSizes` sends their sizes,
 never a text, once in a session, from the first load that finds it signed in with
-its agent (CP-440).
+its agent (CP-440). The report's shape is set on DX-12921 (CHK-123745).
 
-- The item is `{kind: "text_sizes", repo, plugin_version, measured_at, texts}`, each
-  text `{kind, name, chars, changed_at}`. `kind` is `instruction_file` (the root
-  `CLAUDE.md` and every file under `.claude/rules`, named by its path in the repo) or
-  `plugin_text`. `chars` counts Unicode characters.
-- The repo is the connected one whose GitHub address is the checkout's `origin`. A
-  checkout of any other repo reports nothing.
-- An instruction file's `changed_at` is its last commit, or the time it was written
-  when it is not committed as it stands.
-- The plugin's own texts are the floor set and those listed in
-  `hooks/reports/own-texts.ts`: every line, note and refusal the plugin words for an
-  agent, sized with a placeholder where a session's value goes. Add a new one there.
-- An installed plugin has no git history, so a plugin text's `changed_at` is the last
-  commit of the file that holds it, which `make bump` writes into
-  `hooks/reports/own-text-dates.ts` at each release.
-- A 50 Arms that does not know the kind refuses it (`isUnknownKind`). That refusal
-  alone is dropped with nothing shown; any other fails loudly like every report.
+- `repo` is the GitHub `owner/name` of the checkout's `origin`. A checkout of a repo
+  the team has not connected reports nothing.
+- The instruction files (the root `CLAUDE.md` and every file under `.claude/rules`)
+  are read from `origin/HEAD`, never the working folder, so a card's draft is not
+  taken for the repo's text. `as_of` is that commit's time. A checkout with no
+  `origin/HEAD` reports nothing; `git remote set-head origin --auto` names it.
+- The plugin's own texts are the prompt stamp at its widest and the floor lines, each
+  once with its slots unfilled. An installed plugin has no git history, so each
+  carries a hash, and 50 Arms keeps when it first saw it. The stamp is made from fixed
+  times, so its hash changes only with its wording.
+- `chars` counts Unicode code points.
+- A report that fails, for any cause, is dropped with a debug log line
+  (`topic.dashboard-reports` says why).
 
 The tests are `50arms/tests/text-sizes.test.tsx`.
 

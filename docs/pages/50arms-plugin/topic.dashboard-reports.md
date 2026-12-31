@@ -11,7 +11,7 @@ why_it_matters: "The dashboard shows a session's running work and nudges an idle
 rules:
   - "Every report goes through the session's own server ($.mcp.call of the plugin's 50arms_api tool), and every 50arms_api call a hook makes goes through api() in register.tsx, which passes background: true."
   - "Never pass background on the agent's own calls, and never make a 50arms_api call from a hook except through api(). d.unmarked in the test kit must stay empty."
-  - "A report the dashboard does not take is a toast, never swallowed."
+  - "A report the dashboard does not take is a toast, never swallowed. The one exception is a text_sizes report, dropped with a debug log line (CP-440)."
   - "A failure is reported as a code of a closed set, never as a command, its output, Claude Code's refusal or any other text from the machine. Its words are told to the session's own agent (hooks/reports/failure-codes.ts)."
   - "An owed close is posted before every leave or move to another plan, in one call bounded by LEAVE_CLOSE_DEADLINE_MS (3 s), so a dead dashboard never holds the leave."
   - "A call refused for the unknown background key is made once and never retried without the key (DX-5062)."
@@ -36,6 +36,13 @@ the plan state the module holds, when a sub-agent's run ends, and the agent paus
 own server (`$.mcp.call` of the plugin's `50arms_api` tool). A report the
 dashboard does not take is a toast, never swallowed. What the module has opened is
 remembered in `$.state` `reports`.
+
+The one exception is the `text_sizes` report (`topic.behavior-bundle`, "The text
+sizes"). Whatever its failure, it is dropped with a debug log line and nothing else.
+The rule protects reports whose loss leaves 50 Arms wrong about a session until
+someone acts, such as the end of a sub-agent. A lost size report costs only an older
+figure, is sent again at the next session start, and leaves the person nothing to do
+(CP-440).
 
 ## The reports are function hooks (DX-4235)
 

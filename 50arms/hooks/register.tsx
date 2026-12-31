@@ -14,7 +14,7 @@ import { CARD_TYPE_BASE, SIGN_IN_INVITATION, floorBody, workflowText } from './b
 import type { WorkflowPart } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdOn, holdReport, isNoticeDue, leavesQueue, leavesReadyList, noticeLine, noticeOf, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Notice, Retell } from './bundle/hold'
-import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, enqueueTextSizes, failureLine, bandLine, hasFloorPending, isUnknownKind, settleFailure, settleOk, toTell } from './bundle/reports'
+import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, enqueueTextSizes, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
 import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, holdEndsDelivered, hookTold, isHeard, isRoleTold, keepItems, lacksMoments, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, textsWait, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
@@ -117,9 +117,7 @@ import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GI
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
-import { ownTextSizes } from './reports/own-texts'
-import { CHANGES_QUESTION, ROOT_FILE, RULES_FOLDER, UNCOMMITTED_QUESTION, charsOf, connectedRepo, instructionFileSizes, lastCommits, textSizesItem, uncommittedFiles, type MeasuredFile, type TextSize } from './reports/text-sizes'
-import { updateErrorLine, updateNotAppliedLine, updateRowUnreadLine, updateUnreachableLine } from './update/update-texts'
+import { TIP_QUESTION, changeQuestion, filesOf, filesQuestion, instructionFile, isConnected, textQuestion, textSizesItem, tipOf, type InstructionFile } from './reports/text-sizes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
 import type { Counts as BgWaitCounts, Verdict } from './reports/bg-wait-guard'
@@ -739,7 +737,7 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   // signed in, with its team agent: whatever the session's start could not tell it, it is told now. Before the view says so: a hook that finds the session signed in then finds the start waiting, and reads no role by itself
   if (isSignedInWithAgent(loaded)) {
     await giveOwedMantra($)
-    detach($, 'Measuring the instruction files', reportTextSizes($))
+    void reportTextSizes($).catch(err => logTextSizesDropped($, errMessage(err)))
   }
   await update($, view, cur => {
     told = []
@@ -1007,6 +1005,11 @@ let mainTurnEnds = 0
 let rowReadAsked = false
 // the longest wait before an owed report is sent again
 const OWED_REPORT_WAIT_MAX_MS = 15 * 60_000
+const UPDATE_ERROR_MARKER = '[50 ARMS] Update error:'
+const UPDATE_NOT_APPLIED_MARKER = '[50 ARMS] Update not applied yet:'
+// what tries the update again: at `waiting` the session makes no try of its own (retryDue), so only the next compaction does
+const UPDATE_TRIED_BY_SESSION = 'The session tries again by itself.'
+const UPDATE_TRIED_AT_COMPACTION = 'Its next compaction through 50 Arms tries the update again.'
 // what a person does about a server no try of the session could bring to answer
 const SILENT_SERVER_FIX = 'reconnect the 50 Arms server in /mcp, or restart the session'
 // the event stream refused the session's server as outdated and the versions the session must run are not known yet
@@ -1184,7 +1187,7 @@ async function failStep($: any, release: string, failure: StepFailure, stuck = f
     return
   }
   // owed before the report, so a reload in between loses neither
-  if (!rejudged && at !== 'update' && judged.kind !== 'error') await oweReason($, updateNotAppliedLine(failure.reason, at === 'waiting' ? 'compaction' : 'session'))
+  if (!rejudged && at !== 'update' && judged.kind !== 'error') await oweReason($, `${UPDATE_NOT_APPLIED_MARKER} ${failure.reason}. ${at === 'waiting' ? UPDATE_TRIED_AT_COMPACTION : UPDATE_TRIED_BY_SESSION}`)
   if (judged.kind === 'retry') {
     updateDriven = true
     // the reports go out in the order they are made: the failed step is queued before the install's `update`
@@ -1207,8 +1210,8 @@ async function failStep($: any, release: string, failure: StepFailure, stuck = f
 // instead, since it would summarise them away; a session with no desktop session id has no place to keep them, and is told at once.
 async function tellUpdateError($: any, reason: string, unreachable: boolean, actFollows: boolean): Promise<void> {
   const line = unreachable
-    ? updateUnreachableLine(reason, await fixNow($, SILENT_SERVER_FIX))
-    : updateErrorLine(reason)
+    ? `${UPDATE_ERROR_MARKER} this session's update could not be finished, and 50 Arms does not answer through its server: ${reason}. No try of the session is left. Fix: ${await fixNow($, SILENT_SERVER_FIX)}.`
+    : `${UPDATE_ERROR_MARKER} this session's update could not be finished: ${reason}. No try of the session is left, and its next compaction through 50 Arms tries the update again. 50 Arms got only a code of this failure, so tell your person what it says.`
   if (unreachable) $.ui.toast(line.slice(0, FAILURE_TOAST_MAX))
   if (!actFollows || !(await oweReason($, line))) await tellModel($, line)
 }
@@ -1617,7 +1620,7 @@ async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'
   const action = readyAction(run, behind)
   // the update waits and this compaction tries no step of it, so no failed step is reported: the agent is still told why
   if (action === 'none' && run.step === 'waiting' && behind === null) {
-    await oweReason($, updateRowUnreadLine(row.ok ? 'it names no version' : refusalText(row)))
+    await oweReason($, `${UPDATE_NOT_APPLIED_MARKER} no step of it was tried at this compaction, because the session's own record at 50 Arms could not be read: ${row.ok ? 'it names no version' : refusalText(row)}. ${UPDATE_TRIED_AT_COMPACTION}`)
   }
   if (action === 'none') return false
   if (action === 'install') {
@@ -8463,10 +8466,13 @@ async function runFlush($: any): Promise<void> {
 
 // ---- the sizes of the texts only this machine can see ----
 
-// git may walk a long history for the dates; nothing waits for it
-const TEXT_DATES_TIMEOUT_MS = 30_000
+// git may walk a long history for a date; nothing waits for it
+const TEXT_SIZES_GIT_TIMEOUT_MS = 30_000
 
-// Once in a session, from the first load that finds it signed in with its agent; a session in no connected repo reports nothing. No hook waits for it.
+// The one place a failure of this report goes, whatever it is: no toast, no word to the agent and no report of it (hooks/bundle/reports.ts says why)
+const logTextSizesDropped = ($: any, why: string): void => $.ui.log(`50arms: the text sizes report was dropped: ${why.slice(0, CALL_ERROR_MAX)}`)
+
+// Once in a session, from the first load that finds it signed in with its agent. A session in no connected repo, or in a checkout that names no default branch, reports nothing. No hook waits for it.
 async function reportTextSizes($: any): Promise<void> {
   const session = String(await $.session.id())
   const claim = { won: false }
@@ -8476,61 +8482,41 @@ async function reportTextSizes($: any): Promise<void> {
   })
   if (!claim.won) return
   const root = String(await $.session.root())
-  const repo = await connectedRepoOf($, root)
-  if (repo === null) return
+  const from = await folderRepo($, root)
+  if ('error' in from || !(await isConnectedRepo($, from.origin))) return
+  const named = await gitText($, root, TIP_QUESTION)
+  if (named === null) return
+  const tip = tipOf(named)
+  const item = textSizesItem(from.origin, tip.at, await pluginVersion($), await instructionFiles($, root, tip.commit))
   const now = await $.clock.now()
-  const texts = [...(await instructionFiles($, root)), ...ownTextSizes()]
-  const item = textSizesItem(repo, await pluginVersion($), new Date(now).toISOString(), texts)
   await update($, behavior, cur => ({ ...cur, queue: enqueueTextSizes(cur.queue, item, now) }))
   await flushReports($)
 }
 
-async function connectedRepoOf($: any, folder: string): Promise<string | null> {
-  const from = await folderRepo($, folder)
-  if ('error' in from) return null
-  const answer = await api($, 'GET', '/api/repos', { query: { q: from.origin, fields: { github_remote: true } } })
+async function isConnectedRepo($: any, origin: string): Promise<boolean> {
+  const answer = await api($, 'GET', '/api/repos', { query: { q: origin, fields: { github_remote: true } } })
   if (!answer.ok) throw new Error(`the connected repos could not be read (${errText(answer)})`)
-  return connectedRepo(from.origin, answer.body.repos)
+  return isConnected(origin, answer.body.repos)
 }
 
-async function instructionFiles($: any, folder: string): Promise<TextSize[]> {
-  const top = await gitText($, folder, ['git', 'rev-parse', '--show-toplevel'])
-  if (top === null) return []
-  const checkout = top.trim()
-  const names = [ROOT_FILE, ...(await filesUnder($, checkout, RULES_FOLDER))]
-  const measured = (await Promise.all(names.map(name => measuredFile($, checkout, name)))).filter(file => file !== null)
-  const [commits, uncommitted] = await Promise.all([gitText($, checkout, CHANGES_QUESTION), gitText($, checkout, UNCOMMITTED_QUESTION)])
-  return instructionFileSizes(measured, lastCommits(commits ?? ''), uncommittedFiles(uncommitted ?? ''))
-}
-
-// the names under `folder` of the checkout, as the repo names them; a linked folder is not entered, since it can lead outside the repo or back into itself
-async function filesUnder($: any, checkout: string, folder: string): Promise<string[]> {
-  const path = `${checkout}/${folder}`
-  try {
-    if (!(await $.fs.exists(path))) return []
-    const entries: { name: string; kind: string; isLink: boolean }[] = await $.fs.list(path)
-    const nested = await Promise.all(entries.map(e => (e.kind !== 'dir' ? [`${folder}/${e.name}`] : e.isLink ? [] : filesUnder($, checkout, `${folder}/${e.name}`))))
-    return nested.flat()
-  } catch {
-    return []
+// One file at a time, so a repo with many rules starts no crowd of git processes. A file git cannot read is left out.
+async function instructionFiles($: any, root: string, commit: string): Promise<InstructionFile[]> {
+  const listed = await gitText($, root, filesQuestion(commit))
+  if (listed === null) throw new Error('git could not list the instruction files')
+  const files: InstructionFile[] = []
+  for (const { blob, name } of filesOf(listed)) {
+    const text = await gitText($, root, textQuestion(blob))
+    const changed = await gitText($, root, changeQuestion(commit, name))
+    if (text !== null && changed !== null) files.push(instructionFile(name, text, changed))
   }
+  return files
 }
 
-// null: the file is absent or cannot be read, and is left out of the report
-async function measuredFile($: any, checkout: string, name: string): Promise<MeasuredFile | null> {
-  const path = `${checkout}/${name}`
-  try {
-    const { mtimeMs } = await $.fs.stat(path)
-    return { name, chars: charsOf(await readWholeFile($, path)), modifiedMs: mtimeMs }
-  } catch {
-    return null
-  }
-}
-
+// git's whole answer, or null when it gave none
 async function gitText($: any, cwd: string, argv: string[]): Promise<string | null> {
   try {
-    const out = await $.process.run(argv, { cwd, timeoutMs: TEXT_DATES_TIMEOUT_MS })
-    return out.exitCode === 0 ? String(out.stdout) : null
+    const out = await $.process.run(argv, { cwd, timeoutMs: TEXT_SIZES_GIT_TIMEOUT_MS })
+    return out.exitCode === 0 && !out.isStdoutTruncated ? String(out.stdout) : null
   } catch {
     return null
   }
@@ -8540,13 +8526,16 @@ async function settleSendFailure($: any, ids: number[], sent: Api, version: stri
   const at = await $.clock.now()
   let loud: Loud[] = []
   let contexts: string[] = []
+  let dropped = false
   await update($, behavior, cur => {
-    const settled = settleFailure(cur.queue, ids, sent.status, errText(sent).slice(0, CALL_ERROR_MAX), at, version, isUnknownKind(sent.body))
+    const settled = settleFailure(cur.queue, ids, sent.status, errText(sent).slice(0, CALL_ERROR_MAX), at, version)
     const told = toTell(settled.queue, settled.loud)
     loud = settled.loud
+    dropped = settled.dropped
     contexts = told.contexts
     return { ...cur, queue: told.queue, floorLoud: cur.floorLoud || settled.loud.some(l => l.what === 'floor send') }
   })
+  if (dropped) logTextSizesDropped($, errText(sent))
   // a report that failed loudly: each agent context it concerned is told once, and the band shows it until a later report is sent
   for (const l of loud) for (const key of l.contexts) if (contexts.includes(key)) await tellContext($, key, failureLine(l.reason))
 }

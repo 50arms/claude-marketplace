@@ -1,55 +1,62 @@
 // The sizes of the texts only this machine can see: the repo's instruction files, which Claude Code loads from the checkout, and the plugin's own texts. 50 Arms lists the size of every text agents are
-// sent, and holds neither of these, so the plugin reports their names and sizes at a session's start, never a text. Pure: register.tsx reads the files and asks git.
+// sent, and holds neither of these, so the plugin reports their names and sizes at a session's start, never a text. Pure: register.tsx asks git and sends the report.
 
-export type TextSize = { kind: 'instruction_file' | 'plugin_text'; name: string; chars: number; changed_at: string }
+import { floorLines } from '../bundle/floor'
+import { sha256Hex } from '../bundle/sha256'
+import { stamp } from '../context/stamp'
 
-export const ROOT_FILE = 'CLAUDE.md'
-export const RULES_FOLDER = '.claude/rules'
+export type InstructionFile = { name: string; chars: number; last_changed_at: string }
+export type PluginText = { name: string; chars: number; content_hash: string }
+export type Tip = { commit: string; at: string }
 
-const PATHS = ['--', ROOT_FILE, RULES_FOLDER]
-// git answers a name with other than ASCII letters as an escaped one unless told not to
-const GIT = ['git', '-c', 'core.quotePath=false']
-export const CHANGES_QUESTION = [...GIT, 'log', '--format=@%cI', '--name-only', ...PATHS]
-export const UNCOMMITTED_QUESTION = [...GIT, 'status', '--porcelain=v1', '--untracked-files=all', ...PATHS]
+// The most entries of one list and the longest name 50 Arms takes
+export const MAX_ENTRIES = 500
+const MAX_NAME = 300
 
-// characters as a reader counts them, the count 50 Arms' own texts carry
-export const charsOf = (text: string): number => [...text].length
+// The files as they stand on the default branch as last fetched, never the working folder, so a card's draft is not reported as the repo's text. A checkout that names no default branch fails this question.
+export const TIP_QUESTION = ['git', 'log', '-1', '--format=%H %cI', 'refs/remotes/origin/HEAD', '--']
+export const filesQuestion = (commit: string): string[] => ['git', '-c', 'core.quotePath=false', 'ls-tree', '-r', '--full-tree', commit, '--', 'CLAUDE.md', '.claude/rules']
+export const textQuestion = (blob: string): string[] => ['git', 'cat-file', 'blob', blob]
+export const changeQuestion = (commit: string, name: string): string[] => ['git', 'log', '-1', '--format=%cI', commit, '--', `:(top,literal)${name}`]
 
-// When each file last changed in a commit, from `CHANGES_QUESTION`'s answer: newest commit first, so a file's first line is its last change.
-export function lastCommits(log: string): Map<string, string> {
-  const changed = new Map<string, string>()
-  let at = ''
-  for (const line of log.split(/\r?\n/)) {
-    if (line.startsWith('@')) at = new Date(line.slice(1)).toISOString()
-    else if (line !== '' && !changed.has(line)) changed.set(line, at)
-  }
-  return changed
+const utc = (time: string): string => new Date(time.trim()).toISOString()
+
+export function tipOf(answer: string): Tip {
+  const [commit, at] = answer.trim().split(' ')
+  return { commit, at: utc(at) }
 }
 
-// The files whose text on disk is not the committed one, from `UNCOMMITTED_QUESTION`'s answer (`XY name`, or `XY old -> name`; a name with a space is quoted).
-export function uncommittedFiles(status: string): Set<string> {
-  const names = status.split(/\r?\n/).filter(line => line !== '').map(line => line.slice(3).split(' -> ').at(-1) as string)
-  return new Set(names.map(name => name.replace(/^"(.*)"$/, '$1')))
+// `<mode> blob <id>\t<name>` a line. A link (mode 120000) holds a path and no text, and a name git has to escape cannot be asked for again: both are left out.
+export function filesOf(answer: string): { blob: string; name: string }[] {
+  const files = [...answer.matchAll(/^100\d{3} blob ([0-9a-f]+)\t([^"\r\n].*)$/gm)].map(([, blob, name]) => ({ blob, name }))
+  return files.filter(f => f.name.length <= MAX_NAME).slice(0, MAX_ENTRIES)
 }
 
-export type MeasuredFile = { name: string; chars: number; modifiedMs: number }
+// characters as code points, the count 50 Arms makes of its own texts
+const charsOf = (text: string): number => [...text].length
 
-// A file's last change is its last commit; one that is not committed as it stands has only the time it was written. A fresh worktree writes every file anew, so that time alone would call each one new.
-export function instructionFileSizes(files: readonly MeasuredFile[], commits: ReadonlyMap<string, string>, uncommitted: ReadonlySet<string>): TextSize[] {
-  return files.map(({ name, chars, modifiedMs }) => ({
-    kind: 'instruction_file',
-    name,
-    chars,
-    changed_at: (uncommitted.has(name) ? undefined : commits.get(name)) ?? new Date(modifiedMs).toISOString(),
-  }))
+export const instructionFile = (name: string, text: string, changedAt: string): InstructionFile => ({ name, chars: charsOf(text), last_changed_at: utc(changedAt) })
+
+// The prompt stamp at its widest: a new day's first stamp (the full date), with hours, minutes and seconds since the one before. Its times are made up, so its hash changes only when its wording does.
+const HOUR = 3_600_000
+const STAMPED_AT = Date.UTC(2026, 11, 31, 12, 0, 0)
+const widestStamp = (): string => stamp(STAMPED_AT, 0, { at: STAMPED_AT - (24 * HOUR - 1_000), day: '20261230' }).line
+
+// The texts of the plugin's own: the stamp and the floor lines, each with its slots unfilled. A floor line is listed once however many events it is told on.
+export function pluginTexts(): PluginText[] {
+  const texts = new Map([['prompt_stamp', widestStamp()], ...floorLines().map((l): [string, string] => [l.reason, l.text])])
+  return [...texts].map(([name, text]) => ({ name, chars: charsOf(text), content_hash: sha256Hex(text) }))
 }
 
-export type RepoRow = { name: string; github_remote?: { owner: string; repo: string } | null }
+// Whether one of the team's repos has the checkout's GitHub origin (`owner/name`; GitHub compares both without regard to case).
+export const isConnected = (origin: string, repos: readonly { github_remote?: { owner: string; repo: string } | null }[]): boolean =>
+  repos.some(r => r.github_remote != null && `${r.github_remote.owner}/${r.github_remote.repo}`.toLowerCase() === origin.toLowerCase())
 
-// The repo 50 Arms has for a checkout's GitHub origin (`owner/repo`; GitHub compares both without regard to case), or null: the checkout is of no connected repo.
-export function connectedRepo(origin: string, rows: readonly RepoRow[]): string | null {
-  const same = (r: RepoRow): boolean => r.github_remote != null && `${r.github_remote.owner}/${r.github_remote.repo}`.toLowerCase() === origin.toLowerCase()
-  return rows.find(same)?.name ?? null
-}
-
-export const textSizesItem = (repo: string, pluginVersion: string, measuredAt: string, texts: readonly TextSize[]) => ({ kind: 'text_sizes', repo, plugin_version: pluginVersion, measured_at: measuredAt, texts })
+export const textSizesItem = (repo: string, asOf: string, pluginVersion: string, files: readonly InstructionFile[]) => ({
+  kind: 'text_sizes',
+  repo,
+  as_of: asOf,
+  plugin_version: pluginVersion,
+  instruction_files: files,
+  plugin_texts: pluginTexts(),
+})
