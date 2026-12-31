@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register, SessionRateLimit } from 'claude-code'
 
-import type { DiskFacts, AckInFlight, ClaimedRelease, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, OwedEvent, PendingEvent, PlanView, PendingStart, PermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
+import type { DiskFacts, AckInFlight, ClaimedRelease, CompactingState, ConnectedPlan, MomentAt, OutdatedStop, OwedEvent, PendingEvent, PlanView, PendingStart, PermissionRequest, WatchedPermissionRequest, ReadyLoop, RefreshGate, RelayState, ReportState, ShellStart, StampState, TurnState, AppVersionState, DiskHome, DiskMeasured, DiskTold } from '../types'
 import { CONTEXT_DEADLINE_MS, DEADLINE_REASON, SERVER_NOT_CONNECTED_REASON, isSideSessionNotice, restartAsk, restartFailureLine, restartNoticeText, RESTART_NOTICE_TOOL, SIGN_IN_SOURCE, startMoment } from './context/events'
 import type { RestartAsk, Told } from './context/events'
 import { sha256Hex } from './bundle/sha256'
@@ -159,7 +159,7 @@ const computerConnect = atom({ plugin: '50arms', key: 'computerConnect' } as con
 // so it is woken once when the person accepts). The same answer on every session of the machine. Cleared when the machine is registered or the conversation ended.
 const machineRegistration = atom({ plugin: '50arms', key: 'machineRegistration' } as const, null as { url: string; code: string; noted: boolean } | null)
 // the permission requests not yet decided, oldest first: the model's `request_permission` requests and those a refusal of its own `50arms_api` call opened; the band counts them.
-const permissionRequests = atom({ plugin: '50arms', key: 'permissionRequests' } as const, [] as PermissionRequest[])
+const permissionRequests = atom({ plugin: '50arms', key: 'permissionRequests' } as const, [] as WatchedPermissionRequest[])
 // the main session's transcript path (the classic events carry it).
 const transcript = atom({ plugin: '50arms', key: 'transcript' } as const, null as string | null)
 // the text of the last usage report's failure (null while the reports are accepted), so a failure that repeats every tick is
@@ -2130,7 +2130,8 @@ async function refresh($: any, force = false): Promise<void> {
 
 // a request leaves the list once its claim (the key's own route) decides it (settle): granted, denied,
 // expired, unknown to the dashboard, or the session lost its key. A claim that fails for any other reason keeps it for the next
-// poll: a request has no expiry clock of its own. The model is told each decision once, waking it when it is idle (tellModelAwake).
+// poll: a request has no expiry clock of its own. The model is told each decision once, waking it when it is idle (tellModelAwake), and only in the conversation that opened the request:
+// one a /clear ended made a call the current conversation never made, and the current one works on something else.
 async function settlePermissionRequests($: any): Promise<void> {
   const tellings = new Map<string, Telling | null>()
   const granted = new Map<string, string[]>()
@@ -2141,14 +2142,15 @@ async function settlePermissionRequests($: any): Promise<void> {
   }
   // only what this run takes out of the list is told by it: a settle running beside it (the fast poll and a refresh) takes
   // none of the same requests
-  let taken: PermissionRequest[] = []
+  let taken: WatchedPermissionRequest[] = []
   await update($, permissionRequests, cur => {
     taken = cur.filter(r => tellings.has(r.publicId))
     return cur.filter(r => !tellings.has(r.publicId))
   })
+  const conversation = String(await $.session.id())
   for (const r of taken) {
     const telling = tellings.get(r.publicId)
-    if (telling === null || telling === undefined || !(await markToldOnce($, r.publicId))) continue
+    if (telling === null || telling === undefined || r.conversation !== conversation || !(await markToldOnce($, r.publicId))) continue
     if (telling.kind === 'note') tellModelAwake($, telling.text)
     else await tellEventToModel($, telling.event, telling.extra, 'plugin.prompt')
   }
@@ -5200,9 +5202,10 @@ async function onRequestPermission($: any, e: any, next: any) {
   return withPermissionNote(ran, await showPermissionRequest($, request))
 }
 
-// a permission request is kept for the band, which draws its approval link and code at once
+// a permission request is kept for the band, which draws its approval link and code at once, under the conversation that made the call: asked again after a /clear, it is the new one's
 async function showPermissionRequest($: any, request: PermissionRequest) {
-  await update($, permissionRequests, cur => [...cur.filter(r => r.publicId !== request.publicId), request])
+  const watched = { ...request, conversation: String(await $.session.id()) }
+  await update($, permissionRequests, cur => [...cur.filter(r => r.publicId !== request.publicId), watched])
   await syncPermissionPoll($)
   const approval = asApproval(request)
   return approval

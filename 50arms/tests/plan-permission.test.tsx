@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { PERMISSION_POLL_MS } from '../hooks/plan/config'
 import { claimStatus, permissionRequestOf, refusalPermissionRequestOf } from '../hooks/plan/permission'
-import { test, SURFACES, browserCalls, dashboard, linksOf, startSession } from './plan-kit'
+import { test, SURFACES, answerEngineClear, browserCalls, dashboard, engineClears, linksOf, startSession } from './plan-kit'
 import { RELAY_MARKER } from '../hooks/relay/config'
 
 const URL_A = 'https://50arms.example/connect/aaaa'
@@ -369,6 +369,46 @@ describe('the model is told the decision', () => {
     await d.clock.settle()
     expect(await band.find({ key: 'open-permission' })).toBeUndefined()
     expect(promptsOf(d)).toHaveLength(1)
+  })
+})
+
+// CP-333: a request belongs to the conversation that opened it; a /clear starts another one in the same session, which carries the open requests
+describe('a decision that lands after a /clear', () => {
+  async function askedThenCleared($: any, on: any) {
+    answerEngineClear(on)
+    const d = dashboard(on, { stateSteps: true })
+    answering(on, [answer('approval_required', URL_A, 'CODE1'), answer('approval_pending', URL_A, 'CODE1')])
+    await startSession($, d, 'desktop')
+    await $.tool.call(CALL(['team.members.view']))
+    await d.clock.settle()
+    await engineClears($, d)
+    return d
+  }
+  const decided = async (d: any, status: string) => {
+    d.world.permissionClaim = status
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+  }
+  const toldOfRequest = (d: any) => promptsOf(d).filter(t => t.includes('CODE1'))
+
+  test('the request stays on the band and is claimed until decided, then leaves it, and the new conversation is told nothing', async ($, on) => {
+    const d = await askedThenCleared($, on)
+    const band = await $.ui.mount(BAND)
+    const before = claims(d).length
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    expect(claims(d).length).toBeGreaterThan(before)
+    expect(permissionLabel(await linksOf(band))).toBe('⚠ 1 permission request')
+    await decided(d, 'approved')
+    expect(await band.find({ key: 'open-permission' })).toBeUndefined()
+    expect(toldOfRequest(d)).toEqual([])
+  })
+
+  test('a new conversation that asked for the same request itself is told its decision', async ($, on) => {
+    const d = await askedThenCleared($, on)
+    await $.tool.call(CALL(['team.members.view']))
+    await decided(d, 'approved')
+    expect(toldOfRequest(d)).toHaveLength(1)
   })
 })
 
