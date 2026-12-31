@@ -139,33 +139,58 @@ for (const surface of SURFACES) {
       expect(reads(d)).toHaveLength(1)
     })
 
-    test('while a read is unanswered the session starts, takes a prompt, and a second session starts no second read', async ($, on) => {
+    // a session whose first read waits for `release`
+    async function readHeld($: any, on: any) {
       let release!: (a: ProcessAnswer) => void
       const held = new Promise<ProcessAnswer>(resolve => (release = resolve))
       const d = windowsHost(on, () => held)
       await startSession($, d, surface)
       await looked(d)
       expect(reads(d)).toHaveLength(1)
+      return { d, finish: async () => { release(answer(13_000_000)); await d.clock.settle() } }
+    }
+
+    test('a started session takes a prompt while the read is unanswered', async ($, on) => {
+      const { finish } = await readHeld($, on)
       expect((await $.prompt.submit({ text: 'hello' })).text).toBe('hello')
+      await finish()
+    })
+
+    test('a second session start while the first read is unanswered starts no second read', async ($, on) => {
+      const { d, finish } = await readHeld($, on)
       await startSession($, d, surface)
       await looked(d)
       expect(reads(d)).toHaveLength(1)
-      release(answer(13_000_000))
-      await looked(d)
+      await finish()
     })
 
-    test('a refused read and a non-zero exit are each told once to the session agent, sent to 50 Arms by neither, and do not count as told', async ($, on) => {
-      const d = await started($, on, { stdout: '', throws: 'timed out after 20000 ms' })
-      expect(faults(d)).toHaveLength(1)
-      expect(faults(d)[0]).toContain('timed out after 20000 ms')
+    const FAILED_READS: [string, ProcessAnswer, string][] = [
+      ['a read the host refuses', { stdout: '', throws: 'timed out after 20000 ms' }, 'timed out after 20000 ms'],
+      ['a read that exits non-zero', { exitCode: 1, stdout: '', stderr: 'no Toke entry' }, 'no Toke entry'],
+    ]
+    for (const [what, given, reason] of FAILED_READS) {
+      test(`${what} is told to the session agent once, with its reason`, async ($, on) => {
+        const d = await started($, on, given)
+        expect(faults(d)).toHaveLength(1)
+        expect(faults(d)[0]).toContain(reason)
+      })
+
+      test(`${what} sends 50 Arms none of its error text`, async ($, on) => {
+        const d = await started($, on, given)
+        expect(faults(d)).toHaveLength(1)
+        expect(JSON.stringify(d.calls)).not.toContain(reason)
+      })
+    }
+
+    test('a failed read is neither tried nor told again within 6 hours', async ($, on) => {
+      const d = await started($, on, FAILED_READS[1][1])
       await startLater($, d, surface, 1 * HOUR)
       expect(reads(d)).toHaveLength(1)
       expect(faults(d)).toHaveLength(1)
-      d.world.processes['powershell.exe'] = { exitCode: 1, stdout: '', stderr: 'no Toke entry' }
-      await startLater($, d, surface, 6 * HOUR)
-      expect(faults(d)).toHaveLength(2)
-      expect(faults(d)[1]).toContain('no Toke entry')
-      expect(JSON.stringify(d.calls)).not.toMatch(/timed out after 20000 ms|no Toke entry/)
+    })
+
+    test('a failed read does not count as told: a later read over the limit tells', async ($, on) => {
+      const d = await started($, on, FAILED_READS[1][1])
       expect(leakPrompts(d)).toEqual([])
       d.world.processes['powershell.exe'] = answer(2 * GIB)
       await startLater($, d, surface, 7 * HOUR)
