@@ -215,7 +215,6 @@ describe('a brief', () => {
     expect(why(brief({ card: undefined, behavior_group: 'BP-1' }))).toContain('"behavior_group" is not a behavior group ref')
     expect(why(brief({ card: undefined, behavior_library: 'yes' }))).toBe('"behavior_library" is not true')
     expect(why(brief({ card: undefined, plan: 'PLAN-1', gate: 'code-quality' }))).toBe('"gate" is given only with "card" (a gate reviewer\'s start)')
-    expect(why(brief({ card: 'cp-200' }))).toContain('"card" is not a card id')
     expect(why(brief({ profile: 'Work' }))).toContain('"profile" is not the name')
     expect(why(brief({ profile: 7 }))).toContain('"profile" is not the name')
     expect(why(brief({ gate: 'Code Quality' }))).toContain('"gate" is not the name of a quality gate')
@@ -228,15 +227,15 @@ describe('a brief', () => {
 
 // CP-337: the card ids 50 Arms accepts, and so the ones a brief may name
 describe('the card a structured brief names', () => {
-  for (const id of ['CP-200', 'A1-7', 'JOB-DX-10476', 'DX-1-IMPORT', 'DX-1-IMPORTED-3', 'JOB-DX-5-IMPORT-2'])
-    test(`${id} is read as a card id`, () => {
-      expect(briefOf(brief({ card: id }))).toMatchObject({ brief: { target: { kind: 'card', id } } })
-    })
+  test('is any card id 50 Arms accepts, a Job card and an imported card included', () => {
+    const ids = ['CP-200', 'A1-7', 'JOB-DX-10476', 'DX-1-IMPORT', 'DX-1-IMPORTED-3', 'JOB-DX-5-IMPORT-2']
+    expect(ids.map(id => briefOf(brief({ card: id })))).toMatchObject(ids.map(id => ({ brief: { target: { kind: 'card', id } } })))
+  })
 
-  for (const id of ['job-dx-5', 'JOB-DX', 'JOB-JOB-DX-5', 'DX-1-FOO', 'DX-1 ', 'card/DX-1'])
-    test(`${JSON.stringify(id)} is refused as no card id`, () => {
-      expect(briefOf(brief({ card: id }))).toEqual({ refuse: '"card" is not a card id (for example ABC-12)' })
-    })
+  test('is refused when 50 Arms accepts no such card id', () => {
+    const ids = ['cp-200', 'job-dx-5', 'JOB-DX', 'JOB-JOB-DX-5', 'DX-1-FOO', 'DX-1 ', 'card/DX-1']
+    expect(ids.map(id => briefOf(brief({ card: id })))).toEqual(ids.map(() => ({ refuse: '"card" is not a card id (for example ABC-12)' })))
+  })
 })
 
 describe('a start with a structured brief', () => {
