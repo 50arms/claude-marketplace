@@ -8,7 +8,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, gradeUnsetReason, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started, waitingNotice } from '../hooks/builder/card-type'
+import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, gradeUnsetReason, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, resumedRun, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started, waitingNotice } from '../hooks/builder/card-type'
 import { test, SURFACES, dashboard, finishes, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
@@ -693,7 +693,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     const first = ownReportReceived(cur, report(), false)
     expect(first.first).toBe(true)
     cur = first.next
-    expect(ownReportsOwed(cur)).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'completed', 'All done.') }, notice: reportNotice('build', 'a1', 'completed', 'All done.') }])
+    expect(ownReportsOwed(cur)).toEqual([{ run: 'a1', entry: { to: null, description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'completed', 'All done.') }, notice: reportNotice('build', 'a1', 'completed', 'All done.') }])
     // a resume's report is the engine's to tell
     expect(ownReportReceived(cur, report({ text: 'Resumed.' }), false)).toEqual({ next: cur, first: false })
     expect(ownReportsOwed(ownReportSettled(cur, 'a1'))).toEqual([])
@@ -708,7 +708,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
 
   test('a failed or stopped sub-agent is told as such, to the sub-agent that made the call', () => {
     const cur = ownStartRecorded({}, 'a1', { to: 'a77', description: 'build', deliver: true })
-    expect(ownReportsOwed(ownReportReceived(cur, report({ status: 'failed', text: '' }), false).next)).toEqual([{ agentId: 'a1', entry: { to: 'a77', description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'failed', '') }, notice: reportNotice('build', 'a1', 'failed', '') }])
+    expect(ownReportsOwed(ownReportReceived(cur, report({ status: 'failed', text: '' }), false).next)).toEqual([{ run: 'a1', entry: { to: 'a77', description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'failed', '') }, notice: reportNotice('build', 'a1', 'failed', '') }])
   })
 
   test('CP-415: the first report of a sub-agent that waits for its own command is told as that, once; the report of the run that command wakes it for is the engine\'s to tell', () => {
@@ -738,12 +738,24 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(received.first).toBe(true)
     expect(ownReportsOwed(received.next)).toEqual([])
     expect(ownHandbackEnded(received.next, 'a1', true)).toEqual({})
-    expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
+    expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ run: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
   })
 
   test('a hand-back the engine answered before the report arrived leaves that report owing nothing but its finish', () => {
     const delivered = ownHandbackEnded(ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1'), 'a1', true)
     expect(ownReportReceived(delivered, report(), false)).toEqual({ next: {}, first: true })
+  })
+
+  test('CP-448: the caller of a resumed run whose report was handed back through the engine is told that the run ended, without the report', () => {
+    const owed = ownStartRecorded({}, resumedRun('a1', 't2'), { to: 'a77', description: 'build', deliver: true, resumedBy: 'caller' })
+    const handed = ownHandbackEnded(ownReportReceived(ownHandbackStarted(owed, 'a1'), report(), false).next, 'a1', true)
+    expect(ownReportsOwed(handed).map(o => o.notice)).toEqual([reportNotice('build', 'a1', 'completed', '')])
+  })
+
+  test('CP-448: a caller that resumed a waiting sub-agent twice is owed its end once', () => {
+    const entry = { to: 'a77', description: 'build', deliver: true, resumedBy: 'caller' } as const
+    const twice = ownStartRecorded(ownStartRecorded({}, resumedRun('a1', 't2'), entry), resumedRun('a1', 't3'), entry)
+    expect(ownReportsOwed(ownReportReceived(twice, report(), false).next).map(o => o.run)).toEqual([resumedRun('a1', 't3')])
   })
 
   test('a hand-back of an agent the plugin did not start, or of a start whose report is already owed, changes nothing', () => {

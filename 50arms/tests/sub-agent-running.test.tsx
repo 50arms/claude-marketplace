@@ -86,7 +86,12 @@ for (const surface of SURFACES) {
 
     async function started($: any, on: any) {
       answerReportEvents(on)
-      on('agent.spawn', (_$: any, e: any) => ({ model: 'm', agentId: e.resume?.agentId ?? e.name }) as any)
+      // what happens in the engine before a start is answered, or a refusal of it
+      const engine = { starting: null as (() => Promise<unknown>) | null, deny: null as string | null }
+      on('agent.spawn', async (_$: any, e: any) => {
+        await engine.starting?.()
+        return (engine.deny === null ? { model: 'm', agentId: e.resume?.agentId ?? e.name } : { deny: engine.deny }) as any
+      })
       on('agent.report', (_$: any, e: any) => ({ text: e.text }) as any)
       // a model request of a1 the test holds open, or none
       const request = { held: null as { began: () => void; ends: Promise<void> } | null }
@@ -98,7 +103,7 @@ for (const surface of SURFACES) {
         return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
       } as any)
       const d = dashboard(on)
-      return { d, request, start: () => startSession($, d, surface) }
+      return { d, request, engine, start: () => startSession($, d, surface) }
     }
     // a sub-agent the engine started; its `name` is the id the stand-in engine answers
     const spawn = ($: any, id: string, over: Record<string, unknown> = {}) => $.agent.spawn({ name: id, prompt: 'Build DX-1', description: 'Work', subagentType: 'general-purpose', background: true, ...over } as any)
@@ -424,18 +429,19 @@ for (const surface of SURFACES) {
     // CP-448: a sub-agent resumed with a message. ag9 is a child of a1, resumed by it or by another; Claude Code tells the end of a resumed run to the resumer only while its turn runs.
     const CHILD_RECORD = { ...RECORD, description: 'Child', direct: false, parent: 'a1', callId: 'toolu_child' }
     const childEnded = { ...CHILD_RECORD, runEnded: true }
-    const resume = ($: any, id: string, parentAgentId?: string) => spawn($, id, { prompt: 'go', description: id === 'ag9' ? 'Child' : 'Work', resume: { agentId: id }, ...(parentAgentId === undefined ? {} : { parentAgentId }) })
-    const childReport = ($: any) => $.agent.report({ agentId: 'ag9', parentAgentId: 'a1', subagentType: 'general-purpose', status: 'completed', text: 'TWO', provider: { plugin: 'engine', tier: 'core' } } as any)
+    let calls = 0
+    const resume = ($: any, id: string, parentAgentId?: string) => spawn($, id, { tool_use_id: `toolu_resume_${++calls}`, prompt: 'go', description: id === 'ag9' ? 'Child' : 'Work', resume: { agentId: id }, ...(parentAgentId === undefined ? {} : { parentAgentId }) })
+    const childReport = ($: any, id = 'ag9') => $.agent.report({ agentId: id, parentAgentId: 'a1', subagentType: 'general-purpose', status: 'completed', text: 'TWO', provider: { plugin: 'engine', tier: 'core' } } as any)
     const listed = (d: any, status: string) => (d.world.agents = [{ id: 'a1', type: 'x', description: 'Work', status }])
     const sentTo = (d: any, id: string) => d.sends.filter((s: any) => s.to === id && s.text.startsWith('[50 Arms sub-agent'))
     const leftWork = (d: any, id = 'a1') => d.stateWrites.filter((w: any) => w.key === 'spawnedAgents').at(-1)?.value[id].ownWorkLeft
-    // a1, a background sub-agent of the main session, runs; its child ag9 has ended and a1 has read that
-    async function withEndedChild($: any, on: any, over: Record<string, unknown> = {}) {
-      const { d, start } = await started($, on)
-      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false, callId: 'toolu_a1', ...over }, ag9: childEnded })
+    // a1, a background sub-agent of the main session, runs; its children ag9 and ag8 have ended and a1 has read that; a2 is another one of the main session's
+    async function withEndedChild($: any, on: any) {
+      const { d, engine, start } = await started($, on)
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false, callId: 'toolu_a1' }, a2: { ...RECORD, isOwnStart: false, callId: 'toolu_a2' }, ag9: childEnded, ag8: childEnded })
       await start()
       await startAgent($)
-      return d
+      return Object.assign(d, { engine })
     }
 
     test('CP-448: a sub-agent that resumed its ended child and stopped to wait for it is told as waiting, is sent the child\'s report, and is finished at its next final notice', async ($, on) => {
@@ -499,6 +505,74 @@ for (const surface of SURFACES) {
       await childReport($)
       await d.clock.settle()
       await stopWith($, d, CHILD)
+      expect(leftWork(d)).toBe(false)
+    })
+
+    test('CP-448: a caller that waits for two children it resumed is sent both reports, though the first one wakes it before the second is sent', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      await resume($, 'ag8', 'a1')
+      await stopWith($, d, CHILD_CLOSED)
+      listed(d, 'completed')
+      const sending = d.holdSends()
+      await childReport($, 'ag9')
+      await sending.reached
+      await childReport($, 'ag8')
+      await resume($, 'a1')
+      listed(d, 'running')
+      sending.release()
+      await d.clock.settle()
+      expect(sentTo(d, 'a1').map((s: any) => s.text)).toEqual([reportNotice('Child', 'ag9', 'completed', 'TWO'), reportNotice('Work', 'ag8', 'completed', 'TWO')])
+    })
+
+    test('CP-448: a child that a second agent resumes while it only waits for its own command is owed to both callers, and its end is sent to both', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      await stopWith($, d, CHILD_CLOSED)
+      await resume($, 'ag9', 'a2')
+      await stopAgent($, 'a2')
+      expect(leftWork(d, 'a2')).toBe(true)
+      d.world.agents = []
+      await childReport($)
+      await d.clock.settle()
+      for (const caller of ['a1', 'a2']) expect(sentTo(d, caller)).toEqual([{ to: caller, text: reportNotice('Child', 'ag9', 'completed', 'TWO') }])
+    })
+
+    test("CP-448: a child resumed again while its earlier run's report is being sent still owes its caller the new run's report", async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      await stopWith($, d, CHILD_CLOSED)
+      listed(d, 'completed')
+      const sending = d.holdSends()
+      await childReport($)
+      await sending.reached
+      await resume($, 'ag9', 'a1')
+      sending.release()
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toHaveLength(1)
+      await stopWith($, d, CHILD_CLOSED)
+      expect(leftWork(d)).toBe(true)
+      await childReport($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toHaveLength(2)
+    })
+
+    test('CP-448: a resumed child that reports before its resume is answered leaves nobody waiting and does not count as running', async ($, on) => {
+      const d = await withEndedChild($, on)
+      listed(d, 'running')
+      d.engine.starting = () => childReport($)
+      await resume($, 'ag9', 'a1')
+      await stopWith($, d, CHILD_CLOSED)
+      expect(leftWork(d)).toBe(false)
+      await d.clock.settle()
+      expect(running(d)).not.toContain('ag9')
+    })
+
+    test('CP-448: a resume that Claude Code refused does not make its caller wait', async ($, on) => {
+      const d = await withEndedChild($, on)
+      d.engine.deny = 'no'
+      await resume($, 'ag9', 'a1')
+      await stopWith($, d, CHILD_CLOSED)
       expect(leftWork(d)).toBe(false)
     })
 

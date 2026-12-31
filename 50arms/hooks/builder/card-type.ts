@@ -274,17 +274,23 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
 // `resumedBy`: set on the report of a resumed run, owed to the sub-agent that waits for it. Claude Code tells the end of such a run to the sub-agent that resumed it (`caller`) only while that one's turn runs, and to the main
 // conversation otherwise, so a sub-agent that stopped to wait would never wake. `plugin`: the plugin's own delivery of a report resumed it, and its end is still owed to the sub-agent its run belongs to.
 export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; resumedBy?: 'caller' | 'plugin' }
+// by the run it is owed for: a start's is its agent id, a resumed run's is `resumedRun`
 export type OwnStartReports = Record<string, OwnStartReport>
 
+/** The run of `agentId` that the call `callId` resumed. */
+export const resumedRun = (agentId: string, callId: string): string => `${agentId} ${callId}`
+
+const runsOf = (cur: OwnStartReports, agentId: string): string[] => Object.keys(cur).filter(run => run === agentId || run.startsWith(`${agentId} `))
+
 // the record after the engine started a sub-agent of the plugin's own start. Every entry is owed something until its report is told, so none is ever evicted: the engine reports a run that ends or is stopped, which ends the entry.
-export function ownStartRecorded(cur: OwnStartReports, agentId: string, entry: Omit<OwnStartReport, 'notice'>): OwnStartReports {
+export function ownStartRecorded(cur: OwnStartReports, run: string, entry: Omit<OwnStartReport, 'notice'>): OwnStartReports {
   // a sub-agent that ended at once can have reported before this: its entry, notice and all, is left as it is
-  return cur[agentId] !== undefined ? cur : { ...cur, [agentId]: { ...entry, notice: null } }
+  return cur[run] !== undefined ? cur : { ...cur, [run]: { ...entry, notice: null } }
 }
 
 // the record after a refused delivery: the notice is owed again, after the ones now owed (a record keeps no place for what left it)
-export function ownReportPutBack(cur: OwnStartReports, agentId: string, entry: OwnStartReport): OwnStartReports {
-  return { ...cur, [agentId]: entry }
+export function ownReportPutBack(cur: OwnStartReports, run: string, entry: OwnStartReport): OwnStartReports {
+  return { ...cur, [run]: entry }
 }
 
 // What the main conversation is told of a report whose caller, a sub-agent, has ended: a message to that sub-agent would resume it, so the report comes whole to the conversation that can read it.
@@ -292,19 +298,31 @@ export const endedCallerNotice = (caller: string, notice: string) => `The sub-ag
 
 // the record after a sub-agent's report: the first report of a start the record holds (`first`) is its finish, unless it `waits`; a start that is told gets its notice (`owed`), any other is no longer owed anything. `waits`: the sub-agent stopped with work of
 // its own running, so its report is told as that. A later report (a resume's, or that of the run its own work woke it for) changes nothing: that run has a task, and the engine tells its end.
-export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean): { next: OwnStartReports; first: boolean } {
-  const entry = cur[r.agentId]
-  if (entry === undefined || entry.notice !== null) return { next: cur, first: false }
-  // a resumed run that only waits stays owed: its caller goes on waiting and is told the end
-  if (waits && entry.resumedBy !== undefined) return { next: cur, first: false }
-  if (!entry.deliver) {
-    const { [r.agentId]: _answered, ...rest } = cur
-    return { next: rest, first: true }
+// Every run of the sub-agent whose report is owed ends with this one: an agent resumed while it only waited has one for each caller. `isTold`: whether Claude Code tells the end to that caller itself, decided as the report comes.
+export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean, isTold: (caller: string) => boolean = () => false): { next: OwnStartReports; first: boolean } {
+  const unreported = runsOf(cur, r.agentId).filter(run => cur[run]!.notice === null)
+  // Claude Code tells a resumed run's end to the last one that resumed it alone
+  const newest = unreported.at(-1)
+  let next = cur
+  let first = false
+  for (const run of unreported) {
+    const entry = cur[run]!
+    // a resumed run that only waits stays owed: its caller goes on waiting and is told the end
+    if (waits && entry.resumedBy !== undefined) continue
+    first = true
+    // a caller that resumed it twice is told by the later run's record
+    const isRepeat = unreported.findLast(later => cur[later]!.to === entry.to) !== run
+    const told = isRepeat || (entry.resumedBy === 'caller' && run === newest && entry.to !== null && isTold(entry.to))
+    const notice = waits ? waitingNotice(entry.description, r.agentId, r.text) : reportNotice(entry.description, r.agentId, r.status, r.text)
+    next = told || !entry.deliver ? ownReportSettled(next, run) : { ...next, [run]: { ...entry, notice } }
   }
-  return { next: { ...cur, [r.agentId]: { ...entry, notice: waits ? waitingNotice(entry.description, r.agentId, r.text) : reportNotice(entry.description, r.agentId, r.status, r.text) } }, first: true }
+  return { next, first }
 }
 
-// Whether the plugin still owes the sub-agent `caller` the report of a start it made: the engine keeps no task for that start, so it does not know that the sub-agent waits for it.
+/** Whether the run's report has not come yet. */
+export const isUnreported = (cur: OwnStartReports, run: string): boolean => cur[run]?.notice === null
+
+// Whether the plugin still owes the sub-agent `caller` the report of a run it began: the engine keeps no task for a start of the plugin's own and wakes nobody for a resumed run, so it does not know that the sub-agent waits for it.
 export const owesReportTo = (cur: OwnStartReports, caller: string): boolean => Object.values(cur).some(entry => entry.to === caller && entry.deliver)
 
 // The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to the loop that made the call, and raises the report's `agent.report` inside the call, before
@@ -313,30 +331,33 @@ export const HANDBACK_TOOL = /^SubagentHandback$/
 
 // the record as a start's sub-agent begins to hand its report back: its notice waits for the call's answer. A start the plugin did not make, or whose report has already arrived outside a hand-back, is left as it is.
 export function ownHandbackStarted(cur: OwnStartReports, agentId: string): OwnStartReports {
-  const entry = cur[agentId]
-  return entry === undefined || entry.notice !== null || entry.handback === true ? cur : { ...cur, [agentId]: { ...entry, handback: true } }
+  const handing = runsOf(cur, agentId).filter(run => cur[run]!.notice === null && cur[run]!.handback !== true)
+  return handing.reduce((next, run) => ({ ...next, [run]: { ...cur[run]!, handback: true as const } }), cur)
 }
 
 // the record once the hand-back call ended. A call that answered leaves the report to the engine, whatever it answered: a report its review withheld is never told around that verdict, so it owes nothing more (a report
 // still to come owes only its finish, as a foreground start's does). A call that failed delivered nothing, so its report is owed to the plugin's telling.
+// A resumed run's caller may have stopped to wait, and whether the engine's delivery wakes it is not known: it is told that the run ended, without the report.
 export function ownHandbackEnded(cur: OwnStartReports, agentId: string, answered: boolean): OwnStartReports {
-  const entry = cur[agentId]
-  if (entry === undefined || entry.handback !== true) return cur
-  const { handback: _ended, ...rest } = entry
-  if (!answered) return { ...cur, [agentId]: rest }
-  return entry.notice !== null ? ownReportSettled(cur, agentId) : { ...cur, [agentId]: { ...rest, deliver: false } }
+  return runsOf(cur, agentId).reduce((next, run) => {
+    const { handback, ...entry } = cur[run]!
+    if (handback !== true) return next
+    if (!answered) return { ...next, [run]: entry }
+    if (entry.resumedBy !== undefined) return { ...next, [run]: { ...entry, notice: reportNotice(entry.description, agentId, 'completed', '') } }
+    return entry.notice !== null ? ownReportSettled(next, run) : { ...next, [run]: { ...entry, deliver: false } }
+  }, cur)
 }
 
 // the record after a notice was delivered (or its caller was found gone): the one place an owed notice is removed
-export function ownReportSettled(cur: OwnStartReports, agentId: string): OwnStartReports {
-  const { [agentId]: _settled, ...rest } = cur
+export function ownReportSettled(cur: OwnStartReports, run: string): OwnStartReports {
+  const { [run]: _settled, ...rest } = cur
   return rest
 }
 
 // the notices owed now, oldest first: a notice whose hand-back call still runs is the engine's to deliver until that call answers
-export type OwedReport = { agentId: string; entry: OwnStartReport; notice: string }
+export type OwedReport = { run: string; entry: OwnStartReport; notice: string }
 export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] =>
-  Object.entries(cur).flatMap(([agentId, entry]) => (entry.notice === null || entry.handback === true ? [] : [{ agentId, entry, notice: entry.notice }]))
+  Object.entries(cur).flatMap(([run, entry]) => (entry.notice === null || entry.handback === true ? [] : [{ run, entry, notice: entry.notice }]))
 
 // one start's own record in memory: what its spawn and its foreground answer need. A reload of the plugin drops it with the hook that waits on it; whether the engine then ends that waiting call is not measured, and what the plugin owes is in `$.state`.
 type Start = { callId: unknown; brief: Brief; message: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
