@@ -33,11 +33,12 @@ describe('the delivery decision', () => {
 
 describe('the notes a turn did not read', () => {
   test('a note appended in a running turn is pending, with no prompt', () => {
-    expect(noteAppended(turnStarted(), 'u-a')).toEqual({ turn: { isRunning: true, pending: ['u-a'] }, prompt: null })
+    expect(noteAppended(turnStarted(), 'u-a')).toEqual({ turn: { isRunning: true, pending: ['u-a'] }, unread: null })
   })
 
-  test('a note appended after the turn ended (turn.complete landed between the decision and the append) is pointed at by a prompt at once, not pending', () => {
-    expect(noteAppended(IDLE, 'u-raced')).toEqual({ turn: IDLE, prompt: unreadNotesLine(1) })
+  test('a note appended after the turn ended (turn.complete landed between the decision and the append) is unread at once, not pending', () => {
+    expect(noteAppended(IDLE, 'u-raced')).toEqual({ turn: IDLE, unread: { count: 1, askCards: [] } })
+    expect(noteAppended(IDLE, 'u-raced', 'JOB-DX-1').unread).toEqual({ count: 1, askCards: ['JOB-DX-1'] })
   })
 
   test('a main-loop tool result reads every pending note; with none pending it hands back the very same state', () => {
@@ -46,19 +47,27 @@ describe('the notes a turn did not read', () => {
     expect(toolResultSent(t)).toBe(t)
   })
 
-  test('the turn ends: one prompt points at the pending notes; none after a tool result; none after an abort', () => {
+  test('the turn ends: the pending notes are unread; none after a tool result; none after an abort', () => {
     const one = noteAppended(turnStarted(), 'u-one').turn
-    expect(turnEnded(one, false)).toEqual({ turn: IDLE, prompt: unreadNotesLine(1) })
+    expect(turnEnded(one, false)).toEqual({ turn: IDLE, unread: { count: 1, askCards: [] } })
     const t = noteAppended(one, 'u-two').turn
-    expect(turnEnded(t, false)).toEqual({ turn: IDLE, prompt: unreadNotesLine(2) })
-    expect(turnEnded(toolResultSent(t), false)).toEqual({ turn: IDLE, prompt: null })
-    expect(turnEnded(t, true)).toEqual({ turn: IDLE, prompt: null })
+    expect(turnEnded(t, false)).toEqual({ turn: IDLE, unread: { count: 2, askCards: [] } })
+    expect(turnEnded(toolResultSent(t), false)).toEqual({ turn: IDLE, unread: null })
+    expect(turnEnded(t, true)).toEqual({ turn: IDLE, unread: null })
+  })
+
+  test('the unread notes name the cards they ask about only when every one of them is an ask', () => {
+    const ask = noteAppended(turnStarted(), 'u-ask', 'JOB-DX-1').turn
+    expect(turnEnded(ask, false).unread).toEqual({ count: 1, askCards: ['JOB-DX-1'] })
+    const both = noteAppended(ask, 'u-other').turn
+    expect(turnEnded(both, false).unread).toEqual({ count: 2, askCards: [] })
+    expect(turnEnded(notesCarried(both, ['u-other']), false).unread).toEqual({ count: 1, askCards: ['JOB-DX-1'] })
   })
 
   test('the notes a model request carried leave pending; the others stay', () => {
     const t = noteAppended(noteAppended(turnStarted(), 'u-1').turn, 'u-2').turn
     expect(notesCarried(t, ['u-1'])).toEqual({ isRunning: true, pending: ['u-2'] })
-    expect(turnEnded(notesCarried(t, ['u-1', 'u-2']), false)).toEqual({ turn: IDLE, prompt: null })
+    expect(turnEnded(notesCarried(t, ['u-1', 'u-2']), false)).toEqual({ turn: IDLE, unread: null })
   })
 
   test('the transitions never change what they are given', () => {
@@ -277,6 +286,82 @@ for (const surface of SURFACES) {
       expect(d.relay.delivered).toEqual([])
       expect(reads).toBe(0)
       expect(turnOf(d)).toEqual({ isRunning: false, pending: [] })
+    })
+
+    // CP-363: the dispatch queue's ask to hold a Job card ends within a minute, and the session's own read names the one that still stands (`queue_ask`)
+    const ASK = { cursor: 'c5', text: 'hold JOB-DX-1 beside your work', urgent: true, askCard: 'JOB-DX-1' }
+
+    // a turn that ends with `events` appended to it as notes and read by no request of it
+    async function endTurnUnread($: any, on: any, d: any, ...events: any[]) {
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('session.messages', () => ({ value: [] }) as any)
+      await startSession($, d, surface)
+      await $.turn.start(START)
+      d.relay.push(...events)
+      await d.clock.settle()
+      expect(d.relay.told).toHaveLength(events.length)
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+    }
+
+    test('CHK-101323: a turn that ends with only an unread ask that is over starts no turn', async ($, on) => {
+      const d = dashboard(on)
+      await endTurnUnread($, on, d, ASK)
+      expect(d.relay.delivered).toEqual([])
+    })
+
+    test('CHK-101323: an unread ask is over when the ask that stands is for another card', async ($, on) => {
+      const d = dashboard(on)
+      d.world.queueAsk = 'JOB-DX-2'
+      await endTurnUnread($, on, d, ASK)
+      expect(d.relay.delivered).toEqual([])
+    })
+
+    test('CHK-101324: a turn that ends with an unread ask that still stands wakes the session once', async ($, on) => {
+      const d = dashboard(on)
+      d.world.queueAsk = 'JOB-DX-1'
+      await endTurnUnread($, on, d, ASK)
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(1) }])
+    })
+
+    test('CHK-101325: another unread note beside an ask that is over wakes the session', async ($, on) => {
+      const d = dashboard(on)
+      await endTurnUnread($, on, d, ASK, { cursor: 'c6', text: 'critical pacing stop', urgent: true })
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(2) }])
+    })
+
+    test('an unread ask that cannot be checked wakes the session, and the failure is toasted once', async ($, on) => {
+      const d = dashboard(on)
+      await endTurnUnread($, on, d, ASK, { ...ASK, cursor: 'c6' })
+      expect(d.relay.delivered).toEqual([])
+      await $.turn.start(START)
+      d.relay.push({ ...ASK, cursor: 'c7' })
+      await d.clock.settle()
+      d.world.sessionReadStatus = 500
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(1) }])
+      expect(d.toasts.filter(t => t.startsWith('An ask of the dispatch queue could not be checked'))).toHaveLength(1)
+    })
+
+    test('an ask found standing after another turn began sends no prompt: that turn carries the note', async ($, on) => {
+      const d = dashboard(on)
+      d.world.queueAsk = 'JOB-DX-1'
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('session.messages', () => ({ value: [] }) as any)
+      await startSession($, d, surface)
+      await $.turn.start(START)
+      d.relay.push(ASK)
+      await d.clock.settle()
+      d.holdApi(1_000)
+      const ended = $.turn.complete(TURN)
+      // the read of the ask is still open when the next turn begins
+      await d.clock.advance(500)
+      expect(runningOf(d)).toBe(false)
+      await $.turn.start({ turnId: 't2' } as any)
+      await d.clock.advance(10_000)
+      await ended
+      expect(d.relay.delivered).toEqual([])
     })
 
     test("a sub-agent's turn.complete does not end the main loop's turn", async ($, on) => {
