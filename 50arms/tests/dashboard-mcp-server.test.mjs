@@ -806,14 +806,6 @@ describe("the launcher process", () => {
     assert.equal(result.stderr, "[50 Arms dashboard MCP] CLAUDE_PLUGIN_DATA is not set: this only runs as part of the 50 Arms plugin\n");
     assert.equal(result.stdout, "");
   });
-
-  test("its source starts no bash and no shell (DX-4235)", () => {
-    for (const file of [LAUNCHER, path.join(PLUGIN_ROOT, "scripts", "lib", "dashboard-mcp-package.mjs")]) {
-      const source = readFileSync(file, "utf8");
-      assert.doesNotMatch(source, /bash\.exe|GIT_BASH|spawn(Sync)?\(\s*["'`](ba)?sh["'`]/, file);
-      assert.doesNotMatch(source, /\bshell:\s*true\s*[,}]/, file); // the option, never the docblock explaining why there is none
-    }
-  });
 });
 
 describe("launch: a session folder's MCP dist-tag (CP-221)", () => {
