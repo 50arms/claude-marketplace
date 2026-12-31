@@ -1,5 +1,5 @@
 import "./designated-test-container.mjs";
-// CP-379, CP-383: what the model has read at each of its calls once the plugin submitted a prompt, in the real engine: the `claude` CLI runs this plugin headless, a scripted model answers it and a stand-in serves the plugin's 50 Arms reads.
+// CP-290, CP-379, CP-383: what the model has read at each of its calls once the plugin submitted a prompt, in the real engine: the `claude` CLI runs this plugin headless, a scripted model answers it and a stand-in serves the plugin's 50 Arms reads.
 // The plugin test runner cannot show this: it has no queue, and tells a hook nothing of a prompt submitted with `wait: false`.
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -17,9 +17,9 @@ const MANTRA = "THE MANTRA TEXT";
 const UPDATE_ORDER = "THE ORDER TO COMPACT FOR THE UPDATE";
 const TIMEOUT_MS = 120_000;
 
-const until = async (what, isDone) => {
+const until = async (what, isDone, limitMs = TIMEOUT_MS / 3) => {
   for (const startedAt = Date.now(); !isDone(); ) {
-    if (Date.now() - startedAt > TIMEOUT_MS / 3) throw new Error(`never happened: ${what}`);
+    if (Date.now() - startedAt > limitMs) throw new Error(`never happened: ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 };
@@ -54,8 +54,8 @@ afterEach(async () => {
 });
 
 // A headless session of the engine with this plugin, holding a card. `answer(body)` scripts the model: the request's body in, what the model says out. `isBehind`: a desktop session whose versions are below the floor; its
-// install is stood in for, and once `refuseStream` is called the event stream refuses its server.
-async function startSession(answer, { isBehind = false } = {}) {
+// install is stood in for, and once `refuseStream` is called the event stream refuses its server. `hasRealWaits`: a wait for events lasts as long as the plugin asks.
+async function startSession(answer, { isBehind = false, hasRealWaits = false } = {}) {
   const sessionId = randomUUID();
   const at = (...parts) => path.join(dir, ...parts);
   for (const folder of ["cwd", "config", "replies", "home/.config/danxbot/plan-sessions"]) mkdirSync(at(folder), { recursive: true });
@@ -64,7 +64,7 @@ async function startSession(answer, { isBehind = false } = {}) {
   if (isBehind) writeFileSync(at("plugin/scripts/update-for-restart.mjs"), `console.log(${JSON.stringify(JSON.stringify({ step: "update", ok: true, detail: "stood in", installed: { platform_mcp: "0.1.2", plugin: "skipped" } }))});\n`);
   const manifestPath = at("plugin/.claude-plugin/plugin.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  manifest.mcpServers = { platform: { command: process.execPath, args: [SERVER], env: { STAND_IN_DIR: at("replies"), STAND_IN_MANTRA: MANTRA, ...(isBehind ? { STAND_IN_UPDATE_ORDER: UPDATE_ORDER } : {}) } } };
+  manifest.mcpServers = { platform: { command: process.execPath, args: [SERVER], env: { STAND_IN_DIR: at("replies"), STAND_IN_MANTRA: MANTRA, ...(hasRealWaits ? { STAND_IN_REAL_WAITS: "1" } : {}), ...(isBehind ? { STAND_IN_UPDATE_ORDER: UPDATE_ORDER } : {}) } } };
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const model = http.createServer((req, res) => {
@@ -174,5 +174,32 @@ describe("the order to compact for a waiting update, in the real engine", { time
     await until("the first turn ends", () => session.turnsEnded() === 1);
     session.refuseStream();
     await until("a turn starts with the order", () => requests.some((r) => r.includes(UPDATE_ORDER)));
+  });
+});
+
+// CP-290: the engine starts no turn from its queue while a plugin's call to an MCP server is open, and the plugin always has one open: its wait for events
+describe("a message that waits as a turn ends, in the real engine", { timeout: TIMEOUT_MS }, () => {
+  // a wait for events lasts 20 s, and one has just started as the turn ends: far more than this on a busy machine too
+  const ENTERS_WITHIN_MS = 5_000;
+
+  test("starts the next turn at once, not when the plugin's wait for events is over", async () => {
+    let turnEndedAt;
+    let enteredAt;
+    const session = await startSession(async (body) => {
+      if (body.includes("THE WAITING MESSAGE")) enteredAt ??= Date.now();
+      else if (body.includes("THE LONG TURN")) {
+        const waits = () => (existsSync(session.at("replies/waits")) ? count(readFileSync(session.at("replies/waits"), "utf8"), "\n") : 0);
+        const before = waits();
+        session.say("THE WAITING MESSAGE");
+        await until("a new wait for events starts", () => waits() > before);
+        turnEndedAt = Date.now();
+      }
+      return { text: "done" };
+    }, { hasRealWaits: true });
+    session.say("start");
+    await until("the first turn ends", () => session.turnsEnded() === 1);
+    session.say("THE LONG TURN");
+    await until("the waiting message is read", () => enteredAt !== undefined, (TIMEOUT_MS * 2) / 3);
+    assert.ok(enteredAt - turnEndedAt < ENTERS_WITHIN_MS, `it entered ${enteredAt - turnEndedAt} ms after the turn's last answer`);
   });
 });

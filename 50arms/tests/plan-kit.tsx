@@ -992,6 +992,8 @@ export function dashboard(
     script: [] as (() => any)[],
     stopped: undefined as { reason: string; detail: string; fix: string } | undefined,
     wake: null as (() => void) | null,
+    // CP-290: ends the wait that is open now, with no events: a newer wait does, as on the real server
+    endOlderWait: null as (() => void) | null,
     // a call that finds nothing waits until an event is pushed and never on the fake clock, so a test that moves the clock a long way
     // (a 30-minute cache, a sub-agent's life) does not also run a 20 s wait per step. A test of the wait itself sets how long it lasts
     // on the fake clock: the call's own `timeout_ms`, or this many ms.
@@ -1012,6 +1014,7 @@ export function dashboard(
   }
   async function planEventsWaitOnce(args: any) {
     server.calls.push(args)
+    server.endOlderWait?.()
     if (server.refusesRoot !== null && args.session_root !== undefined) {
       // the words of the real server (0.1.805), its list printed over several lines
       const refusal = `MCP error -32602: Input validation error: Invalid arguments for tool plan_events_wait: ${JSON.stringify([{ code: 'unrecognized_keys', keys: ['session_root'], path: [], message: "Unrecognized key(s) in object: 'session_root'" }], null, 2)}`
@@ -1045,8 +1048,12 @@ export function dashboard(
     const ready = () => server.buffer
     if (ready().length === 0) {
       const woken = new Promise<void>(resolve => (server.wake = resolve))
-      await (server.holdMs === undefined ? woken : Promise.race([clock.sleep(server.holdMs === 'timeout_ms' ? args.timeout_ms : server.holdMs), woken]))
+      let isReplaced = false
+      const replaced = new Promise<void>(resolve => (server.endOlderWait = () => resolve(void (isReplaced = true))))
+      await Promise.race([woken, replaced, ...(server.holdMs === undefined ? [] : [clock.sleep(server.holdMs === 'timeout_ms' ? args.timeout_ms : server.holdMs)])])
+      if (isReplaced) return { value: text({ events: [] }) }
       server.wake = null
+      server.endOlderWait = null
     }
     return { value: text({ events: ready() }) }
   }

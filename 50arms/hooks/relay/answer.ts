@@ -1,5 +1,5 @@
 import { SIGNED_OUT_PATTERN } from '../plan/config'
-import { RELAY_TOOL, FAILURE_MAX, WAIT_MS } from './config'
+import { RELAY_TOOL, FAILURE_MAX } from './config'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from './text'
 import { keyRevokedBy, mcpText } from '../plan/mcp'
 import { classifierRefusal, refusedKeys } from './refusal'
@@ -30,10 +30,10 @@ export type WaitAnswer =
   | { kind: 'failed'; message: string }
 
 // The arguments of one `plan_events_wait` call, built here and nowhere else: the plan the relay serves (the server starts clean
-// whenever it changes), the cursor, how long the server may hold the call, the transcript path when one is known,
+// whenever it changes), the cursor, how long the server may hold the call (WAIT_MS, or TURN_END_WAIT_MS as a turn ends), the transcript path when one is known,
 // and the folder the session stands in now: 50 Arms lists the session under that folder's repo, and only a session that names it is offered queued cards of other repos.
-export function waitArgs(planId: number | null, cursor: string | null, transcriptPath: string | null, sessionRoot: string) {
-  return { plan_id: planId, cursor, timeout_ms: WAIT_MS, ...(transcriptPath !== null ? { transcript_path: transcriptPath } : {}), session_root: sessionRoot }
+export function waitArgs(planId: number | null, cursor: string | null, transcriptPath: string | null, sessionRoot: string, timeoutMs: number) {
+  return { plan_id: planId, cursor, timeout_ms: timeoutMs, ...(transcriptPath !== null ? { transcript_path: transcriptPath } : {}), session_root: sessionRoot }
 }
 
 // how much of a malformed answer's text one failure line quotes

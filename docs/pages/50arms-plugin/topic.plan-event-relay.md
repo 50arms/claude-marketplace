@@ -16,13 +16,14 @@ rules:
   - "Every host call issueOutbox and settleOutbox await is bounded by hostCall. No wait on the outbox head is unbounded."
   - "A server older than the plugin is refused loudly with the update step, never served on a degraded path and never retried."
   - "A queued relayOutbox entry not in the shape toPending writes is refused (StalePendingError), never read with a default."
+  - "As a main turn ends the relay gives up its long wait for short ones with pauses: Claude Code starts no turn from its queue while a plugin's MCP call is open."
   - "A record meant only for an idle session (idleOnly) is held in the heldNudge atom and judged by lookAtHeldNudge, never submitted by issueOutbox."
 watch_out_for:
   - "Delivered means handed over, not acknowledged: an event can be lost if Claude Code exits while its prompt is still queued behind a running turn."
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377, CP-425]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377, CP-425, CP-290]
   plans: [PLAN-151]
 ---
 
@@ -136,6 +137,32 @@ taken event that is not delivered yet therefore exists nowhere but in the plugin
   exits while its prompt is still queued behind a running turn.
 - A new process has no atom, and the server resumes from the stored (delivered) cursor.
 
+## The wait at the end of a turn (CP-290)
+
+Claude Code starts no turn from its queue while a plugin's call to an MCP server
+(`$.mcp.call`) is open as a turn ends. That holds for everything in the queue: a person's
+message, a background task's notice and a plugin's prompt, `wait: false` or not. The relay
+always has such a call open, its wait of `WAIT_MS` (20 s), so a message that waited as a turn
+ended entered up to 20 s late. `$.clock.sleep` holds nothing.
+
+- `onTurnComplete` calls `shortenWaits` first, for a main turn only. The loop gives up its
+  open wait and asks for one of `TURN_END_WAIT_MS` (1 s, the shortest the server takes) with
+  the same cursor. The server answers the older wait empty at once when a newer one comes, so
+  only the short one is left to end.
+- After a short wait the loop makes no call for `QUEUE_PAUSE_MS`. The queue is served there. A
+  next wait made at once holds the queue again for its whole length (measured).
+- The plugin's other calls at a turn's end (the activity report, the plan refresh) hold the
+  queue too, so `TURN_END_WAITS` short waits, each with its pause, pass before the next long
+  one. A turn that starts ends them.
+- No event is lost: the given-up wait's cursor acknowledged nothing new, so whatever it would
+  have answered comes with the next one.
+- A short wait is not the whole wait of idleness a held nudge needs.
+- Tests: `plan-relay-wait.test.tsx` (the loop), `plugin-prompts-engine.test.mjs` (the real
+  engine).
+
+Any other plugin call to an MCP server that stays open as a turn ends delays the queue in the
+same way: keep such calls short.
+
 ## Acknowledgement dedupe (DX-5846)
 
 An event that asks to be acknowledged carries `acks` (`{eventId, attempt}[]`, REQUIRED on
@@ -237,8 +264,8 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   it held, so it never queues behind a turn that can outdate it.
 - **Why a whole wait, and why never earlier:** a submitted prompt is out of the plugin's
   reach (the engine does not run the plugin's own `prompt.submit` hook on it, EV-1145), and
-  prompts already queued at a turn's end enter one per wait, up to 20 s later (EV-1149),
-  each starting a turn ahead of the nudge.
+  a prompt already queued at a turn's end enters only after the relay's first short wait
+  ("The wait at the end of a turn"), starting a turn ahead of the nudge.
 - A record with no `idleOnly` comes from a server older than the plugin: the relay stops
   with the update step and delivers nothing (CP-301). A value that is no boolean is a
   malformed answer.

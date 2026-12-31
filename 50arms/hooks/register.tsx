@@ -99,7 +99,7 @@ import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, isAbsolute, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
 import { isCountedCall } from './relay/counted-call'
-import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
+import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, QUEUE_PAUSE_MS, TURN_END_WAIT_MS, TURN_END_WAITS, WAIT_MS, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -472,7 +472,8 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
 // `toolGone`: the run's failed waits in a row whose evidence is "the plugin server lists tools but not plan_events_wait" (count, and when the first came).
 // `planId: null` is the relay of a signed-in session on no plan (session records only: pacing, auto-resume).
 // `beat` is the wall-clock time of the loop's last step (0 before the first), what the stall watch judges.
-type RelayRun = { planId: number | null; dead: boolean; told: string | null; toolGone: { count: number; since: number } | null; beat: number }
+// `shortWaits`: how many short waits are left since the last main turn ended; `isShort`: the last wait asked for was one; `endWait`: gives up the open wait, null when none is open.
+type RelayRun = { planId: number | null; dead: boolean; told: string | null; toolGone: { count: number; since: number } | null; beat: number; shortWaits: number; isShort: boolean; endWait: (() => void) | null }
 let relayRun: RelayRun | null = null
 // the events the poll loop has taken and the pump has not delivered yet (relay/outbox.ts says why they are not delivered by the loop). Handles
 // (the delivery promises), so a module variable: a reload starts with none, and `restoreOutbox` rebuilds it from the `relayOutbox` atom, the copy $.state keeps.
@@ -3205,7 +3206,7 @@ function startRelay($: any, planId: number | null): void {
   if (outbox[0] !== head) outboxFailure = null
   // every start of a run (a stall restart, a replacing session_connect, a plan move) starts the refusal backoff afresh: earlier refusals do not lengthen the new run's first wait
   outboxRefusals = 0
-  const run: RelayRun = { planId, dead: false, told: null, toolGone: null, beat: 0 }
+  const run: RelayRun = { planId, dead: false, told: null, toolGone: null, beat: 0, shortWaits: 0, isShort: false, endWait: null }
   relayRun = run
   if (stallTicker === null) stallTicker = $.clock.every(RELAY_STALL_CHECK_MS, () => detach($, 'Plan event relay stall check', checkRelayStall($)))
   detach($, 'Plan event relay', relayLoop($, run))
@@ -3849,8 +3850,8 @@ async function isWorkRunning($: any): Promise<boolean> {
 // The held nudge (an idle-only record: a nudge that says nothing of the session is running), looked at as a wait of the relay ends with no event, and judged by the shared
 // core's `idleOnlyStep` (worker-core.ts). Claude Code queues a submitted prompt behind a running turn, and neither can the plugin look at it again there nor does its own
 // prompt hook hear it, so the record is judged before it is submitted:
-//   wait    -> a turn runs, or no whole wait has passed yet in which the session stayed idle: a prompt already queued enters only as a wait of the relay ends (measured: up to
-//              one wait after the turn's end, one prompt per wait) and would start a turn ahead of the record
+//   wait    -> a turn runs, or no whole wait has passed yet in which the session stayed idle: a prompt already queued as the turn ended enters
+//              only after the relay's first short wait (relay/config.ts) and would start a turn ahead of the record
 //   drop    -> the session is idle and a sub-agent or a background command of it runs: the record is untrue; the dashboard decides a new one after the session's next call
 //   deliver -> the session is idle and nothing of it runs
 // It stays in `heldNudge` until its prompt is submitted (submitHeldNudge), so a call the session makes meanwhile still drops it.
@@ -4052,11 +4053,31 @@ async function toolGoneVerdict($: any, run: RelayRun): Promise<WaitAnswer | null
   return same ? null : { kind: 'signed-out' }
 }
 
-// One wait of the loop: the folder the session stands in is read at each call, since the session moves into another folder while this loop runs on.
-async function waitForEvents($: any, run: RelayRun, cursor: string | null): Promise<WaitAnswer> {
+// The main turn ended: the relay's open wait would keep every message in Claude Code's queue (relay/config.ts TURN_END_WAIT_MS says why), so it is given up for short ones.
+function shortenWaits(): void {
+  if (relayRun === null) return
+  relayRun.shortWaits = TURN_END_WAITS
+  relayRun.endWait?.()
+}
+
+// One wait of the loop: the folder the session stands in is read at each call, since the session moves into another folder while this loop runs on. Null: the wait was given up as the main turn ended
+// (or the run ended in the pause); the next one, short and with the same cursor, ends it on the server and is answered whatever it would have been.
+async function waitForEvents($: any, run: RelayRun, cursor: string | null): Promise<WaitAnswer | null> {
+  if (run.isShort) await $.clock.sleep(QUEUE_PAUSE_MS)
+  if (run.dead) return null
   const path = await read($, transcript)
   try {
-    const got = readWaitAnswer(await $.mcp.call(SERVER, RELAY_TOOL, waitArgs(run.planId, cursor, path, String(await $.session.root()))))
+    const root = String(await $.session.root())
+    // nothing is awaited from here to the call: a turn that ends before it makes this wait short, one that ends after it gives this wait up
+    run.isShort = run.shortWaits > 0
+    if (run.isShort) run.shortWaits--
+    const isGivenUp = new Promise<'given up'>(resolve => (run.endWait = () => resolve('given up')))
+    const answer = $.mcp.call(SERVER, RELAY_TOOL, waitArgs(run.planId, cursor, path, root, run.isShort ? TURN_END_WAIT_MS : WAIT_MS))
+    // a wait given up can still fail, and nobody hears it: the one that follows it says the same
+    answer.catch(() => {})
+    const first = await Promise.race([answer, isGivenUp])
+    if (first === 'given up') return null
+    const got = readWaitAnswer(first)
     run.toolGone = null
     return got
   } catch (err: any) {
@@ -4069,6 +4090,8 @@ async function waitForEvents($: any, run: RelayRun, cursor: string | null): Prom
       return classifyText(message)
     }
     return (await toolGoneVerdict($, run)) ?? classifyText(message)
+  } finally {
+    run.endWait = null
   }
 }
 
@@ -4085,7 +4108,8 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     if ((await read($, view)).phase === 'blocked') detach($, 'Plan refresh', refresh($, true))
     await queueEvents($, run, got.events)
     if (got.events.length > 0) idleSinceLastWait = false
-    else if (outbox.length === 0) await lookAtHeldNudge($, run)
+    // a short wait as a turn ends is no whole wait of idleness
+    else if (outbox.length === 0 && !run.isShort) await lookAtHeldNudge($, run)
     const last = got.events[got.events.length - 1]
     // the refresh is detached: the environment going away under it is not a failure
     if (last !== undefined) detach($, 'Plan refresh', refresh($, true))
@@ -4150,6 +4174,7 @@ async function relayLoop($: any, run: RelayRun): Promise<void> {
       const startedAt = await $.clock.now()
       run.beat = startedAt
       const got = await waitForEvents($, run, cursor)
+      if (got === null) continue
       // a /clear or a resume gives the process another session id: the stored cursor (the last DELIVERED event's, not the polled one) moves with it
       const sid = await $.session.id()
       if (sid !== keyedBy) {
@@ -6839,6 +6864,7 @@ async function carriedNotes($: any, pending: string[]): Promise<string[]> {
 
 // the main loop's turn ended (a sub-agent's `turn.complete` carries its agentId and is not this).
 async function onTurnComplete($: any, e: any, next: any) {
+  if (e.agentId === undefined) shortenWaits()
   const r = await next(e)
   await endAgentPrompts($, e.agentId)
   if (e.agentId === undefined) {
@@ -6886,6 +6912,7 @@ async function onTurnStart($: any, e: any, next: any) {
   readyTurns++
   turnBeginning = {}
   idleSinceLastWait = false
+  if (relayRun !== null) relayRun.shortWaits = 0
   cancelKeepalive()
   const since = await read($, idleSince)
   const now = await $.clock.now()
