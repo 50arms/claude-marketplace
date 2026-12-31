@@ -6379,12 +6379,19 @@ async function noteRunEnded($: any, agentId: string): Promise<void> {
   await noteRunningAgent($, agentId, false)
 }
 
-// The background-wait guard's one-toast-per-reason memory: the same fault (a missing transcript path, an unreadable file) is told once, not at every sub-agent stop.
-let bgWaitFaultTold: string | null = null
+// The background-wait guard's one-toast-per-reason memory: each fault (a missing transcript path, an unreadable file) is told once in the session, not at every sub-agent stop.
+// A reason never holds the transcript's path: the path names its agent, so every agent would be a new reason and a new toast.
+const bgWaitFaultsTold = new Set<string>()
 const bgWaitFault = ($: any, reason: string) => {
-  if (bgWaitFaultTold === reason) return
-  bgWaitFaultTold = reason
+  if (bgWaitFaultsTold.has(reason)) return
+  bgWaitFaultsTold.add(reason)
   $.ui.toast(`50 Arms sub-agent background-wait check skipped: ${reason}`)
+}
+
+// A failed read's cause with the transcript's path taken out, so the same cause is the same reason for every agent's file (the file name is taken out too, for a spelling of the path the event did not use)
+function transcriptReadCause(err: any, path: string): string {
+  const fileName = path.split(/[\\/]/).pop() ?? path
+  return String(err?.message ?? err).split(path).join('the transcript').split(fileName).join('the transcript').slice(0, CALL_ERROR_MAX)
 }
 
 // the most bytes one `$.fs.read` answers: the engine refuses a larger file whole
@@ -6403,13 +6410,14 @@ async function readWholeFile($: any, path: string): Promise<string> {
 }
 
 // What a stopping sub-agent's own transcript says about the background work it started (reports/bg-wait-guard.ts), or null when the check could not be made. It reads the sub-agent's OWN
-// transcript (`agent_transcript_path`; the event's `transcript_path` is the main session's and holds none of its lines, so there is never a fallback to it). A missing path, a missing or
-// unreadable file is one toast and the stop goes on, never a block on a guess. A moved run's output file counts only when it exists.
+// transcript (`agent_transcript_path`; the event's `transcript_path` is the main session's and holds none of its lines, so there is never a fallback to it). A missing path or an
+// unreadable file is one toast and the stop goes on, never a block on a guess. A file that does not exist is no fault: an agent that wrote no transcript has nothing to check, and the stop goes on
+// with no toast. A moved run's output file counts only when it exists.
 async function bgWaitVerdictOf($: any, e: any): Promise<Verdict | null> {
   const path = e.agent_transcript_path
   if (typeof path !== 'string' || path === '') return bgWaitFault($, 'the SubagentStop event has no agent_transcript_path'), null
   try {
-    if (!(await $.fs.exists(path))) return bgWaitFault($, `agent_transcript_path does not exist: ${path}`), null
+    if (!(await $.fs.exists(path))) return null
     const { lines, texts } = parseTranscript(await readWholeFile($, path))
     const existing = new Set<string>()
     for (const out of movedOutputPaths(lines)) {
@@ -6424,7 +6432,7 @@ async function bgWaitVerdictOf($: any, e: any): Promise<Verdict | null> {
     })
     return verdict
   } catch (err: any) {
-    bgWaitFault($, `reading the transcript failed (${String(err?.message ?? err).slice(0, CALL_ERROR_MAX)})`)
+    bgWaitFault($, `reading the transcript failed (${transcriptReadCause(err, path)})`)
     return null
   }
 }
