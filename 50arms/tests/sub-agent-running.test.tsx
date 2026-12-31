@@ -405,6 +405,22 @@ for (const surface of SURFACES) {
       expect(running(d)).toEqual([])
     })
 
+    test("CP-444: a final notice of a sub-agent whose command still reads as open, while the plugin owes only another caller a report, is its finish: Claude Code knows of the command", async ($, on) => {
+      const { d, start } = await started($, on)
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false } })
+      d.seedState('ownStartReports', { ag9: { to: 'a2', description: 'Child', deliver: true, notice: null } })
+      await start()
+      await startAgent($)
+      await stopLeavingCommand($, d)
+      await endTurn($)
+      const told = await notice($)
+      expect(finishedLines(told)).toEqual([expect.stringContaining('"Work" (a1)')])
+      expect(told.context).not.toContain(waitingNotice('Work', 'a1', ''))
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
+    })
+
     test('an agent pushed out of the spawn record stops counting as running: nothing could end it later', async ($, on) => {
       const { d, start } = await started($, on)
       await start()

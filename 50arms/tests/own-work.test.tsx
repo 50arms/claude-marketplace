@@ -226,15 +226,18 @@ for (const surface of SURFACES) {
     test('a missing agent_transcript_path lets the stop go with one toast naming it, told once', async ($, on) => {
       const d = await started($, on)
       d.world.files['/work/main.jsonl'] = running
-      expect((await $.classic.SubagentStop({ ...ENVELOPE, transcript_path: '/work/main.jsonl' }))?.block).toBeUndefined()
-      expect((await $.classic.SubagentStop({ ...ENVELOPE, transcript_path: '/work/main.jsonl' }))?.block).toBeUndefined()
+      await $.classic.SubagentStop({ ...ENVELOPE, transcript_path: '/work/main.jsonl' })
+      expect(leftWork(d)).toBe(false)
+      await $.classic.SubagentStop({ ...ENVELOPE, transcript_path: '/work/main.jsonl' })
+      expect(leftWork(d)).toBe(false)
       expect(skipToasts(d)).toEqual(['50 Arms sub-agent background-wait check skipped: the SubagentStop event has no agent_transcript_path'])
     })
 
     test('CP-439: a sub-agent whose own transcript file does not exist stops with no toast', async ($, on) => {
       const d = await started($, on)
-      for (const id of ['a0897927e901bcfff', 'b1234567890abcdef']) {
-        expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_id: id, agent_transcript_path: `/work/subagents/agent-${id}.jsonl` }))?.block).toBeUndefined()
+      for (const id of ['a1', 'b1234567890abcdef']) {
+        await $.classic.SubagentStop({ ...ENVELOPE, agent_id: id, agent_transcript_path: `/work/subagents/agent-${id}.jsonl` })
+        expect(leftWork(d)).toBe(false)
       }
       expect(skipToasts(d)).toEqual([])
     })
@@ -245,7 +248,8 @@ for (const surface of SURFACES) {
       for (const id of ['a1', 'a2', 'a3']) {
         const path = `/work/subagents/agent-${id}.jsonl`
         d.world.files[path] = running
-        expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_id: id, agent_transcript_path: path }))?.block).toBeUndefined()
+        await $.classic.SubagentStop({ ...ENVELOPE, agent_id: id, agent_transcript_path: path })
+        expect(leftWork(d)).toBe(false)
       }
       expect(skipToasts(d)).toHaveLength(1)
       expect(skipToasts(d)[0]).toContain('EACCES: permission denied')
