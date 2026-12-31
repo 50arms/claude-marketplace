@@ -975,8 +975,8 @@ export function dashboard(
       if (world.giveBack.status < 300 && world.card?.id === query?.target) world.card = null
       return reply(world.giveBack.body, world.giveBack.status)
     }
-    // DX-9096, CP-344: the give-back of a job accepted beside a plan or card, on the general route or the older fix-job one; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
-    if (method === 'POST' && /^\/api\/dispatch-queue\/(jobs|fix-jobs)\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
+    // DX-9096, CP-344: the give-back of a job accepted beside a plan or card; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
+    if (method === 'POST' && /^\/api\/dispatch-queue\/jobs\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
 
