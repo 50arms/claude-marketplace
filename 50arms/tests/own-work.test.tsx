@@ -172,10 +172,10 @@ for (const surface of SURFACES) {
     const RECORDS = { a1: { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false } }
     // what the sub-agent's last stop recorded: whether it left work of its own running
     const leftWork = (d: any) => d.stateWrites.filter((w: any) => w.key === 'spawnedAgents').at(-1)?.value.a1.ownWorkLeft
-    async function started($: any, on: any) {
+    async function started($: any, on: any, children: Record<string, unknown> = {}) {
       on('classic.SubagentStop', () => ({}) as any)
       const d = dashboard(on, {})
-      d.seedState('spawnedAgents', RECORDS)
+      d.seedState('spawnedAgents', { ...RECORDS, ...children })
       await startSession($, d, surface)
       return d
     }
@@ -193,15 +193,14 @@ for (const surface of SURFACES) {
       })
     }
 
-    test("CP-444: a start of the plugin's own that ended leaves nothing running, though no notice of its end is in the transcript", async ($, on) => {
-      const d = await started($, on)
-      d.world.files['/work/agent.jsonl'] = CHILD
-      for (const [childEnded, left] of [[false, true], [true, false]] as const) {
-        d.seedState('spawnedAgents', { ...RECORDS, ag9: { ...RECORDS.a1, direct: false, parent: 'a1', runEnded: childEnded } })
+    for (const [what, childEnded] of [['that ended leaves nothing running, though no notice of its end is in the transcript', true], ['that still runs is left running', false]] as const) {
+      test(`CP-444: a sub-agent's start of the plugin's own ${what}`, async ($, on) => {
+        const d = await started($, on, { ag9: { ...RECORDS.a1, direct: false, parent: 'a1', runEnded: childEnded } })
+        d.world.files['/work/agent.jsonl'] = CHILD
         await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' })
-        expect(leftWork(d)).toBe(left)
-      }
-    })
+        expect(leftWork(d)).toBe(!childEnded)
+      })
+    }
 
     test("it reads the sub-agent's own file, `agent_transcript_path`, and never the main session's `transcript_path`", async ($, on) => {
       const d = await started($, on)
