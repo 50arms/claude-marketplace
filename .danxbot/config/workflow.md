@@ -27,8 +27,8 @@ For every code dispatch, in order:
    branch into `main`, never push `main` by hand. It registers the card with the
    delivery runner, which batches it, runs the checks that the steps of the
    board's delivery profile name, raises the version of each plugin the batch changed
-   (`make bump`), moves `main` itself and then delivers the merged commit to this machine
-   (`make deliver`). `STACKED <sha> delivering` on stdout is the proof it registered; the
+   (`make bump`), moves `main` itself and then installs the merged release on this machine
+   (`make install-release`). `STACKED <sha> delivering` on stdout is the proof it registered; the
    merged sha is on the card once the runner has pushed. A refusal names its next step.
 
 ## CRITICAL: a version change is what ships
@@ -37,7 +37,7 @@ The marketplace loader compares the `version` field in
 `.claude-plugin/plugin.json`, NOT commit shas. A merged change whose plugin's version
 did not change ships **NOTHING**: every consumer keeps its cached version. The delivery
 runner's `make bump` makes the change, so a change to a plugin's directory always merges
-with its raise; never run the bump or the delivery by hand to ship.
+with its raise; never run the bump or the release install by hand to ship.
 
 ## Tests / no build
 

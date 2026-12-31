@@ -57,6 +57,20 @@ describe('the pure parts of the guard', () => {
     expect(pacingRefusal(null, 'level', { id: 'tkt-3', place: 0, state: 'ready', holdMinutes: 10 })).toEqual([{ event: 'subagent.refused.pacing_level', slots: {} }, { event: 'subagent.refused.pacing_ticket_ready', slots: { pacing_ticket: 'tkt-3' } }])
   })
 
+  // CP-403: held slots fill the budget while no sub-agent runs in them, so without their count the figures read as a free slot
+  test('a refusal for no free slot tells the held slots right after the figures, before the ticket', () => {
+    const parts = pacingRefusal(v({ budget: 3, subAgents: 1, reservedAgents: 2 }), 'budget', { id: 'tkt-9', place: 2, state: 'waiting', holdMinutes: 7 })
+    expect(parts.map(p => p.event)).toEqual(['subagent.refused.pacing_budget', 'subagent.refused.pacing_figures', 'subagent.refused.pacing_held', 'subagent.refused.pacing_ticket_waiting'])
+    expect(parts[2]!.slots).toEqual({ held_slots: '2' })
+  })
+
+  test('a refusal tells no held slots when none is held, or when its cause is the level or the queue', () => {
+    const told = (reservedAgents: number, why: 'level' | 'budget' | 'reserved') => pacingRefusal(v({ budget: 3, subAgents: 2, reservedAgents }), why, null).map(p => p.event)
+    expect(told(0, 'budget')).toEqual(['subagent.refused.pacing_budget', 'subagent.refused.pacing_figures'])
+    expect(told(1, 'level')).toEqual(['subagent.refused.pacing_level', 'subagent.refused.pacing_figures'])
+    expect(told(1, 'reserved')).toEqual(['subagent.refused.pacing_queue', 'subagent.refused.pacing_figures'])
+  })
+
   // the orchestrator profile recognises a paced refusal by its first words
   test('the floor line of every cause begins with the prefix of a paced refusal', () => {
     for (const why of ['level', 'budget', 'reserved'] as const) expect(workflowText(pacingRefusal(null, why, null)[0]!, null).startsWith(REFUSAL_PREFIX)).toBe(true)

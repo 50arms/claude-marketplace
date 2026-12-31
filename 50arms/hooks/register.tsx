@@ -100,11 +100,12 @@ import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, isAbsolute, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
 import { standingAskOf, type HeldAsk } from './relay/ask'
 import { isCountedCall } from './relay/counted-call'
-import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, QUEUE_PAUSE_MS, TURN_END_WAIT_MS, TURN_END_WAITS, WAIT_MS, backoffMs } from './relay/config'
+import { COMMAND_COUNTS_MS, COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, QUEUE_PAUSE_MS, TURN_END_WAIT_MS, TURN_END_WAITS, WAIT_MS, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, noteAppended, notesCarried, relayLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { SHOWN_REPORT_DEADLINE_MS, shownOwed, shownSettled } from './reports/shown'
+import { IDLE, noteAppended, notesCarried, relayLine, shownReportsOf, toolResultSent, turnEnded, turnStarted, unreadNotesLine, type UnreadNotes } from './relay/delivery'
 import { NO_TURN_REPORT, TURN_ACTIVITY_PATH, USAGE_PATH, USAGE_TICK_MS, afterCompaction, candidateReleaseIds, idleOnlyStep, releaseOfReadyAnswer, turnActivityBody, turnWord, turnWordRefused, turnWordTaken, usageBody, useActiveTurn, waitingRelease } from './worker-core'
 import type { ReadyRelease, TurnActivity, TurnReport, UsageAccount, UsageBody } from './worker-core'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
@@ -265,6 +266,7 @@ const behavior = atom({ plugin: '50arms', key: 'behavior' } as const, NO_BEHAVIO
 // told on when the stored view said otherwise (it has not loaded yet, or is older: `sessionContext`), until the first `ready` load that began after it shows the server's own (`applyLoaded`, the one place it is cleared, by `token`). It is reset where `modelPlan` is. While it is set, `roleKeyNow` reads it instead of the stored view, so the role key never changes under a connect.
 const connectHeld = atom({ plugin: '50arms', key: 'connectHeld' } as const, null as { key: string; token: string } | null)
 const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] as PendingEvent[])
+const shownReportsOwed = atom({ plugin: '50arms', key: 'shownReportsOwed' } as const, [] as string[])
 // the held idle-only record, with what the session held as it came (`holds`, the role key): it names that job, so it is submitted only while the session's row still holds the same (submitHeldNudge)
 const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as HeldNudge | null)
 // `countsFrom`: a call of the session made from then on is one the dashboard is sure to count after it decided the nudge (dropOutdatedNudge)
@@ -356,6 +358,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     agentBriefs: read($, agentBriefs),
     spawnedAgents: read($, spawnedAgents),
     relayOutbox: read($, relayOutbox),
+    shownReportsOwed: read($, shownReportsOwed),
     heldNudge: read($, heldNudge),
     heldAsk: read($, heldAsk),
     lastModelCallAt: read($, lastModelCallAt),
@@ -434,6 +437,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, agentBriefs, () => carried.agentBriefs),
     update($, spawnedAgents, () => carried.spawnedAgents),
     update($, relayOutbox, () => carried.relayOutbox),
+    update($, shownReportsOwed, () => carried.shownReportsOwed),
     update($, heldNudge, () => carried.heldNudge),
     update($, heldAsk, () => carried.heldAsk),
     update($, lastModelCallAt, () => carried.lastModelCallAt),
@@ -804,6 +808,8 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   if (loaded.phase === 'ready') detach($, LIVE_AGENTS_TASK, sendLiveAgents($))
   // and the newest turn activity, when it changed before this load or 50 Arms has not taken it yet
   if (loaded.phase === 'ready') detach($, TURN_TASK, sendTurnReport($))
+  // and the shown reports 50 Arms has not taken yet
+  if (loaded.phase === 'ready') detach($, SHOWN_TASK, sendShownReports($))
   // the session waits on the ready list from its sign-in on: the loop that clears it after a job starts with it
   await ensureReadyLoop($)
 }
@@ -3634,30 +3640,33 @@ async function appendNote($: any, line: string): Promise<{ failure: string } | {
 // resolves as soon as the engine call has been MADE; `done` settles with the outcome, null when delivered, else the cause. A plugin's
 // `$.prompt.submit` settles only when the queued prompt enters the session (after the running turn), so a caller that must not wait for that (the
 // relay's pump, relay/outbox.ts) issues the next event while `done` is still out.
-async function issueEvent($: any, text: string, urgent: boolean): Promise<SubmitCall> {
-  return issueLine($, relayLine(text), useActiveTurn(urgent, (await read($, turn)).isRunning))
+async function issueEvent($: any, event: RelayEvent): Promise<SubmitCall> {
+  return issueLine($, relayLine(event.text), useActiveTurn(event.urgent, (await read($, turn)).isRunning), event.askCard, event.shownReport)
 }
 
-// One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown goes through this one note-or-prompt choice, so a report that a line was shown belongs here, on both paths. Resolves as soon as the engine call has been made, as `issueEvent` does.
-async function issueLine($: any, line: string, asNote: boolean): Promise<SubmitCall> {
-  return asNote ? { done: appendTrackedNote($, line) } : handToCourier(line)
+// One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown goes through this one note-or-prompt choice, so the report that a line was shown (`shownReport`, the path the record names) starts here, on both paths: a note's once a tool result or a later request carried it, a prompt's once it entered the session. Resolves as soon as the engine call has been made, as `issueEvent` does.
+async function issueLine($: any, line: string, asNote: boolean, askCard?: string, shownReport?: string): Promise<SubmitCall> {
+  if (asNote) return { done: appendTrackedNote($, line, askCard, shownReport) }
+  const call = await handToCourier(line)
+  if (shownReport !== undefined) detach($, SHOWN_TASK, call.done.then(failure => (failure === null ? reportShown($, [shownReport]) : undefined)))
+  return call
 }
 
 // A note into the running turn, and the turn atom told of its uuid (noteAppended): a turn that ends with the note still unread (no request after it carried it)
 // sends one prompt that points at it (pointAtNotes), so no note is stranded. The one place a note the turn must read is appended (issueLine, and the resume briefing of a turn that began during its reads).
-async function appendTrackedNote($: any, line: string): Promise<string | null> {
+async function appendTrackedNote($: any, line: string, askCard?: string, shownReport?: string): Promise<string | null> {
   const appended = await appendNote($, line)
   if ('failure' in appended) return appended.failure
   // the note is in the turn from here: a bookkeeping failure after it is a toast, never a failed delivery (a retry would append the note again)
   try {
-    // `prompt` is set inside the updater, which sees the turn as it is when the write happens
-    let prompt = null as string | null
+    // `unread` is set inside the updater, which sees the turn as it is when the write happens
+    let unread = null as UnreadNotes | null
     await update($, turn, cur => {
-      const noted = noteAppended(cur, appended.uuid)
-      prompt = noted.prompt
+      const noted = noteAppended(cur, appended.uuid, askCard, shownReport)
+      unread = noted.unread
       return noted.turn
     })
-    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
+    if (unread !== null) detach($, 'Telling the session', pointAtNotes($, unread, shownReport === undefined ? [] : [shownReport]))
   } catch (err: any) {
     $.ui.toast(`A note was delivered, but the turn's record failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
   }
@@ -3665,11 +3674,29 @@ async function appendTrackedNote($: any, line: string): Promise<string | null> {
 }
 
 // notes no request of the turn carried (the turn ended before one did): Claude Code keeps them and adds them beside the next prompt, so
-// one prompt (`line`, unreadNotesLine) wakes the session and points at them, never repeating their text. Detached from the hook or delivery that
+// one prompt (unreadNotesLine) wakes the session and points at them, never repeating their text; none goes when they are only asks of the dispatch queue that are over. Detached from the hook or delivery that
 // found them: a prompt the session did not take is a toast (the notes are still in the conversation, read with the next prompt).
-async function pointAtNotes($: any, line: string): Promise<void> {
-  const failure = await submitEvent(line)
+// `shownReports`: the reports those notes name, owed once the prompt that carries the notes entered.
+async function pointAtNotes($: any, unread: UnreadNotes, shownReports: string[]): Promise<void> {
+  if (unread.askCards.length > 0) {
+    const endsBefore = mainTurnEnds
+    if (!(await isAskStanding($, unread.askCards))) return
+    // a turn that began during the read carries the notes beside its own prompt
+    if ((await read($, turn)).isRunning || mainTurnEnds !== endsBefore) return
+  }
+  const failure = await submitEvent(unreadNotesLine(unread.count))
   if (failure !== null) $.ui.toast(`Unread notes: the session was not woken to read them: ${failure}`.slice(0, TOAST_ERROR_MAX))
+  else await reportShown($, shownReports)
+}
+
+// Whether the ask of the dispatch queue that still stands for the session, as its own row names it (`queue_ask`), is for one of `cards`. A read that fails counts as standing (the session
+// is woken for the ask) and is toasted, since nothing else shows it.
+async function isAskStanding($: any, cards: string[]): Promise<boolean> {
+  const me = await api($, 'GET', '/api/plan-sessions/me')
+  const standing = me.ok ? standingAskOf(me.body) : { error: errText(me) }
+  if ('card' in standing) return standing.card !== null && cards.includes(standing.card)
+  $.ui.toast(`An ask of the dispatch queue could not be checked, so the session is woken for it: ${standing.error}`.slice(0, TOAST_ERROR_MAX))
+  return true
 }
 
 // the outbox (relay/outbox.ts says why the poll loop does not deliver). The records of one answer are queued in the order the server sent them
@@ -3813,7 +3840,7 @@ async function issueOutbox($: any): Promise<void> {
           if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
           continue
         }
-        const issued = await hostCall($, 'reading the turn', issueEvent($, next.event.text, next.event.urgent))
+        const issued = await hostCall($, 'reading the turn', issueEvent($, next.event))
         called = true
         // the outcome gets its rejection handler at once, before anything awaits (the in-flight record and the cursor store below), so a rejection is never unhandled
         outcome = issued.done.catch((err: any) => notTakenLine(errMessage(err)))
@@ -3869,9 +3896,12 @@ async function dropOutdatedNudge($: any, e: any, startedAt: number, isAccepted: 
   if (isCountedCall(e, isAccepted)) await update($, heldNudge, cur => (cur !== null && startedAt >= cur.countsFrom ? null : cur))
 }
 
-// Anything of the session at work besides its main turn: a sub-agent (one that stopped to wait for work of its own counts until its finish, `outlivesTurn`) or a background command.
+// Anything of the session at work besides its main turn: a sub-agent (one that stopped to wait for work of its own counts until its finish, `outlivesTurn`) or a background command young enough
+// to count (COMMAND_COUNTS_MS).
 async function isWorkRunning($: any): Promise<boolean> {
-  return (await read($, runningAgents)).length > 0 || (await read($, readyShells)).length > 0
+  if ((await read($, runningAgents)).length > 0) return true
+  const now = await $.clock.now()
+  return Object.values(await read($, shellStarts)).some(start => now - start.startedAt < COMMAND_COUNTS_MS)
 }
 
 // The held nudge (an idle-only record: a nudge that says nothing of the session is running), looked at as a wait of the relay ends with no event, and judged by the shared
@@ -3879,8 +3909,8 @@ async function isWorkRunning($: any): Promise<boolean> {
 // prompt hook hear it, so the record is judged before it is submitted:
 //   wait    -> a turn runs, or no whole wait has passed yet in which the session stayed idle: a prompt already queued as the turn ended enters
 //              only after the relay's first short wait (relay/config.ts) and would start a turn ahead of the record
-//   drop    -> the session is idle and a sub-agent or a background command of it runs: the record is untrue; the dashboard decides a new one after the session's next call
-//   deliver -> the session is idle and nothing of it runs
+//   drop    -> the session is idle and a sub-agent or a background command of it counts as running (isWorkRunning): the record is untrue; the dashboard decides a new one after the session's next call
+//   deliver -> the session is idle and nothing of it counts as running
 // It stays in `heldNudge` until its prompt is submitted (submitHeldNudge), so a call the session makes meanwhile still drops it.
 async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
   const held = await read($, heldNudge)
@@ -4328,6 +4358,8 @@ async function onSessionStart($: any, e: any, next: any) {
   $.clock.after(0, () => detach($, LIVE_AGENTS_TASK, sendLiveAgents($)))
   // nor that of a turn activity it has not taken
   $.clock.after(0, () => detach($, TURN_TASK, sendTurnReport($)))
+  // nor that of a shown report it has not taken
+  $.clock.after(0, () => detach($, SHOWN_TASK, sendShownReports($)))
   // nor a sign-in request: its watch died with the old process
   await update($, signInRequest, () => null)
   await update($, machineRegistration, () => null)
@@ -5972,7 +6004,15 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
     await update($, readyShells, cur => (cur.includes(started) ? cur : [...cur, started]))
   }
   // the main loop's result carries the notes appended so far: they are read, so the turn end asks the engine only about notes after the last result (a sub-agent's or a fork's result is not the main loop's)
-  if (e.agentId === undefined && (await read($, turn)).pending.length > 0) await update($, turn, cur => toolResultSent(cur))
+  // asked inside an `update`: a `read` shows the turn as this hook began, without a note appended while the tool ran
+  if (e.agentId === undefined) {
+    let shown: string[] = []
+    await update($, turn, cur => {
+      shown = shownReportsOf(cur, cur.pending)
+      return toolResultSent(cur)
+    })
+    if (shown.length > 0) detach($, SHOWN_TASK, reportShown($, shown))
+  }
   // a background shell's start, and a working sub-agent's liveness
   detach($, '50 Arms activity report', reportShellStart($, e, r))
   if (e.agentId !== undefined) detach($, '50 Arms activity report', reportSubagentAlive($, e.agentId))
@@ -6923,15 +6963,21 @@ async function onTurnComplete($: any, e: any, next: any) {
     if (clearAtBreak) await noteBreak($, 'turn-complete', { isAborted: e.isAborted === true, reason: e.reason })
     // the notes appended after the last tool result: a model request of the turn that followed carried each one the engine stored a row after
     const carried = e.isAborted === true ? [] : await carriedNotes($, (await read($, turn)).pending)
-    // `prompt` is set inside the updater, which sees the turn as it is when the write happens (a note appended during the reads is still pending in it)
-    let prompt = null as string | null
+    // `unread` is set inside the updater, which sees the turn as it is when the write happens (a note appended during the reads is still pending in it)
+    let unread = null as UnreadNotes | null
+    let shown: string[] = []
+    let unshown: string[] = []
     await update($, turn, cur => {
-      const ended = turnEnded(notesCarried(cur, carried), e.isAborted === true)
-      prompt = ended.prompt
+      const left = notesCarried(cur, carried)
+      shown = shownReportsOf(cur, carried)
+      unshown = shownReportsOf(left, left.pending)
+      const ended = turnEnded(left, e.isAborted === true)
+      unread = ended.unread
       return ended.turn
     })
+    if (shown.length > 0) detach($, SHOWN_TASK, reportShown($, shown))
     // detached: the turn.complete hook does not wait on the session taking a prompt
-    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
+    if (unread !== null) detach($, 'Telling the session', pointAtNotes($, unread, unshown))
     // a card let go of during the turn: the engine holds a queued prompt's turn until this hook has answered, so the next turn begins in the place this one tells
     await leaveOwed($, true)
     await reportTurnActivity($, 'idle')
@@ -7625,6 +7671,61 @@ async function postLiveAgents($: any): Promise<void> {
   // toast: the sub-agents a restart lost still count as running, and nothing else on screen says so
   if (tells) $.ui.toast(`50 Arms live sub-agents report failed (${errText(r).slice(0, TOAST_ERROR_MAX)}): sub-agents a restart lost may still show running until 50 Arms takes it`)
   if (r.staleMcp !== true) retryIn(reportWaitMs(tries))
+}
+
+// The shown reports (reports/shown.ts), sent one after another, single-flight, and never awaited by the tool call or delivery that found the record shown.
+const SHOWN_TASK = '50 Arms shown report'
+let shownSending = false
+// a report asked for while a pass was under way: the pass goes round again, so neither it nor a sign-in that lands then is lost
+let shownAskedAgain = false
+let shownRetry: { cancel(): void } | null = null
+// passes in a row that left a report to try again: the wait before the next steps with it
+let shownTries = 0
+
+async function reportShown($: any, paths: string[]): Promise<void> {
+  if (paths.length === 0) return
+  await update($, shownReportsOwed, cur => shownOwed(cur, paths))
+  await sendShownReports($)
+}
+
+async function sendShownReports($: any): Promise<void> {
+  if (shownSending) {
+    shownAskedAgain = true
+    return
+  }
+  shownSending = true
+  shownRetry?.cancel()
+  shownRetry = null
+  let failed = false
+  try {
+    do {
+      shownAskedAgain = false
+      failed = false
+      // asked inside an `update`: a `read` answers what stood as the hook that began this began
+      for (const path of await update($, shownReportsOwed, cur => cur)) if (await postShown($, path)) failed = true
+    } while (shownAskedAgain)
+  } finally {
+    shownSending = false
+  }
+  shownTries = failed ? shownTries + 1 : 0
+  if (failed) shownRetry = $.clock.after(reportWaitMs(shownTries), () => detach($, SHOWN_TASK, sendShownReports($)))
+}
+
+// One try; whether another is due by itself. Every answer 50 Arms gives settles the report, whatever its outcome. A session signed out or without its agent keeps it for the load that follows its sign-in, and a server older
+// than the plugin for the module's reload. A refusal no retry changes drops it with a toast.
+async function postShown($: any, path: string): Promise<boolean> {
+  const r = await withinDeadline($, SHOWN_REPORT_DEADLINE_MS, api($, 'POST', path), (): Api => ({ ok: false, status: 0, body: { error: `timeout: no answer within ${SHOWN_REPORT_DEADLINE_MS / 1000} s` } }))
+  const settle = () => update($, shownReportsOwed, cur => shownSettled(cur, path))
+  if (r.ok) {
+    await settle()
+    return false
+  }
+  if (isSignedOut(r) || outcomeRevokedBy(r) !== null || agentBlockOf(r) !== null) return false
+  const final = isFinalRefusal(r.status, r.body?.error)
+  if (final) await settle()
+  // toast: the slot 50 Arms holds for this session stays held, and nothing else on screen says so; one failure in a row of them is told
+  if (final || (shownTries === 0 && r.unreachable !== true)) $.ui.toast(`${SHOWN_TASK} failed: ${errText(r)}`.slice(0, FAILURE_TOAST_MAX))
+  return !final && r.staleMcp !== true
 }
 
 function postActivity($: any, rows: ActivityChange[]): void {

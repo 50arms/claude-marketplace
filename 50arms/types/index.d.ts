@@ -104,8 +104,9 @@ export type PermissionRequest = { url: string; code: string; publicId: string; p
 export type WatchedPermissionRequest = PermissionRequest & { conversation: string }
 
 // the main loop's turn as the delivery of an urgent event or a sub-agent's report needs it: whether a turn is running now, and the uuids the engine answered the appends of the notes
-// with, for the notes appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts).
-export type TurnState = { isRunning: boolean; pending: string[] }
+// with, for the notes appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts). `asks`: for each of those notes that is an ask of the dispatch queue, by its
+// uuid, the card it asks about (absent: none is). `shownReports`: for each of them that names a shown report, by its uuid, the dashboard path to POST once the note was shown (absent: none does).
+export type TurnState = { isRunning: boolean; pending: string[]; asks?: Record<string, string>; shownReports?: Record<string, string> }
 
 // the event relay's state, as the events warning (a toast on the change into it) is built from it. `streaming`: waiting on the server for events (or just
 // delivered some); `retrying`: the last wait or delivery failed and the relay tries again on its own (`detail` is the cause);
@@ -130,7 +131,7 @@ export type TurnReport = { owed: 'idle' | 'in_turn' | 'compacting' | null; since
 
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null; agentsHold: { releaseId: string; since: number; told: boolean } | null }
 
-// what a background task's start leaves for the line that names it while it holds the ready loop's clear: its call's redacted description (null: it gave none) and when it started (epoch ms)
+// what a background task's start leaves, for the line that names it while it holds the ready loop's clear and for whether it still counts as running work when an idle nudge is judged: its call's redacted description (null: it gave none) and when it started (epoch ms)
 export type ShellStart = { label: string | null; startedAt: number }
 
 // the last time stamp handed to the model: when (epoch ms) and which local day (YYYYMMDD) it was; null before the first.
@@ -189,7 +190,8 @@ export type ReportState = { agents: Record<string, number>; shells: string[]; pl
 // `acks`: the events the record asks the session to acknowledge (empty for most records); required, so an entry without it is not in the stored shape and is a fault when it is read back (fromPending).
 // `idleOnly`: the record is meant only for an idle session (written only when it is, like `again`).
 // `askCard`: the card the record offers the session (only on an ask of the dispatch queue).
-export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; askCard?: string; again?: true }
+// `shownReport`: the dashboard path to POST once the record was shown to the session (only on a record that names one).
+export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; askCard?: string; shownReport?: string; again?: true }
 
 // one event the dashboard needs the session to acknowledge; `attempt` is how many times it has been sent (1 = the first send).
 export type AckRef = { eventId: number; attempt: number }
@@ -494,6 +496,8 @@ declare module 'claude-code' {
       turnReport: TurnReport
       // the relay's undelivered events, in the order the server sent them (see PendingEvent).
       relayOutbox: PendingEvent[]
+      // the shown reports 50 Arms has not taken yet, by their dashboard paths, oldest first (hooks/reports/shown.ts); a module reload keeps them.
+      shownReportsOwed: string[]
       // the newest record meant only for an idle session, taken from the stream and held until the session has stayed idle for a whole wait of the relay (null: none); a newer one replaces it.
       // `holds` is what the session held as it came (the role key: `card:<id>`, `plan:<id>` or `none`); it is submitted only while the session's row still holds the same.
       // `countsFrom` (epoch ms): a call the session makes from then on is sure to be counted by the dashboard after it decided this record, so it outdates the record, which is dropped.

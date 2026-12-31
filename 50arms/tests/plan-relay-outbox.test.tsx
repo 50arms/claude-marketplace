@@ -209,6 +209,20 @@ for (const surface of SURFACES) {
       expect(d.relay.delivered).toHaveLength(2)
     })
 
+    test("CP-363: a queue ask taken before a reload is still known as one after it: over by the turn's end, it wakes nobody", async ($, on) => {
+      const d = dashboard(on)
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('session.messages', () => ({ value: [] }) as any)
+      d.seedState('turn', { isRunning: true, pending: [] })
+      d.seedState('relayOutbox', [{ planId: 23, cursor: 'c1', text: 'hold JOB-DX-1', urgent: true, acks: [], askCard: 'JOB-DX-1' }])
+      await startSession($, d, surface)
+      await d.clock.settle()
+      expect(d.relay.told).toEqual(['[50 Arms plan event] hold JOB-DX-1'])
+      await $.turn.complete({ reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([])
+    })
+
     test('an event behind a put-back head is not issued while the head waits out its backoff', async ($, on) => {
       const d = dashboard(on)
       await startSession($, d, surface)

@@ -24,7 +24,7 @@ watch_out_for:
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-370, CP-377, CP-425, CP-290]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-370, CP-377, CP-425, CP-290, CP-402, CP-451]
   plans: [PLAN-151]
 ---
 
@@ -245,9 +245,14 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   older one), its cursor is stored, and the events behind it go on.
 - `lookAtHeldNudge` judges it as a wait ends with no event (the core's `idleOnlyStep`,
   `hooks/worker-core.ts`): it waits until one WHOLE wait has passed with the session idle
-  and no turn started, then drops it when `runningAgents` or `readyShells`
-  holds anything (a sub-agent that waits for its own work stays in `runningAgents`; the dashboard decides a new one after the session's next call), else
-  submits it.
+  and no turn started, then drops it when `isWorkRunning` holds (the dashboard decides a new
+  one after the session's next call), else submits it. Running work is anything in
+  `runningAgents` (a sub-agent that waits for its own work stays there), or a background
+  command in `shellStarts` younger than `COMMAND_COUNTS_MS`.
+- **A background command counts for 30 minutes from its start (CP-451, DEC-818).** The
+  dashboard counts it for the same time. A command left up on purpose, such as a preview
+  server, never ends: counted for as long as it runs, it dropped every later nudge while the
+  dashboard stored each as delivered.
 - **A nudge the session's own work outdated is dropped (CP-377).** A nudge held through a
   turn in which the session, or a sub-agent of it, calls 50 Arms says something that is no
   longer true ("no call for 106 minutes"), and the dashboard decides a new one by itself
@@ -270,7 +275,7 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
 - A record with no `idleOnly` comes from a server older than the plugin: the relay stops
   with the update step and delivers nothing (CP-301). A value that is no boolean is a
   malformed answer.
-- Tests: `plan-relay-idle-only.test.tsx`.
+- Tests: `plan-relay-idle-only.test.tsx`; a record with no `idleOnly`: `plan-relay-failure.test.tsx`.
 
 ## The dispatch queue's ask is held until the session is idle (CP-370)
 
@@ -333,6 +338,43 @@ request carried it and the answer was stored; none mean it still waits. One shor
 points at the notes nothing carried, never repeating their text. A turn the person aborted sends
 no prompt and makes no read. A read that fails counts its note unread (the session is woken) and
 is toasted once.
+
+### An unread ask of the dispatch queue (CP-363)
+
+The dispatch queue asks a working session to hold a Job card, and the ask is over within a
+minute: its time passed, another agent took the card, or it was withdrawn. A turn started for
+an ask that is over is wasted, since its accept is refused. So the record of an ask carries
+`askCard`, the card's id. The outbox entry keeps it, and the turn state keeps it by the note's
+uuid (`asks`).
+
+- When every unread note is such an ask, `pointAtNotes` reads `queue_ask` of
+  `GET /api/plan-sessions/me`, the ask that still stands. It wakes the session only when that
+  names one of their cards, and not when another turn began during the read (that turn carries
+  the notes).
+- Any other unread note wakes the session at once, with no read, whatever lies beside it.
+- A read that fails counts the ask as standing: the session is woken and the failure toasted.
+
+## The report that a record was shown (CP-402)
+
+A record can carry `shownReport`: a dashboard path to `POST`, with no body, once the main agent
+was shown the record. The slot-ready message of a sub-agent slot does: 50 Arms keeps renewing the
+hold on that slot while it does not know the message was shown, so the slot serves no other
+session meanwhile.
+
+- **A note** is shown when a main-loop tool result carries it, when a later model request of the
+  turn carried it (the turn's end asks the engine's store), or when the prompt that points at
+  unread notes entered. A sub-agent's tool result shows the main agent nothing, and a turn the
+  person aborted shows nothing either.
+- **A prompt** is shown when its submit settles with no refusal. A refused one is issued again and
+  reported then. A re-send the relay drops as already issued is never reported.
+- The turn state keeps each pending note's path beside its uuid (`shownReports`), and the outbox
+  atom keeps the path of a record not delivered yet.
+- A report is owed in the `shownReportsOwed` atom until 50 Arms answers it, whatever the
+  `outcome`. A failure is tried again after `reportWaitMs`, a reload and a plan load send what is
+  owed, and a refusal no retry changes drops it with a toast. The send is detached, so no tool call
+  or delivery waits for it.
+- Code: `hooks/reports/shown.ts`, and `reportShown` / `sendShownReports` in `register.tsx`. Tests:
+  `plan-relay-delivery.test.tsx`.
 
 ## The shared worker core (CP-407)
 

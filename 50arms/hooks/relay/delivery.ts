@@ -12,6 +12,8 @@ import { RELAY_MARKER } from './config'
 // request after a note appended later. A note appended after the turn's final request is not read: Claude Code holds it and adds it beside the next
 // prompt. So the session is woken by a short prompt that points at the notes no request carried (unreadNotesLine), never one that repeats their text, which
 // would put the same text into the conversation twice. The engine's own store says which notes a request carried (onTurnComplete reads it).
+// An ask of the dispatch queue is over within a minute (its time passed, another agent took the card, or it was withdrawn), and a turn started for one that is over is
+// wasted. So when every unread note is such an ask, the session is woken only while its own row still names one of their cards (`pointAtNotes`).
 
 // the text of an event, as a note or as a prompt
 export const relayLine = (text: string) => `${RELAY_MARKER} ${text}`
@@ -30,22 +32,35 @@ export const IDLE: TurnState = { isRunning: false, pending: [] }
 
 export const turnStarted = (): TurnState => ({ isRunning: true, pending: [] })
 
-// A note was appended, and the engine answered the append with `uuid`. When the turn ended between the decision and the append (turn.complete landed in
-// between), no request of the turn will carry it: the prompt that points at it (`prompt`) goes at once instead of a pending note.
-export function noteAppended(turn: TurnState, uuid: string): { turn: TurnState; prompt: string | null } {
-  if (!turn.isRunning) return { turn, prompt: unreadNotesLine(1) }
-  return { turn: { ...turn, pending: [...turn.pending, uuid] }, prompt: null }
+// The notes a turn ended without reading: how many, and the cards they ask about when every one of them is an ask of the dispatch queue (else empty: a note that is no ask always wakes the session).
+export type UnreadNotes = { count: number; askCards: string[] }
+
+function unreadNotes(uuids: string[], asks: Record<string, string> = {}): UnreadNotes {
+  const askCards = uuids.flatMap(uuid => asks[uuid] ?? [])
+  return { count: uuids.length, askCards: askCards.length === uuids.length ? askCards : [] }
 }
 
+// A note was appended, and the engine answered the append with `uuid`; `askCard` is the card it asks about when it is an ask of the dispatch queue. When the turn ended between the decision and the append (turn.complete landed in
+// between), no request of the turn will carry it: it is `unread` at once instead of a pending note.
+// `shownReport` is the path to POST once the note was shown.
+export function noteAppended(turn: TurnState, uuid: string, askCard?: string, shownReport?: string): { turn: TurnState; unread: UnreadNotes | null } {
+  const asked = askCard === undefined ? turn.asks : { ...turn.asks, [uuid]: askCard }
+  if (!turn.isRunning) return { turn, unread: unreadNotes([uuid], asked) }
+  return { turn: { ...turn, pending: [...turn.pending, uuid], ...(asked === undefined ? {} : { asks: asked }), ...(shownReport === undefined ? {} : { shownReports: { ...turn.shownReports, [uuid]: shownReport } }) }, unread: null }
+}
+
+// The shown reports the notes with these uuids name: owed once those notes were shown to the main agent.
+export const shownReportsOf = (turn: TurnState, uuids: readonly string[]): string[] => uuids.flatMap(uuid => turn.shownReports?.[uuid] ?? [])
+
 // A main-loop tool result went out: every note appended so far rides it (the same state back when none is pending).
-export const toolResultSent = (turn: TurnState): TurnState => (turn.pending.length === 0 ? turn : { ...turn, pending: [] })
+export const toolResultSent = (turn: TurnState): TurnState => (turn.pending.length === 0 ? turn : { isRunning: turn.isRunning, pending: [] })
 
 // Model requests of the turn carried the notes with these uuids: they are read, and leave `pending`.
 export const notesCarried = (turn: TurnState, carried: string[]): TurnState => ({ ...turn, pending: turn.pending.filter(uuid => !carried.includes(uuid)) })
 
-// The main loop's turn ended: idle, and, when a request did not carry every note, the one prompt that points at the notes it left (null when none). A turn
+// The main loop's turn ended: idle, and, when a request did not carry every note, the notes it left `unread`, for the one prompt that points at them (null when none). A turn
 // the person ABORTED (Esc) sends none: their stop is not undone by a prompt that starts another turn, and the notes stay in the conversation,
 // read with their next prompt.
-export function turnEnded(turn: TurnState, isAborted: boolean): { turn: TurnState; prompt: string | null } {
-  return { turn: IDLE, prompt: isAborted || turn.pending.length === 0 ? null : unreadNotesLine(turn.pending.length) }
+export function turnEnded(turn: TurnState, isAborted: boolean): { turn: TurnState; unread: UnreadNotes | null } {
+  return { turn: IDLE, unread: isAborted || turn.pending.length === 0 ? null : unreadNotes(turn.pending, turn.asks) }
 }
