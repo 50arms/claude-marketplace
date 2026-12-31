@@ -22,7 +22,7 @@ import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { MAIN_CONVERSATION, RUNS_ON_UNKNOWN, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, runsOnOf, staleToolUseFiles, type RunsOn, toolUseDir, toolUseFilePath } from './context/conversation'
-import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, waitsForOwnWork, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
@@ -120,8 +120,7 @@ import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withL
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { TIP_QUESTION, changeQuestion, filesOf, filesQuestion, instructionFile, isConnected, textQuestion, textSizesItem, tipOf, type InstructionFile } from './reports/text-sizes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
-import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
-import type { Counts as BgWaitCounts, Verdict } from './reports/bg-wait-guard'
+import { movedOutputPaths, openWork, parseTranscript } from './reports/own-work'
 import { ACTIVITY_PATH, LEAVE_CLOSE_DEADLINE_MS, LIVE_AGENTS_DEADLINE_MS, LIVENESS_MS, REPORT_RETRY_MS, agentRow, endedShells, liveAgentsBody, liveAgentsReportOf, reportWaitMs, shellRow, type LiveAgentsReport } from './reports/activity'
 import { subagentKey } from './compaction/subagent-key'
 import type { ActivityChange } from './reports/activity'
@@ -172,8 +171,6 @@ const measuredAt = atom({ plugin: '50arms', key: 'measuredAt' } as const, null a
 const relay = atom({ plugin: '50arms', key: 'relay' } as const, RELAY_OFF as RelayState)
 // the session's place in the ready-agent loop. $.state, so a module reload keeps it; a new process starts without, and starts the loop at its first load that finds the session signed in (ensureReadyLoop).
 const readyLoop = atom({ plugin: '50arms', key: 'readyLoop' } as const, null as ReadyLoop | null)
-// Each stopping sub-agent's refusals in a row (reports/bg-wait-guard.ts), per `<session>-<agent>`; an entry goes once its stop goes through. $.state, so a module reload keeps the count.
-const bgWaitCounts = atom({ plugin: '50arms', key: 'bgWaitCounts' } as const, {} as BgWaitCounts)
 const readyShells = atom({ plugin: '50arms', key: 'readyShells' } as const, [] as string[])
 const shellStarts = atom({ plugin: '50arms', key: 'shellStarts' } as const, {} as Record<string, ShellStart>)
 // the events warning last stored (null: none), so its reason is told once on the transition into it.
@@ -329,7 +326,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     readyLoop: read($, readyLoop),
     readyShells: read($, readyShells),
     shellStarts: read($, shellStarts),
-    bgWaitCounts: read($, bgWaitCounts),
     eventsWarned: read($, eventsWarned),
     turnReport: read($, turnReport),
     mcpIds: read($, mcpIds),
@@ -409,7 +405,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, readyLoop, () => carried.readyLoop),
     update($, readyShells, () => carried.readyShells),
     update($, shellStarts, () => carried.shellStarts),
-    update($, bgWaitCounts, () => carried.bgWaitCounts),
     update($, eventsWarned, () => carried.eventsWarned),
     update($, turnReport, () => carried.turnReport),
     update($, mcpIds, () => carried.mcpIds),
@@ -6526,12 +6521,12 @@ async function noteRunEnded($: any, agentId: string): Promise<void> {
   await noteRunningAgent($, agentId, false)
 }
 
-// The background-wait guard's one-toast-per-reason memory: each fault (a missing transcript path, an unreadable file) is told once in the session, not at every sub-agent stop.
+// The own-work check's one-toast-per-reason memory: each fault (a missing transcript path, an unreadable file) is told once in the session, not at every sub-agent stop.
 // A reason never holds the transcript's path: the path names its agent, so every agent would be a new reason and a new toast.
-const bgWaitFaultsTold = new Set<string>()
-const bgWaitFault = ($: any, reason: string) => {
-  if (bgWaitFaultsTold.has(reason)) return
-  bgWaitFaultsTold.add(reason)
+const ownWorkFaultsTold = new Set<string>()
+const ownWorkFault = ($: any, reason: string) => {
+  if (ownWorkFaultsTold.has(reason)) return
+  ownWorkFaultsTold.add(reason)
   $.ui.toast(`50 Arms sub-agent background-wait check skipped: ${reason}`)
 }
 
@@ -6556,31 +6551,26 @@ async function readWholeFile($: any, path: string): Promise<string> {
   return text + decoder.decode()
 }
 
-// What a stopping sub-agent's own transcript says about the background work it started (reports/bg-wait-guard.ts), or null when the check could not be made. It reads the sub-agent's OWN
-// transcript (`agent_transcript_path`; the event's `transcript_path` is the main session's and holds none of its lines, so there is never a fallback to it). A missing path or an
-// unreadable file is one toast and the stop goes on, never a block on a guess. A file that does not exist is no fault: an agent that wrote no transcript has nothing to check, and the stop goes on
-// with no toast. A moved run's output file counts only when it exists.
-async function bgWaitVerdictOf($: any, e: any): Promise<Verdict | null> {
+// Whether a stopping sub-agent leaves background work of its own running (reports/own-work.ts). It reads the sub-agent's OWN transcript (`agent_transcript_path`; the event's `transcript_path` is the main
+// session's and holds none of its lines, so there is never a fallback to it). A missing path or an unreadable file is one toast and counts as nothing left. A file that does not exist is no fault: an agent that
+// wrote no transcript started nothing. A moved run's output file counts only when it exists.
+async function leavesOwnWork($: any, e: any): Promise<boolean> {
   const path = e.agent_transcript_path
-  if (typeof path !== 'string' || path === '') return bgWaitFault($, 'the SubagentStop event has no agent_transcript_path'), null
+  if (typeof path !== 'string' || path === '') return ownWorkFault($, 'the SubagentStop event has no agent_transcript_path'), false
   try {
-    if (!(await $.fs.exists(path))) return null
-    const { lines, texts } = parseTranscript(await readWholeFile($, path))
+    if (!(await $.fs.exists(path))) return false
+    const lines = parseTranscript(await readWholeFile($, path))
     const existing = new Set<string>()
     for (const out of movedOutputPaths(lines)) {
       // a path that cannot be looked up (a quote naming a path this host never had) is a file this host does not have
       if (await $.fs.exists(out).catch(() => false)) existing.add(out)
     }
-    let verdict: Verdict = { kind: 'pass' }
-    await update($, bgWaitCounts, cur => {
-      const decided = bgWaitVerdict({ lines, texts, agentId: e.agent_id, sessionId: String(e.session_id ?? ''), stopHookActive: e.stop_hook_active === true, existing, counts: cur })
-      verdict = decided.verdict
-      return decided.counts
-    })
-    return verdict
+    // a start of the plugin's own sends the agent that made it no task notice: its end is in the record
+    const ended = Object.entries(await read($, spawnedAgents)).flatMap(([id, agent]) => (agent.isOwnStart && agent.runEnded ? [id] : []))
+    return openWork(lines, e.agent_id, existing, new Set(ended)).length > 0
   } catch (err: any) {
-    bgWaitFault($, `reading the transcript failed (${transcriptReadCause(err, path)})`)
-    return null
+    ownWorkFault($, `reading the transcript failed (${transcriptReadCause(err, path)})`)
+    return false
   }
 }
 
@@ -6767,14 +6757,12 @@ async function restorePersonReport($: any): Promise<void> {
 
 async function onSubagentStop($: any, e: any, next: any) {
   await endAgentPrompts($, e.agent_id)
-  // a refused stop is no stop: the sub-agent goes on, so none of the bookkeeping below happens. The chain runs first, then the refusal is merged into its answer
-  const verdict = typeof e.agent_id === 'string' && e.agent_id !== '' ? await bgWaitVerdictOf($, e) : null
-  if (verdict?.kind === 'refuse') return { ...(await next(e)), block: verdict.reason }
-  // the third refusal in a row was spent: the stop goes through, and the person is told which run is left behind
-  if (verdict?.kind === 'left_behind') $.ui.toast(leftBehindLine(verdict.runs))
   const id = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null
   // written before the stop goes on: the report of a start of the plugin's own follows its stop within a second, and must find it
-  if (id !== null) await updateSpawned($, id, cur => ({ ...cur, ownWorkLeft: verdict?.kind === 'left_behind' }))
+  if (id !== null) {
+    const ownWorkLeft = await leavesOwnWork($, e)
+    await updateSpawned($, id, cur => ({ ...cur, ownWorkLeft }))
+  }
   const agent = id === null ? undefined : (await read($, spawnedAgents))[id]
   if (!outlivesTurn(agent)) await noteRunningAgent($, e.agent_id, false)
   // a message that waits for the agent resumes it with that message: this stop ends nothing, and the run's real end comes after
@@ -6887,7 +6875,7 @@ const REFUSED_REPORT = 'A sub-agent report the session refused'
 // Tells each owed report of a start of the plugin's own, oldest first, one pump at a time. A report is DELIVERED when the engine call that carries it is made (as the relay's events are): it leaves `$.state` then, so a reload
 // of the plugin neither strands it nor tells it twice, and the pump does not wait for a prompt that settles only when the turn ends. A report to the main conversation that the session then refuses is put back (after the ones now owed)
 // and tried again. A send to a calling sub-agent that fails, or a caller list that cannot be read, leaves that report where it is for the next try and holds no other report back. A failure is shown once however often it is tried again.
-// A calling sub-agent that has ended is sent nothing, since a message would resume it: its report comes whole to the main conversation instead.
+// A calling sub-agent that has ended is sent nothing, since a message would resume it: its report comes whole to the main conversation instead. One that ended its turn to wait for this report is sent it: the resume is what it waits for.
 function deliverOwnReports($: any): Promise<void> {
   if (ownReportPump !== null) return ownReportPump
   ownReportPump = (async () => {
@@ -6939,9 +6927,15 @@ function lostOwnReport($: any, owed: OwedReport, err: unknown): void {
   detach($, `A sub-agent report was lost (${owed.agentId})`, Promise.reject(new Error(`the report of sub-agent ${owed.agentId} ("${owed.entry.description}") was refused by the session and could not be put back (${errMessage(err)}), so it is lost: ${owed.notice.slice(0, FAILURE_TOAST_MAX)}`)))
 }
 
-// whether the sub-agent that made a call still runs (a message to one that ended would resume it); a list that cannot be read is a failure, tried again
+// whether the sub-agent that made a call still runs (a message to one that ended would resume it), or waits for work of its own; a list that cannot be read is a failure, tried again
 async function callerRuns($: any, agentId: string): Promise<boolean> {
-  return listedAlive(await $.agent.list(), agentId)
+  let waits = false
+  // read inside an `update`, so it is the state as it stands now
+  await update($, spawnedAgents, cur => {
+    waits = waitsForOwnWork(cur[agentId])
+    return cur
+  })
+  return waits || listedAlive(await $.agent.list(), agentId)
 }
 
 // The uuids among `pending` that a model request of the turn carried: the engine stored the request's answer after the note's row. A read that fails

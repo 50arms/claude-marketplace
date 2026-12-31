@@ -125,11 +125,18 @@ for (const surface of SURFACES) {
       line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Command running in background with ID: b1. Output is being written to: /tmp/b1.output' }] } }),
     ]
     const CLOSED = [...COMMAND, line({ type: 'user', message: { content: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>' } }), line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Passed.' }] } })]
-    // the guard refuses the stop until its refusals in a row are spent, then lets it through with the command left running
-    async function stopLeavingCommand($: any, d: any) {
-      d.world.files[TRANSCRIPT] = COMMAND.join('\n')
-      for (let refused = 0; (await stopAgent($)).block !== undefined; refused++) if (refused > 10) throw new Error('the stop was never let through')
+    // the same for a background sub-agent of its own: it looked at the child, which names its id, and has no notice of the child's end
+    const CHILD = [
+      line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's1', name: 'Agent', input: { prompt: 'x' } }] } }),
+      line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'Async agent launched successfully.\nagentId: ag9 (internal ID)' }] } }),
+      line({ type: 'assistant', message: { content: [{ type: 'text', text: 'ag9 still works.' }] } }),
+    ]
+    const CHILD_CLOSED = [...CHILD, line({ type: 'user', message: { content: '<task-notification>\n<task-id>ag9</task-id>\n<status>completed</status>\n</task-notification>' } }), line({ type: 'assistant', message: { content: [{ type: 'text', text: 'It passed.' }] } })]
+    async function stopWith($: any, d: any, transcript: string[]) {
+      d.world.files[TRANSCRIPT] = transcript.join('\n')
+      expect((await stopAgent($)).block).toBeUndefined()
     }
+    const stopLeavingCommand = ($: any, d: any) => stopWith($, d, COMMAND)
     async function ownStart($: any, on: any, over: Record<string, unknown> = {}) {
       const { d, start } = await started($, on)
       d.seedState('spawnedAgents', { a1: { ...RECORD, ...over } })
@@ -346,6 +353,28 @@ for (const surface of SURFACES) {
       expect(d.relay.submitted).toHaveLength(1)
       expect(finishedLines(await notice($))).toHaveLength(1)
       expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
+    })
+
+    test("CP-444: a start of the plugin's own that ends a turn while its own background sub-agent runs is told as waiting and keeps its row open", async ($, on) => {
+      const d = await ownStart($, on)
+      await stopWith($, d, CHILD)
+      await reportOf($, 'The child still works.')
+      await endTurn($)
+      await d.clock.settle()
+      expect(d.relay.submitted).toEqual([waitingNotice('Work', 'a1', 'The child still works.')])
+      expect(running(d)).toEqual(['a1'])
+      expect(finishes(d)).toEqual([])
+    })
+
+    test("CP-444: a start of the plugin's own that read the end of its own background sub-agent is told as finished and its row closes", async ($, on) => {
+      const d = await ownStart($, on)
+      await stopWith($, d, CHILD_CLOSED)
+      await reportOf($)
+      await endTurn($)
+      await d.clock.settle()
+      expect(endsTold(d)).toHaveLength(1)
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
     })
 
     test('an agent pushed out of the spawn record stops counting as running: nothing could end it later', async ($, on) => {

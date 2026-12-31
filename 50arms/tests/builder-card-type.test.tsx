@@ -1114,6 +1114,16 @@ for (const surface of SURFACES) {
       expect(owed(d)).toEqual({})
     })
 
+    test('CP-444: a report for a sub-agent that ended its turn to wait for it goes to it, though the engine lists that sub-agent as completed', async ($, on) => {
+      const caller = { description: 'caller', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: true }
+      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: { ...spawned(), a77: caller } })
+      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'completed' }]
+      await reportOf($)
+      await d.clock.settle()
+      expect(d.sends).toContainEqual({ to: 'a77', text: REPORT })
+      expect(toldReports(d)).toEqual([])
+    })
+
     test("a report that arrives while another is being told is told too, though the first prompt settles only at the turn's end", async ($, on) => {
       const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: null } } })
       const held = d.relay.holdPrompts()
