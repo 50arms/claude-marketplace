@@ -203,6 +203,11 @@ The target is one of `"card": "<card id>"`, `"plan": "PLAN-<n>"`,
 `"BPGC-<n>"`, and `"behavior_library": true`. Nothing is inferred from the session's held
 card, the agent type or the brief's wording.
 
+A card id is read by the grammar 50 Arms uses for card ids (`CARD_ID` in
+`50arms/hooks/plan/card-ref.ts`): `ABC-12`, a Job card's `JOB-ABC-12`, and either with an
+import suffix (`ABC-12-IMPORTED-2`). The worktree check reads the card of a `card/<id>`
+branch by the same one (CP-337).
+
 - A brief that is plain text, or JSON with no `profile`, starts an ordinary sub-agent,
   untouched.
 - A brief that names a `profile` but cannot be read (YAML, invalid JSON, a field it does

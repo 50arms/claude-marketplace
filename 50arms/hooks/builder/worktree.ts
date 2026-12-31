@@ -3,6 +3,8 @@
 // absolute path as its last line, the contract a fix job's `worktree_command` has (ready/connect-job.ts `worktreePathOf`). Running it again for a card that has its worktree prints the same path. The plugin
 // names no command of its own. The pure part is here; every `$` call is in the hooks module.
 
+import { CARD_ID } from '../plan/card-ref'
+
 // The repo of a card is its board's `repo_name`: the card's `board_id` (`GET /api/issues/<card>`) and the board's row (`GET /api/boards/<board_id>`). Both reads need only the permission to view cards,
 // where the boards list needs another one an agent's key does not have until a person approves it. An answer that names no board or no type, or a board that names no repo, is a failure, never a default.
 // `isJob`: a Job card of any kind (a red batch, a failed deploy, a runner start, a task), for which no card worktree is ever made.
@@ -109,7 +111,7 @@ export const isBelowFolder = (path: string, folder: string): boolean => {
   return !file.split('/').some(part => part === '.' || part === '..') && file.startsWith(`${plain(folder)}/`)
 }
 
-const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
+const CARD_BRANCH = new RegExp(`^card/(${CARD_ID.source})$`, 'u')
 
 // the card whose branch the session stands on, when it is another card's
 export const otherCardOf = (standing: Standing, card: string): string | null => {

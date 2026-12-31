@@ -215,7 +215,6 @@ describe('a brief', () => {
     expect(why(brief({ card: undefined, behavior_group: 'BP-1' }))).toContain('"behavior_group" is not a behavior group ref')
     expect(why(brief({ card: undefined, behavior_library: 'yes' }))).toBe('"behavior_library" is not true')
     expect(why(brief({ card: undefined, plan: 'PLAN-1', gate: 'code-quality' }))).toBe('"gate" is given only with "card" (a gate reviewer\'s start)')
-    expect(why(brief({ card: 'cp-200' }))).toContain('"card" is not a card id')
     expect(why(brief({ profile: 'Work' }))).toContain('"profile" is not the name')
     expect(why(brief({ profile: 7 }))).toContain('"profile" is not the name')
     expect(why(brief({ gate: 'Code Quality' }))).toContain('"gate" is not the name of a quality gate')
@@ -226,7 +225,30 @@ describe('a brief', () => {
   })
 })
 
+// CP-337: the card ids 50 Arms accepts, and so the ones a brief may name
+describe('the card a structured brief names', () => {
+  test('is any card id 50 Arms accepts, a Job card and an imported card included', () => {
+    const ids = ['CP-200', 'A1-7', 'JOB-DX-10476', 'DX-1-IMPORT', 'DX-1-IMPORTED-3', 'JOB-DX-5-IMPORT-2']
+    expect(ids.map(id => briefOf(brief({ card: id })))).toMatchObject(ids.map(id => ({ brief: { target: { kind: 'card', id } } })))
+  })
+
+  test('is refused when 50 Arms accepts no such card id', () => {
+    const ids = ['cp-200', 'job-dx-5', 'JOB-DX', 'JOB-JOB-DX-5', 'DX-1-FOO', 'DX-1 ', 'card/DX-1']
+    expect(ids.map(id => briefOf(brief({ card: id })))).toEqual(ids.map(() => ({ refuse: '"card" is not a card id (for example ABC-12)' })))
+  })
+})
+
 describe('a start with a structured brief', () => {
+  // CP-337
+  test("that names a Job card starts the sub-agent with the Job card's instruction in its system prompt", async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, { instruction: async (_profile, query) => ({ instruction: `The card ${query.card}.`, tools: TOOLS_ANSWER, hints: HINTS }) })
+    const { out } = await agentCall(types, env, w, call({ prompt: brief({ card: 'JOB-DX-10476' }) }))
+    expect(out.deny).toBeUndefined()
+    expect(w.started.map(s => s.subagentType)).toEqual([nth(1, 'work-job-dx-10476')])
+    expect(w.registered[0].prompt).toContain('The card JOB-DX-10476.')
+  })
+
   // the regression test: on the released plugin the engine denied this start as naming no agent it can dispatch
   test('starts a sub-agent: the engine records one start of its type and the call is answered with it, not denied', async () => {
     const types = fresh()

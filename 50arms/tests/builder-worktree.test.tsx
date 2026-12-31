@@ -161,6 +161,12 @@ describe('the decision table', () => {
     expect([none.seen.entered.length, none.seen.told.length]).toEqual([0, 0])
   })
 
+  // CP-337
+  test("a failed move on a Job card's branch is refused as on any other card's branch", async () => {
+    const { env } = world(COMMAND_FAILS, linked('card/JOB-XY-9', 'fix'))
+    expect(await goes(env)).toBe(false)
+  })
+
   for (const [what, standing] of [['a main checkout', MAIN], ["another card's branch", linked('card/XY-9', 'XY-9')]] as const) {
     for (const [cause, failure] of [['50 Arms cannot be read', UNREADABLE], ['the command fails', COMMAND_FAILS], ['the app refuses the move', MOVE_REFUSED]] as const) {
       test(`${cause} on ${what}: refused however often it is repeated, until the app refuses the session's own move into the card's worktree; then on, told once, and nothing is tried again`, async () => {

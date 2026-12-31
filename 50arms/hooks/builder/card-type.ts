@@ -1,5 +1,6 @@
 import type { AgentSpawnInput, AgentSpawnResult, BuiltinToolResults } from 'claude-code'
 
+import { CARD_ID } from '../plan/card-ref'
 import { serverToolName } from '../plan/config'
 import { BROWSER_SERVER } from '../relay/browser'
 
@@ -82,7 +83,7 @@ export type Brief = { profile: string; target: Target; gate?: string; systemMess
 
 // a profile's or a gate's name
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
-const CARD = /^[A-Z][A-Z0-9]*-[0-9]+$/
+const CARD = new RegExp(`^${CARD_ID.source}$`, 'u')
 const TARGET_KEYS = ['card', 'plan', 'behavior_policy', 'behavior_group', 'behavior_library'] as const
 type TargetKey = (typeof TARGET_KEYS)[number]
 const BRIEF_KEYS = ['profile', ...TARGET_KEYS, 'gate', 'system_message', 'message']
