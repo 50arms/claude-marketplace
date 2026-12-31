@@ -5,8 +5,8 @@ import "./run-tests-with-npm-test.generated"
 // failure is toasted once per distinct text; the cadence is 50 Arms'.
 import { describe, expect } from 'claude-code/testing'
 
-import { BLOCKED_LINE, USAGE_PATH, USAGE_TICK_MS } from '../hooks/plan/config'
-import { usageBody } from '../hooks/plan/usage'
+import { BLOCKED_LINE } from '../hooks/plan/config'
+import { USAGE_PATH, USAGE_TICK_MS } from '../hooks/worker-core'
 import { test, CLOCK_START, dashboard, startSession } from './plan-kit'
 
 const FIVE = '2026-10-03T11:10:00.000Z'
@@ -36,49 +36,6 @@ async function measuredSession($: any, on: any, options: Parameters<typeof dashb
   return d
 }
 
-describe('usageBody (the report as 50 Arms takes it)', () => {
-  const NOW = CLOCK_START
-  const MEASURED = CLOCK_START - 90_000
-
-  test('carries each window with its reset time, when it was sent and when the figure was measured', () => {
-    expect(usageBody(WINDOWS, NOW, MEASURED, undefined)).toEqual({
-      reportedAt: iso(NOW),
-      measuredAt: iso(MEASURED),
-      fiveHour: { percentUsed: 22, resetsAt: FIVE },
-      sevenDay: { percentUsed: 61, resetsAt: WEEK },
-    })
-  })
-
-  test('reports nothing until a response has been seen: a figure with no age cannot be ranked', () => {
-    expect(usageBody(WINDOWS, NOW, null, undefined)).toBeNull()
-  })
-
-  test("carries no agent count: 50 Arms derives the account's running agents itself (DX-5593)", () => {
-    expect(usageBody(WINDOWS, NOW, MEASURED, undefined)).not.toHaveProperty('runningAgents')
-  })
-
-  test('never claims a measurement after the send', () => {
-    expect(usageBody(WINDOWS, NOW, NOW + 5_000, undefined)?.measuredAt).toBe(iso(NOW))
-  })
-
-  test('normalizes a reset time the harness wrote with an offset to UTC', () => {
-    expect(usageBody([{ kind: 'five_hour', percentUsed: 5, resetsAt: '2026-10-03T13:10:00+02:00' }], NOW, MEASURED, undefined)?.fiveHour?.resetsAt).toBe(FIVE)
-  })
-
-  test('adds the account uuid only when the host set one', () => {
-    expect(usageBody(WINDOWS, NOW, MEASURED, 'ab12-cd34')?.accountUuid).toBe('ab12-cd34')
-    expect(usageBody(WINDOWS, NOW, MEASURED, '')).not.toHaveProperty('accountUuid')
-    expect(usageBody(WINDOWS, NOW, MEASURED, undefined)).not.toHaveProperty('accountUuid')
-  })
-
-  test('leaves out a window with no reset time, a spend limit and an unreadable time; reports nothing when none is left', () => {
-    expect(usageBody([{ kind: 'five_hour', percentUsed: 5 }, WINDOWS[1]!], NOW, MEASURED, undefined)).not.toHaveProperty('fiveHour')
-    expect(usageBody([{ kind: 'spend_limit', percentUsed: 120, resetsAt: FIVE }], NOW, MEASURED, undefined)).toBeNull()
-    expect(usageBody([{ kind: 'five_hour', percentUsed: 5, resetsAt: 'tomorrow' }], NOW, MEASURED, undefined)).toBeNull()
-    expect(usageBody([], NOW, MEASURED, undefined)).toBeNull()
-  })
-})
-
 describe('the report', () => {
   test('is sent when a window moves (session.measure), with the windows the harness has and the time of that response', async ($, on) => {
     const d = await measuredSession($, on)
@@ -86,6 +43,7 @@ describe('the report', () => {
     expect(reports(d)[0].body).toEqual({
       reportedAt: iso(CLOCK_START),
       measuredAt: iso(CLOCK_START),
+      provider: 'anthropic',
       fiveHour: { percentUsed: 22, resetsAt: FIVE },
       sevenDay: { percentUsed: 61, resetsAt: WEEK },
     })
@@ -179,7 +137,7 @@ describe('the report', () => {
   test("measuredAt advances when a sub-agent finishes: its burn moved the parent's figure (R-9)", async ($, on) => {
     const d = await measuredSession($, on)
     await d.clock.advance(USAGE_TICK_MS)
-    await $.classic.SubagentStop({ agent_id: 'a1', agent_type: '50arms:worker-sonnet-high', stop_hook_active: false, agent_transcript_path: '' })
+    await $.classic.SubagentStop({ agent_id: 'a1', agent_type: 'general-purpose', stop_hook_active: false, agent_transcript_path: '' })
     await d.clock.advance(USAGE_TICK_MS)
     expect(reports(d).at(-1).body.measuredAt).toBe(iso(CLOCK_START + USAGE_TICK_MS))
   })
@@ -193,8 +151,8 @@ describe('the report', () => {
   })
 })
 
-const start = ($: any, id: string) => $.classic.SubagentStart({ agent_id: id, agent_type: '50arms:worker-sonnet-high' })
-const stop = ($: any, id: string) => $.classic.SubagentStop({ agent_id: id, agent_type: '50arms:worker-sonnet-high', stop_hook_active: false, agent_transcript_path: '' })
+const start = ($: any, id: string) => $.classic.SubagentStart({ agent_id: id, agent_type: 'general-purpose' })
+const stop = ($: any, id: string) => $.classic.SubagentStop({ agent_id: id, agent_type: 'general-purpose', stop_hook_active: false, agent_transcript_path: '' })
 
 describe('the agents', () => {
   test('are not counted by the plugin: the report carries none, and a start or stop changes nothing in it (DX-5593)', async ($, on) => {

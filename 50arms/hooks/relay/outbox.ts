@@ -1,5 +1,6 @@
 import type { AckInFlight, AckRef, PendingEvent } from '../../types'
-import { isAckList, type RelayEvent } from './answer'
+import { isAckList, isAskCard, type RelayEvent } from './answer'
+import { isIssuedRetry } from '../worker-core'
 
 // the relay's outbox. The poll loop (plan_events_wait) takes events from the server and puts them here; a separate pump delivers them to
 // the session in the order the server sent them. The loop never waits on a delivery: a plugin's `$.prompt.submit` settles only when the queued
@@ -26,7 +27,32 @@ import { isAckList, type RelayEvent } from './answer'
 // `seq`: the event's place in that order, ascending in the outbox and in the atom (which keeps the outbox's order, so it survives a reload).
 // `held` (always set): a put-back event waits out the backoff and is not issued until it is released.
 // `again`: it was delivered once and put back; its cursor is stored already, so issuing it again stores none.
-export type Queued = { planId: number | null; seq: number; event: RelayEvent; held: boolean; again?: true }
+// `why`, `triedAt`, `heldAt` (memory only: a reload starts them again): why the head is held (the refusal text, or the host call that timed out), when its
+// engine call was last made, and when it was put back; the stall watch reports a head undelivered for long and releases one held past its backoff.
+export type Queued = { planId: number | null; seq: number; event: RelayEvent; held: boolean; again?: true; why?: string; triedAt?: number; heldAt?: number }
+
+// The stall watch's look at the head of the outbox: which event it is, since when it has been the head, and whether the delay was told.
+export type HeadWatch = { seq: number; since: number; told: boolean }
+
+// The watch after a look at `head` at `now`: another event is a new watch, no head ends it.
+export function watchHead(watch: HeadWatch | null, head: Queued | undefined, now: number): HeadWatch | null {
+  if (head === undefined) return null
+  return watch !== null && watch.seq === head.seq ? watch : { seq: head.seq, since: now, told: false }
+}
+
+// What a head undelivered for longer than `afterMs` reads as, once per head: how long it has waited, what it waits on, and when it was last tried.
+export type HeadDelay = { waitedSeconds: number; why: string; triedAgoSeconds: number | null }
+export function headDelay(watch: HeadWatch, head: Queued, now: number, afterMs: number): HeadDelay | null {
+  if (watch.told || now - watch.since <= afterMs) return null
+  return {
+    waitedSeconds: Math.round((now - watch.since) / 1000),
+    why: head.why ?? 'it has not been issued yet',
+    triedAgoSeconds: head.triedAt === undefined ? null : Math.round((now - head.triedAt) / 1000),
+  }
+}
+
+// A held head whose hold has outlasted `maxMs` (its backoff and every step after the refusal are bounded, so only a wait that never returned does this).
+export const holdOverran = (head: Queued, now: number, maxMs: number): boolean => head.held && head.heldAt !== undefined && now - head.heldAt > maxMs
 
 // What a run on `planId` polls from: the cursor of the newest event of that plan taken and not yet delivered, else the stored one. A put-back event
 // (`again`) was delivered already, so its cursor is older than the stored one and is never polled from; cursors are opaque and are never compared.
@@ -50,18 +76,39 @@ export const isStalled = (now: number, beat: number, since: number, limitMs: num
 
 // The part of the outbox that survives a reload (the delivery promise does not).
 export const toPending = (outbox: readonly Queued[]): PendingEvent[] =>
-  outbox.map(q => ({ planId: q.planId, cursor: q.event.cursor, text: q.event.text, urgent: q.event.urgent, acks: q.event.acks, ...(q.again === true ? { again: true as const } : {}) }))
+  outbox.map(q => ({
+    planId: q.planId,
+    cursor: q.event.cursor,
+    text: q.event.text,
+    urgent: q.event.urgent,
+    ...(q.event.idleOnly ? { idleOnly: true as const } : {}),
+    acks: q.event.acks,
+    ...(q.event.askCard === undefined ? {} : { askCard: q.event.askCard }),
+    ...(q.again === true ? { again: true as const } : {}),
+  }))
 
 // The outbox of a run on `planId`, from what a reload found: nothing is issued yet, and another plan's events are not this run's. The atom is in
 // the outbox's order, so the events get the sequence numbers `firstSeq`, `firstSeq + 1`, ... in that order.
-// an entry without `acks` was written by the previous plugin version: it throws StalePendingError, never a default (the caller stops the relay with a remedy).
+// an entry that is not in the shape `toPending` writes throws StalePendingError, never a default (the caller stops the relay with a remedy).
 export class StalePendingError extends Error {}
+const PENDING_KEYS: readonly string[] = ['planId', 'cursor', 'text', 'urgent', 'idleOnly', 'acks', 'askCard', 'again']
+const isPendingShape = (p: PendingEvent): boolean =>
+  Object.keys(p).every(k => PENDING_KEYS.includes(k)) &&
+  typeof p.cursor === 'string' &&
+  typeof p.text === 'string' &&
+  typeof p.urgent === 'boolean' &&
+  (p.idleOnly === undefined || p.idleOnly === true) &&
+  (p.again === undefined || p.again === true) &&
+  isAckList(p.acks) &&
+  isAskCard(p.askCard)
+// Whether the kept queue holds an entry this plugin cannot read: such a queue is delivered by no run of it.
+export const isStalePending = (pending: readonly PendingEvent[]): boolean => !pending.every(isPendingShape)
 export const fromPending = (pending: readonly PendingEvent[], planId: number | null, firstSeq: number): Queued[] =>
   pending
     .filter(p => p.planId === planId)
     .map((p, i) => {
-      if (!isAckList(p.acks)) throw new StalePendingError(`a queued event (cursor ${p.cursor}) has no acks list`)
-      return { planId: p.planId, seq: firstSeq + i, event: { cursor: p.cursor, text: p.text, urgent: p.urgent, acks: p.acks }, held: false, ...(p.again === true ? { again: true as const } : {}) }
+      if (!isPendingShape(p)) throw new StalePendingError(`a queued event (cursor ${String(p.cursor)}) is not in the shape this plugin stores`)
+      return { planId: p.planId, seq: firstSeq + i, event: { cursor: p.cursor, text: p.text, urgent: p.urgent, idleOnly: p.idleOnly === true, acks: p.acks, ...(p.askCard === undefined ? {} : { askCard: p.askCard }) }, held: false, ...(p.again === true ? { again: true as const } : {}) }
     })
 
 // the dashboard re-sends an event the session has not acknowledged, `attempt` counting the sends. A session that already holds the
@@ -71,8 +118,9 @@ export const ACK_IN_FLIGHT_MAX = 200
 
 // Drop a record only when it asks for acknowledgements, every one is a re-send (attempt above 1) of an event already issued, and the main turn runs now.
 // A first send (attempt 1) is never dropped; a re-send after the turn ended gets through (the session may have lost the first copy).
+// The shared core's `isIssuedRetry` decides what a retry is; this plugin adds its own gate (the turn runs) and its own persisted in-flight list.
 export const shouldDropResend = (acks: readonly AckRef[], inFlight: AckInFlight, turnRunning: boolean): boolean =>
-  turnRunning && acks.length > 0 && acks.every(a => a.attempt > 1 && inFlight.some(([id]) => id === a.eventId))
+  turnRunning && isIssuedRetry(acks, eventId => inFlight.some(([id]) => id === eventId))
 
 // The events a record issued: each is in flight at its attempt, the newest last; the oldest past the cap go.
 export const markInFlight = (inFlight: AckInFlight, acks: readonly AckRef[]): AckInFlight => {

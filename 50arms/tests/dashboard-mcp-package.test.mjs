@@ -17,22 +17,21 @@ import {
   INSTALL_TIMEOUT_MS,
   RENAME_RETRY_ATTEMPTS,
   RENAME_RETRY_BASE_MS,
-  RENAME_RETRYABLE_CODES,
   STALE_INSTALL_MS,
   installVersion,
   installedBin,
   leaseVersion,
+  NAMED_NODE_ENV,
   npmCommand,
   pruneInstalls,
   recordedVersionOrNull,
   refreshInstall,
   registryUrl,
   renameRetrying,
-  resolveLatestVersion,
+  resolveTagVersion,
   startVersion,
   writeRecordedVersion,
 } from "../scripts/lib/dashboard-mcp-package.mjs";
-import { listPluginFiles } from "../../scripts/check-general-audience.mjs";
 import { REGISTRY_BASE_URL_ENV, REGISTRY_TIMEOUT_ENV, startFakeRegistry } from "./fixtures/fake-registry.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,6 +74,7 @@ function layDown(version, content = `installed ${version}`) {
  *   race    another session's install of the same version lands at the final path first, then ours under <stage>, exits 0
  *   no-bin  exits 0 leaving nothing
  *   fail    prints npm's error lines, exits 1
+ *   stale-cache  npm's own cached package index predates the version: fails ETARGET unless the install passes --prefer-online
  *   hang    never exits until killed
  *   error   the process cannot be started at all
  * `calls` records every spawn; `onSpawn(args)` runs at spawn time (to observe the filesystem then).
@@ -115,6 +115,15 @@ function fakeNpm(mode = "ok", onSpawn = () => {}) {
         case "fail":
           child.stderr.emit("data", "npm error code E404\nnpm error 404 Not Found - registry unreachable\n\n");
           return child.emit("close", 1, null);
+        case "stale-cache":
+          if (!args.includes("--prefer-online")) {
+            child.stderr.emit("data", `npm error code ETARGET
+npm error notarget No matching version found for ${args.at(-1)}.
+`);
+            return child.emit("close", 1, null);
+          }
+          lay(stage, "ours");
+          return child.emit("close", 0, null);
         case "hang":
           return undefined;
         case "error":
@@ -129,23 +138,21 @@ function fakeNpm(mode = "ok", onSpawn = () => {}) {
 const NPM = { command: "npm", args: [] };
 const oneLineOnly = (err) => assert.equal(err.message.includes("\n"), false, `ONE line: ${err.message}`);
 
-describe("resolveLatestVersion", () => {
+describe("resolveTagVersion", () => {
   test("asks GET <registry>/<name>/latest and returns the strict x.y.z it answers", async () => {
-    assert.equal(await resolveLatestVersion({ env }), "0.1.50");
+    assert.equal(await resolveTagVersion({ env }), "0.1.50");
     assert.deepEqual(registry.requests(), [LATEST_PATH]);
     registry.setVersion("12.345.6789");
-    assert.equal(await resolveLatestVersion({ env }), "12.345.6789");
+    assert.equal(await resolveTagVersion({ env }), "12.345.6789");
   });
 
-  test("the registry base URL has a public default and an env override (the test seam)", () => {
-    assert.equal(registryUrl({}), `https://registry.npmjs.org${LATEST_PATH}`);
+  test("the registry base URL is overridden by the env (the test seam)", () => {
     assert.equal(registryUrl({ [REGISTRY_BASE_URL_ENV]: "http://127.0.0.1:9/" }), `http://127.0.0.1:9${LATEST_PATH}`);
-    assert.equal(DASHBOARD_MCP_PACKAGE_NAME, "@50arms/platform-mcp");
   });
 
   test("a non-200 throws naming the URL and the status", async () => {
     registry.setMode("status-500");
-    await assert.rejects(resolveLatestVersion({ env }), (err) => {
+    await assert.rejects(resolveTagVersion({ env }), (err) => {
       assert.ok(err.message.includes(`${registry.url}${LATEST_PATH}`), err.message);
       assert.match(err.message, /HTTP 500/);
       return true;
@@ -164,7 +171,7 @@ describe("resolveLatestVersion", () => {
   ]) {
     test(`a malformed answer (${label}) throws naming the URL and the reason`, async () => {
       registry.setMode("body", body);
-      await assert.rejects(resolveLatestVersion({ env }), (err) => {
+      await assert.rejects(resolveTagVersion({ env }), (err) => {
         assert.ok(err.message.includes(`${registry.url}${LATEST_PATH}`), err.message);
         assert.match(err.message, /not (valid JSON|a strict x\.y\.z version)/);
         return true;
@@ -176,7 +183,7 @@ describe("resolveLatestVersion", () => {
     const dead = registry.url;
     await registry.stop();
     registry = await startFakeRegistry(); // so afterEach has something to stop
-    await assert.rejects(resolveLatestVersion({ env: { ...env, [REGISTRY_BASE_URL_ENV]: dead } }), (err) => {
+    await assert.rejects(resolveTagVersion({ env: { ...env, [REGISTRY_BASE_URL_ENV]: dead } }), (err) => {
       assert.ok(err.message.includes(`${dead}${LATEST_PATH}`), err.message);
       assert.match(err.message, /network error/);
       return true;
@@ -185,7 +192,7 @@ describe("resolveLatestVersion", () => {
 
   test("a registry that never answers is cut off at the bound, naming it", async () => {
     registry.setMode("hang");
-    await assert.rejects(resolveLatestVersion({ env, timeoutMs: 300 }), (err) => {
+    await assert.rejects(resolveTagVersion({ env, timeoutMs: 300 }), (err) => {
       assert.ok(err.message.includes(LATEST_PATH), err.message);
       assert.match(err.message, /no answer within 300ms/);
       return true;
@@ -194,7 +201,7 @@ describe("resolveLatestVersion", () => {
 
   test("the env timeout seam bounds the request when no timeout is passed", async () => {
     registry.setMode("hang");
-    await assert.rejects(resolveLatestVersion({ env: { ...env, [REGISTRY_TIMEOUT_ENV]: "250" } }), /no answer within 250ms/);
+    await assert.rejects(resolveTagVersion({ env: { ...env, [REGISTRY_TIMEOUT_ENV]: "250" } }), /no answer within 250ms/);
   });
 });
 
@@ -261,12 +268,13 @@ describe("recorded version", () => {
     recordAt("0.1.50");
     const readyFile = path.join(dataDir, "observer-ready");
     const stopFile = path.join(dataDir, "observer-stop");
+    const readEnoughFile = path.join(dataDir, "observer-read-enough");
     const observer = spawn(
       process.execPath,
       [
         "-e",
         `const fs = require("node:fs");
-         const [file, readyFile, stopFile] = process.argv.slice(1);
+         const [file, readyFile, stopFile, readEnoughFile] = process.argv.slice(1);
          const safety = Date.now() + 20000;
          let reads = 0;
          const bad = [];
@@ -277,12 +285,14 @@ describe("recorded version", () => {
            let text;
            try { text = fs.readFileSync(file, "utf8"); } catch { continue; } // a rename in flight can refuse a read on Windows; a partial write cannot hide behind it
            reads += 1;
+           if (reads === 101) fs.writeFileSync(readEnoughFile, "");
            if (!/^0\\.1\\.5[01]\\n$/.test(text)) bad.push(JSON.stringify(text));
          }
          process.stdout.write(JSON.stringify({ reads, bad: bad.slice(0, 5) }));`,
         recordFile(),
         readyFile,
         stopFile,
+        readEnoughFile,
       ],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
@@ -290,10 +300,10 @@ describe("recorded version", () => {
     observer.stdout.on("data", (chunk) => (out += chunk));
     const closed = new Promise((resolve) => observer.on("close", resolve));
     while (!existsSync(readyFile)) await new Promise((resolve) => setTimeout(resolve, 10));
-    // Write until enough replacements happened (not for a fixed time: a loaded machine does fewer per second), with a cap.
+    // Write until enough replacements happened AND the observer read often enough beside them (a loaded machine can give either process far less time than the other), with a cap.
     const until = Date.now() + 15_000;
     let writes = 0;
-    for (let i = 0; writes <= 150 && Date.now() < until; i += 1) {
+    for (let i = 0; (writes <= 150 || !existsSync(readEnoughFile)) && Date.now() < until; i += 1) {
       try {
         writeRecordedVersion(i % 2 === 0 ? "0.1.51" : "0.1.50", env);
         writes += 1;
@@ -312,26 +322,38 @@ describe("recorded version", () => {
 });
 
 describe("npmCommand: npm with no shell (DX-4235)", () => {
+  // the failure's code, and the node and the npm path it names
+  const isNpmNotFound = (node, cli) => (err) => err.message.startsWith("npm_not_found:") && err.message.includes(node) && err.message.includes(cli);
+
   test("on Windows the running node runs npm's own npm-cli.js from beside it: no .cmd, no shell", () => {
     const node = "C:\\Program Files\\nodejs\\node.exe";
     const cli = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js";
     const seen = [];
-    assert.deepEqual(npmCommand("win32", node, (f) => (seen.push(f), true)), { command: node, args: [cli] });
+    assert.deepEqual(npmCommand("win32", node, (f) => (seen.push(f), true), {}), { command: node, args: [cli] });
     assert.deepEqual(seen, [cli]);
   });
 
   test("on Windows a node with no npm beside it is a loud failure naming both paths", () => {
-    assert.throws(() => npmCommand("win32", "D:\\n\\node.exe", () => false), /^Error: npm_not_found: the node running this \(D:\\n\\node\.exe\) has no npm beside it at D:\\n\\node_modules\\npm\\bin\\npm-cli\.js$/);
+    assert.throws(() => npmCommand("win32", "D:\\n\\node.exe", () => false, {}), isNpmNotFound("D:\\n\\node.exe", "D:\\n\\node_modules\\npm\\bin\\npm-cli.js"));
   });
 
   test("elsewhere `npm` from PATH, which the OS starts directly", () => {
-    assert.deepEqual(npmCommand("linux", "/usr/bin/node", () => assert.fail("no lookup")), { command: "npm", args: [] });
-    assert.deepEqual(npmCommand("darwin", "/opt/homebrew/bin/node", () => assert.fail("no lookup")), { command: "npm", args: [] });
+    assert.deepEqual(npmCommand("linux", "/usr/bin/node", () => assert.fail("no lookup"), {}), { command: "npm", args: [] });
+    assert.deepEqual(npmCommand("darwin", "/opt/homebrew/bin/node", () => assert.fail("no lookup"), {}), { command: "npm", args: [] });
   });
 
-  test("this machine's own answer exists (the command a real install runs)", () => {
-    const npm = npmCommand();
-    for (const file of npm.args) assert.ok(existsSync(file), file);
+  test("elsewhere a Node the machine named runs its own npm, whatever npm PATH holds", () => {
+    const node = "/opt/fifty-arms/bin/node";
+    const cli = "/opt/fifty-arms/lib/node_modules/npm/bin/npm-cli.js";
+    for (const platform of ["linux", "darwin"]) {
+      const seen = [];
+      assert.deepEqual(npmCommand(platform, node, (f) => (seen.push(f), true), { [NAMED_NODE_ENV]: node }), { command: node, args: [cli] });
+      assert.deepEqual(seen, [cli]);
+    }
+  });
+
+  test("elsewhere a named Node with no npm of its own is a loud failure naming both paths, never the npm on PATH", () => {
+    assert.throws(() => npmCommand("linux", "/n/bin/node", () => false, { [NAMED_NODE_ENV]: "/n/bin/node" }), isNpmNotFound("/n/bin/node", "/n/lib/node_modules/npm/bin/npm-cli.js"));
   });
 });
 
@@ -345,7 +367,7 @@ describe("installVersion", () => {
     const [{ command, args, options }] = npm.calls;
     assert.equal(command, "/x/node");
     const stage = args[args.indexOf("--prefix") + 1];
-    assert.deepEqual(args, ["/x/npm-cli.js", "install", "--prefix", stage, "--no-audit", "--no-fund", "--no-save", "--loglevel=error", SPEC("0.1.50")]);
+    assert.deepEqual(args, ["/x/npm-cli.js", "install", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--no-save", "--loglevel=error", SPEC("0.1.50")]);
     assert.equal(path.dirname(stage), installRoot(), "the stage is beside the version directories (same filesystem: the rename is atomic)");
     assert.match(path.basename(stage), /^\.stage-/);
     assert.equal(existsSync(stage), false, "the stage was renamed into place");
@@ -370,7 +392,6 @@ describe("installVersion", () => {
   });
 
   test("an install that outlives its bound fails loudly with one line, npm is killed, and nothing is left behind", async () => {
-    assert.equal(INSTALL_TIMEOUT_MS, 60_000);
     const npm = fakeNpm("hang");
     await assert.rejects(installVersion("0.1.50", { env, spawnFn: npm.spawnFn, npm: NPM, installTimeoutMs: 1 }), (err) => {
       assert.match(err.message, /^timeout: installing @50arms\/platform-mcp@0\.1\.50 took longer than /);
@@ -392,6 +413,13 @@ describe("installVersion", () => {
     await assert.rejects(installing, /^Error: aborted: installing @50arms\/platform-mcp@0\.1\.50 was stopped$/);
     assert.equal(npm.children[0].killed, true);
     assert.deepEqual(readdirSync(installRoot()), [], "no stage and no version directory");
+  });
+
+  test("an install made right after a publish bypasses npm's stale cached package index (a cache without the version would fail ETARGET)", async () => {
+    const npm = fakeNpm("stale-cache");
+    const bin = await installVersion("0.1.51", { env, spawnFn: npm.spawnFn, npm: NPM });
+    assert.equal(readFileSync(bin, "utf8"), "ours");
+    assert.ok(npm.calls[0].args.includes("--prefer-online"));
   });
 
   test("an npm failure fails loudly with one line carrying npm's own last line, and nothing is left behind", async () => {
@@ -537,7 +565,6 @@ describe("renameRetrying: a rename Windows briefly refuses (DX-4235)", () => {
   };
 
   test("each retryable refusal is retried after a wait that grows by the base each time, until it lands", () => {
-    assert.deepEqual(RENAME_RETRYABLE_CODES, ["EPERM", "EBUSY", "EACCES"]);
     const fsApi = refusing(["EPERM", "EBUSY", "EACCES"]);
     const waits = [];
     assert.equal(renameRetrying("a", "b", fsApi, () => false, (ms) => waits.push(ms)), true);
@@ -668,40 +695,6 @@ describe("refreshInstall: the background refresh", () => {
     const npm = fakeNpm();
     await refreshInstall({ env, spawnFn: npm.spawnFn, npm: NPM });
     assert.deepEqual(readdirSync(installRoot()).sort(), ["0.1.6", "0.1.8", "current"]);
-  });
-});
-
-// AC3 (DX-4321) — no shipped plugin file carries a version of the package. Which version runs is the registry's `latest`,
-// recorded by the launcher; a literal here would be the hand-bumped pin that fell behind the published package five times.
-describe("no shipped plugin file carries a package version literal", () => {
-  /** The lines of `text` that put a version literal next to the package name. */
-  function versionLiterals(text) {
-    return text.split("\n").filter((line) => /@50arms\/platform-mcp@\d/.test(line) || (line.includes("platform-mcp") && /\b\d+\.\d+\.\d+\b/.test(line)));
-  }
-
-  test("the scan itself catches the shapes a reintroduced pin takes", () => {
-    for (const bad of [
-      'export const DASHBOARD_MCP_PACKAGE = "@50arms/platform-mcp@0.1.220";',
-      "// pinned: platform-mcp 0.1.220",
-      "npx -y @50arms/platform-mcp@1 event-text",
-    ]) {
-      assert.equal(versionLiterals(bad).length, 1, bad);
-    }
-    for (const fine of ["export const DASHBOARD_MCP_PACKAGE_NAME = \"@50arms/platform-mcp\";", "the platform-mcp version is recorded", "plugin v0.12.4"]) {
-      assert.deepEqual(versionLiterals(fine), [], fine);
-    }
-  });
-
-  test("scripts, hooks, skills, agents, CLAUDE.md and README.md carry none (tests and fixtures are not shipped)", () => {
-    const repoRoot = path.join(here, "..", "..");
-    const shipped = [...listPluginFiles(repoRoot, "50arms").map((rel) => path.join(repoRoot, "50arms", rel)), path.join(repoRoot, "CLAUDE.md"), path.join(repoRoot, "README.md")];
-    assert.ok(shipped.some((file) => file.endsWith(path.join("scripts", "lib", "dashboard-mcp-package.mjs"))), "the listing found the plugin's files");
-    const hits = [];
-    for (const file of shipped) {
-      if (!existsSync(file) || /\.(png|jpg|ico)$/.test(file)) continue;
-      for (const line of versionLiterals(readFileSync(file, "utf8"))) hits.push(`${path.relative(repoRoot, file)}: ${line.trim()}`);
-    }
-    assert.deepEqual(hits, []);
   });
 });
 

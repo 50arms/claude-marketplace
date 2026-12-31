@@ -5,8 +5,11 @@ import "./run-tests-with-npm-test.generated"
 // fake `$` of the earlier suites could not.
 import { describe, expect } from 'claude-code/testing'
 
-import { SIGN_IN_INVITATION, eventFailureLine } from '../hooks/context/events'
-import { test, TOLD, OTHER_SESSION, SURFACES, dashboard, firstPrompt, startSession } from './plan-kit'
+import { SIGN_IN_INVITATION } from '../hooks/bundle/floor'
+import { test, BUNDLE_EVENT_KEY, EVENT_TEXT, TOLD, OTHER_SESSION, STAMP_LINE, SURFACES, dashboard, deliveredReports, firstPrompt, startSession } from './plan-kit'
+
+// CP-236: the moment each SessionStart source reads at
+const MOMENT_OF: Record<string, string> = { startup: 'start', resume: 'resume', compact: 'compaction' }
 
 const NOTICE = 'This session replaced one on PLAN-23; 3 events wait.'
 const SOURCES = ['startup', 'resume', 'fork', 'clear', 'compact'] as const
@@ -43,7 +46,10 @@ for (const surface of SURFACES) {
         const first = await $.prompt.submit({ text: 'hello' })
         expect(first.context).toHaveLength(2)
         expect(first.context![1]).toBe(TOLD(event))
-        expect(d.contextReads.filter((p: string) => p.startsWith('/api/reminders/event/'))).toEqual([`/api/reminders/event/${event}`])
+        await d.clock.settle()
+        // read once, at the moment, by the role read: which records it, so the plugin reports nothing for the old event
+        expect(d.world.momentReads.map(m => m.moment)).toEqual([MOMENT_OF[source]])
+        expect(deliveredReports(d, BUNDLE_EVENT_KEY[event]!)).toEqual([])
         const second = await $.prompt.submit({ text: 'again' })
         expect(second.context).toHaveLength(1)
       })
@@ -54,31 +60,42 @@ for (const surface of SURFACES) {
         const { d } = await unboundStart($, on, source, { connected: false, signedOut: 'signed-out' })
         d.world.restart.json = { notice: NOTICE }
         const first = await $.prompt.submit({ text: 'hello' })
-        // a signed-out startup is told the one sign-in invitation and nothing else (CP-75); a resume is told the notice
-        expect(first.context!.slice(1)).toEqual([source === 'startup' ? SIGN_IN_INVITATION : NOTICE])
-        expect((await $.prompt.submit({ text: 'again' })).context).toHaveLength(1)
+        // a signed-out startup is told the one sign-in invitation and nothing else (CP-75); a resume is told the notice. Each prompt begins with its time stamp, the plugin's own line
+        expect(first.context).toEqual([expect.stringMatching(STAMP_LINE), source === 'startup' ? SIGN_IN_INVITATION : NOTICE])
+        expect((await $.prompt.submit({ text: 'again' })).context).toEqual([expect.stringMatching(STAMP_LINE)])
         expect(d.restartCalls).toEqual(source === 'resume' ? [{ transcript_path: '/work/main.jsonl' }] : [])
       })
     }
 
-    test('fork has nothing to tell: the first prompt carries only its stamp', async ($, on) => {
+    test('fork has nothing to tell: the first prompt carries only its time stamp', async ($, on) => {
       const { d } = await unboundStart($, on, 'fork', { connected: false, signedOut: 'signed-out' })
       d.world.restart.json = { notice: NOTICE }
-      expect((await $.prompt.submit({ text: 'hello' })).context).toHaveLength(1)
+      expect((await $.prompt.submit({ text: 'hello' })).context).toEqual([expect.stringMatching(STAMP_LINE)])
       expect(d.restartCalls).toEqual([])
     })
 
-    test('two prompts landing together tell the start once', async ($, on) => {
-      await unboundStart($, on, 'startup')
+    test('two prompts landing together read the start moment once and tell the start once', async ($, on) => {
+      const { d } = await unboundStart($, on, 'startup')
       const both = await Promise.all([$.prompt.submit({ text: 'a' }), $.prompt.submit({ text: 'b' })])
       expect(both.map((r: any) => r.context.length).sort()).toEqual([1, 2])
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
+    })
+
+    test('a prompt and a tool result landing together read the start moment once and tell the start once', async ($, on) => {
+      on('tool.call', () => ({ result: {}, text: 'done' }) as any)
+      const { d } = await unboundStart($, on, 'startup')
+      const [prompt, tool] = await Promise.all([$.prompt.submit({ text: 'a' }), $.tool.call({ tool: 'Bash', command: 'ls' } as any)])
+      const told = [...((prompt.context ?? []) as string[]), ...((tool.context ?? []) as string[])].filter(t => t === EVENT_TEXT('session_start'))
+      expect(told).toHaveLength(1)
+      expect(d.world.momentReads.map(m => m.moment)).toEqual(['start'])
     })
 
     test('the start is recorded with its session id, source and transcript path, and cleared by the first prompt', async ($, on) => {
       const { d } = await unboundStart($, on, 'resume')
       await $.prompt.submit({ text: 'hello' })
-      const writes = d.stateWrites.filter(w => w.key === 'pendingStart').map(w => w.value)
-      expect(writes).toEqual([{ sessionId: expect.any(String), source: 'resume', transcriptPath: '/work/main.jsonl', predecessorId: null }, null])
+      const waiting = d.stateWrites.filter(w => w.key === 'behavior').map(w => (w.value as any).pendingStart)
+      expect(waiting.find(start => start !== null)).toEqual({ sessionId: expect.any(String), source: 'resume', transcriptPath: '/work/main.jsonl', predecessorId: null, momentId: expect.any(String) })
+      expect(waiting.at(-1)).toBeNull()
     })
 
     test('a compaction in the middle of a turn is told on the next tool result, once, and the next prompt does not repeat it', async ($, on) => {
@@ -90,8 +107,8 @@ for (const surface of SURFACES) {
       // the engine compacts mid-turn (bound): SessionStart records it, no prompt is coming
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: 'sess-own' })
       const tool = await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
-      expect(tool.context!.slice(1)).toEqual([TOLD('after_compaction')])
-      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(1)
+      expect(tool.context!).toEqual([TOLD('after_compaction')])
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)
       expect((await $.prompt.submit({ text: 'next' })).context).toHaveLength(1)
     })
 
@@ -102,9 +119,9 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: 'sess-own' })
       const sub = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as any)
-      expect(sub.context).toHaveLength(1)
-      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context!.slice(1)).toEqual([TOLD('after_compaction')])
-      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(1)
+      expect(sub.context).toHaveLength(0)
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context!).toEqual([TOLD('after_compaction')])
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)
     })
 
     test('a denied tool call leaves the pending start for the next result', async ($, on) => {
@@ -116,7 +133,7 @@ for (const surface of SURFACES) {
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: 'sess-own' })
       expect((await $.tool.call({ tool: 'Bash', command: 'rm' } as any)).context).toBeUndefined()
       answer = { result: {}, text: 'done' }
-      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context!.slice(1)).toEqual([TOLD('after_compaction')])
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context!).toEqual([TOLD('after_compaction')])
     })
 
     test('the start records the session id SessionStart was given, not the one $.session.id() answers', async ($, on) => {
@@ -124,28 +141,31 @@ for (const surface of SURFACES) {
       const d = dashboard(on)
       await startSession($, d, surface)
       d.world.sessionReadStatus = 500
-      // the connection record on disk is for sess-own; the start is for sess-other, which holds none: a dashboard fault is silent for it
+      d.world.restart.json = { notice: 'NOTICE-SENTINEL' }
+      // the connection record on disk is for sess-own; the start is for sess-other, which holds none: it is a session that may have replaced one, so the restart notice is asked
       const other = await firstPrompt($, 'startup', { session_id: OTHER_SESSION.session_id })
-      expect(other.startLines).toBeUndefined()
+      expect((other.startLines ?? []).join('\n')).toContain('NOTICE-SENTINEL')
+      expect(d.restartCalls).toHaveLength(1)
+      // sess-own holds a record: it is on a plan, so the notice is not asked for it
       const own = await firstPrompt($, 'startup')
-      expect(own.startLines).toEqual([eventFailureLine('session_start', '500: session boom')])
+      expect((own.startLines ?? []).join('\n')).not.toContain('NOTICE-SENTINEL')
+      expect(d.restartCalls).toHaveLength(1)
     })
 
-    test('work that throws after the start was taken is one warning line; the stamp stays and the prompt and the tool result go on', async ($, on) => {
+    test('work that throws after the start was taken holds the context with the loading line, and the start is owed: the prompt and the tool result go on', async ($, on) => {
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       on('classic.SessionStart', () => ({}) as any)
       const d = dashboard(on)
       await startSession($, d, surface)
       d.world.fsError = 'disk gone'
       const r = await firstPrompt($, 'startup')
-      expect(r.context).toHaveLength(2)
-      expect(r.context[0]).toMatch(/\d\d:\d\d:\d\d/)
-      expect(r.startLines![0]).toMatch(/^⚠ Could not load the "session_start" event text from the 50 Arms reminder registry \(.*disk gone.*\)/)
-      await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: 'sess-own' })
-      const tool = await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
-      expect(tool.text).toBe('done')
-      expect(tool.context).toHaveLength(2)
-      expect(tool.context![1]).toContain('after_compaction')
+      expect(r.context.join('\n')).toMatch(/loading/)
+      d.world.fsError = undefined
+      // the first call after the bundle arrives runs and carries the owed start text; the next one runs too
+      const first = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)) as any
+      expect(first.deny).toBeUndefined()
+      expect(((first.context ?? []) as string[]).join('\n')).toContain(EVENT_TEXT('session_start'))
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).text).toBe('done')
     })
   })
 }

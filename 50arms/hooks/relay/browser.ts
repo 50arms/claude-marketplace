@@ -58,7 +58,7 @@ export const answerText = (result: BrowserResult): string =>
     .join(' ')
     .slice(0, 300)
 
-export type PaneState = { kind: 'closed' } | { kind: 'open'; origins: string[] } | { kind: 'unreadable'; why: string }
+export type PaneState = { kind: 'closed' } | { kind: 'open'; origins: string[]; tabIds: string[] } | { kind: 'unreadable'; why: string }
 
 // What `tabs_context` answered: `{browserOpen, tabs: [{tabId, origin, isActive}]}`.
 export function paneState(result: BrowserResult): PaneState {
@@ -67,12 +67,12 @@ export function paneState(result: BrowserResult): PaneState {
   if (body === null || typeof body.browserOpen !== 'boolean') return { kind: 'unreadable', why: `tabs_context answered an unknown shape: ${answerText(result)}` }
   if (!body.browserOpen) return { kind: 'closed' }
   if (!Array.isArray(body.tabs)) return { kind: 'unreadable', why: 'tabs_context named no tab list' }
-  return { kind: 'open', origins: body.tabs.map((tab: any) => String(tab?.origin ?? '')) }
+  return { kind: 'open', origins: body.tabs.map((tab: any) => String(tab?.origin ?? '')), tabIds: body.tabs.map((tab: any) => String(tab?.tabId ?? '')) }
 }
 
 // Whether the pane holds a tab on the plan page's site (a tab's `origin` is the scheme, host and port only). `tabs_context` names no URL, so a tab on the
 // dashboard's site counts, the pane's seed tab included: the keepalive keeps a dashboard tab in the pane, and a closed or missing one is what it reopens.
-export function holdsPlanTab(state: Extract<PaneState, { kind: 'open' }>, planPage: string): boolean {
+export function holdsPlanTab(state: { origins: string[] }, planPage: string): boolean {
   return state.origins.includes(new URL(planPage).origin)
 }
 
@@ -82,7 +82,7 @@ export type CreatedTab = { kind: 'created'; tabId: string } | { kind: 'refused';
 export function createdTab(result: BrowserResult): CreatedTab {
   const body = result.isError ? null : jsonOf(result)
   if (body === null) return { kind: 'refused', why: `tabs_create answered an unknown shape: ${answerText(result)}` }
-  if (body.reused === true) return { kind: 'refused', why: 'tabs_create handed back a tab that already existed, which may be one the person holds' }
+  if (body.reused !== false) return { kind: 'refused', why: 'tabs_create answered no new tab: it may have already existed and be one the person holds' }
   return typeof body.tabId === 'string' && body.tabId !== '' ? { kind: 'created', tabId: body.tabId } : { kind: 'refused', why: 'tabs_create named no tab' }
 }
 

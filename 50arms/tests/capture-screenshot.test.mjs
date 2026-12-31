@@ -3,14 +3,17 @@ import "./designated-test-container.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CAPTURE_DEFAULTS, CAPTURE_USAGE, parseCaptureArgs } from "../scripts/lib/capture-args.mjs";
+import { inflateSync } from "node:zlib";
+import { CAPTURE_DEFAULTS, parseCaptureArgs } from "../scripts/lib/capture-args.mjs";
 import { MAX_ERROR_CHARS, MAX_PAGE_ERRORS, PageErrors, describeException, redactUrls } from "../scripts/lib/page-errors.mjs";
-import { PROFILE_PREFIX, findBrowser, requireNode } from "../scripts/lib/cdp-browser.mjs";
+import { WAIT_FOR_NOTICE, attachStep } from "../scripts/lib/capture-notices.mjs";
+import { runLoginCmd } from "../scripts/lib/login-cmd.mjs";
+import { PROFILE_PREFIX, endBrowser, findBrowser, poll, requireNode, sleep } from "../scripts/lib/cdp-browser.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(here, "../scripts/capture-screenshot.mjs");
@@ -18,7 +21,7 @@ const { width, height, dpr, mobileBelowWidth } = CAPTURE_DEFAULTS;
 
 test("defaults to the desktop capture", () => {
   assert.deepEqual(parseCaptureArgs(["http://x/", "a.png"]), {
-    url: "http://x/", out: "a.png", login: null, waitFor: null, width, height, dpr, isMobile: false, readyTimeoutMs: CAPTURE_DEFAULTS.readyTimeoutMs,
+    url: "http://x/", out: "a.png", login: null, loginCmd: null, clicks: [], waitFor: null, width, height, dpr, isMobile: false, readyTimeoutMs: CAPTURE_DEFAULTS.readyTimeoutMs,
   });
 });
 
@@ -50,7 +53,10 @@ for (const [argv, message] of [
   [["u", "o.png", "--dpr", "0"], /--dpr must be a positive number/],
   [["u", "o.png", "--login"], /--login needs a value/],
   [["u", "o.png", "--login", "--width", "390"], /--login needs a value, got "--width"/],
+  [["u", "o.png", "--login", "http://l/", "--login-cmd", "x"], /--login and --login-cmd are mutually exclusive/],
+  [["u", "o.png", "--login-cmd"], /--login-cmd needs a value/],
   [["u", "o.png", "--scale", "1"], /unknown flag --scale/],
+  [["u", "o.png", "--click", "#menu"], /--click needs --wait-for/],
 ]) {
   test(`refuses ${JSON.stringify(argv)}`, () => assert.throws(() => parseCaptureArgs(argv), message));
 }
@@ -88,6 +94,30 @@ test("requireNode refuses a Node older than 22 with a clear message", () => {
   assert.doesNotThrow(() => requireNode("22.0.0"));
 });
 
+// CP-239, EV-793: a browser that misses the polite exit window is force-killed, and a real Chromium keeps writing into its profile
+// until that kill lands, bringing back what a delete removed. The fake browser here does the same, with no real process.
+test("a browser slow to exit is ended before its profile is deleted, so nothing it writes is left behind", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "capture-test-"));
+  const profile = path.join(dir, `${PROFILE_PREFIX}slow`);
+  mkdirSync(profile);
+  let exited = false;
+  const writes = setInterval(() => {
+    if (exited) return;
+    mkdirSync(path.join(profile, "Default"), { recursive: true });
+    writeFileSync(path.join(profile, "Default", "Network Persistent State"), "{}");
+  }, 5);
+  const child = { kill: (signal) => void (signal === "SIGKILL" && setTimeout(() => (exited = true), 50)) };
+  try {
+    await endBrowser({ child, exited: () => exited, profile, exitWaitMs: 100 });
+    await poll("the fake browser to exit", 5000, () => exited);
+    await sleep(20);
+    assert.equal(existsSync(profile), false);
+  } finally {
+    clearInterval(writes);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The browser-driving half needs a real Chromium-family browser; a machine without one cannot run it.
 let browser = null;
 try {
@@ -99,6 +129,33 @@ try {
 function pngSize(file) {
   const b = readFileSync(file);
   return [b.readUInt32BE(16), b.readUInt32BE(20)];
+}
+
+/** The [r, g, b] of one device pixel of an 8-bit, non-interlaced PNG, which is what the browser writes. */
+function pngPixel(file, x, y) {
+  const b = readFileSync(file);
+  const channels = { 2: 3, 6: 4 }[b[25]];
+  const stride = b.readUInt32BE(16) * channels;
+  const data = [];
+  for (let at = 8; at < b.length; at += 12 + b.readUInt32BE(at)) {
+    if (b.toString("latin1", at + 4, at + 8) === "IDAT") data.push(b.subarray(at + 8, at + 8 + b.readUInt32BE(at)));
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  let above = new Uint8Array(stride);
+  for (let row = 0; ; row++) {
+    const start = row * (stride + 1);
+    const line = new Uint8Array(raw.subarray(start + 1, start + 1 + stride));
+    for (let i = 0; i < stride; i++) {
+      const left = i < channels ? 0 : line[i - channels];
+      const corner = i < channels ? 0 : above[i - channels];
+      const p = left + above[i] - corner;
+      const [dl, da, dc] = [left, above[i], corner].map((v) => Math.abs(p - v));
+      const paeth = dl <= da && dl <= dc ? left : da <= dc ? above[i] : corner;
+      line[i] += [0, left, above[i], (left + above[i]) >> 1, paeth][raw[start]];
+    }
+    if (row === y) return [...line.subarray(x * channels, x * channels + 3)];
+    above = line;
+  }
 }
 
 const html = (res, body, status = 200) => void res.writeHead(status, { "content-type": "text/html" }).end(body);
@@ -130,6 +187,31 @@ const PAGES = {
     res.writeHead(200, { "content-type": "image/svg+xml" }).end(`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="60" height="60"/></svg>`),
   "/frameset": (res) => html(res, `<frameset><frame src="/"></frameset>`),
 };
+// A frame's document that loads empty and shows its content later, as a large design does: `background` is a script expression.
+const PAINTED = [0, 128, 0];
+const paintsLate = (background) => (res) =>
+  html(res, `<script>setTimeout(() => { document.body.innerHTML = '<p>design</p>'; document.body.style.background = ${background}; }, 700)</script>`);
+const framed = (attributes) => `<h1 id="ready" style="margin:0;height:50px">page</h1><iframe width="300" height="200" style="border:0;display:block" ${attributes}></iframe>`;
+Object.assign(PAGES, {
+  "/late": paintsLate("'rgb(0, 128, 0)'"),
+  "/late-at-2x": paintsLate("devicePixelRatio === 2 ? 'rgb(0, 128, 0)' : 'rgb(200, 0, 0)'"),
+  "/never-paints": (res) => html(res, `<div id="root"></div>`),
+  "/nests-late": (res) => html(res, `<body style="margin:0"><iframe sandbox="allow-scripts" width="300" height="200" style="border:0" src="/late"></iframe>`),
+  "/f/sandboxed": (res) => html(res, framed(`sandbox="allow-scripts" src="/late"`)),
+  "/f/same-origin": (res) => html(res, framed(`src="/late"`)),
+  "/f/nested": (res) => html(res, framed(`sandbox="allow-scripts" src="/nests-late"`)),
+  "/f/scale": (res) => html(res, framed(`sandbox="allow-scripts" src="/late-at-2x"`)),
+  "/f/never-paints": (res) => html(res, framed(`sandbox="allow-scripts" aria-label="Empty design" src="/never-paints"`)),
+  "/f/never-paints-out-of-view": (res) =>
+    html(res, `<h1 id="ready" style="margin:0;height:5000px">page</h1><iframe sandbox="allow-scripts" src="/never-paints"></iframe>`),
+});
+// A menu as component libraries build one: it opens on pointerdown, not on click, a moment later, and fades in. A row of it opens a submenu.
+const OPENED = [0, 128, 0];
+PAGES["/menu"] = (res) =>
+  html(res, `<style>body{margin:0}button{display:block;width:200px;height:50px}.panel{width:200px;height:50px;background:rgb(0,128,0);animation:fade .5s}@keyframes fade{from{opacity:0}}</style>
+    <button id="actions">Actions</button><div id="menu"></div><div id="submenu"></div><p id="unopened" hidden>never shown</p><script>
+    actions.addEventListener("pointerdown", () => setTimeout(() => { menu.innerHTML = '<div class="panel"><button id="more">More</button></div>'; more.onclick = () => { submenu.innerHTML = '<div class="panel"></div>'; }; }, 200));
+    </script>`);
 // Pages whose content a person would see: each must capture.
 const RENDERS = {
   "/r/text": `<p>hello</p>`,
@@ -190,6 +272,8 @@ test("a capture is full device resolution, exits by itself, and leaves no profil
     const ok = await run([`${base}/`, out, "--width", "600", "--height", "300", "--dpr", "2", "--wait-for", "#ready"]);
     assert.equal(ok.status, 0, ok.stderr);
     assert.equal(ok.killed, false, "the process ended on its own, not by the harness's kill timeout");
+    assert.ok(ok.stdout.includes(attachStep(out)), "prints the attach_file step");
+    assert.ok(!ok.stderr.includes(WAIT_FOR_NOTICE), "no notice when --wait-for was given");
     assert.deepEqual(pngSize(out), [1200, 600]);
     assert.deepEqual(leftovers(), []);
   }));
@@ -232,6 +316,26 @@ test("pages with something to see capture by default", { skip: !browser }, () =>
     }
   }));
 
+// JOB-CP-374: Chromium's network service outlives the browser's main process and writes into the profile meanwhile. This browser's leftover process does the same.
+test("a process the browser leaves running for a moment leaves no profile behind", () =>
+  withServer(async ({ base, dir, run, leftovers }) => {
+    const browserPath = path.join(dir, "browser");
+    const wrote = path.join(dir, "wrote");
+    writeFileSync(
+      browserPath,
+      `#!/bin/sh
+for arg; do case "$arg" in --user-data-dir=*) profile="\${arg#*=}" ;; esac; done
+(sleep 0.5; mkdir -p "$profile/Default"; echo {} > "$profile/Default/state"; touch "${wrote}") &
+exit 1
+`,
+    );
+    chmodSync(browserPath, 0o755);
+    const r = await run([`${base}/`, path.join(dir, "p.png")], { CHROME_PATH: browserPath });
+    assert.match(r.stderr, /exited 1 before it was ready/);
+    await poll("the leftover process to write", 5000, () => existsSync(wrote));
+    assert.deepEqual(leftovers(), []);
+  }));
+
 test("pages with nothing to see fail by default, naming the missing content", { skip: !browser }, () =>
   withServer(async ({ base, dir, run, leftovers }) => {
     for (const route of ["/blank", ...Object.keys(BLANKS)]) {
@@ -242,6 +346,72 @@ test("pages with nothing to see fail by default, naming the missing content", { 
     }
     assert.deepEqual(leftovers(), []);
   }));
+
+// Inside the frame of every `framed` page at 2x: below its 50px heading, away from the frame's text. The width is a desktop one: below the phone
+// threshold the browser lays the page out wider and scales it down.
+const IN_FRAME = [400, 300];
+const FRAMED_SIZE = ["--width", "800", "--height", "400", "--dpr", "2", "--wait-for", "#ready"];
+
+// CP-289, EV-1130: the page is ready long before the document of a frame in it, which a browser may run in a process of its own.
+test("a frame in view that paints after its page is ready is painted in the capture", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    for (const route of ["/f/sandboxed", "/f/same-origin", "/f/nested"]) {
+      const out = path.join(dir, "f.png");
+      const r = await run([`${base}${route}`, out, ...FRAMED_SIZE]);
+      assert.equal(r.status, 0, `${route}: ${r.stderr}`);
+      assert.deepEqual(pngPixel(out, ...IN_FRAME), PAINTED, route);
+    }
+  }));
+
+test("a sandboxed frame is drawn at the scale the capture asked for", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    const out = path.join(dir, "s.png");
+    const r = await run([`${base}/f/scale`, out, ...FRAMED_SIZE]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(pngPixel(out, ...IN_FRAME), PAINTED);
+  }));
+
+test("a frame in view that never shows content fails the capture, naming the frame and the next step", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run, leftovers }) => {
+    const r = await run([`${base}/f/never-paints`, path.join(dir, "e.png"), ...FRAMED_SIZE, ...FAST]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /timed out after 1500ms waiting for .*"Empty design"/);
+    assert.match(r.stderr, /^next: /m);
+    assert.deepEqual(leftovers(), []);
+  }));
+
+test("a frame out of view does not hold the capture", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    const r = await run([`${base}/f/never-paints-out-of-view`, path.join(dir, "o.png"), ...FRAMED_SIZE, ...FAST]);
+    assert.equal(r.status, 0, r.stderr);
+  }));
+
+const DESKTOP = ["--width", "800", "--height", "400", "--dpr", "2"];
+
+test("--click opens menus in order, and the capture shows what the last one opened, fully faded in", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    const out = path.join(dir, "m.png");
+    const r = await run([`${base}/menu`, out, ...DESKTOP, "--click", "#actions", "--click", "#more", "--wait-for", "#submenu .panel"]);
+    assert.equal(r.status, 0, r.stderr);
+    // The submenu lies below the 50px button and the 50px menu.
+    assert.deepEqual(pngPixel(out, 200, 250), OPENED);
+  }));
+
+for (const [what, args, message] of [
+  ["a --click element that is not on the page", ["--click", "#absent", "--wait-for", "#menu .panel"], /waiting for --click #absent to be on screen/],
+  ["a click that does not bring the --wait-for element on screen", ["--click", "#actions", "--wait-for", "#unopened"], /waiting for #unopened to be on screen after the clicks/],
+  ["a --wait-for element on screen before any click", ["--click", "#actions", "--wait-for", "#actions"], /--wait-for #actions is on screen before any click/],
+]) {
+  test(`${what} fails the capture with a next step`, { skip: !browser }, () =>
+    withServer(async ({ base, dir, run }) => {
+      const out = path.join(dir, "x.png");
+      const r = await run([`${base}/menu`, out, ...DESKTOP, ...args, ...FAST]);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, message);
+      assert.match(r.stderr, /^next: /m);
+      assert.equal(existsSync(out), false);
+    }));
+}
 
 test("--wait-for replaces the visible-content wait: a blank page it is satisfied by captures", { skip: !browser }, () =>
   withServer(async ({ base, dir, run }) => {
@@ -274,11 +444,10 @@ test("a thrown string is printed, the list is capped, and no query string or fra
     assert.ok(!(err.stdout + err.stderr).includes("SECRET"), err.stderr);
   }));
 
-test("one error is capped in length, and the usage says --ready-timeout is milliseconds", () => {
+test("one error is capped in length", () => {
   const long = describeException({ text: "x".repeat(MAX_ERROR_CHARS * 3) });
   assert.equal(long.length, MAX_ERROR_CHARS + 3);
   assert.ok(long.endsWith("..."));
-  assert.match(CAPTURE_USAGE, /--ready-timeout <milliseconds>/);
 });
 
 test("page errors: URLs lose query and fragment, thrown values are described, the list is capped", () => {
@@ -343,11 +512,47 @@ test("SIGTERM kills the browser and removes the profile", { skip: process.platfo
     assert.deepEqual(leftovers(), []);
   }));
 
-test("issue-workflow's Show the work clause names the shipped tool, and the example flags parse", () => {
-  const skill = readFileSync(path.join(here, "../skills/issue-workflow/SKILL.md"), "utf8").replace(/\s+/g, " ");
-  assert.match(skill, /\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/capture-screenshot\.mjs/);
-  assert.ok(skill.includes(`--width ${width} --height ${height} --dpr ${dpr}`));
-  const phone = skill.match(/phone `(--width \d+ --height \d+ --dpr \d+)/)?.[1];
-  assert.ok(phone, "the phone example is documented");
-  assert.equal(parseCaptureArgs(["u", "p.png", ...phone.split(" ")]).isMobile, true);
+test("--login-cmd is kept apart from the positionals", () => {
+  const r = parseCaptureArgs(["--login-cmd", "make dev-login", "u", "o.png"]);
+  assert.deepEqual([r.url, r.out, r.login, r.loginCmd], ["u", "o.png", null, "make dev-login"]);
 });
+
+test("runLoginCmd takes the last stdout line as the url", () => {
+  assert.equal(runLoginCmd("echo noise; echo 'https://app.localhost:1/in?t=s3cret'"), "https://app.localhost:1/in?t=s3cret");
+});
+
+test("runLoginCmd fails loudly with the command's stderr, never its stdout", () => {
+  assert.throws(() => runLoginCmd("echo oops-not-a-url; echo why-it-failed >&2; exit 3"), (e) => {
+    assert.match(e.message, /exited 3/);
+    assert.match(e.message, /why-it-failed/);
+    assert.doesNotMatch(e.message, /oops-not-a-url/);
+    return true;
+  });
+  assert.throws(() => runLoginCmd("echo not-a-url"), /printed no http\(s\) URL/);
+  assert.throws(() => runLoginCmd("true"), /printed no http\(s\) URL/);
+});
+
+test("runLoginCmd is bounded by a timeout", () => {
+  assert.throws(() => runLoginCmd("sleep 5", { timeoutMs: 200 }), /did not finish within 200 ms/);
+});
+
+test("runLoginCmd runs the shell without a window", () => {
+  let opts;
+  runLoginCmd("c", { run: (_c, o) => ((opts = o), { status: 0, stdout: "http://x/", stderr: "" }) });
+  assert.equal(opts.windowsHide, true);
+  assert.equal(opts.shell, true);
+});
+
+test("the attach step names the absolute path, primary first, then replaces", () => {
+  const step = attachStep("rel/a.png");
+  assert.ok(step.includes(path.resolve("rel/a.png")));
+  assert.match(step, /primary: true/);
+  assert.match(step, /replaces: <attachment_id/);
+});
+
+test("a capture without --wait-for prints the notice", { skip: !browser }, () =>
+  withServer(async ({ base, dir, run }) => {
+    const r = await run([`${base}/`, path.join(dir, "n.png")]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stderr.includes(WAIT_FOR_NOTICE));
+  }));

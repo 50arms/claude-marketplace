@@ -32,29 +32,20 @@ export const PERMISSION_TOLD_MAX = 100
 // The dashboard's six card statuses, in the order a view's breakdown is read.
 export const STATUS_KEYS = ['In Progress', 'ToDo', 'Backlog', 'Review', 'Done', 'Cancelled'] as const
 
-// The in-progress bucket is listed at most this many rows long (a longer bucket is cut, its total still read).
+// The In Progress cards are listed at most this many rows long (a longer list is cut, its total still read).
 export const IN_PROGRESS_LIMIT = 15
-// `GET /api/plans/:id` is asked, besides its always-present counts (the status breakdown and the bucket counts, whose `needs-you` the band's badge shows),
-// for the plan's card ids (an opt-in field, a few bytes per card at any plan size). The band and the reply links need nothing more of a card, and the plan's card-list route answers whole
-// card rows (about 3 KB each), which past about 20 cards exceeds the host's tool-result limit.
-export const PLAN_BAND_FIELDS = { card_ids: true }
-// what the held card's read names: its checklists, each with its items and their status (`passing` is a ticked one)
-export const CARD_CHECKLIST_FIELDS = { checklists: true }
-// an issue prefix as a board names it (`ABC`, `XYZ`): capital letters, at most this many. Anything else in a boards
-// answer is an error (card-links.ts still escapes them, so a prefix can never change the matcher).
-export const PREFIX_MAX = 10
-export const PREFIX_PATTERN = new RegExp(`^[A-Z]{1,${PREFIX_MAX}}$`)
+// ... as the issues list's compact row (the only part the band reads is its `id` and `title`), the most important first.
+export const IN_PROGRESS_QUERY = (planId: number) => ({ filter: { plan_id: planId, status_derived: 'In Progress' }, sort: 'priority', order: 'desc', limit: IN_PROGRESS_LIMIT })
+// what the held card's read names: only the two counts of its acceptance criteria (live items, and the ones passing), never the checklists
+// themselves, whose items and every review round's findings make the answer grow past what the host accepts on a long-worked card
+export const CARD_PROGRESS_FIELDS = { ac_total: true, ac_done: true }
 
-// where the session reports its rate-limit windows, and how often it does so before 50 Arms has said (every answer carries
-// `report_every_ms`, the interval the dashboard sets, which the plugin then follows). The tick matters even when nothing moved: an idle
-// session's figure freezes at its last response and `session.measure` skips a moved reset time at an unchanged percent.
-export const USAGE_PATH = '/api/plan-sessions/me/usage'
-export const USAGE_TICK_MS = 60_000
-// ... and the shortest cadence the plugin accepts from 50 Arms: a smaller one is a malformed answer, not a request to report in a loop.
+// the shortest cadence the plugin accepts from 50 Arms for its usage reports: a smaller one is a malformed answer, not a request to report in a loop.
 export const MIN_USAGE_TICK_MS = 5_000
 
-// EVERY plan load (the first and each refresh) answers within this or is shown as an error.
-export const LOAD_DEADLINE_MS = 30_000
+// EVERY plan load (the first and each refresh) answers within this or is shown as an error. It is also the start-up's one deadline (startup.ts STARTUP_DEADLINE_MS): a step is
+// waited for this long before it is a failure.
+export const LOAD_DEADLINE_MS = 35_000
 // ... and a load past its deadline is not left running beside the next: its refresh keeps the lock for up to this long more, applies the
 // answer if it comes in that time, and gives the call up after it.
 export const LOAD_ORPHAN_WAIT_MS = 30_000
@@ -64,11 +55,10 @@ export const LOAD_ORPHAN_WAIT_MS = 30_000
 export const LOCK_TAIL_MS = 10_000
 export const LOCK_STALE_MS = LOAD_DEADLINE_MS + LOAD_ORPHAN_WAIT_MS + LOCK_TAIL_MS
 
-// At session start the MCP server may not be connected yet: a first load that failed on exactly that is retried after
-// each of these waits (clock-driven) before the view settles on the error. (The relay's own start retries: RELAY_START_RETRY_MS.)
-export const NOT_CONNECTED_RETRY_MS = [2_000, 5_000, 15_000]
 // how often a session start looks for the plugin's own server in the session's tool list, until the start's deadline (CONTEXT_DEADLINE_MS)
 export const SERVER_POLL_MS = 500
+// How long a refresh after a sign-in waits for the session's tool list to show the dashboard tools: the app updates the list a little after the key is stored, and a read before that finds a signed-in session's server still listing only its bootstrap tools.
+export const SIGN_IN_TOOLS_WAIT_MS = 15_000
 
 // Truncation lengths, each for one place.
 // the band's plan name is cut to the columns the band has left after its controls (`bandLabelCols` in words.ts), never to a fixed
@@ -97,11 +87,8 @@ export const DANGER = 'red'
 export const WARNING = 'yellow'
 
 export const EMPTY: PlanView = {
-  readyRepo: null,
-  readyLoopFault: null,
   phase: 'loading',
   error: null,
-  serverNotConnected: false,
   dashboardUrl: null,
   connected: null,
   agent: null,
@@ -114,8 +101,6 @@ export const EMPTY: PlanView = {
   needsYouError: null,
   paused: false,
   pausedWaitsOn: null,
-  // nothing to link until a load reads the boards and the plan's cards
-  links: { state: 'ready', prefixes: [], planCardIds: [] },
   listener: null,
   agent: null,
   refreshedAt: null,
@@ -165,6 +150,8 @@ export const REVOKE_GLYPH = '🔒'
 export const REVOKING_LABEL = 'Revoking…'
 // the footer when no team agent is known for the session: the dashboard holds none, or the load failed (the band then says Disconnected too).
 export const NO_AGENT_LABEL = '50 Arms disconnected'
+// the footer of a failed load that read no agent: the session's connection was not in question, so it never says disconnected
+export const LOAD_FAILED_LABEL = '50 Arms load failed'
 
 // The donut's size in px (Svg takes CSS pixels): the band line's.
 export const DONUT_BAND_PX = 16
@@ -178,9 +165,8 @@ export const NO_EVENT_STATUS = 'the dashboard sent no event status for this sess
 // ends with it): the dashboard's answer when the session has no usable key. A key a PERSON revoked is not this: it is the stop halt below.
 // The text is for the agent: the person only ever reads the words below.
 export const SIGNED_OUT_MARK = 'Not signed in to the 50 Arms dashboard'
-// What detection matches: the MCP package's wording names the product ("danxbot dashboard" in older releases, "50 Arms dashboard" in newer
-// ones), so the match is independent of the name and no release order can break sign-in detection.
-export const SIGNED_OUT_PATTERN = /Not signed in to the .+ dashboard/
+// What detection matches: the platform MCP's own wording.
+export const SIGNED_OUT_PATTERN = /Not signed in to the 50 Arms dashboard/
 export const SIGNED_OUT_LABEL = `${BRAND}: signed out`
 export const SIGN_IN_LABEL = 'Sign in'
 export const SIGNING_IN_LABEL = 'Signing in…'
@@ -194,13 +180,13 @@ export const signInFailedToast = (message: string) => `Sign in failed: ${message
 // is added. The refusal is neither signed out nor a failed load: ONE state (the `blocked` phase, and every toast of a refused call) says so, in
 // the person's words: the cause, then the fix. It is no sticky state: the next load that succeeds replaces it, and the relay retries on its own.
 export const BLOCKED_LABEL = `${BRAND}: blocked by auto mode`
-export const BLOCKED_LINE = `Auto mode blocks 50 Arms. Have Claude add ${toolName('')}* to permissions.allow; it clears by itself, else restart.`
+export const BLOCKED_LINE = `Auto mode blocks 50 Arms. Have Claude add ${toolName('')}* to permissions.allow; it clears by itself.`
 
 // a person revoked the session's key. The MCP (0.1.225) answers EVERY tool, session_connect included, with one stop halt and
 // makes no access request, only a revoked-access halt that begins
 // `STOP ALL WORK NOW. <revokedBy> revoked your access to the 50 Arms dashboard at <revokedAt>.` followed by a blank line. The
 // text is for the agent (it tells it to commit and stop); the person reads the words below, and Sign in stays beside them: its press
 // is the one call that asks for a new approval (`person_sign_in`), which a person must give.
-export const KEY_REVOKED_HALT = /^STOP ALL WORK NOW\. (.+) revoked your access to the .+ dashboard at \S+\.\n/
+export const KEY_REVOKED_HALT = /^STOP ALL WORK NOW\. (.+) revoked your access to the 50 Arms dashboard at \S+\.\n/
 export const keyRevokedLabel = (by: string) => `${BRAND}: access revoked by ${by}`
 export const KEY_REVOKED_FOOTER = `${BRAND}: access revoked`

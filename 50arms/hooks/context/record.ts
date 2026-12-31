@@ -1,63 +1,152 @@
-// a session can end at any time and only the dashboard and git survive, so the plugin reminds it to record state at three moments no API call marks.
-// This is the pure half: the texts, the thresholds and the questions the handlers ask. Nothing here reads a clock, a file or a session.
+// Pure: nothing here reads a clock, a file or a session. The wording the model is told for a finished sub-agent is the 50 Arms registry's (`sub_agent_stop`);
+// this file only works out WHICH agent finished and names it.
 
-export const SUBAGENT_DONE_REMINDER =
-  'A sub-agent you started just finished. Before doing anything else, put its result on its card (an agent note with what it did, the evidence and the commit), so it survives this session ending.'
+import type { FinishedAgent } from '../../types'
+import { PAUSE_PATH } from '../reports/pause'
 
-export const SIDE_SESSION_DONE_REMINDER =
-  'A side session you started just ended a turn. Once its work is finished (its card Done or its branch landed, nothing of its own still open), archive it now with archive_session: a finished side session is never left idle. If its work is not finished, leave it running.'
+export type { FinishedAgent }
+
+const DESCRIPTION_MAX = 80
 
 /**
- * Whether a prompt is the desktop app's notice that a side session this session started ended a turn. The app words it two ways, both
- * measured in live transcripts: a `<system-reminder>` note that opens `The session "<title>" you started (local_<id>) finished a turn`
- * (with `and then reported that it was waiting on the user` after it when that is so), and, when the starter was idle, a
- * `<side-sessions-event>` message beside it. Either marks the event; a person's own prompt carries neither.
+ * What the plugin keeps of a sub-agent at the moment it is spawned (the `agent.spawn` hook answers its id there): its description, whether it runs
+ * in the background, and whether the main loop spawned it (`direct`) rather than another sub-agent.
  */
-export function isSideSessionNotice(text: unknown): boolean {
-  return typeof text === 'string' && (text.includes('<side-sessions-event>') || /The session ".*" you started \(local_[\w-]+\) finished a turn/.test(text))
+export type SpawnedAgent = {
+  description: string
+  background: boolean
+  direct: boolean
+  /** The agent that spawned it (`null` for the main loop): the engine's final notice of a background parent says it had no live background child left. */
+  parent: string | null
+  /**
+   * A SendMessage to it that it has not taken yet. The engine hands a message to a running agent with its next tool result, which the agent's next model request carries, and resumes an agent that ends first with
+   * it, so an end signal while one waits is no end: the run goes on, and its real end comes after.
+   */
+  messageWaiting: boolean
+  /** Its current run's end was handled (its context and brief ended, its finish named): another end signal of the same run (a report and a task notice, or a notice sent again) ends nothing more. */
+  runEnded: boolean
+  /** The plugin started it itself: the engine gives its first run no task, so that run's report is its end, unless `ownWorkLeft`. A resume of it has a task (`false`). */
+  isOwnStart: boolean
+  /** Its last stop left background work of its own running (a command or a sub-agent), whose end wakes it: the report that follows that stop is no end. */
+  ownWorkLeft: boolean
+}
+export type SpawnedAgents = Record<string, SpawnedAgent>
+
+// the newest spawns kept: a finished agent may be resumed any time, but never more than this many are remembered
+export const SPAWNED_KEPT = 200
+
+/**
+ * The record after a spawn: the agent is the newest, and a respawn (a resume) of an id replaces its entry. `evicted` names the agents the newest
+ * `SPAWNED_KEPT` pushed out: their entries are gone, so nothing else can ever end their context.
+ */
+export function spawnedAfter(cur: SpawnedAgents, id: string, agent: SpawnedAgent): { agents: SpawnedAgents; evicted: string[] } {
+  const { [id]: _replaced, ...rest } = cur
+  const next = { ...rest, [id]: agent }
+  const ids = Object.keys(next)
+  if (ids.length <= SPAWNED_KEPT) return { agents: next, evicted: [] }
+  const cut = ids.length - SPAWNED_KEPT
+  return { agents: Object.fromEntries(ids.slice(cut).map(k => [k, next[k] as SpawnedAgent])), evicted: ids.slice(0, cut) }
 }
 
-// 40 minutes: the middle of the 30-45 the plan set. Long enough that a session mid-task is not nagged between steps, short enough that a crash loses little.
-export const RECORD_AFTER_MS = 40 * 60 * 1000
+/** A SendMessage to the agent: it waits for the agent's next model request or its resume. */
+export const messageQueued = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: true })
 
-export const NO_RECENT_RECORD_REMINDER =
-  `You have worked about ${RECORD_AFTER_MS / 60_000} minutes with no write to your plan or cards. Record your decisions and the state of the work on the card or plan now: this conversation can end at any moment, and only the dashboard and git survive it.`
+/** The agent's model request that started after the message was sent carries it: the run goes on with it, and the run's next end is its end. An agent with none waiting is answered as it is. */
+export const messageTaken = (agent: SpawnedAgent): SpawnedAgent => (agent.messageWaiting ? { ...agent, messageWaiting: false } : agent)
 
-export const HANDOFF_FILE_REMINDER =
-  'A local file is never a record: it dies with this checkout and nobody reads it. Put what that file says (the handoff, the notes, the pending writes) on the card or plan now, as an agent note or a plan record.'
+/** The agent started a run (its first, one its own background work woke it for, or a resume, which takes any message that waited): the run has not ended, and what it leaves running is known at its next stop. */
+export const runStarted = (agent: SpawnedAgent): SpawnedAgent => ({ ...agent, messageWaiting: false, runEnded: false, ownWorkLeft: false })
 
-/** The session's record clock: `since` is the last write to a plan or card, the last reminder, or the first dashboard call (null before any). */
-export type RecordClock = { since: number | null }
+/**
+ * Whether a report is no end of the agent's run: a background one that stopped with work of its own running, which wakes it. A foreground one's report answers its call, and a run that failed or was stopped is over,
+ * whatever it left running.
+ */
+export const reportWaits = (agent: SpawnedAgent | undefined, status: string): boolean => agent?.background === true && agent.ownWorkLeft && status === 'completed'
+
+/** Whether an end signal ends the agent's run now: not while a message waits for it (the engine resumes it with that message), and once per run. */
+export const endsRun = (agent: SpawnedAgent): boolean => !agent.messageWaiting && !agent.runEnded
+
+/** Whether nothing but a waiting message keeps the agent's run open: work of its own that still runs wakes it, message or not. */
+export const heldOnlyByMessage = (agent: SpawnedAgent | undefined): boolean => agent !== undefined && agent.messageWaiting && !agent.ownWorkLeft
+
+/** Whether the agent ended its turn only to wait for background work of its own: it reads as ended in the engine's list, yet its run goes on. */
+export const waitsForOwnWork = (agent: SpawnedAgent | undefined): boolean => agent !== undefined && outlivesTurn(agent) && agent.ownWorkLeft
+
+const ENDED_STATUSES = ['completed', 'failed', 'killed']
+
+/** Whether the engine's own list (`$.agent.list()`) shows the agent alive: one it does not name, or names with an end, is not. */
+export function listedAlive(listed: readonly { id: string; status: string }[], id: string): boolean {
+  const found = listed.find(a => a.id === id)
+  return found !== undefined && !ENDED_STATUSES.includes(found.status)
+}
+
+/**
+ * The agents under `id` that ended with it, for a background `id` whose final task notice arrived: the engine sends that notice only when the agent
+ * has no live background child, so the notice is the engine's own signal for them. Their children that are not mid-turn (`running`), then theirs; one
+ * mid-turn stays, with everything under it. A foreground parent's stop says nothing of its children, so it never calls this.
+ */
+export function endedWithParent(agents: SpawnedAgents, id: string, running: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>([id])
+  const queue = [id]
+  while (queue.length > 0) {
+    const parent = queue.shift() as string
+    for (const [child, agent] of Object.entries(agents)) {
+      if (agent.parent !== parent || seen.has(child)) continue
+      seen.add(child)
+      if (running.includes(child)) continue
+      out.push(child)
+      queue.push(child)
+    }
+  }
+  return out
+}
+
+/**
+ * What tells the main session that one of its own sub-agents finished. A background agent is announced by the engine's own final task notice
+ * (`notice`): the engine sends one each time the agent stops with no live background children it knows of, so it is an interim pause only
+ * while the agent waits for a start of the plugin's own, for which the engine keeps no task (`waitsForOwnStart`), and the stop hook (which fires at every turn's end, interim or not) must say nothing for it. A foreground agent has no
+ * task notice (its result is the Agent call's answer), so its stop tells (`stop`). A nested agent's result goes to its parent, and an agent this
+ * session never saw spawn cannot be placed: nobody (`null`).
+ */
+export function announcedBy(agent: SpawnedAgent | undefined): 'notice' | 'stop' | null {
+  if (agent === undefined || !agent.direct) return null
+  return agent.background ? 'notice' : 'stop'
+}
+
+/**
+ * Whether a sub-agent that ends a turn with an answer is still running: a background one the plugin is told the end of (a final task notice, or the report of a start of its own), until that end came. Every other one ends with its turn: a foreground one, another agent's background one, one this session never saw spawn.
+ */
+export function outlivesTurn(agent: SpawnedAgent | undefined): boolean {
+  return agent !== undefined && agent.background && (agent.direct || agent.isOwnStart) && !agent.runEnded
+}
+
+/**
+ * A finished sub-agent named by its description and id, and by the cards its brief named. `unread`: why 50 Arms could not say which of the
+ * brief's refs are cards; `cards` is then every ref that could be one, and the label says so.
+ */
+export function finishedAgentLabel(id: string, agent: SpawnedAgent, cards: readonly string[], unread: string | null = null): string {
+  const words = agent.description.replace(/\s+/g, ' ').trim()
+  const label = words === '' ? id : `"${words.length > DESCRIPTION_MAX ? `${words.slice(0, DESCRIPTION_MAX)}…` : words}" (${id})`
+  return cards.length === 0 ? label : `${label} (its brief named ${cards.join(', ')}${unread === null ? '' : `; 50 Arms could not say which of them are cards: ${unread}`})`
+}
 
 /** A call that writes a plan or a card (the session's own, through 50arms_api). */
 export function isRecordWrite(method: unknown, path: unknown): boolean {
-  return typeof method === 'string' && method.toUpperCase() !== 'GET' && typeof path === 'string' && /^\/api\/(issues|plans)(\/|$)/.test(path)
+  return isWrite(method) && typeof path === 'string' && /^\/api\/(issues|plans)(\/|$)/.test(path)
 }
 
-/** The next clock after a dashboard call at `now`: a record write restarts it, the first call of any kind starts it, any other call leaves it. */
-export function clockAfterCall(cur: RecordClock, record: boolean, now: number): RecordClock {
-  if (record || cur.since === null) return { since: now }
-  return cur
+const HELD_WRITE_COMMIT = /^\/api\/write-requests\/[^/]+\/commit$/
+
+/**
+ * A call of the session's own after which the band and the title's marks re-read the plan at once: a card or plan write, its own pause or resume,
+ * or the commit of a write the dashboard held for sign-offs. A held write is written only by its commit, which names no route of its own, so the
+ * commit re-reads whatever write it carried.
+ */
+export function changesPlanView(method: unknown, path: unknown): boolean {
+  return isRecordWrite(method, path) || (isWrite(method) && (path === PAUSE_PATH || (typeof path === 'string' && HELD_WRITE_COMMIT.test(path))))
 }
 
-/** At a turn's end: the reminder and the clock after it. The reminder is due once the clock is RECORD_AFTER_MS old, and restarts it so it repeats only after another stretch. */
-export function recordDue(cur: RecordClock, now: number): { reminder: string | null; clock: RecordClock } {
-  if (cur.since === null || now - cur.since < RECORD_AFTER_MS) return { reminder: null, clock: cur }
-  return { reminder: NO_RECENT_RECORD_REMINDER, clock: { since: now } }
-}
-
-// whole-word on the file's own name: a directory named notes, or a file whose name only contains "wipe" or ends in "-notes", is no handoff
-const HANDOFF_STEM = /^(session[-_ ])?notes$|^pending[-_ ]writes$|(^|[-_. ])hand[-_ ]?(off|over)($|[-_. ])/i
-const HANDOFF_CONTENT = /hand[-_ ]?(off|over)|pending (card|plan) writes?/i
-
-/** The last part of a Windows or POSIX path. */
-export function baseName(filePath: string): string {
-  return filePath.split(/[\\/]/).pop() ?? ''
-}
-
-/** A Write whose file name or content suggests a handoff. The caller asks git whether the file is tracked. */
-export function looksLikeHandoff(filePath: unknown, content: unknown): boolean {
-  if (typeof filePath !== 'string') return false
-  const stem = baseName(filePath).replace(/\.[^.]*$/, '')
-  return HANDOFF_STEM.test(stem) || (typeof content === 'string' && HANDOFF_CONTENT.test(content))
+function isWrite(method: unknown): boolean {
+  return typeof method === 'string' && method.toUpperCase() !== 'GET'
 }

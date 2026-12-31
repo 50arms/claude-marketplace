@@ -2,6 +2,7 @@
 // call then rejects and the store API cannot repair it. This is the recovery, with every engine call behind `StoreIo` (register.tsx's `storeIo` is the only wiring to
 // `$`), so the tests can hand it the host's error exactly as the host throws it: the plugin test runner prefixes every refusal a fake hands to the plugin, so a fake
 // store cannot produce the real, unprefixed message through `$`.
+import { STORE_LOCK_PAUSE_MS, STORE_LOCK_WAIT_MS, isStoreLocked } from './locked'
 import { EMPTY_STORE, malformedBackupPath, malformedStorePath, storeBytesParse } from './malformed'
 
 export type StoreCall = { op: 'get' | 'delete'; key: string } | { op: 'set'; key: string; value: unknown } | { op: 'keys' }
@@ -13,6 +14,7 @@ export interface StoreIo {
   readBase64(path: string): Promise<string>
   write(path: string, text: string): Promise<void>
   now(): Promise<number>
+  sleep(ms: number): Promise<void>
   toast(text: string): void
 }
 
@@ -42,14 +44,30 @@ export function recoverMalformedStore(io: StoreIo, path: string): Promise<void> 
   return recovery
 }
 
+// Runs the call, trying again while another session holds the store file's lock (locked.ts); a lock still held after STORE_LOCK_WAIT_MS is thrown as the host said it.
+async function runWhenFree(io: StoreIo, call: StoreCall): Promise<any> {
+  let until: number | null = null
+  for (;;) {
+    try {
+      return await io.run(call)
+    } catch (err: any) {
+      if (!isStoreLocked(err)) throw err
+      const now = await io.now()
+      until ??= now + STORE_LOCK_WAIT_MS
+      if (now >= until) throw err
+    }
+    await io.sleep(STORE_LOCK_PAUSE_MS)
+  }
+}
+
 // Runs the call; if the host says the store file is malformed, recovers it and runs the call once more. Any other error, and a failed recovery, is thrown to the caller.
 export async function storeDoor(io: StoreIo, call: StoreCall): Promise<any> {
   try {
-    return await io.run(call)
+    return await runWhenFree(io, call)
   } catch (err: any) {
     const path = malformedStorePath(err)
     if (path === null) throw err
     await recoverMalformedStore(io, path)
-    return io.run(call)
+    return runWhenFree(io, call)
   }
 }

@@ -6,7 +6,7 @@
 // and the strings its scripts print. None of it may name something only its author's own setup
 // has: a personal GitHub account or marketplace name, a shell alias, the author's domain or other
 // products, an internal card/plan id, or a path in the author's own repo. This scan fails the
-// publish (scripts/publish.sh runs it before any bump) when any shipped file does.
+// release (the batch check `make general-audience` runs it on every batch) when any shipped file does.
 //
 // WHAT IS SCANNED. Every file the plugin ships (`listPluginFiles`: tests and node_modules are not
 // shipped, so test files that hold the banned tokens as matcher proof are exempt by construction),
@@ -32,6 +32,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readMarketplace } from "./lib/marketplace.mjs";
 
 /** Top-level directories of a plugin that are never shipped to a user: its tests and installed dependencies. */
 const EXCLUDED_TOP_DIRS = new Set(["tests", "node_modules"]);
@@ -58,11 +59,11 @@ export function listPluginFiles(repoRoot, plugin) {
 /**
  * CP-69: the plugin is named 50arms and no customer sees the old product name. Only these exact identifiers may still be spelled with it in a
  * shipped file, each one owned by another repo that this plugin reads or calls, so renaming it here would break the other side: the dashboard's
- * environment variables, the quoted old tool names a person's existing permission rule still carries, the dashboard's docs repo name, and the paths a connected repo and the relay write
+ * environment variables, the dashboard's docs repo name, and the paths a connected repo and the relay write
  * ('.danxbot' and `.config/danxbot/`). Prose naming the old product, and any other spelling of these, fails the scan.
  */
 const OWNED_ELSEWHERE =
-  /DANXBOT_(?:DASHBOARD_URL|PLUGIN_DASHBOARD_URL|DASHBOARD_TRACE|DISK_FLOOR_GIB|DISK_HARD_MINIMUM_GIB)|DANX_DASHBOARD_CREDENTIAL|'danxbot_(?:api|api_list|api_spec|slack_reply)'|'\.danxbot'|has no \.danxbot directory|\$\{home\}\/\.config\/danxbot\/|repo: "danxbot"/g;
+  /DANXBOT_(?:DASHBOARD_URL|PLUGIN_DASHBOARD_URL|DASHBOARD_TRACE|DISK_FLOOR_GIB|DISK_HARD_MINIMUM_GIB|MCP_DIST_TAG)|DANX_DASHBOARD_CREDENTIAL|'\.danxbot'|has no \.danxbot directory|\$\{home\}\/\.config\/danxbot\/|repo: "danxbot"/g;
 // `@danxbot/ui` is reported by its own kind above, so it is not counted twice.
 const oldNameHit = { test: (line) => /danx/i.test(line.replace(OWNED_ELSEWHERE, "").replace(/@danxbot\/ui/g, "")) };
 
@@ -239,8 +240,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   let plugins = process.argv.slice(2);
   if (plugins.length === 0) {
-    const marketplace = JSON.parse(fs.readFileSync(path.join(repoRoot, ".claude-plugin", "marketplace.json"), "utf8"));
-    plugins = marketplace.plugins.map((p) => p.source.replace(/^\.\//, ""));
+    plugins = readMarketplace(repoRoot).plugins.map((p) => p.dir);
   }
   let failed = 0;
   for (const plugin of plugins) {

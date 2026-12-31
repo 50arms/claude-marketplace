@@ -1,19 +1,29 @@
 import "./run-tests-with-npm-test.generated"
-// DX-4340 (PLAN-29 R-10): the usage-pacing guard on `agent.spawn`. The decision table is pure; the handler answers from the session's
-// pacing cache (GET /api/pacing/line, the account placed by 50 Arms), and denies, downgrades or lets the spawn through. It hooks
+// DX-4340 (PLAN-29 R-10): the usage-pacing guard on `agent.spawn`. The refusal's events are pure; the handler answers from the session's
+// pacing cache (GET /api/pacing/line, the account placed by 50 Arms), and denies the spawn or lets it through on the model asked for. It hooks
 // `agent.spawn` only: no tool call is ever held, so an agent can still commit, push and write its card.
 import { describe, expect } from 'claude-code/testing'
 
-import { PACED_STOP, REFUSAL_PREFIX, TIGHT_FREE_SLOTS, decideSpawn, denyReason, isTight, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
+import { REFUSAL_PREFIX, designerFloor, designerCallCheck, designerFix, designerShortfall, designerStartOf, isAgentTool, pacingRefusal, spawnGuard, tierOf } from '../hooks/plan/pacing-guard'
+// the grades a designer's instruction may name, which the designer floor follows
+const SONNET_MEDIUM = { model: 'sonnet', effort: 'medium' } as const
+const OPUS_HIGH = { model: 'opus', effort: 'high' } as const
+
+import { workflowText, type WorkflowPart } from '../hooks/bundle/floor'
 import { register } from '../hooks/register'
 import { claimSlot, PACING_READ_DEADLINE_MS, PACING_REFRESH_MS, releaseClaim, resetPacing } from '../hooks/plan/pacing-line'
 import type { PacingEnv } from '../hooks/plan/pacing-line'
 import type { PacingVerdict } from '../types'
 import { BLOCKED_LINE, DISPATCHED_SERVER, SERVER } from '../hooks/plan/config'
-import { test, dashboard, startSession } from './plan-kit'
+import { test, testWithStop, STOPPED, STOPPED_AFTER_MS, bundleEvent, dashboard, deliveredReports, startSession } from './plan-kit'
 import { CONNECTED_TITLE_MARK, HOURGLASS_TITLE_MARK } from '../hooks/plan/words'
 
 const RESET = '2026-10-08T12:00:00.000Z'
+// an env with no bundle: each event of a refusal is its floor line with the plugin's slots filled
+const refusalWords: PacingEnv['refusalWords'] = async parts => parts.map(p => workflowText(p, null)).join('\n\n')
+// the floor line of one event with the slots given: what a session is told when the bundle has no text for it. A test that must tell which line was told takes it from here, never retyped
+const floorOf = (event: WorkflowPart['event'], slots: Record<string, string> = {}) => workflowText({ event, slots }, null)
+const FIGURES = (level: string, running: string, budget: string) => floorOf('subagent.refused.pacing_figures', { pacing_level: level, running_sub_agents: running, pacing_budget_text: budget, pacing_reset_text: `usage resets at ${RESET}` })
 const v = (over: Partial<PacingVerdict> = {}): PacingVerdict => ({ level: 'on_pace', budget: null, resetsAt: RESET, mainAgents: 0, subAgents: 0, reservedAgents: 0, ...over })
 const wire = (over: Record<string, unknown> = {}) => ({
   account: 'uuid:u1',
@@ -32,55 +42,38 @@ const wire = (over: Record<string, unknown> = {}) => ({
 })
 const UNKNOWN = { account: null, level: null, budget: null, resets_at: null, main_agents: null, sub_agents: null, reserved_agents: null, line: null, spend: null, limits: null, worst_limit: null, reason: 'no_usage_account' }
 
-describe('decideSpawn (the decision table)', () => {
-  test('no verdict allows: pacing never blocks work it cannot see', () => {
-    expect(decideSpawn(null, 'opus')).toEqual({ kind: 'allow' })
+describe('the pure parts of the guard', () => {
+  // each part is an event of its own, fired only while its case holds (DEC-3501, DEC-4014): the cause, then the figures, then the ticket
+  test('a refusal is its cause event, then the figures event only with figures, then the event of the ticket it names', () => {
+    const figures = (level: string, running: string, budget: string) => ({ event: 'subagent.refused.pacing_figures', slots: { pacing_level: level, running_sub_agents: running, pacing_budget_text: budget, pacing_reset_text: `usage resets at ${RESET}` } })
+    expect(pacingRefusal(v({ level: 'over_pace', budget: 0 }), 'level', null)).toEqual([{ event: 'subagent.refused.pacing_level', slots: {} }, figures('over pace', '0', 'budget 0 (start no sub-agent)')])
+    // the hold is the claim answer's own, whatever it is
+    expect(pacingRefusal(v({ budget: 3, subAgents: 3 }), 'budget', { id: 'tkt-9', place: 2, state: 'waiting', holdMinutes: 7 })).toEqual([
+      { event: 'subagent.refused.pacing_budget', slots: {} },
+      figures('on pace', '3', 'budget 3 at once'),
+      { event: 'subagent.refused.pacing_ticket_waiting', slots: { pacing_ticket: 'tkt-9', pacing_ticket_place: '2', pacing_hold_minutes: '7' } },
+    ])
+    expect(pacingRefusal(v({ budget: 3, subAgents: 2, reservedAgents: 1 }), 'reserved', null).map(p => p.event)).toEqual(['subagent.refused.pacing_queue', 'subagent.refused.pacing_figures'])
+    expect(pacingRefusal(null, 'level', { id: 'tkt-3', place: 0, state: 'ready', holdMinutes: 10 })).toEqual([{ event: 'subagent.refused.pacing_level', slots: {} }, { event: 'subagent.refused.pacing_ticket_ready', slots: { pacing_ticket: 'tkt-3' } }])
   })
 
-  test('the refusal names level, budget and reset, and says not to retry', () => {
-    for (const level of ['over_pace', 'critical'] as const) {
-      const reason = denyReason(v({ level, budget: 0 }), 'level')
-      expect(reason).toContain(level.replace('_', ' '))
-      expect(reason).toContain('budget 0')
-      expect(reason).toContain(RESET)
-      expect(reason).toMatch(/do not retry/i)
-      expect(reason).toContain(PACED_STOP)
+  // the orchestrator profile recognises a paced refusal by its first words
+  test('the floor line of every cause begins with the prefix of a paced refusal', () => {
+    for (const why of ['level', 'budget', 'reserved'] as const) expect(workflowText(pacingRefusal(null, why, null)[0]!, null).startsWith(REFUSAL_PREFIX)).toBe(true)
+  })
+
+  // no text the plugin writes names the ticket's number (no screen shows it, and an agent repeats it to people), though its slot is still filled for the dashboard's own wording
+  test('the floor lines of a queued refusal carry the place and the hold, never the ticket number, with no slot left unfilled', () => {
+    const waiting = pacingRefusal(v({ budget: 3, subAgents: 3 }), 'budget', { id: 'tkt-9', place: 2, state: 'waiting', holdMinutes: 10 })
+    const ready = pacingRefusal(null, 'reserved', { id: 'tkt-3', place: 0, state: 'ready', holdMinutes: 10 })
+    for (const [parts, id] of [[waiting, 'tkt-9'], [ready, 'tkt-3']] as const) {
+      const told = parts.map(p => workflowText(p, null)).join('\n\n')
+      expect(told).not.toContain(id)
+      expect(told).not.toMatch(/\{\{slot:|\[[a-z_]+ unknown\]/)
+      expect(told.startsWith(REFUSAL_PREFIX)).toBe(true)
     }
-    expect(denyReason(v({ budget: 3, subAgents: 3 }), 'budget')).toContain('3 sub-agent(s) already run')
-  })
-
-  // DX-5595: slots held for woken sessions count as taken, and the refusal says so (not "already run")
-  test('the held-slot refusal says the slot frees within 60 seconds', () => {
-    const reason = denyReason(v({ budget: 3, subAgents: 2, reservedAgents: 1 }), 'reserved')
-    expect(reason).toContain('2 sub-agent(s) run on this account and 1 slot(s) are held')
-    expect(reason).toContain('frees within 60 seconds')
-    expect(reason).toContain(PACED_STOP)
-    expect(reason).not.toContain('already run')
-  })
-
-  test('a claimed verdict with room, or no cap, allows', () => {
-    expect(decideSpawn(v({ budget: 3, subAgents: 1 }), 'haiku')).toEqual({ kind: 'allow' })
-    expect(decideSpawn(v({ budget: null, subAgents: 40 }), 'opus')).toEqual({ kind: 'allow' })
-  })
-
-  test('a held slot counts toward tight: one free slot left after the hold downgrades', () => {
-    expect(isTight(5, 2, 2)).toBe(true)
-    expect(isTight(5, 2, 1)).toBe(false)
-    expect(decideSpawn(v({ budget: 5, subAgents: 2, reservedAgents: 2 }), 'opus')).toEqual({ kind: 'downgrade', model: 'haiku' })
-  })
-
-  test('tight (budget - running <= 1) downgrades to haiku, never upward and never an unknown model', () => {
-    expect(TIGHT_FREE_SLOTS).toBe(1)
-    expect(isTight(3, 2, 0)).toBe(true)
-    expect(isTight(3, 1, 0)).toBe(false)
-    expect(isTight(null, 99, 0)).toBe(false)
-    for (const model of ['opus', 'sonnet', 'claude-opus-4-8', 'fable']) {
-      expect(decideSpawn(v({ budget: 3, subAgents: 2 }), model)).toEqual({ kind: 'downgrade', model: 'haiku' })
-    }
-    expect(decideSpawn(v({ budget: 3, subAgents: 2 }), 'haiku')).toEqual({ kind: 'allow' })
-    expect(decideSpawn(v({ budget: 3, subAgents: 2 }), 'mystery-model')).toEqual({ kind: 'allow' })
-    expect(decideSpawn(v({ budget: 3, subAgents: 2 }), undefined)).toEqual({ kind: 'allow' })
-    expect(decideSpawn(v({ budget: 5, subAgents: 2 }), 'opus')).toEqual({ kind: 'allow' })
+    // the place and the hold reach the waiting ticket's line
+    expect(workflowText(waiting[2]!, null)).toMatch(/2[^]*10/)
   })
 
   test('tierOf places aliases and ids', () => {
@@ -88,12 +81,153 @@ describe('decideSpawn (the decision table)', () => {
     expect(tierOf('OPUS')).toBe('opus')
     expect(tierOf('gpt')).toBeNull()
   })
+
+  test("a designer start is a structured brief whose profile is the designer's, naming its card; a target that is no card names none", () => {
+    expect(designerStartOf(JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw the screen.' }))).toEqual({ card: 'CP-1' })
+    expect(designerStartOf(JSON.stringify({ profile: 'gate-designer', plan: 'PLAN-4' }))).toEqual({ card: null })
+    expect(designerStartOf(JSON.stringify({ profile: 'gate-reviewer', card: 'CP-1', gate: 'code-quality' }))).toBeNull()
+    // the retired plain-text brief is refused by the Agent call's own hook, and is no designer here
+    for (const prompt of ['gate-designer CP-1\n\nDraw the screen.', 'gate-designer CP-1', 'Draw the screen with a gate-designer CP-1 brief.', JSON.stringify({ profile: 'gate-designer', card: 'nope' }), '']) {
+      expect(designerStartOf(prompt)).toBeNull()
+    }
+  })
+
+  test('a brief that is not a string is never a designer start', () => {
+    for (const prompt of [undefined, null, 42, ['gate-designer CP-1'], { prompt: 'gate-designer CP-1' }]) {
+      expect(designerStartOf(prompt)).toBeNull()
+    }
+  })
+
+  // the floor follows the grade the designer's instruction names, never a fixed model
+
+  test('a designer below the grade on model is refused with an event carrying the grade, the floor and what it runs on; it is not a pacing refusal', () => {
+    for (const model of ['haiku', 'claude-haiku-5-5']) {
+      const part = designerShortfall(SONNET_MEDIUM, model, 'high', 'general-purpose')
+      expect(part).toEqual({ event: 'subagent.refused.designer_below_floor', slots: { design_grade_model: 'sonnet', design_grade_effort: 'medium', design_floor_model: 'opus', design_floor_effort: 'medium', requested_model: model, requested_effort: 'high' } })
+      expect(workflowText(part!, null).startsWith(REFUSAL_PREFIX)).toBe(false)
+    }
+    expect(designerShortfall(OPUS_HIGH, 'sonnet', 'high', 'x')).toMatchObject({ event: 'subagent.refused.designer_below_floor', slots: { design_grade_model: 'opus', design_grade_effort: 'high' } })
+  })
+
+  test('a designer below the grade on effort only is refused, and one at or above the grade on both is not', () => {
+    expect(designerShortfall(OPUS_HIGH, 'opus', 'medium', 'x')).toMatchObject({ event: 'subagent.refused.designer_below_floor', slots: { requested_model: 'opus', requested_effort: 'medium' } })
+    expect(designerShortfall(OPUS_HIGH, 'opus', 'high', 'x')).toBeNull()
+    expect(designerShortfall(OPUS_HIGH, 'claude-opus-4-8', 'xhigh', 'x')).toBeNull()
+    expect(designerShortfall(OPUS_HIGH, 'fable', 'max', 'x')).toBeNull()
+  })
+
+  test('the floor is the higher of Opus and the grade\'s model, at the grade\'s effort: an instruction naming Sonnet still refuses a designer below Opus', () => {
+    expect(designerFloor(SONNET_MEDIUM)).toEqual({ model: 'opus', effort: 'medium' })
+    expect(designerFloor({ model: 'haiku', effort: 'low' })).toEqual({ model: 'opus', effort: 'low' })
+    expect(designerFloor({ model: 'fable', effort: 'high' })).toEqual({ model: 'fable', effort: 'high' })
+    expect(designerShortfall(SONNET_MEDIUM, 'sonnet', 'high', 'x')).toMatchObject({ slots: { design_floor_model: 'opus', design_floor_effort: 'medium' } })
+    expect(designerShortfall(SONNET_MEDIUM, 'haiku', 'high', 'x')).not.toBeNull()
+    expect(designerShortfall(SONNET_MEDIUM, 'opus', 'medium', 'x')).toBeNull()
+    expect(designerShortfall(SONNET_MEDIUM, 'opus', 'low', 'x')).not.toBeNull()
+    expect(designerShortfall({ model: 'fable', effort: 'high' }, 'opus', 'high', 'x')).not.toBeNull()
+  })
+
+  test('the refusal names the model and effort to pass in the Agent call: the floor, whatever the grade', () => {
+    const fix = (model: string, effort: string) => ({ event: 'subagent.refused.designer_fix_call', slots: { design_floor_model: model, design_floor_effort: effort } })
+    expect(designerFix({ model: 'opus', effort: 'medium' })).toEqual(fix('opus', 'medium'))
+    expect(designerFix(SONNET_MEDIUM)).toEqual(fix('opus', 'medium'))
+    expect(designerFix({ model: 'fable', effort: 'high' })).toEqual(fix('fable', 'high'))
+  })
+
+  test('a call naming no effort or no model is refused; an unknown model name is left alone as before', () => {
+    expect(designerShortfall(SONNET_MEDIUM, 'sonnet', null, 'general-purpose')).toMatchObject({ event: 'subagent.refused.designer_effort_unknown', slots: { agent_type: 'general-purpose' } })
+    expect(designerShortfall(SONNET_MEDIUM, 'mystery-model', 'medium', 'x')).toBeNull()
+    expect(designerShortfall(SONNET_MEDIUM, undefined, 'medium', 'x')).toMatchObject({ event: 'subagent.refused.designer_below_floor' })
+  })
+
+  test('the Agent tool is told by its name, Task included', () => {
+    expect(isAgentTool('Agent')).toBe(true)
+    expect(isAgentTool('Task')).toBe(true)
+    expect(isAgentTool('Bash')).toBe(false)
+    expect(isAgentTool('mcp__x__Agent')).toBe(false)
+  })
+
+  // the words of the floor lines
+  const checkEnv = (asked: [string[], string | undefined][] = []): Pick<PacingEnv, 'refusalWords'> => ({
+    refusalWords: async (parts, agentId) => { asked.push([parts.map(p => p.event), agentId]); return parts.map(p => workflowText(p, null)).join('\n\n') },
+  })
+  // the hints of the designer's instruction, as read for the card
+  const hints = (given: unknown) => async () => given
+  const DRAW = JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw.' })
+
+  test('a designer call at or above the grade its instruction names passes the check', async () => {
+    const env = checkEnv()
+    for (const call of [{ model: 'opus', effort: 'high' }, { model: 'claude-opus-4-8', effort: 'xhigh' }, { model: 'fable', effort: 'max' }]) {
+      expect(await designerCallCheck(env, { prompt: DRAW, ...call }, hints(OPUS_HIGH))).toBeNull()
+    }
+  })
+
+  test('a designer call below the grade on model, or on effort, is refused naming the model and effort to pass; it is no pacing refusal', async () => {
+    const env = checkEnv()
+    for (const call of [{ model: 'sonnet', effort: 'high' }, { model: 'opus', effort: 'medium' }, { model: 'haiku', effort: 'max' }]) {
+      const r = await designerCallCheck(env, { prompt: DRAW, ...call }, hints(OPUS_HIGH))
+      expect(r?.decision).toBe('deny')
+      expect(r?.reason).toMatch(/instruction for this card names opus at high effort/)
+      expect(r?.reason).toContain(`runs on ${call.model} at ${call.effort} effort`)
+      expect(r?.reason).toMatch(/model of opus or better and an effort of high or higher/)
+      expect(r?.reason.startsWith(REFUSAL_PREFIX)).toBe(false)
+    }
+  })
+
+  test('a designer call naming no effort, or no model, is refused', async () => {
+    const env = checkEnv()
+    const noEffort = await designerCallCheck(env, { prompt: DRAW, model: 'opus', subagent_type: 'general-purpose' }, hints(OPUS_HIGH))
+    expect(noEffort?.reason).toMatch(/\(general-purpose\) names no effort/)
+    expect((await designerCallCheck(env, { prompt: DRAW, effort: 'high' }, hints(OPUS_HIGH)))?.decision).toBe('deny')
+    expect((await designerCallCheck(env, { prompt: DRAW }, hints(OPUS_HIGH)))?.decision).toBe('deny')
+  })
+
+  test('an instruction naming Sonnet at medium still refuses a designer below Opus, and passes an Opus one at that effort', async () => {
+    const env = checkEnv()
+    expect((await designerCallCheck(env, { prompt: DRAW, model: 'sonnet', effort: 'high' }, hints(SONNET_MEDIUM)))?.decision).toBe('deny')
+    expect(await designerCallCheck(env, { prompt: DRAW, model: 'opus', effort: 'medium' }, hints(SONNET_MEDIUM))).toBeNull()
+  })
+
+  test('a designer call whose target is no card is refused: no grade can be read for it', async () => {
+    const r = await designerCallCheck(checkEnv(), { prompt: JSON.stringify({ profile: 'gate-designer', plan: 'PLAN-4' }), model: 'opus', effort: 'high' }, hints(OPUS_HIGH))
+    expect(r?.decision).toBe('deny')
+    expect(r?.reason).toContain('A designer brief names its card ("card": "<card id>")')
+  })
+
+  test('hints that name no known model or effort, or cannot be read, refuse the designer call with the cause: no default floor stands in', async () => {
+    const at = { prompt: DRAW, model: 'opus', effort: 'high' }
+    const reasonFor = async (hintsOf: () => Promise<unknown>) => (await designerCallCheck(checkEnv(), at, hintsOf))?.reason
+    expect(await reasonFor(hints({ model: 'mystery', effort: 'high' }))).toMatch(/could not be read from its instruction \(its hints name model "mystery"/)
+    for (const empty of [{}, null, undefined]) expect(await reasonFor(hints(empty))).toMatch(/designer of CP-1 .*its hints name model undefined and effort undefined/)
+    expect(await reasonFor(() => Promise.reject(new Error('boom 500')))).toMatch(/could not be read from its instruction \(boom 500\)/)
+  })
+
+  test('a call that is not a designer start asks for no hints and passes, whatever model and effort it names', async () => {
+    const env = checkEnv()
+    const asked: string[] = []
+    for (const input of [{ prompt: 'work CP-1', model: 'haiku', effort: 'low' }, { prompt: 'work CP-1\ngate-designer CP-1' }, {}, null, 'text']) {
+      expect(await designerCallCheck(env, input, async card => (asked.push(card), OPUS_HIGH))).toBeNull()
+    }
+    expect(asked).toEqual([])
+  })
+
+  test('the reason asks for the words of the shortfall event, then of the fix event', async () => {
+    const asked: [string[], string | undefined][] = []
+    const r = await designerCallCheck(checkEnv(asked), { prompt: DRAW, model: 'sonnet', effort: 'high' }, hints(OPUS_HIGH), 'a7')
+    expect(r?.decision).toBe('deny')
+    expect(asked).toEqual([[['subagent.refused.designer_below_floor', 'subagent.refused.designer_fix_call'], 'a7']])
+  })
 })
+
+// a matcher for the floor line of an event, so a test that must tell which line a refusal carried takes it from the source
+const floorRe = (event: WorkflowPart['event'], slots: Record<string, string> = {}) => new RegExp(floorOf(event, slots).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+// the cause of a refusal for a full budget, as its floor line
+const NO_SLOT = floorRe('subagent.refused.pacing_budget')
 
 describe('the agent.spawn hook', () => {
   // what the cache holds, as a new sub-agent sees it: the line of the last answer, as an UNFORCED read serves it inside the minute after any read
   const subagentLine = async ($: any, d: any): Promise<string | null> => {
-    const r = await $.classic.SubagentStart({ agent_id: 'a1', agent_type: '50arms:worker-sonnet-high' } as any)
+    const r = await $.classic.SubagentStart({ agent_id: 'a1', agent_type: 'general-purpose' } as any)
     // DX-4686: the start's live check is detached from the hook; let it end before the test does
     await d.clock.settle()
     return (r.additionalContext ?? []).find((t: string) => t === 'Pacing line.') ?? null
@@ -124,21 +258,72 @@ describe('the agent.spawn hook', () => {
   test('denies on an over-pace verdict with the reason as the error, and starts nothing', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ level: 'over_pace', budget: 0 }) } })
     const r = await spawn($)
-    expect(r.deny).toMatch(/Usage pacing: this account is over pace/)
+    expect(r.deny).toMatch(floorRe('subagent.refused.pacing_level'))
+    expect(r.deny).toContain('over pace')
     expect(r.deny).toContain(RESET)
     expect(d.claimsAllowed).toEqual([])
   })
-
   test('denies when the account is at its budget, by the live account count the claim carries', async ($, on) => {
     await session($, on, { pacingLine: { body: wire({ budget: 2, sub_agents: 2 }) } })
-    expect((await spawn($)).deny).toMatch(/2 sub-agent\(s\) already run/)
+    const r = await spawn($)
+    expect(r.deny).toMatch(NO_SLOT)
+    expect(r.deny).toContain(FIGURES('on pace', '2', 'budget 2 at once'))
+  })
+
+  // DX-8429, DX-8586: the words are the bundle's policies of the refusal's own events, in order, each event's attachments joined as the bundle lists them; the floor line stands in only for an event with no text
+  test('the reason is the bundle texts of the refusal events with the claim answer in their slots, reported as delivered; an event with no text is its floor line', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: { ...wire({ budget: 2, sub_agents: 2 }), ticket: { id: 150, place: 3, state: 'waiting', hold_minutes: 12 } } } })
+    d.world.bundle.events['subagent.refused.pacing_budget'] = bundleEvent('subagent.refused.pacing_budget', ['POLICY no slot.', 'POLICY save your state.', 'POLICY pause.'], { id: 2100 })
+    const slots = ['pacing_ticket', 'pacing_ticket_place', 'pacing_hold_minutes']
+    d.world.bundle.events['subagent.refused.pacing_ticket_waiting'] = bundleEvent('subagent.refused.pacing_ticket_waiting', ['POLICY ticket {{slot:pacing_ticket}} at {{slot:pacing_ticket_place}} for {{slot:pacing_hold_minutes}}.'], { id: 2200, slots, hookSlots: slots })
+    const r = await spawn($)
+    expect(r.deny).toBe(`POLICY no slot.\n\nPOLICY save your state.\n\nPOLICY pause.\n\n${FIGURES('on pace', '2', 'budget 2 at once')}\n\nPOLICY ticket 150 at 3 for 12.`)
+    await d.clock.settle()
+    expect(deliveredReports(d, 'subagent.refused.pacing_budget').map(x => x.attachment_ids)).toEqual([[2100, 2101, 2102]])
+    expect(deliveredReports(d, 'subagent.refused.pacing_ticket_waiting').map(x => x.attachment_ids)).toEqual([[2200]])
+  })
+
+  // the ticket slot is still sent for the dashboard's own wording, so a release of the plugin or of the dashboard first leaves no text broken: a text that names it is filled, one that no longer does tells no number
+  test('a ticket text that no longer names the ticket slot tells none, and one that does is filled, never as an unavailable slot', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: { ...wire({ budget: 2, sub_agents: 2 }), ticket: { id: 150, place: 3, state: 'waiting', hold_minutes: 12 } } } })
+    const slots = ['pacing_ticket_place', 'pacing_hold_minutes']
+    d.world.bundle.events['subagent.refused.pacing_ticket_waiting'] = bundleEvent('subagent.refused.pacing_ticket_waiting', ['POLICY place {{slot:pacing_ticket_place}} for {{slot:pacing_hold_minutes}}.'], { id: 2200, slots, hookSlots: slots })
+    const r = await spawn($)
+    expect(r.deny).toContain('POLICY place 3 for 12.')
+    expect(r.deny).not.toContain('150')
+    expect(r.deny).not.toContain('unavailable')
+  })
+
+  testWithStop('a start the person stopped before 50 Arms refused it counts none of the refusal as told: the next refusal still tells a text told once per session', async ($, on) => {
+    const options: NonNullable<Parameters<typeof dashboard>[1]> = { pacingLine: { body: wire({ budget: 2, sub_agents: 2 }) } }
+    const d = await session($, on, options)
+    d.world.bundle.events['subagent.refused.pacing_budget'] = bundleEvent('subagent.refused.pacing_budget', ['POLICY save your state.'], { id: 2100, frequency: 'once_per_session' })
+    options.pacingHoldMs = 2 * STOPPED_AFTER_MS
+    const given = spawn($, { prompt: STOPPED })
+    await d.clock.advance(STOPPED_AFTER_MS)
+    expect((await given).deny).toBe('stopped')
+    // the claim answers the hook nobody reads any more
+    await d.clock.advance(STOPPED_AFTER_MS)
+    await d.clock.settle()
+    options.pacingHoldMs = undefined
+    expect((await spawn($)).deny).toContain('POLICY save your state.')
+    expect((await spawn($)).deny).not.toContain('POLICY save your state.')
+  })
+
+  test('a session whose bundle cannot be read is still refused, by the floor lines', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: wire({ budget: 2, sub_agents: 2 }) } })
+    d.world.bundle.override = { status: 503, body: { error: 'dashboard_unreachable' } }
+    await d.clock.advance(2 * 60_000)
+    const r = await spawn($)
+    expect(r.deny).toMatch(NO_SLOT)
+    expect(d.claimsAllowed).toEqual([])
   })
 
   test('a claim 50 Arms refused for held slots is worded as held slots, not as a full budget', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2, reserved_agents: 1 }) } })
     const r = await spawn($)
-    expect(r.deny).toMatch(/1 slot\(s\) are held for sessions that waited longer/)
-    expect(r.deny).not.toMatch(/already run/)
+    expect(r.deny).toMatch(floorRe('subagent.refused.pacing_queue'))
+    expect(r.deny).not.toMatch(NO_SLOT)
     expect(d.claimsAllowed).toEqual([])
   })
 
@@ -150,9 +335,53 @@ describe('the agent.spawn hook', () => {
     expect(d.claimsAllowed).toHaveLength(1)
   })
 
-  test('rewrites the model down to haiku when the budget is tight, never up', async ($, on) => {
-    await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2 }) } })
-    expect((await spawn($, { model: 'opus' })).model).toBe('haiku')
+  // CP-318: the last free slot included, a start keeps the model it was asked for, whatever its job
+  for (const [job, input] of [
+    ['a gate reviewer', { prompt: JSON.stringify({ profile: 'gate-reviewer', card: 'CP-1', gate: 'code-quality' }), model: 'opus' }],
+    ['a builder', { prompt: JSON.stringify({ profile: 'work', card: 'CP-1' }), model: 'sonnet' }],
+    ['a designer', { prompt: JSON.stringify({ profile: 'gate-designer', card: 'CP-1' }), model: 'opus' }],
+    ['any other sub-agent', { prompt: 'look', model: 'fable' }],
+    ['a start that names no model', { prompt: 'look', model: undefined }],
+  ] as const) {
+    test(`${job} that takes the last free slot is passed on with the model asked for`, async ($, on) => {
+      const d = await session($, on, { pacingLine: { body: wire({ budget: 1, sub_agents: 0 }) } })
+      const r = await spawn($, input)
+      expect(r.deny).toBeUndefined()
+      // the fake engine answers its parent's model for a start that names none
+      expect(r.model).toBe(input.model ?? 'parent-model')
+      expect(d.claimsAllowed).toHaveLength(1)
+      expect(d.claimsReleased).toEqual([])
+    })
+  }
+
+  const DESIGN = { prompt: JSON.stringify({ profile: 'gate-designer', card: 'CP-1', message: 'Draw the screen.' }) }
+
+  // the designer floor is the Agent tool's tool check and call (`designerCallCheck`): the start hook reads no instruction and no agent file, and only claims the slot
+  test('a designer start claims its slot and reads no instruction: the floor was judged on the call before the start', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
+    const r = await spawn($, { ...DESIGN, model: 'sonnet' })
+    expect(r.deny).toBeUndefined()
+    expect(d.claimsAllowed).toHaveLength(1)
+    expect(d.api.filter(a => a.path.endsWith('/instruction'))).toEqual([])
+  })
+
+  test('a non-designer on a non-plugin agent type is unchanged and reads no instruction', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
+    expect((await spawn($, { subagentType: 'general-purpose', parentModel: 'sonnet' })).deny).toBeUndefined()
+    expect(d.claimsAllowed).toHaveLength(1)
+    expect(d.api.filter(a => a.path.endsWith('/instruction'))).toEqual([])
+  })
+
+  test('a start with free slots is allowed', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
+    expect((await spawn($, { subagentType: 'general-purpose' })).deny).toBeUndefined()
+    expect(d.claimsAllowed).toHaveLength(1)
+  })
+
+  test('a signed-out session lets the spawn through, however tight its verdict would be', async ($, on) => {
+    const d = await session($, on, { pacingLine: { body: wire({ level: 'critical', budget: 0 }) } })
+    d.world.signedOut = 'lapsed'
+    expect((await spawn($, { subagentType: 'general-purpose' })).deny).toBeUndefined()
   })
 
   test('allows when 50 Arms answers unknown (the claim carries a reason): nothing is claimed, nothing is said', async ($, on) => {
@@ -168,7 +397,7 @@ describe('the agent.spawn hook', () => {
     d.world.rateLimits = [{ kind: 'five_hour', percentUsed: 42, resetsAt: '2026-10-20T20:00:00.000Z' }, { kind: 'seven_day', percentUsed: 10, resetsAt: '2026-10-25T00:00:00.000Z' }]
     await spawn($)
     const sent = d.claimBodies.at(-1)
-    expect(Object.keys(sent)).toEqual(['usage'])
+    expect(Object.keys(sent)).toEqual(['usage', 'client_token'])
     expect(sent.usage).toMatchObject({ fiveHour: { percentUsed: 42, resetsAt: '2026-10-20T20:00:00.000Z' }, sevenDay: { percentUsed: 10, resetsAt: '2026-10-25T00:00:00.000Z' } })
     expect(Date.parse(sent.usage.measuredAt)).toBeLessThanOrEqual(Date.parse(sent.usage.reportedAt))
   })
@@ -177,7 +406,7 @@ describe('the agent.spawn hook', () => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 5, sub_agents: 1 }) } })
     d.world.rateLimits = []
     await spawn($)
-    expect(d.claimBodies.at(-1)).toBeUndefined()
+    expect(Object.keys(d.claimBodies.at(-1) as object)).toEqual(['client_token'])
     expect(d.claimsAllowed).toHaveLength(1)
   })
 
@@ -192,14 +421,14 @@ describe('the agent.spawn hook', () => {
     expect(started(first)).toHaveLength(3)
     expect(d.claimsAllowed).toEqual(['claim-1', 'claim-2', 'claim-3'])
     const refused = await spawn($, { model: 'haiku' })
-    expect(refused.deny).toMatch(/3 sub-agent\(s\) already run/)
+    expect(refused.deny).toMatch(NO_SLOT)
     expect(started([refused])).toHaveLength(0)
     // nothing lapses or is remembered in the plugin: a minute and an hour on, the next spawn asks 50 Arms again and is told the same
     await d.clock.advance(PACING_REFRESH_MS + 1)
     const later = await spawn($, { model: 'haiku' })
     await d.clock.advance(60 * 60_000)
     const muchLater = await spawn($, { model: 'haiku' })
-    expect([later.deny, muchLater.deny].every(deny => /already run/.test(deny ?? ''))).toBe(true)
+    expect([later.deny, muchLater.deny].every(deny => NO_SLOT.test(deny ?? ''))).toBe(true)
     expect(started([later, muchLater])).toHaveLength(0)
     expect(d.claimAttempts.n).toBe(6)
     expect(d.claimsAllowed).toHaveLength(3)
@@ -213,7 +442,7 @@ describe('the agent.spawn hook', () => {
     expect([...d.heldClaims]).toEqual(['claim-1'])
     // the slot the refused spawn gave back is free again: one more fits, and then it is full
     expect((await spawn($, { model: 'haiku' })).deny).toBeUndefined()
-    expect((await spawn($, { model: 'haiku' })).deny).toMatch(/already run/)
+    expect((await spawn($, { model: 'haiku' })).deny).toMatch(NO_SLOT)
   })
 
   // DX-5593: a spawn the host throws on (not refuses) has also taken a slot; the claim is given back, and the throw still reaches the caller
@@ -231,7 +460,7 @@ describe('the agent.spawn hook', () => {
     // whichever claims 50 Arms allowed (its count decides which), the plugin started those spawns and refused the others with the budget's reason
     expect(d.claimsAllowed.length).toBeGreaterThan(0)
     expect(started(results)).toHaveLength(d.claimsAllowed.length)
-    for (const r of results.filter(r => r.agentId === undefined)) expect(r.deny).toMatch(/already run/)
+    for (const r of results.filter(r => r.agentId === undefined)) expect(r.deny).toMatch(NO_SLOT)
     expect(d.claimsReleased).toEqual([])
   })
 
@@ -261,7 +490,9 @@ describe('the agent.spawn hook', () => {
     expect((await spawn($)).deny).toBeUndefined()
     options.pacingLine = { body: wire({ budget: 3, sub_agents: 11 }) }
     await d.clock.advance(1_000)
-    expect((await spawn($)).deny).toMatch(/sub-agent\(s\) already run on this account against budget 3/)
+    const refused = (await spawn($)).deny
+    expect(refused).toMatch(NO_SLOT)
+    expect(refused).toContain('budget 3 at once')
   })
 
   test('a relayed event never claims or reads the line: a slow dashboard cannot stall event delivery', async ($, on) => {
@@ -310,6 +541,17 @@ describe('the agent.spawn hook', () => {
       expect(claimToasts(d, from)).toHaveLength(2)
       options.pacingLine = { body: wire({ budget: 12, sub_agents: 5 }) }
       expect((await spawn($)).deny).toBeUndefined()
+    })
+
+    // CP-319
+    test("a session that holds no team agent is refused with 50 Arms' error and its instruction to call session_connect", async ($, on) => {
+      const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
+      d.world.agentGate = 'agent_not_held'
+      const { deny } = await spawn($)
+      expect(deny).toContain('answered 403 agent_not_held')
+      expect(deny).toContain('You hold no team agent: call session_connect to claim one.')
+      expect(deny).not.toContain('once the dashboard answers')
+      expect(claimToasts(d)).toEqual(['Usage pacing could not claim a slot, so the spawn was refused (the budget is a strict cap): the spawn claim answered 403 agent_not_held'])
     })
 
     test('a malformed answer is a failed claim, never an allow', async ($, on) => {
@@ -396,7 +638,7 @@ describe('the agent.spawn hook', () => {
     // have written is observable on the next claim: hasSucceeded makes an unreachable server "known to be signed in", so that claim fails at once as unreachable.
     test('a claim still in flight across a new session start leaves the new session unmarked', async () => {
       resetPacing()
-      const claimed = { account: 'uuid:u1', level: 'on_pace', budget: 5, resets_at: '2026-10-08T12:00:00.000Z', main_agents: 2, sub_agents: 0, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 30, resets_in_minutes: 100, used_percent: 10, target_percent: 95, critical_percent: 99, resets_at: '2026-10-08T12:00:00.000Z' }], worst_limit: 'five_hour', reason: null, claimed: true, claim_id: 'claim-1' }
+      const claimed = { account: 'uuid:u1', level: 'on_pace', budget: 5, resets_at: '2026-10-08T12:00:00.000Z', main_agents: 2, sub_agents: 0, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 30, resets_in_minutes: 100, used_percent: 10, target_percent: 95, critical_percent: 99, resets_at: '2026-10-08T12:00:00.000Z' }], worst_limit: 'five_hour', reason: null, claimed: true, claim_id: 'claim-1', ticket: null }
       let clock = 0
       let n = 0
       const env: PacingEnv = {
@@ -516,9 +758,12 @@ describe('the agent.spawn hook', () => {
       expect(d.serversCalled.has(DISPATCHED_SERVER)).toBe(true)
     })
 
-    test("a dispatched session's claim is judged by 50 Arms like any other: a critical verdict still refuses", async ($, on) => {
+    // CP-182: a session not signed in with an agent reads no bundle, so its refusal is the floor lines alone: no loading or hold line rides along
+    const CRITICAL_FLOOR_WORDS = pacingRefusal(v({ level: 'critical', budget: 0, mainAgents: 3, subAgents: 1 }), 'level', null).map(part => workflowText(part, null)).join('\n\n')
+
+    test("a dispatched session's claim is judged by 50 Arms like any other: a critical verdict still refuses, in the floor words alone", async ($, on) => {
       await session($, on, { servers: DISPATCHED, pacingLine: { body: wire({ level: 'critical', budget: 0 }) } })
-      expect((await spawn($)).deny).toMatch(/critical/)
+      expect((await spawn($)).deny).toBe(CRITICAL_FLOOR_WORDS)
     })
 
     test("a dispatched session's give-back of a claim the host refused reaches the same server", async ($, on) => {
@@ -537,7 +782,7 @@ describe('the agent.spawn hook', () => {
       await d.clock.advance(1_000)
       options.mcp = 'up'
       await d.clock.advance(1_000)
-      expect((await spawning).deny).toMatch(/critical/)
+      expect((await spawning).deny).toBe(CRITICAL_FLOOR_WORDS)
     })
 
     test("an operator session (the plugin's own server) keeps calling that name only", async ($, on) => {
@@ -619,14 +864,17 @@ describe('the agent.spawn hook', () => {
 
   test('critical stops sub-agents only (CP-13): the main thread is neither paused nor refused, however many main agents run', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ level: 'critical', budget: 0, main_agents: 40 }) } })
-    expect((await spawn($)).deny).toMatch(/^Usage pacing: this account is critical/)
+    const critical = (await spawn($)).deny
+    expect(critical).toMatch(floorRe('subagent.refused.pacing_level'))
+    expect(critical).toContain('critical')
     expect(d.claimsAllowed).toEqual([])
     // the plugin writes no session pause of its own
     expect(d.calls.filter((c: any) => c.args?.method === 'PUT' && String(c.args?.path).includes('/pause'))).toEqual([])
   })
 
-  test('the main agent count never decides a spawn: only the sub-agent count does (CP-13)', () => {
-    expect(decideSpawn(v({ budget: 5, mainAgents: 99, subAgents: 1 }), 'opus')).toEqual({ kind: 'allow' })
+  test('the main agent count never decides a spawn: only the sub-agent count does (CP-13)', async ($, on) => {
+    await session($, on, { pacingLine: { body: wire({ budget: 5, main_agents: 99, sub_agents: 1 }) } })
+    expect((await spawn($)).deny).toBeUndefined()
   })
 
   test('a tool call of any tool is never denied under a critical verdict: saving work stays possible', async ($, on) => {
@@ -657,44 +905,137 @@ describe('failures of the guard itself', () => {
   // judgment and the answer): the refusal still stands, worded as held slots, never as a full budget or a level
   test('a claim 50 Arms refused whose verdict the plugin would allow is still refused, worded as held slots', async () => {
     resetPacing()
-    const refused = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal: 'reserved' }
-    const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: refused } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
+    const refused = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal: 'reserved', ticket: null }
+    const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: refused } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     let started = false
     const r = await spawnGuard(env)(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
     expect(started).toBe(false)
-    expect(r.deny).toMatch(/1 sub-agent\(s\) run on this account and 1 slot\(s\) are held for sessions that waited longer/)
-    expect(r.deny).not.toMatch(/already run/)
+    expect(r.deny).toMatch(floorRe('subagent.refused.pacing_queue'))
+    expect(r.deny).not.toMatch(NO_SLOT)
+  })
+
+  // CP-319
+  describe('a claim 50 Arms answers with an error status', () => {
+    const denyFor = async (status: number, body: unknown) => {
+      resetPacing()
+      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: false, status, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
+      const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
+      return (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
+    }
+
+    test('is refused with the message and every policy text the answer carries', async () => {
+      const deny = await denyFor(403, { error: 'agent_needed', state: 'agent_needed', message: 'No team agent is free.', policies: [{ key: 'BP-1', text: 'Propose a team agent.' }, { key: 'BP-2', text: 'Give the person its link.' }] })
+      expect(deny).toContain('answered 403 agent_needed: No team agent is free.')
+      expect(deny).toContain('Propose a team agent.\n\nGive the person its link.')
+    })
+
+    test('is refused with the next step the answer names when it carries no policy text or instruction', async () => {
+      expect(await denyFor(400, { error: 'bad_request', next_step: 'Read the spec again.' })).toContain('Read the spec again.')
+    })
+
+    test('is refused with its status alone when the answer has no body', async () => {
+      expect(await denyFor(502, null)).toContain('(the spawn claim answered 502)')
+    })
+  })
+
+  // DX-8451 (DEC-3533 v4, DEC-3538 v2): the refusal of a queued session carries its ticket into the words; an answer that queued nothing names the cause alone
+  test('a claim refused with a queue ticket names the ticket; an answer with no ticket names none', async () => {
+    resetPacing()
+    const queued = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 3, reserved_agents: 0, line: 'Pacing line.', spend: null, limits: [], worst_limit: null, reason: null, claimed: false, claim_id: null, refusal: 'budget', ticket: { id: 'tkt-7', place: 1, state: 'waiting', hold_minutes: 10 } }
+    const env = (body: object): PacingEnv => ({ now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords })
+    const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
+    const started = async () => ({ model: 'm', agentId: 'a' }) as any
+    const r = await spawnGuard(env(queued))(e, started)
+    expect(r.deny).toContain(floorOf('subagent.refused.pacing_ticket_waiting', { pacing_ticket_place: '1', pacing_hold_minutes: '10' }))
+    expect(r.deny).not.toContain('tkt-7')
+    const unqueued = await spawnGuard(env({ ...queued, ticket: null }))(e, started)
+    expect(unqueued.deny).toMatch(NO_SLOT)
+    expect(unqueued.deny).not.toContain('ticket')
+    // 50 Arms sends the ticket id as a JSON number (its database BIGINT), not text: the spawn is refused with its queue place named, never as an unclaimable spawn
+    const numeric = await spawnGuard(env({ ...queued, ticket: { id: 150, place: 1, state: 'waiting', hold_minutes: 10 } }))(e, started)
+    expect(numeric.deny).toContain(floorOf('subagent.refused.pacing_ticket_waiting', { pacing_ticket_place: '1', pacing_hold_minutes: '10' }))
+    expect(numeric.deny).not.toContain('150')
+    expect(numeric.deny).not.toContain('malformed')
+  })
+
+  // DX-8451 (DEC-3533): a granted ready ticket reads no figures: the spawn goes through with no client-side budget refusal, and a host refusal gives the claim back by its token
+  test('a granted ready ticket (no figures) starts the spawn, and the host refusal gives its claim back by the token the claim carried', async () => {
+    resetPacing()
+    const tokens: string[] = []
+    const granted = { account: null, level: null, budget: null, resets_at: null, main_agents: null, sub_agents: null, reserved_agents: null, line: null, spend: null, limits: null, worst_limit: null, reason: null, claimed: true, claim_id: 'claim-9', refusal: null, ticket: null }
+    const env: PacingEnv = {
+      now: () => Promise.resolve(0),
+      within: (_ms, work) => work,
+      call: (method: string, path: string, body?: object) => {
+        if (method === 'POST') tokens.push((body as any).client_token)
+        if (method === 'DELETE') expect(path).toBe(`/api/pacing/agents/claim?client_token=${encodeURIComponent(tokens[0]!)}`)
+        return Promise.resolve({ ok: true, status: 200, body: method === 'DELETE' ? { released: true } : granted } as any)
+      },
+      reading: () => Promise.resolve(null),
+      signedIn: () => Promise.resolve(true),
+      sleep: () => Promise.resolve(),
+      toast: () => {},
+    }
+    const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
+    let started = false
+    const r = await spawnGuard(env)(e, async () => { started = true; return { deny: 'host refused' } as any })
+    expect(started).toBe(true)
+    expect(r.deny).toBe('host refused')
+    expect(tokens).toHaveLength(1)
+    expect(tokens[0]).toMatch(/\S/)
+  })
+
+  // CP-185: a claimed answer too malformed to use (no claim id) fails the claim, and 50 Arms may hold the slot, so it is given back by the claim's token
+  test('a claimed answer with no claim id fails the claim and gives it back by its token', async () => {
+    resetPacing()
+    const calls: Array<[string, string, any]> = []
+    const env: PacingEnv = {
+      now: () => Promise.resolve(0),
+      within: (_ms, work) => work,
+      call: (method: string, path: string, body?: object) => {
+        calls.push([method, path, body])
+        return Promise.resolve({ ok: true, status: 200, body: method === 'DELETE' ? { released: true } : { claimed: true, claim_id: '', ticket: null } } as any)
+      },
+      reading: () => Promise.resolve(null),
+      signedIn: () => Promise.resolve(true),
+      sleep: () => Promise.resolve(),
+      toast: () => {},
+    }
+    const c = await claimSlot(env)
+    await Promise.resolve()
+    expect(c.kind).toBe('failed')
+    const post = calls.find(x => x[0] === 'POST')!
+    expect(calls.find(x => x[0] === 'DELETE')![1]).toBe(`/api/pacing/agents/claim?client_token=${encodeURIComponent(post[2].client_token)}`)
   })
 
   // DX-5595: the refusal is worded from the cause 50 Arms names, not from the plugin's own reading of the figures it came with
   test('the wording follows the cause 50 Arms names, even when the figures read otherwise', async () => {
     resetPacing()
-    const answer = (refusal: unknown) => ({ account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal })
+    const answer = (refusal: unknown) => ({ account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal, ticket: null })
     const deny = async (refusal: unknown) => {
       resetPacing()
-      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: answer(refusal) } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
+      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: answer(refusal) } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
       return (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
     }
-    expect(await deny('budget')).toMatch(/1 sub-agent\(s\) already run on this account against budget 3/)
-    expect(await deny('level')).toMatch(/this account is on pace/)
-    expect(await deny('reserved')).toMatch(/slot\(s\) are held for sessions that waited longer/)
+    expect(await deny('budget')).toMatch(NO_SLOT)
+    expect(await deny('level')).toMatch(/this account is not on pace/)
+    expect(await deny('reserved')).toMatch(/tickets wait ahead of this spawn for a free slot/)
   })
 
   test('a refused claim that names no valid cause fails closed as a failed claim', async () => {
     for (const refusal of [undefined, null, 'full']) {
       resetPacing()
-      const body = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal }
+      const body = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal, ticket: null }
       const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
-      expect((await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny).toMatch(/could not claim its slot.*without naming a valid cause/)
+      const denied = (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
+      expect(denied).toMatch(/could not claim its slot.*without naming a valid cause/)
+      // a failed claim names no ticket to wait on, so the text never orders a pacing pause
+      expect(denied).toContain('This refusal names no ticket to wait on, so do not pause on pacing')
+      expect(denied).not.toContain('waits_on')
     }
-  })
-
-  test('a refusal starts with the prefix the skill quotes', () => {
-    expect(denyReason(v({ level: 'critical', budget: 0 }), 'level').startsWith(REFUSAL_PREFIX)).toBe(true)
-    expect(REFUSAL_PREFIX).toBe('Usage pacing:')
   })
 })
 
@@ -718,19 +1059,42 @@ describe('a second session in the same process', () => {
 describe('what register wires', () => {
   test('agent.spawn carries the pacing guard, and no tool.call handler can carry it', () => {
     const wired: { event: string; matcher: unknown }[] = []
-    register(((event: string, ...rest: unknown[]) => void wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined })) as any, {} as any)
+    // the one agent.spawn hook and the Agent tool.call hook have a catch (the worktree check's own fault is judged by git alone; a structured brief's start is refused when the Agent call hook throws), so `on` answers a registration that takes one
+    register(((event: string, ...rest: unknown[]) => (wired.push({ event, matcher: rest.length > 1 ? rest[0] : undefined }), { catch: () => undefined })) as any, {} as any)
     expect(wired.filter(w => w.event === 'agent.spawn')).toHaveLength(1)
     // every tool.call hook is matched to one dashboard tool, but the time stamp (DX-4234), which only adds context to a finished call and
     // answers its result as it came (context-stamp.test.tsx): the guard is no tool.call handler, so none can sit on a commit, push or card write
     const toolCalls = wired.filter(w => w.event === 'tool.call')
     expect(toolCalls.filter(w => w.matcher === undefined)).toHaveLength(1)
-    const matched = toolCalls.filter(w => w.matcher !== undefined)
+    // four hooks are matched by a pattern: the worktree check, on a file edit alone, the Browser pane guard (CP-65), on the pane's tools alone, the conversation stamp (CP-298), on the
+    // plugin's own platform tools alone, which only names the call's conversation and refuses nothing, and the hand-back watch (CP-309), on a sub-agent's hand-back call alone, which
+    // only notes the call's outcome and answers it as it came; none sits on Bash, a commit or a push
+    const patterned = toolCalls.filter(w => (w.matcher as { tool?: unknown } | undefined)?.tool instanceof RegExp)
+    const onlyOn = (tools: string[], others: string[]) => patterned.filter(w => {
+      const { tool } = w.matcher as { tool: RegExp }
+      return tools.every(t => tool.test(t)) && !others.some(t => tool.test(t))
+    })
+    const api = 'mcp__plugin_50arms_platform__50arms_api'
+    const apart = ['Bash', 'Read', 'Skill']
+    const edits = ['Edit', 'Write', 'NotebookEdit']
+    const pane = ['mcp__Claude_Browser__navigate', 'mcp__Claude_Browser__browser_batch']
+    const platform = [api, 'mcp__plugin_50arms_platform__session_connect']
+    expect(onlyOn(edits, [...apart, api, ...pane])).toHaveLength(1)
+    expect(onlyOn(pane, [...apart, api, ...edits])).toHaveLength(1)
+    expect(onlyOn(platform, [...apart, ...edits, ...pane])).toHaveLength(1)
+    expect(onlyOn(['SubagentHandback'], [...apart, api, ...edits, ...pane, ...platform])).toHaveLength(1)
+    expect(patterned).toHaveLength(4)
+    const matched = toolCalls.filter(w => w.matcher !== undefined && !patterned.includes(w))
     expect(matched.length).toBeGreaterThan(0)
     const toolOf = (w: { matcher: unknown }) => (w.matcher as { tool?: string })?.tool ?? ''
     // `Write` and `Skill` are the two other tools: onHandoffWrite and onReadySkill are pass-throughs that only append context after `next` (the skill's, only when the ready skill loads), so the guard never sits on them
     // CP-93: the desktop's `set_session_title` is the third: onModelSetTitle holds the title lock around the model's rename, a tool that writes no commit, push or card
-    for (const w of matched.filter(w => !/__50arms_api$/.test(toolOf(w)) && toolOf(w) !== 'Write' && toolOf(w) !== 'Skill' && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
-    // DX-5846: 50arms_api carries every card write, so exactly ONE handler may sit on it: onAckCall, a pass-through that acts only on the acknowledgement route
+    // `EnterWorktree` and `ExitWorktree` are the fourth: onOwnMove is a pass-through that reads the app's answer
+    // CP-200: `Agent` is the fifth: the hook registers a structured brief's start's own agent type and offers it until that call's spawn has started; it acts on no other call and an Agent call writes no commit, push or card
+    for (const w of matched.filter(w => !/__50arms_api$/.test(toolOf(w)) && !['Write', 'Skill', 'EnterWorktree', 'ExitWorktree', 'Agent'].includes(toolOf(w)) && toolOf(w) !== 'mcp__ccd_session_mgmt__set_session_title')) expect(toolOf(w)).toMatch(/^mcp__(plugin_50arms_platform|platform)__(session_connect|request_permission)$/)
+    expect(matched.filter(w => toolOf(w) === 'Agent')).toHaveLength(1)
+    expect(wired.filter(w => w.event === 'agent.offer')).toHaveLength(1)
+    // DX-5846: 50arms_api carries every card write, so exactly ONE handler may sit on it: onApiCall (CP-217: onAckCall behind a refusal), a pass-through that acts only on the acknowledgement route and otherwise only refuses a sub-agent's move of the session
     // (POST /api/plan-sessions/me/events/<N>/ack); a second one would reach every card write, push and commit the guard must stay off
     expect(matched.filter(w => /__50arms_api$/.test(toolOf(w)))).toHaveLength(1)
   })
@@ -761,5 +1125,19 @@ describe('the hourglass on the desktop title', () => {
     await d.clock.settle()
     expect(admitted.deny).toBeUndefined()
     expect(app.title).toBe(`${GREEN}Tendai: PLAN-23 Agent mode`)
+  })
+})
+
+// DX-8429 (DEC-3508): a designer refusal's words are the policies of its two events; the check and the slots stay plugin code
+describe('the designer refusal events', () => {
+  test('a designer shortfall is the effort-unknown or below-floor event with the grade, floor and request as slots', () => {
+    expect(designerShortfall(SONNET_MEDIUM, 'sonnet', null, 'general-purpose')).toEqual({
+      event: 'subagent.refused.designer_effort_unknown',
+      slots: { design_grade_model: 'sonnet', design_grade_effort: 'medium', design_floor_model: 'opus', design_floor_effort: 'medium', agent_type: 'general-purpose' },
+    })
+    expect(designerShortfall(OPUS_HIGH, 'haiku', 'low', 'x')).toEqual({
+      event: 'subagent.refused.designer_below_floor',
+      slots: { design_grade_model: 'opus', design_grade_effort: 'high', design_floor_model: 'opus', design_floor_effort: 'high', requested_model: 'haiku', requested_effort: 'low' },
+    })
   })
 })

@@ -24,6 +24,11 @@ const connectCalls = (d: any) => d.calls.filter((c: any) => c.server === 'plugin
 const approvalToasts = (d: any) => d.toasts.filter((t: string) => t.includes(CONFIRM_CODE) || t.includes('NEWCODE9'))
 // the model's own session_connect call, answering the same approval request the dashboard's world gives the Sign in press
 const modelConnect = (on: any) => on('tool.call', { tool: 'mcp__plugin_50arms_platform__session_connect' }, () => ({ result: {}, text: JSON.stringify(APPROVAL_REQUIRED), isError: false }) as any)
+// what a Sign in press sends to session_connect, per surface: only the desktop carries a title (the app's own, the sync's read of it)
+const SIGN_IN_ARGS = {
+  desktop: { onPlan: { target: 'PLAN-23', title: 'PLAN-23 Agent mode', person_sign_in: true }, onNothing: { title: 'PLAN-23 Agent mode', person_sign_in: true } },
+  terminal: { onPlan: { target: 'PLAN-23', person_sign_in: true }, onNothing: { person_sign_in: true } },
+} as const
 const answer = (value: unknown, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError })
 
 describe('classification: the signed-out answer is its own state, not an error', () => {
@@ -52,9 +57,9 @@ describe('classification: the signed-out answer is its own state, not an error',
     expect(later).toMatchObject({ phase: 'signed-out', error: null })
   })
 
-  test('a generic failure, even one that mentions signing in, is still an error', async () => {
+  test('a generic failure, even one that mentions signing in, is a failed load', async () => {
     const v = await loadPlan(async () => ({ ok: false, status: 401, body: { error: 'Not signed in to the 50 Arms dashboard' } }), 't', null)
-    expect(v.phase).toBe('error')
+    expect(v.phase).toBe('load-failed')
   })
 })
 
@@ -71,13 +76,11 @@ describe('the loaded view', () => {
 describe('a key a person revoked (DX-4418): the stop halt of MCP 0.1.225', () => {
   const halt = (text: string) => ({ ok: false, status: 0, body: { error: text } })
 
-  test('sign-in and revoked-key detection do not depend on the product name the MCP package prints', () => {
-    for (const name of ['danxbot', '50 Arms']) {
-      expect(isSignedOut({ ok: false, status: 0, body: { error: `Not signed in to the ${name} dashboard. Call session_connect.` } } as any)).toBe(true)
-      expect(keyRevokedBy(`STOP ALL WORK NOW. dana revoked your access to the ${name} dashboard at 2026-10-04T07:00:00.000Z.
-
-Commit your work.`)).toBe('dana')
-    }
+  test('sign-in and revoked-key detection read the platform MCP\'s own wording', () => {
+    const signedOut = (name: string) => isSignedOut({ ok: false, status: 0, body: { error: `Not signed in to the ${name} dashboard. Call session_connect.` } } as any)
+    const revokedBy = (name: string) => keyRevokedBy(`STOP ALL WORK NOW. dana revoked your access to the ${name} dashboard at 2026-10-04T07:00:00.000Z.\n\nCommit your work.`)
+    expect(signedOut('50 Arms')).toBe(true)
+    expect(revokedBy('50 Arms')).toBe('dana')
   })
 
   test('the exact halt names who revoked the key, and only that exact opening counts', () => {
@@ -254,7 +257,7 @@ for (const surface of SURFACES) {
       expect(await texts(band)).toContain('50 Arms: signed out')
       await band.press({ key: 'sign-in' })
       await d.clock.settle()
-      expect(connectCalls(d)[0]!.args).toEqual({ target: 'PLAN-23', title: 'PLAN-23: 50 Arms plugin' })
+      expect(connectCalls(d)[0]!.args).toEqual({ target: 'PLAN-23', title: 'PLAN-23: 50 Arms plugin', person_sign_in: true })
       expect(connectCalls(d).every((c: any) => c.args.disconnect === undefined)).toBe(true)
       // DX-4530: approved: the model is told, once, that it is signed in and back on the plan it was on
       d.world.signIn.approved = true
@@ -279,7 +282,7 @@ for (const surface of SURFACES) {
       await band.press({ key: 'sign-in' })
       await d.clock.settle()
       // CP-93: on the desktop the app's title (the sync's read of it) is what a sign-in sends
-      expect(connectCalls(d)[0]!.args).toEqual(surface === 'desktop' ? { target: 'PLAN-23', title: 'PLAN-23 Agent mode' } : { target: 'PLAN-23' })
+      expect(connectCalls(d)[0]!.args).toEqual(SIGN_IN_ARGS[surface].onPlan)
     })
 
     // DX-4630: the link and code are drawn the moment the request exists, whatever the browser does: a refused or slow browser
@@ -373,7 +376,7 @@ for (const surface of SURFACES) {
       const band = await $.ui.mount({ plugin: '50arms', surface, ...BAND })
       await band.press({ key: 'sign-in' })
       await d.clock.settle()
-      expect(connectCalls(d)[0]!.args).toEqual(surface === 'desktop' ? { title: 'PLAN-23 Agent mode' } : {})
+      expect(connectCalls(d)[0]!.args).toEqual(SIGN_IN_ARGS[surface].onNothing)
       d.world.signIn.approved = true
       await d.clock.advance(45_000)
       await d.clock.settle()

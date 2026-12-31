@@ -4,27 +4,27 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { waitArgs } from '../hooks/relay/answer'
-import { CURSOR_KEEP, CURSOR_PREFIX, MIN_ROUND_MS, WAIT_MS } from '../hooks/relay/config'
+import { CURSOR_KEEP, CURSOR_PREFIX, MIN_ROUND_MS, QUEUE_PAUSE_MS, TURN_END_WAIT_MS, TURN_END_WAITS, WAIT_MS } from '../hooks/relay/config'
 import { toolName } from '../hooks/plan/config'
-import { test, CLOCK_START, SURFACES, answerPlanConnect, dashboard, forceRefresh, startSession } from './plan-kit'
+import { test, SESSION_ROOT, CLOCK_START, SURFACES, answerPlanConnect, dashboard, forceRefresh, startSession } from './plan-kit'
 
 const KEY = `${CURSOR_PREFIX}sess-own`
 const answer = (body: unknown) => ({ value: { content: [{ type: 'text', text: JSON.stringify(body) }], isError: false } })
 const empty = () => answer({ events: [] })
 
 describe('the arguments of one call', () => {
-  test('the plan, the cursor, the wait and the transcript path when one is known', () => {
-    expect(waitArgs(23, 'c5', 'C:\\p\\sess.jsonl')).toEqual({ plan_id: 23, cursor: 'c5', timeout_ms: WAIT_MS, transcript_path: 'C:\\p\\sess.jsonl' })
+  test('the plan, the cursor, the wait, the transcript path when one is known and the folder the session stands in', () => {
+    expect(waitArgs(23, 'c5', 'C:\\p\\sess.jsonl', SESSION_ROOT, WAIT_MS)).toEqual({ plan_id: 23, cursor: 'c5', timeout_ms: WAIT_MS, transcript_path: 'C:\\p\\sess.jsonl', session_root: SESSION_ROOT })
   })
 
-  test('no transcript path: no transcript_path key at all; a first call has a null cursor', () => {
-    const args = waitArgs(23, null, null)
-    expect(args).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS })
+  test('no transcript path: no key at all; the folder is always named; a first call has a null cursor', () => {
+    const args = waitArgs(23, null, null, SESSION_ROOT, WAIT_MS)
+    expect(args).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, session_root: SESSION_ROOT })
     expect('transcript_path' in args).toBe(false)
   })
 
   test('an opaque cursor goes as it is', () => {
-    expect(waitArgs(23, 'opaque/7=', null).cursor).toBe('opaque/7=')
+    expect(waitArgs(23, 'opaque/7=', null, SESSION_ROOT, WAIT_MS).cursor).toBe('opaque/7=')
   })
 })
 
@@ -56,6 +56,61 @@ for (const surface of SURFACES) {
       expect(d.relay.calls).toHaveLength(2)
       await d.clock.advance(MIN_ROUND_MS)
       expect(d.relay.calls).toHaveLength(3)
+    })
+
+    // CP-290: Claude Code starts no turn from its queue while the wait is open (plugin-prompts-engine.test.mjs shows it in the real engine)
+    describe('as a main turn ends', () => {
+      const START = { turnId: 't1' } as any
+      const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
+      const SHORT_ROUND_MS = TURN_END_WAIT_MS + QUEUE_PAUSE_MS
+      async function inTurn($: any, on: any) {
+        on('turn.complete', () => ({ text: 'done' }) as any)
+        const d = dashboard(on)
+        d.relay.server.holdMs = 'timeout_ms'
+        await startSession($, d, surface)
+        await $.turn.start(START)
+        await d.clock.settle()
+        return d
+      }
+      const lengths = (d: any): number[] => d.relay.calls.map((c: { timeout_ms: number }) => c.timeout_ms)
+
+      test('the open wait is ended by a short one, no wait is open in the pause after it, and long waits follow the last short one', async ($, on) => {
+        const d = await inTurn($, on)
+        expect(lengths(d)).toEqual([WAIT_MS])
+        await $.turn.complete(TURN)
+        await d.clock.settle()
+        expect(lengths(d)).toEqual([WAIT_MS, TURN_END_WAIT_MS])
+        expect(d.relay.server.inFlight).toBe(1)
+        await d.clock.advance(TURN_END_WAIT_MS)
+        expect(d.relay.server.inFlight).toBe(0)
+        await d.clock.advance(TURN_END_WAITS * SHORT_ROUND_MS)
+        expect(lengths(d)).toEqual([WAIT_MS, ...Array(TURN_END_WAITS).fill(TURN_END_WAIT_MS), WAIT_MS])
+      })
+
+      test('a turn that starts ends the short waits', async ($, on) => {
+        const d = await inTurn($, on)
+        await $.turn.complete(TURN)
+        await d.clock.settle()
+        await $.turn.start(START)
+        await d.clock.advance(SHORT_ROUND_MS)
+        expect(lengths(d)).toEqual([WAIT_MS, TURN_END_WAIT_MS, WAIT_MS])
+      })
+
+      test("a sub-agent's turn end leaves the wait open", async ($, on) => {
+        const d = await inTurn($, on)
+        await $.turn.complete({ ...TURN, agentId: 'a1' })
+        await d.clock.settle()
+        expect(lengths(d)).toEqual([WAIT_MS])
+      })
+
+      test('an event that comes in the pause is delivered once, by the next wait', async ($, on) => {
+        const d = await inTurn($, on)
+        await $.turn.complete(TURN)
+        await d.clock.advance(TURN_END_WAIT_MS)
+        d.relay.push({ cursor: 'c1', text: 'in the pause' })
+        await d.clock.advance(WAIT_MS)
+        expect(d.relay.delivered.map(x => x.text)).toEqual(['[50 Arms plan event] in the pause'])
+      })
     })
 
     test("a /clear or a resume gives the process another session id: the cursor is kept under the one in use now", async ($, on) => {
@@ -183,7 +238,7 @@ for (const surface of SURFACES) {
       on('classic.SessionStart', () => ({}) as any)
       await $.classic.SessionStart({ source: 'startup', session_title: 'PLAN-23', transcript_path: 'C:\p\sess-own.jsonl' } as any)
       await startSession($, d, surface)
-      expect(d.relay.calls[0]).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, transcript_path: 'C:\p\sess-own.jsonl' })
+      expect(d.relay.calls[0]).toEqual({ plan_id: 23, cursor: null, timeout_ms: WAIT_MS, transcript_path: 'C:\p\sess-own.jsonl', session_root: SESSION_ROOT })
     })
 
     test('the backoff starts over after a success: a failure after a good wait waits the first step again', async ($, on) => {

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 //
-// Post-delivery check for scripts/publish.sh (DX-3057).
+// Post-delivery check for the delivery command (scripts/deliver.mjs; DX-3057).
 //
-// After publish.sh bumps + pushes a plugin's version and runs
+// After the delivery runner merges a plugin's version bump and scripts/deliver.mjs runs
 // update-plugins.sh, this proves the bump is actually LIVE on this
 // machine rather than assuming a zero exit from update-plugins.sh means
 // so. It reads this machine's installed_plugins.json + plugin cache
-// directly and compares every live row against the version just
-// published.
+// directly and compares every row a session loads against the version
+// just published.
 //
 // Rules (no silent defaults, no read-time fallbacks — every shape
 // question is either satisfied or an error):
@@ -18,24 +18,30 @@
 //   - a user-scope row is REQUIRED. No user-scope row among the plugin's
 //     entries is an ERROR.
 //   - a row's `projectPath`, when present, is checked with
-//     fs.lstatSync in a try/catch (not fs.existsSync, which follows
-//     symlinks/junctions and can misreport a dangling one) — a path
-//     that no longer exists on disk is SKIPPED, not failed.
-//   - every row whose projectPath exists (or has none, i.e. user scope)
-//     must have `version === expected`.
+//     fs.lstatSync (not fs.existsSync, which follows symlinks/junctions
+//     and can misreport a dangling one) — a path that no longer exists
+//     on disk is SKIPPED, not failed.
+//   - every row Claude Code loads for some session must have
+//     `version === expected`: the user row, and for each project folder
+//     that exists, the row `loadedRow` picks for it (CP-352). The update
+//     command never reaches any other row (a git worktree's own, behind
+//     an earlier row that applies there), so such a row keeps its old
+//     version: it is named as SKIPPED, not failed.
 //   - the newest version directory under <cacheRoot>/<plugin> must also
 //     equal `expected`.
 //
 // Exit 0 only if every checked row matches and the cache is current.
 // Exit 1 on any mismatch OR any read/shape error, printing one line per
 // row (OK / SKIPPED / MISMATCH) plus any structural errors, so the
-// caller (publish.sh) can just check the exit status.
+// caller (deliver.mjs) can just check the exit status.
 //
 // Usage:
 //   node scripts/verify-delivery.mjs <installedFile> <cacheRoot> <marketplace> <plugin> <expected>
 
 import fs from "fs";
 import path from "path";
+import { loadedRow } from "../50arms/scripts/lib/plugin-update.mjs";
+import { compareVersions } from "./lib/marketplace.mjs";
 
 const RED = "\x1b[0;31m";
 const GREEN = "\x1b[0;32m";
@@ -50,6 +56,15 @@ function info(msg) {
 }
 function ok(msg) {
   process.stdout.write(`${GREEN}${msg}${NC}\n`);
+}
+
+/** Whether the row's project folder is there (a user row has none). lstat, so a dangling link still counts as there. */
+function folderExists(row) {
+  return !row.projectPath || fs.lstatSync(row.projectPath, { throwIfNoEntry: false }) !== undefined;
+}
+
+function labelOf(row) {
+  return row.scope === "user" ? "user" : `${row.scope} @ ${row.projectPath ? path.basename(row.projectPath) : "?"}`;
 }
 
 function main() {
@@ -105,12 +120,7 @@ function main() {
     const dirs = fs
       .readdirSync(pluginCachePath)
       .filter((d) => /^\d+\.\d+\.\d+$/.test(d));
-    dirs.sort((a, b) => {
-      const pa = a.split(".").map(Number);
-      const pb = b.split(".").map(Number);
-      for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
-      return 0;
-    });
+    dirs.sort(compareVersions);
     newestCache = dirs.length ? dirs[dirs.length - 1] : null;
   } catch (e) {
     err(`  ${plugin}: ERROR reading cache at ${pluginCachePath}: ${e.message}`);
@@ -129,23 +139,19 @@ function main() {
     failed = true;
   }
 
-  for (const entry of entries) {
-    const label =
-      entry.scope === "user"
-        ? "user"
-        : `${entry.scope} @ ${entry.projectPath ? path.basename(entry.projectPath) : "?"}`;
+  const loaded = new Set(
+    entries.filter(folderExists).map((entry) => (entry.projectPath ? loadedRow(entries, entry.projectPath) : entry))
+  );
 
-    if (entry.projectPath) {
-      let exists = true;
-      try {
-        fs.lstatSync(entry.projectPath);
-      } catch {
-        exists = false;
-      }
-      if (!exists) {
-        info(`  ${plugin} [${label}]: SKIPPED (project path missing: ${entry.projectPath})`);
-        continue;
-      }
+  for (const entry of entries) {
+    const label = labelOf(entry);
+
+    if (!loaded.has(entry)) {
+      const why = folderExists(entry)
+        ? `at v${entry.version}, never loaded: a session there loads the [${labelOf(loadedRow(entries, entry.projectPath))}] row`
+        : `project path missing: ${entry.projectPath}`;
+      info(`  ${plugin} [${label}]: SKIPPED (${why})`);
+      continue;
     }
 
     if (entry.version === expected) {

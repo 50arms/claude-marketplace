@@ -2,14 +2,15 @@ import "./run-tests-with-npm-test.generated"
 // DX-4993 (PLAN-42 rule R-4): the plugin's half of an operator session's compaction handshake, as pure rules (hooks/compaction/*) and as the engine runs the
 // hooks: the agent's ready (a release in the control file the relay writes) makes the plugin run /compact itself at the next main-loop turn end, once; an automatic
 // proposal is refused while the session is under the handshake; a manual /compact and the safety valve always pass; nothing is armed for the main agent (DX-5231);
-// and a compaction in the middle of a turn carries the resume briefing on the next tool result.
+// and a compaction in the middle of a turn carries the resume briefing on the next tool result. CP-146: the briefing's words are the bundle's; the plugin fills its slots (plan, cards, sub-agents, owed comments, git).
 import { describe, expect } from 'claude-code/testing'
 
-import { briefingText, parseGitStatus } from '../hooks/compaction/briefing'
-import { HELD_REASON, RELAY_OLDER_NOTICE, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, staleReleaseKeys, usedReleaseKey, verdict } from '../hooks/compaction/control'
+import { agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from '../hooks/compaction/briefing'
+import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, staleReleaseKeys, usedReleaseKey, verdict } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
+import { OUTDATED_SERVER_FIX } from '../hooks/relay/text'
 import type { AgentControl, ControlFile, GateControl, GateInput, ModelValves } from '../hooks/compaction/control'
-import { BAD_SESSION_ID, BAD_SESSION_ID_PATH, CLOCK_START, EVENT_TEXT, CLEARED_SESSION_ID, HOME_DIR, OWN_SESSION, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
+import { BAD_SESSION_ID, BAD_SESSION_ID_PATH, CLOCK_START, COMPACTED_MARK, EVENT_TEXT, CLEARED_SESSION_ID, HOME_DIR, OWN_SESSION, SESSION_ID, SURFACES, dashboard, startSession, test } from './plan-kit'
 
 const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
 const NOW = Date.parse('2026-10-14T12:00:00.000Z')
@@ -59,32 +60,18 @@ describe('the control file (pure)', () => {
   })
 })
 
-// DX-5314: Claude Code hot-loads a new plugin version into a live session, but the session's MCP relay keeps its version until the server restarts, so the plugin meets files an older
-// relay wrote. These literals are the real shapes: relay 0.1.311 wrote neither `agents` nor `valves`, 0.1.315-0.1.317 only `agents`, 0.1.321 both.
-const RELEASE_MS = 1_800_000_000_000
-const MAIN_0_1_311 = `{"floorTokens":400000,"passAtTokens":907000,"windowTokens":1000000,"releaseUntilMs":RELEASE,"releaseId":"r1"`
-const RELAY_SHAPES = {
-  '0.1.311 (no agents, no valves)': (ms: number) => `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":${MAIN_0_1_311.replace('RELEASE', String(ms))}},"askedAt":"2026-10-17T12:00:00.000Z"}`,
-  '0.1.317 (agents only)': (ms: number) => `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":${MAIN_0_1_311.replace('RELEASE', String(ms))},"agents":{}},"askedAt":"2026-10-17T12:00:00.000Z"}`,
-  '0.1.321 (agents and valves)': (ms: number) =>
-    `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":${MAIN_0_1_311.replace('RELEASE', String(ms))},"agents":{},"valves":{"claude-opus-4-8":907000}},"askedAt":"2026-10-17T12:00:00.000Z"}`,
-}
-describe('a plugin ahead of its relay (pure, DX-5314)', () => {
-  for (const [relay, text] of Object.entries(RELAY_SHAPES)) {
-    const older = !relay.startsWith('0.1.321')
-    test(`the file of relay ${relay} keeps the main handshake${older ? ' and has no sub-agent control' : ''}`, () => {
-      const file = parse(text(RELEASE_MS))
-      expect(file.kind).toBe('control')
-      const control = (file as any).control as GateControl
-      expect(control).toMatchObject({ floorTokens: 400_000, passAtTokens: 907_000, windowTokens: WINDOW, releaseUntilMs: RELEASE_MS, releaseId: 'r1' })
-      expect(control.subagents === null).toBe(older)
-      expect(readyRelease(file, null, RELEASE_MS - 1)).toBe('r1')
-      expect(readyRelease(file, 'r1', RELEASE_MS - 1)).toBeNull()
-      // the main gate is the same under every relay
-      expect(verdict({ trigger: 'auto', window: WINDOW, file, tokens: 906_999 })).toEqual({ pass: false, reason: HELD_REASON })
-      expect(verdict({ trigger: 'auto', window: WINDOW, file, tokens: 907_000 })).toEqual({ pass: true, why: 'valve' })
-    })
-  }
+// CP-301: a file a platform MCP server older than the plugin wrote lacks a field the plugin requires: it is unreadable, naming the update step, and never read on a degraded path.
+// The literal is the real shape relay 0.1.311 wrote (no `mode`, `agents` or `valves`).
+const OLDER_RELAY_FILE = (ms: number) =>
+  `{"v":1,"sessionId":"${OWN_SESSION.session_id}","control":{"floorTokens":400000,"passAtTokens":907000,"windowTokens":1000000,"releaseUntilMs":${ms},"releaseId":"r1"},"askedAt":"2026-10-17T12:00:00.000Z"}`
+const OLDER_REASON = (missing: string) => `${missing} missing: this session's platform MCP server is older than this plugin`
+describe('a file an older platform MCP server wrote (pure)', () => {
+  test('a control without mode, agents or valves is bad, naming each missing field, with the restart as its fix', () => {
+    expect(parse(OLDER_RELAY_FILE(1_800_000_000_000))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode, agents, valves'), fix: OUTDATED_SERVER_FIX })
+    const { mode: _m, ...noMode } = gateControl()
+    expect(parse(fileText(noMode as any))).toEqual({ kind: 'bad', reason: OLDER_REASON('mode'), fix: OUTDATED_SERVER_FIX })
+    expect(parse(fileText({ ...gateControl(), mode: 'other' as any }))).toEqual({ kind: 'bad', reason: 'mode must be "compact" or "clear"' })
+  })
 })
 
 // The wire, relay to plugin: this literal is the file the relay writes for a released operator session (the relay's own test packages/platform-mcp/__tests__/compaction-control.test.ts
@@ -115,29 +102,6 @@ describe('the wire shape (pure)', () => {
     // a different pass-at size moves the valve: nothing else decides it
     const other = parse(RELAY_FILE.replace('907000', '500000'))
     expect(verdict({ ...input, file: other, tokens: 500_000 })).toEqual({ pass: true, why: 'valve' })
-  })
-})
-
-describe('the release that starts a compaction (pure)', () => {
-  const REL = '2026-10-14T11:59:00.000Z'
-  const release = (over: Partial<GateControl> = {}) => withControl({ releaseUntilMs: NOW + 60_000, releaseId: REL, ...over })
-
-  test('an unexpired release the plugin has not spent is waiting; a spent one, an expired one and no release are not', () => {
-    expect(readyRelease(release(), null, NOW)).toBe(REL)
-    expect(readyRelease(release(), REL, NOW)).toBeNull()
-    expect(readyRelease(release({ releaseUntilMs: NOW }), null, NOW)).toBeNull()
-    expect(readyRelease(release({ releaseUntilMs: NOW - 1 }), null, NOW)).toBeNull()
-    expect(readyRelease(withControl(), null, NOW)).toBeNull()
-  })
-
-  test('a later release is a new one', () => {
-    expect(readyRelease(release({ releaseId: 'newer' }), REL, NOW)).toBe('newer')
-  })
-
-  test('a session the handshake does not hold, or whose file cannot be read, has none', () => {
-    expect(readyRelease({ kind: 'control', control: null }, null, NOW)).toBeNull()
-    expect(readyRelease({ kind: 'absent' }, null, NOW)).toBeNull()
-    expect(readyRelease({ kind: 'bad', reason: 'x' }, null, NOW)).toBeNull()
   })
 })
 
@@ -205,7 +169,7 @@ describe('spent releases in the store (pure)', () => {
 
 })
 
-describe('the resume briefing (pure)', () => {
+describe('the resume briefing slots (pure)', () => {
   test('parses git status: branch, changes, upstream and unpushed commits', () => {
     expect(parseGitStatus('## main...origin/main [ahead 2]\n M a.ts\n?? b.ts\n')).toEqual({ branch: 'main', changed: 2, upstream: 'origin/main', ahead: 2 })
     expect(parseGitStatus('## main...origin/main\n')).toEqual({ branch: 'main', changed: 0, upstream: 'origin/main', ahead: 0 })
@@ -220,68 +184,62 @@ describe('the resume briefing (pure)', () => {
   const ok = <T,>(value: T) => ({ ok: true as const, value })
   const GIT = { branch: 'card/x', changed: 3, upstream: 'origin/card/x', ahead: 2 }
 
-  test('names the plan, the cards in flight, the running sub-agents and the work not pushed', () => {
-    const text = briefingText({
-      plan: { ref: 'PLAN-23', name: 'The plugin' },
-      owed: ok([]),
-      cards: ok([{ id: 'DX-9', title: 'In flight card' }]),
-      agents: ok([{ id: 'a1', type: '50arms:worker-sonnet-high', description: 'Build the thing' }]),
-      git: ok(GIT),
-    })
-    expect(text).toContain('[50 ARMS] Your conversation was just compacted.')
-    expect(text).toContain('Your plan is PLAN-23 The plugin.')
-    expect(text).toContain('Cards in flight on your plan: DX-9 In flight card.')
-    expect(text).toContain('Sub-agents still running (they carried on through the compaction): a1 (50arms:worker-sonnet-high) Build the thing.')
-    expect(text).toContain("Work not pushed, in the session's own checkout (branch card/x): 3 uncommitted paths, 2 unpushed commits.")
+  test('the plan slots name the plan, or say there is none', () => {
+    expect(planIdSlot({ ref: 'PLAN-23' })).toBe('PLAN-23')
+    expect(planNameSlot({ name: 'The plugin' })).toBe('The plugin')
+    expect(planIdSlot(null)).toBe('none')
+    expect(planNameSlot(null)).toBe('no plan')
   })
 
-  test('says what is empty and what could not be read, never an empty-looking line for either', () => {
-    const text = briefingText({
-      plan: null,
-      owed: ok([]),
-      cards: ok([]),
-      agents: { ok: false, reason: 'the engine did not list this session\'s sub-agents' },
-      git: { ok: false, reason: 'git status exited 128' },
-    })
-    expect(text).toContain('You are on no plan.')
-    expect(text).toContain('Cards in flight: none on your plan.')
-    expect(text).toContain("Sub-agents: not known (the engine did not list this session's sub-agents).")
-    expect(text).toContain('Work not pushed: not known (git status exited 128).')
+  test('the card slot lists the open cards of the plan with what holds each, and counts the rest past 25 by the true total', () => {
+    const card = (id: string, title: string, held: Partial<{ waitingOn: string[]; openProblems: number; blocked: boolean; agent: string | null }> = {}) => ({ id, title, waitingOn: [], openProblems: 0, blocked: false, agent: null, ...held })
+    expect(cardListSlot(ok({ cards: [card('DX-9', 'Open card')], total: 1 }))).toBe('1 open: DX-9 Open card')
+    // what holds a card is named, so the reader can tell the workable cards from the held ones
+    expect(cardListSlot(ok({ cards: [card('DX-1', 'A', { waitingOn: ['DX-5', 'DX-6'] }), card('DX-2', 'B', { openProblems: 1 }), card('DX-3', 'C', { openProblems: 2, blocked: true }), card('DX-4', 'D', { agent: 'Rudo' }), card('DX-7', 'E')], total: 5 }))).toBe(
+      '5 open: DX-1 A [waiting on DX-5, DX-6]; DX-2 B [open problem]; DX-3 C [2 open problems; blocked]; DX-4 D [assigned to Rudo]; DX-7 E',
+    )
+    // 28 open cards, the read cut at 25: the 25 shown, then the rest counted from the plan's total
+    const rows = Array.from({ length: 25 }, (_, i) => card(`DX-${i + 1}`, `Card ${i + 1}`))
+    const text = cardListSlot(ok({ cards: rows, total: 28 }))
+    expect(text).toContain('28 open: DX-1 Card 1;')
+    expect(text).toContain('DX-25 Card 25, and 3 more')
+    // a list longer than the cap is cut at it and the rest counted
+    expect(cardListSlot(ok({ cards: [...rows, card('DX-26', 'Card 26')], total: 26 }))).toContain('DX-25 Card 25, and 1 more')
+    expect(agentListSlot(ok([{ id: 'a1', type: 'general-purpose', description: 'Build the thing' }]))).toBe('a1 (general-purpose) Build the thing')
+    const agents = Array.from({ length: 10 }, (_, i) => ({ id: `a${i + 1}`, type: 't', description: `Agent ${i + 1}` }))
+    expect(agentListSlot(ok(agents))).toContain('a8 (t) Agent 8, and 2 more')
+    expect(agentListSlot(ok(agents))).not.toContain('a9 ')
   })
 
-  test('counts the rest past eight cards or agents, and words a clean checkout and a branch with no upstream', () => {
-    const cards = Array.from({ length: 10 }, (_, i) => ({ id: `DX-${i + 1}`, title: `Card ${i + 1}` }))
-    const text = briefingText({ plan: null, owed: ok([]), cards: ok(cards), agents: ok([]), git: ok({ branch: null, changed: 0, upstream: null, ahead: null }) })
-    expect(text).toContain('DX-8 Card 8, and 2 more.')
-    expect(text).toContain('Sub-agents running: none.')
-    expect(text).toContain('(a detached checkout): no uncommitted changes, no upstream branch (nothing on it is pushed).')
-    expect(briefingText({ plan: null, owed: ok([]), cards: ok([]), agents: ok([]), git: ok({ ...GIT, changed: 1, ahead: 1 }) })).toContain('1 uncommitted path, 1 unpushed commit.')
-    expect(briefingText({ plan: null, owed: ok([]), cards: ok([]), agents: ok([]), git: ok({ ...GIT, changed: 0, ahead: 0 }) })).toContain('no uncommitted changes, nothing unpushed.')
+  test('a source that could not be read is said as unknown with its reason, never as an empty value', () => {
+    const empty = [cardListSlot(ok({ cards: [], total: 0 })), agentListSlot(ok([])), owedListSlot(ok([]))]
+    expect(cardListSlot({ ok: false, reason: 'the view failed' })).toContain('the view failed')
+    expect(agentListSlot({ ok: false, reason: 'the engine did not list' })).toContain('the engine did not list')
+    expect(gitStatusSlot({ ok: false, reason: 'git status exited 128' })).toContain('git status exited 128')
+    expect(owedListSlot({ ok: false, reason: 'http 503' })).toContain('http 503')
+    for (const failed of [cardListSlot({ ok: false, reason: 'x' }), agentListSlot({ ok: false, reason: 'x' }), owedListSlot({ ok: false, reason: 'x' })]) expect(empty).not.toContain(failed)
+  })
+
+  test('the git slot says branch, uncommitted paths and unpushed commits, in the singular and plural, for a detached checkout and for a branch with no upstream', () => {
+    expect(gitStatusSlot(ok(GIT))).toContain('(branch card/x): 3 uncommitted paths, 2 unpushed commits')
+    expect(gitStatusSlot(ok({ ...GIT, changed: 1, ahead: 1 }))).toContain('1 uncommitted path, 1 unpushed commit')
+    expect(gitStatusSlot(ok({ ...GIT, changed: 0, ahead: 0 }))).toContain('no uncommitted changes, nothing unpushed')
+    expect(gitStatusSlot(ok({ branch: null, changed: 0, upstream: null, ahead: null }))).toContain('a detached checkout')
+    expect(gitStatusSlot(ok({ branch: null, changed: 0, upstream: null, ahead: null }))).toContain('no upstream branch')
   })
 
   const OWED = [
     { cardId: 'DX-6', cardTitle: 'Other', commentId: 9, author: { name: 'Wren' }, excerpt: { text: 'ok?' }, state: 'seen' as const, waitedMs: 3 * 3_600_000 },
     { cardId: 'DX-5075', cardTitle: 'Some card', commentId: 17031, author: { name: 'Dan' }, excerpt: { text: 'Please also cover the retry path' }, state: 'sent' as const, waitedMs: 5 * 60_000 },
   ]
-  const EMPTY_GIT = ok({ branch: null, changed: 0, upstream: null, ahead: null })
 
-  test('lists every owed comment before the plan, oldest first, with state, wait and the two-step reply', () => {
-    const text = briefingText({ plan: { ref: 'PLAN-1', name: 'P' }, owed: ok(OWED), cards: ok([]), agents: ok([]), git: EMPTY_GIT })
+  test('the owed slot lists every owed comment in the order given, with state, wait and excerpt, never capped', () => {
+    const text = owedListSlot(ok(OWED))
     expect(text).toContain('DX-5075 Some card, comment 17031 from Dan [Sent, waiting 5 min]: "Please also cover the retry path"')
     expect(text).toContain('DX-6 Other, comment 9 from Wren [Seen, waiting 3 h]: "ok?"')
     expect(text.indexOf('comment 9 ')).toBeLessThan(text.indexOf('comment 17031'))
-    expect(text.indexOf('comment 9 ')).toBeLessThan(text.indexOf('Your plan is'))
-    expect(text).toContain('POST /api/issues/<card>/comments/<commentId>/reply')
-    expect(text).toContain('phase "ack" and your short acknowledgement as body; skip this for one that is Seen')
-    expect(text).toContain('phase "reply" and the answer as body')
-  })
-
-  test('says none owed, and says a failed owed-comments read as a failure, never as none', () => {
-    const base = { plan: null, cards: ok([]), agents: ok([]), git: EMPTY_GIT }
-    expect(briefingText({ ...base, owed: ok([]) })).toContain('Comments you still owe an answer: none.')
-    const failed = briefingText({ ...base, owed: { ok: false, reason: 'http 503' } })
-    expect(failed).toContain('Comments you still owe an answer: NOT KNOWN, the read failed (http 503).')
-    expect(failed).not.toContain('owe an answer: none')
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...OWED[0]!, commentId: 1000 + i }))
+    expect(owedListSlot(ok(many)).split('; ')).toHaveLength(30)
   })
 })
 
@@ -311,6 +269,47 @@ for (const surface of SURFACES) {
       expect((await $.classic.PreCompact(PRE('auto'))).block).toBeUndefined()
     })
 
+    // CP-343: the dashboard answers every accepted main-agent ready with its release, a session with no handshake included (PBLM-7550); the plugin takes it from the answer whether or not the
+    // stream also carries it, and one release id compacts once
+    const API = 'mcp__plugin_50arms_platform__50arms_api'
+    const READY_PATH = '/api/plan-sessions/me/compaction-ready'
+    const answersReady = (on: any, releaseId: string) =>
+      on('tool.call', { tool: API }, (_$: any, e: any) => (e.path === READY_PATH ? ({ result: {}, text: JSON.stringify({ ok: true, status: 200, body: { release_id: releaseId, release_mode: 'compact', release_expires_at: new Date(CLOCK_START + 60_000).toISOString() } }), isError: false } as any) : undefined))
+    const saysReady = ($: any) => $.tool.call({ tool: API, method: 'POST', path: READY_PATH } as any)
+
+    test('a session under no handshake whose agent says ready compacts once at its turn end, from the release the ready answered', async ($, on) => {
+      answersReady(on, 'answer-1')
+      const d = await started($, on)
+      d.world.files[CONTROL_FILE] = fileText(null)
+      await $.turn.start(START)
+      await saysReady($)
+      expect(compactRuns(d)).toEqual([])
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(compactRuns(d)).toHaveLength(1)
+      await $.turn.start(START)
+      await $.turn.complete(TURN)
+      await d.clock.advance(10_000)
+      expect(compactRuns(d)).toHaveLength(1)
+    })
+
+    test('a release both the ready answer and the live stream carry compacts once', async ($, on) => {
+      answersReady(on, 'ready-1')
+      const d = await started($, on)
+      d.world.files[CONTROL_FILE] = fileText(gateControl())
+      await $.turn.start(START)
+      await saysReady($)
+      // the stream's copy of the same release lands in the control file before the turn ends
+      d.world.files[CONTROL_FILE] = READY('ready-1')
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(compactRuns(d)).toHaveLength(1)
+      await $.turn.start(START)
+      await $.turn.complete(TURN)
+      await d.clock.advance(10_000)
+      expect(compactRuns(d)).toHaveLength(1)
+    })
+
     // DX-5231 / DX-5222: the main agent's compaction is started by the plugin's own /compact; the early-proposal percent is armed for the SUB-AGENTS (whose proposals are the only way they
     // compact), once, from the floor (compaction-agents.test.tsx has the rest)
     test('the plugin arms the sub-agents percent once, from the floor, however many turns follow', async ($, on) => {
@@ -324,56 +323,18 @@ for (const surface of SURFACES) {
       expect(d.envSets).toEqual([{ name: 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', value: '25' }])
     })
 
-    // DX-5314: the plugin is hot-loaded into a live session, its relay is not: a file without `agents` or `valves` keeps the main handshake and names the older relay once
-    for (const [relay, text] of Object.entries(RELAY_SHAPES)) {
-      const older = !relay.startsWith('0.1.321')
-      test(`beside relay ${relay} the ready starts /compact at the turn end${older ? ', nothing is armed, and the person is told once' : ' with no notice'}`, async ($, on) => {
-        const d = await started($, on, { stateSteps: true })
-        d.seedState('sessionCompactSeen', true)
-        d.world.files[CONTROL_FILE] = text(CLOCK_START + 60_000)
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(compactRuns(d)).toHaveLength(1)
-        expect(d.toasts).not.toContain('Compacting now: your agent said it is ready.')
-        expect(d.toasts.filter(t => t === RELAY_OLDER_NOTICE)).toHaveLength(older ? 1 : 0)
-        expect(d.toasts.some(t => t.startsWith('Compaction control unreadable'))).toBe(false)
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(d.toasts.filter(t => t === RELAY_OLDER_NOTICE)).toHaveLength(older ? 1 : 0)
-        // an older relay leaves the sub-agents' percent unarmed
-        expect(d.envSets.some((s: any) => s.name === 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE' && s.value !== undefined)).toBe(!older)
-      })
-    }
-
-    // DX-5314: the notice names an OLDER RELAY, which only a readable control without sub-agent control proves; a damaged file and a session with no control say something else, or nothing
-    for (const [name, text, unreadable] of [
-      ['a damaged file', '{"v":1,"sessionId":"x"', true],
-      ['a file written for another session', JSON.stringify({ v: 1, sessionId: 'someone-else', control: null, askedAt: null }), true],
-      ['a file with control: null (the switch is off)', JSON.stringify({ v: 1, sessionId: OWN_SESSION.session_id, control: null, askedAt: null }), false],
-    ] as const) {
-      test(`the older-relay notice is not shown for ${name}`, async ($, on) => {
-        const d = await started($, on)
-        d.world.files[CONTROL_FILE] = text
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(d.toasts).not.toContain(RELAY_OLDER_NOTICE)
-        expect(d.toasts.some(t => t.startsWith('Compaction control unreadable'))).toBe(unreadable)
-      })
-    }
-
-    test('the older-relay notice names the fix, and is shown again when the relay changes under the session', async ($, on) => {
-      expect(RELAY_OLDER_NOTICE).toContain('relay')
-      expect(RELAY_OLDER_NOTICE).toContain('/mcp')
-      expect(RELAY_OLDER_NOTICE).toContain('new session')
-      expect(RELAY_OLDER_NOTICE).toContain('sub-agent compaction is off')
-      const d = await started($, on)
-      d.world.files[CONTROL_FILE] = RELAY_SHAPES['0.1.311 (no agents, no valves)'](CLOCK_START + 60_000)
+    // CP-301: a ready beside an older platform MCP server is no /compact on a degraded path: the file is unreadable, the person is told the restart, nothing is armed
+    test('a ready in a file an older platform MCP server wrote runs no /compact and arms nothing, and the person is told the restart once', async ($, on) => {
+      const d = await started($, on, { stateSteps: true })
+      d.seedState('sessionCompactSeen', true)
+      d.world.files[CONTROL_FILE] = OLDER_RELAY_FILE(CLOCK_START + 60_000)
       await $.turn.start(START)
-      d.world.files[CONTROL_FILE] = RELAY_SHAPES['0.1.321 (agents and valves)'](CLOCK_START + 60_000)
+      await $.turn.complete(TURN)
       await $.turn.start(START)
-      d.world.files[CONTROL_FILE] = RELAY_SHAPES['0.1.317 (agents only)'](CLOCK_START + 60_000)
-      await $.turn.start(START)
-      expect(d.toasts.filter(t => t === RELAY_OLDER_NOTICE)).toHaveLength(2)
+      await $.turn.complete(TURN)
+      expect(compactRuns(d)).toHaveLength(0)
+      expect(d.envSets).toEqual([])
+      expect(d.toasts.filter(t => t.startsWith('Compaction control unreadable'))).toEqual([`Compaction control unreadable (${OLDER_REASON('mode, agents, valves')}; ${OUTDATED_SERVER_FIX}): Claude Code's own automatic compaction applies until it is fixed.`])
     })
 
     test("the agent's ready starts /compact once, at the main loop's turn end, and not before", async ($, on) => {
@@ -430,6 +391,8 @@ for (const surface of SURFACES) {
       d.stored.set('relayCursor:not-ours', { planId: 1, cursor: 'c', at: 1 })
       d.world.files[CONTROL_FILE] = READY('ready-1')
       await $.turn.complete(TURN)
+      // CP-297: the clean-up runs beside the turn's end, never in its way
+      await d.clock.settle()
       const kept = [...d.stored.keys()].filter(k => k.startsWith(USED_RELEASE_PREFIX))
       expect(kept).toHaveLength(USED_RELEASE_KEEP)
       expect(kept).toContain(usedReleaseKey(null, 'ready-1'))
@@ -635,38 +598,6 @@ for (const surface of SURFACES) {
       expect((await $.classic.PreCompact(PRE('auto'))).block).toBeUndefined()
     })
 
-    // DX-5217 / DX-5231: a process an older plugin version armed still holds CLAUDE_CODE_AUTO_COMPACT_WINDOW (the shrunken meter) or the percent after a plugin reload
-    test('a window or percent variable left by an older plugin version is cleared while the session is under the handshake', async ($, on) => {
-      const d = await started($, on, { autoCompactWindow: '400000', autocompactPct: '25', stateSteps: true })
-      d.seedState('sessionCompactSeen', true)
-      d.world.files[CONTROL_FILE] = fileText(gateControl())
-      await $.turn.start(START)
-      await $.turn.complete(TURN)
-      // the older plugin's window variable is taken back, and the percent it left is replaced by the one armed for the sub-agents (25 = 250,000 of 1,000,000)
-      expect(d.envSets).toEqual([
-        { name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', value: undefined },
-        { name: 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', value: undefined },
-        { name: 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', value: '25' },
-      ])
-      expect(d.env('CLAUDE_CODE_AUTO_COMPACT_WINDOW')).toBeUndefined()
-    })
-
-    // DX-5231: the clear is once per process: a value set after it (the percent the sub-agents are armed with, or a person's) is never wiped by a later turn
-    test('a leftover variable is cleared once per process: a value set after the first clear is never touched', async ($, on) => {
-      const d = await started($, on, { autoCompactWindow: '400000', autocompactPct: '25', stateSteps: true })
-      d.seedState('sessionCompactSeen', true)
-      d.world.files[CONTROL_FILE] = fileText(gateControl())
-      await $.turn.start(START)
-      await $.turn.complete(TURN)
-      expect(d.envSets).toHaveLength(3)
-      d.setEnv('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', '30')
-      await $.turn.start(START)
-      await $.turn.complete(TURN)
-      await $.turn.start(START)
-      expect(d.envSets).toHaveLength(3)
-      expect(d.env('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')).toBe('30')
-    })
-
     test("a person's own /compact answers a waiting ready: the plugin runs no second one at the turn's end", async ($, on) => {
       const d = await started($, on)
       d.world.files[CONTROL_FILE] = READY('ready-1')
@@ -767,24 +698,8 @@ for (const surface of SURFACES) {
       expect(compactRuns(d)).toHaveLength(2)
     })
 
-    // DX-5314: the incident itself: the agent's ready landed after the turn had ended, beside a relay that sends no sub-agent control (`subagents: null`); only the idle check can start it
-    for (const relay of ['0.1.311 (no agents, no valves)', '0.1.317 (agents only)'] as const) {
-      test(`beside relay ${relay} a ready that lands while no turn is running starts the compaction at the next idle check`, async ($, on) => {
-        const d = await started($, on, { stateSteps: true })
-        d.seedState('sessionCompactSeen', true)
-        d.world.files[CONTROL_FILE] = RELAY_SHAPES[relay](CLOCK_START - 1)
-        await $.turn.start(START)
-        await $.turn.complete(TURN)
-        expect(compactRuns(d)).toHaveLength(0)
-        d.world.files[CONTROL_FILE] = RELAY_SHAPES[relay](CLOCK_START + 120_000)
-        await d.clock.advance(5_000)
-        expect(compactRuns(d)).toHaveLength(1)
-        expect(d.toasts).not.toContain('Compacting now: your agent said it is ready.')
-      })
-    }
-
     test('a session with no control file keeps a variable it did not set', async ($, on) => {
-      const d = await started($, on, { autoCompactWindow: '400000', autocompactPct: '25' })
+      const d = await started($, on, { autocompactPct: '25' })
       await $.turn.start(START)
       await $.turn.complete(TURN)
       expect(d.envSets).toEqual([])
@@ -796,12 +711,12 @@ for (const surface of SURFACES) {
       expect((await $.classic.PreCompact(PRE('auto', { agent_id: 'a1' }))).block).toBe(HELD_REASON)
     })
 
-    test('a compaction in the middle of a turn carries the resume briefing beside the registry text, on the next tool result', async ($, on) => {
+    test('a compaction in the middle of a turn carries the briefing beside the bundle text, with the slots filled, on the next tool result', async ($, on) => {
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       on('classic.SessionStart', () => ({}) as any)
       const d = dashboard(on)
       d.world.agents = [
-        { id: 'a1', type: '50arms:worker-sonnet-high', description: 'Build the thing', status: 'running' },
+        { id: 'a1', type: 'general-purpose', description: 'Build the thing', status: 'running' },
         { id: 'a2', type: 'Explore', description: 'Done already', status: 'completed' },
       ]
       d.world.gitStatus = { exitCode: 0, stdout: '## card/x...origin/card/x [ahead 2]\n M a.ts\n' }
@@ -809,16 +724,15 @@ for (const surface of SURFACES) {
       await $.prompt.submit({ text: 'go' })
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: OWN_SESSION.session_id })
       const tool = await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
-      const told = tool.context!.slice(1)
+      const told = tool.context!
       expect(told).toHaveLength(1)
-      const [registry, briefing] = told[0]!.split('\n')
-      expect(registry).toBe(EVENT_TEXT('after_compaction'))
-      expect(briefing).toContain('[50 ARMS] Your conversation was just compacted.')
-      expect(briefing).toContain('Sub-agents still running (they carried on through the compaction): a1 (50arms:worker-sonnet-high) Build the thing.')
-      expect(briefing).not.toContain('a2')
-      expect(briefing).toContain('(branch card/x): 1 uncommitted path, 2 unpushed commits.')
+      expect(told[0]!.startsWith(EVENT_TEXT('after_compaction'))).toBe(true)
+      expect(told[0]).toContain(COMPACTED_MARK)
+      expect(told[0]).toContain('a1 (general-purpose) Build the thing')
+      expect(told[0]).not.toContain('Done already')
+      expect(told[0]).toContain('(branch card/x): 1 uncommitted path, 2 unpushed commits')
       // told once
-      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(1)
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)
     })
 
     test('a briefing source that fails is named in the briefing and takes nothing else with it', async ($, on) => {
@@ -829,9 +743,9 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       await $.prompt.submit({ text: 'go' })
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: OWN_SESSION.session_id })
-      const told = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context!.slice(1)[0]!
-      expect(told).toContain('Work not pushed: not known (git status exited 128).')
-      expect(told).toContain('Sub-agents running: none.')
+      const told = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context![0]!
+      expect(told).toContain('git status exited 128')
+      expect(told).toContain('Sub-agents running: none running')
     })
 
     test('a compaction briefing lists the owed comments the dashboard names, and says a failed read as a failure', async ($, on) => {
@@ -842,12 +756,13 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       await $.prompt.submit({ text: 'go' })
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: OWN_SESSION.session_id })
-      const told = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context!.slice(1)[0]!
+      const told = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context![0]!
       expect(told).toContain('DX-5075 Some card, comment 17031 from Dan [Sent, waiting 2 min]: "Cover retry too"')
       d.world.reportReplies['GET /api/plan-sessions/me/owed-comments'] = { status: 503, body: { error: 'down' } }
       await $.classic.SessionStart({ source: 'compact', cwd: '/work', session_id: OWN_SESSION.session_id })
-      const failed = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context!.slice(1)[0]!
-      expect(failed).toContain('Comments you still owe an answer: NOT KNOWN, the read failed')
+      const failed = (await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context![0]!
+      expect(failed).toContain('NOT KNOWN')
+      expect(failed).not.toContain('Cover retry too')
     })
 
     test('a startup or resume carries no briefing', async ($, on) => {
@@ -855,7 +770,7 @@ for (const surface of SURFACES) {
       const d = dashboard(on)
       await startSession($, d, surface)
       const first = await $.prompt.submit({ text: 'go', source: 'startup' } as any)
-      expect(first.context!.join('\n')).not.toContain('Your conversation was just compacted')
+      expect(first.context!.join('\n')).not.toContain(COMPACTED_MARK)
     })
   })
 }

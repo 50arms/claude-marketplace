@@ -45,7 +45,8 @@ test("R-1 / R-2: the relay's one outside call is plan_events_wait on the plugin'
 
   for (const [name, src] of relaySources()) {
     assert.doesNotMatch(src, /\$\.process\b|child_process|\bspawn\b|\bexec(Sync|File)?\(/, `${name} starts no process`);
-    assert.doesNotMatch(src, /node:fs|\bfs\b|writeFile|readFile|mkdir|\bunlink|\brename/, `${name} touches no file`);
+    // a file rename is a call (`rename(`, `renameSync(`); the bare word also names a session title rename (`renameScope`), which touches no file
+    assert.doesNotMatch(src, /node:fs|\bfs\b|writeFile|readFile|mkdir|\bunlink|\brename(Sync)?\(/, `${name} touches no file`);
     assert.doesNotMatch(src, /process\.env|process\.pid|process\.kill/, `${name} reads no process state`);
   }
 

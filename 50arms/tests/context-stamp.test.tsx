@@ -1,10 +1,11 @@
 import "./run-tests-with-npm-test.generated"
-// DX-4234: the model's time stamp, on each prompt and after each tool call (PBLM-1915: both, as the bash hook did). The text is pure
-// (hooks/context/stamp.ts, exact here with an explicit UTC offset); the hooks are checked as the engine runs them, on both surfaces.
+// DX-4234 / CP-146: the model's time stamp, on each prompt and on no tool call (CP-52, DEC-793: PBLM-1915's stamp after every call told the model nothing new and every later model call re-read it). The text is pure
+// (hooks/context/stamp.ts, exact here with an explicit UTC offset); the hooks are checked as the engine runs them, on both surfaces. The stamp is the plugin's own line, told first among a prompt's entries: no bundle text and no slot,
+// so a session that cannot read the bundle (signed out) has it too.
 import { describe, expect } from 'claude-code/testing'
 
 import { stamp } from '../hooks/context/stamp'
-import { test, SURFACES, dashboard, startSession } from './plan-kit'
+import { test, SURFACES, TOLD, dashboard, startSession } from './plan-kit'
 
 // 2026-09-28 07:12:03 UTC is 01:12:03 at -06:00
 const T0 = Date.UTC(2026, 8, 28, 7, 12, 3)
@@ -71,41 +72,51 @@ for (const surface of SURFACES) {
       expect(second.context![0].endsWith(' +7s')).toBe(true)
     })
 
-    test('tool.call: a finished call carries the stamp after its result', async ($, on) => {
+    test("a signed-out session's prompt carries the stamp too: it is the plugin's own line, and no bundle is read for it", async ($, on) => {
+      const d = dashboard(on, { connected: false, signedOut: 'signed-out' })
+      await startSession($, d, surface)
+      const r = await $.prompt.submit({ text: 'hello' })
+      expect(r.context).toHaveLength(1)
+      expect(r.context![0]).toMatch(FULL)
+      expect(d.contextReads).toEqual([])
+    })
+
+    test('tool.call: a finished call, an errored one and a denied one carry no stamp, however long the session has run', async ($, on) => {
       const d = dashboard(on, { connected: false })
-      on('tool.call', () => ({ result: { ok: true }, text: 'done' }) as any)
+      let answer: any = { result: { ok: true }, text: 'done' }
+      on('tool.call', () => answer)
       await startSession($, d, surface)
       const r = await $.tool.call({ tool: 'Bash', command: 'echo hi' } as any)
       expect(r.text).toBe('done')
-      expect(r.context).toHaveLength(1)
-      expect(r.context![0]).toMatch(FULL)
-    })
-
-    test('tool.call: an errored result carries it too (every tool call), a denied call does not', async ($, on) => {
-      const d = dashboard(on, { connected: false })
-      let answer: any = { result: undefined, isError: true, text: 'boom' }
-      on('tool.call', () => answer)
-      await startSession($, d, surface)
+      expect(r.context).toHaveLength(0)
+      await d.clock.advance(3_600_000)
+      expect((await $.tool.call({ tool: 'Bash', command: 'echo hi' } as any)).context).toHaveLength(0)
+      answer = { result: undefined, isError: true, text: 'boom' }
       const errored = await $.tool.call({ tool: 'Bash', command: 'false' } as any)
       expect(errored.isError).toBe(true)
-      expect(errored.context).toHaveLength(1)
+      expect(errored.context).toHaveLength(0)
       answer = { deny: 'not allowed' }
-      const denied = await $.tool.call({ tool: 'Bash', command: 'rm' } as any)
-      expect(denied.context).toBeUndefined()
+      expect((await $.tool.call({ tool: 'Bash', command: 'rm' } as any)).context).toBeUndefined()
     })
 
-    test('a prompt and a tool call share one clock: the delta counts from whichever came last', async ($, on) => {
+    test('a sub-agent tool call carries no stamp either', async ($, on) => {
+      const d = dashboard(on, { connected: false })
+      on('tool.call', () => ({ result: {}, text: 'done' }) as any)
+      await startSession($, d, surface)
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as any)).context).toHaveLength(0)
+    })
+
+    test('a tool call between two prompts does not move the clock: the delta counts from the previous prompt', async ($, on) => {
       const d = dashboard(on, { connected: false })
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
       await startSession($, d, surface)
       await $.prompt.submit({ text: 'go' })
       await d.clock.advance(12_000)
-      const tool = await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
-      expect(tool.context![0]).toMatch(TIME_ONLY)
-      expect(tool.context![0].endsWith(' +12s')).toBe(true)
+      expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as any)).context).toHaveLength(0)
       await d.clock.advance(3_000)
       const next = await $.prompt.submit({ text: 'more' })
-      expect(next.context![0].endsWith(' +3s')).toBe(true)
+      expect(next.context![0]).toMatch(TIME_ONLY)
+      expect(next.context![0].endsWith(' +15s')).toBe(true)
     })
 
     test('a task notification is stamped like a typed prompt', async ($, on) => {
@@ -138,7 +149,7 @@ for (const surface of SURFACES) {
       expect(second.context![0]).toMatch(TIME_ONLY)
     })
 
-    test('two tool results landing together stamp in the order the start was taken: the one with the start carries the date', async ($, on) => {
+    test('a tool result that carries the start has no stamp, and the next prompt is stamped with the date', async ($, on) => {
       const d = dashboard(on, { connected: true })
       on('classic.SessionStart', () => ({}) as any)
       on('tool.call', () => ({ result: {}, text: 'done' }) as any)
@@ -146,10 +157,11 @@ for (const surface of SURFACES) {
       await $.session.start({ ...SESSION_START, surface: surface === 'desktop' ? null : surface } as any)
       await d.clock.settle()
       const [first, second] = await Promise.all([$.tool.call({ tool: 'Bash', command: 'a' } as any), $.tool.call({ tool: 'Bash', command: 'b' } as any)])
-      expect(first.context).toHaveLength(2)
-      expect(first.context![0]).toMatch(FULL)
-      expect(second.context).toHaveLength(1)
-      expect(second.context![0]).toMatch(TIME_ONLY)
+      expect(first.context).toEqual([TOLD('session_start')])
+      expect(second.context).toHaveLength(0)
+      const prompt = await $.prompt.submit({ text: 'hello' })
+      expect(prompt.context).toHaveLength(1)
+      expect(prompt.context![0]).toMatch(FULL)
     })
   })
 }

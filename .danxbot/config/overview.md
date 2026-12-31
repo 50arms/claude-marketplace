@@ -13,7 +13,8 @@ auto-update to whatever VERSION each plugin advertises.
   rules/*.md                    # always-on rule files
   agents/*.md                   # subagent definitions
 .claude-plugin/marketplace.json # declares every plugin dir (source of truth)
-scripts/publish.sh              # bump version + commit + push
+Makefile                        # the delivery commands: the six checks, `bump` (before the merge), `deliver` (after it)
+scripts/bump.mjs, scripts/deliver.mjs   # what `make bump` and `make deliver` run
 ```
 
 ## How distribution works (the load-bearing fact)
@@ -27,7 +28,9 @@ edit→bump→ship flow is in `workflow.md`.
 ## Runtime
 
 This repo is a **host-mode** danxbot connected repo. The worker runs on the
-operator host (`make launch-worker-host BOARD=claude-plugins-main`) so it
-inherits the operator's `git@github-newms87` SSH key — the credential that
-pushes to `origin/main`. There is no Docker worker for this repo (a
-container would lack the SSH key).
+operator host (`make launch-worker-host BOARD=claude-plugins-main`). A card
+reaches `origin/main` only through `npm run deliver`: the delivery runner, which
+runs on the operator host with the operator's `git@github-newms87` SSH key,
+runs the checks that the steps of the board's delivery profile name on the batch
+and pushes it. There is no Docker worker for this repo (a container would lack the
+SSH key).

@@ -35,20 +35,24 @@ server or long-running process for this repo.
   Docker test image, copies the checkout in, and runs the node suites
   (`node --test`) then each plugin's function-hook tests (`claude plugin test`) in
   that container (DX-5648). Never run a test file any other way (it refuses).
-- `package.json` exposes `npm test [-- <test files>]` (above) and the publish wrappers:
-  - `npm run publish:patch|minor|major` → `./scripts/publish.sh <bump>`
-- `./scripts/publish.sh <patch|minor|major> [plugin ...]` — bumps the
-  `version` field in each edited plugin's `.claude-plugin/plugin.json`,
-  commits the bump. Inside an agent worktree it detects
-  `DANX_AGENT_WORKTREE` and **skips its push** (finalize owns the push).
-- `bash "$DANX_SCRIPTS_DIR/agent-finalize.sh" <agent> <CARD-ID> "<title>" "<bullet>" ...`
-  — the unconditional last step before the dispatch-complete call: squashes the
-  branch onto `origin/main` and pushes. Prints `PUSHED <sha>` on success.
+- `package.json` exposes `npm test [-- <test files>]` (above).
+- The root `Makefile` holds the repo's delivery commands: a target per batch check
+  (`make frontmatter-lint|worker-core-pin|general-audience|line-endings|hooks-modules|injection-budget|tests`),
+  `make bump RELEASE_SIZE=<patch|minor|major>` (raises the `version` of each plugin the batch
+  changed; the delivery runner runs it before the merge and commits what it changed) and
+  `make deliver MERGED_BRANCH=main` (brings this machine onto the merged commit; the runner
+  runs it after the merge). A builder runs none of them to ship a change.
+- `make live-check CARD=<CARD-ID>` runs a card's pushed plugin in every desktop session on
+  the machine; `make live-check-end` puts `main` back (CLAUDE.md, "Live-checking a plugin change").
+- `npm run deliver -- ID=<CARD-ID> TITLE='<commit title>' RETRO_FILE=<retro json>`
+  — the only way a card reaches `main`: registers the pushed `card/<CARD-ID>` with the
+  delivery runner, which runs the batch checks on the batch and moves
+  `main` itself. Prints `STACKED <sha> delivering` on success. `npm run batch-fix-done` and
+  `npm run add-worktree` are the install's other agent commands, from the same script.
 
 ## The load-bearing rule
 
 The marketplace loader diffs each plugin's `version` field, not commit
-shas. **Any edit to a plugin's `skills/`, `rules/`, or `agents/` files must
-be followed by a version bump via `publish.sh` for that plugin**, or the
-change ships to zero consumers even though it's on GitHub. See
-`.danxbot/config/workflow.md` for the full edit → bump → finalize sequence.
+shas. **Any edit to a plugin's `skills/`, `rules/`, or `agents/` files ships only with
+a version bump**, which the delivery runner makes (`make bump`) when it merges the batch: a
+builder never bumps by hand. See `.danxbot/config/workflow.md` for the full edit → deliver sequence.

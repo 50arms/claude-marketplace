@@ -6,6 +6,9 @@
 // and the latest `finishedAt` stands only while no activity is later than it by more than the server's resume grace (10 s): a sub-agent
 // resumed after its finish (SendMessage) reopens its row with its next report, and a late write of an earlier finish never closes it.
 
+import { subagentKey } from '../compaction/subagent-key'
+import { reportedLabel } from './label'
+
 export const ACTIVITY_PATH = '/api/plan-sessions/me/activity'
 
 export type ActivityChange = {
@@ -44,11 +47,30 @@ export function agentRow(activityId: string, agentType: string | null, at: numbe
   return row('agent', activityId, agentType, null, at, finishedAt)
 }
 
+// The report of a new process's live sub-agents that 50 Arms is still owed: when the process started, how many tries failed, and whether the person was told of one.
+export type LiveAgentsReport = { processStartedAt: number; tries: number; told: boolean } | null
+export const liveAgentsReportOf = (processStartedAt: number): LiveAgentsReport => ({ processStartedAt, tries: 0, told: false })
+
+// A try with no answer within this has failed, and the next one is due.
+export const LIVE_AGENTS_DEADLINE_MS = 3_000
+export const REPORT_RETRY_MS = 2_000
+export const REPORT_RETRY_MAX_MS = 60_000
+
+// The wait after failed try number `tries` (1 for the first) of a report owed until 50 Arms takes it: doubled each time, up to the longest.
+export const reportWaitMs = (tries: number): number => Math.min(REPORT_RETRY_MS * 2 ** (tries - 1), REPORT_RETRY_MAX_MS)
+
+// The body that names the sub-agents this process has alive by their activity ids (`agent-<id>`), from the bare ids the engine gives: the dashboard ends every open sub-agent row of the
+// session it leaves out (an empty list ends them all) that showed no sign of life since `processStartedAt`, so a copy that lands late ends no sub-agent this process runs. Sent only by a new process: inside
+// one process (a /clear, a /compact) a background sub-agent is still alive whether this plugin saw it or not.
+export function liveAgentsBody(runningBareIds: readonly string[], processStartedAt: number): { liveAgents: string[]; processStartedAt: number } {
+  return { liveAgents: runningBareIds.map(subagentKey), processStartedAt }
+}
+
 // One background shell, keyed by its background task id: the id the Bash result names (`backgroundTaskId`) is the id the engine's
 // `background_tasks` snapshot lists it under (observed live), which is what lets a Stop close it. `label`: the
-// shell call's redacted description (label.ts `labelOf`) on its start; null on its end, which keeps the start's.
+// shell call's redacted description (label.ts `labelOf`), cut to the longest a row carries, on its start; null on its end, which keeps the start's.
 export function shellRow(taskId: string, label: string | null, at: number, finishedAt: number | null): ActivityChange {
-  return row('bash', taskId, null, label, at, finishedAt)
+  return row('bash', taskId, null, label === null ? null : reportedLabel(label), at, finishedAt)
 }
 
 // The shells this session opened that the snapshot no longer lists as running: they ended (the engine's list holds only work in flight).

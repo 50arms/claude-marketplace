@@ -35,7 +35,8 @@ describe('a sign-in the model started while connecting to a card', () => {
     await startSession($, d, 'desktop')
     await $.tool.call(CARD_CALL)
     await d.clock.settle()
-    expect(connectCalls(d)[0].args).toEqual({ target: 'DX-9', title: 'Tendai: DX-9 A one-off card' })
+    // the desktop model connect carries the thread's real title as the app holds it, never the title the model claimed
+    expect(connectCalls(d)[0].args).toEqual({ target: 'DX-9', title: 'PLAN-23 Agent mode' })
     d.world.signIn.approved = true
     await d.clock.advance(45_000)
     await d.clock.settle()

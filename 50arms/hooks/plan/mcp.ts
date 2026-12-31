@@ -1,3 +1,4 @@
+import { validAppVersion } from '../context/app-version'
 import { approvalRequestOf } from './approval'
 import { ERROR_BODY_MAX, KEY_REVOKED_HALT, SIGNED_OUT_MARK, SIGNED_OUT_PATTERN } from './config'
 
@@ -10,6 +11,13 @@ const SERVER_NOT_CONNECTED = /\$\.mcp\.call: no connected MCP tool/
 
 export function isServerNotConnected(message: string): boolean {
   return SERVER_NOT_CONNECTED.test(message)
+}
+
+// The engine's refusal of a call made before it has tied its process to the session, as at a session's start.
+const SESSION_NOT_BOUND = /no session is bound in this process/
+
+export function isSessionNotBound(message: string): boolean {
+  return SESSION_NOT_BOUND.test(message)
 }
 
 export function mcpText(r: any): string {
@@ -25,12 +33,20 @@ export function connectedPlanOf(outcome: ToolOutcome): { id: number; name: strin
   return typeof session?.planId === 'number' ? { id: session.planId, name: typeof session.planName === 'string' ? session.planName : '' } : null
 }
 
+// the stand-alone card a session_connect answer says the session holds now (`session.cardId`, the card's own id, which can differ from the id the call typed: its case or board prefix); null for anything else (a refusal, a leave, a plan)
+export function connectedCardOf(outcome: ToolOutcome): string | null {
+  const cardId = outcome.ok ? outcome.body?.session?.cardId : undefined
+  return typeof cardId === 'string' && cardId !== '' ? cardId : null
+}
+
 // A tool's result as 50arms_api and session_connect word it: JSON text `{ok, status, body}` (pretty-printed),
 // where a server refusal is `ok: false` and is NEVER an error result. Only a thrown call is an error:
 // argument validation, an outdated MCP, a 5xx. So an `isError` result carries plain text, and anything
 // that is not an envelope is a failure here, never a success.
-// `replyFile`: the MCP sent 50arms_api's answer as a file (over its 100,000-character limit: `{ok, status, reply_file: {path, ...}}` and no `body`); `body` is then undefined until a reader reads that file.
-export type ToolOutcome = { ok: boolean; status: number; body: any; replyFile?: string }
+// `replyFile` and `replySha256`: the MCP sent 50arms_api's answer as a file (the call asked for one with `reply_to_file`, or the answer was over the MCP's 40,000-character inline limit: `{ok, status, reply_file: {path, sha256, ...}}` and no `body`); `body` is then undefined until a reader reads that file and checks it against the sha256.
+// `appVersion`: the dashboard's app version, which the MCP copies from the `X-50Arms-Version` response header into the envelope's `app_version`; absent when the answer has none or a value that is no `major.minor.patch`.
+// `role`: the session's role a connect reply carries beside its `body` (`connectReplyWithRole`), as the reply gave it; absent when the reply has none. `cardPoliciesError`: the reply's line saying why it left the card's policy parts out of `role`; absent when it did not.
+export type ToolOutcome = { ok: boolean; status: number; body: any; replyFile?: string; replySha256?: string; appVersion?: string; role?: unknown; cardPoliciesError?: unknown }
 
 // An MCP tool result's envelope: api() and the band's session_connect calls use it.
 export function toolOutcome(r: any): ToolOutcome {
@@ -63,8 +79,13 @@ export function textOutcome(text: string, isError: boolean): ToolOutcome {
     return { ok: false, status: 0, body: { error: `the tool answered no {ok, status, body}: ${text.slice(0, ERROR_BODY_MAX)}` } }
   }
   const status = typeof parsed.status === 'number' ? parsed.status : 0
-  if (parsed.body === undefined && typeof parsed.reply_file?.path === 'string') return { ok: parsed.ok, status, body: undefined, replyFile: parsed.reply_file.path }
-  return { ok: parsed.ok, status, body: parsed.body }
+  const appVersion = validAppVersion(parsed.app_version)
+  const version = appVersion === undefined ? {} : { appVersion }
+  if (parsed.body === undefined && typeof parsed.reply_file?.path === 'string') {
+    const sha = typeof parsed.reply_file.sha256 === 'string' ? { replySha256: parsed.reply_file.sha256 } : {}
+    return { ok: parsed.ok, status, body: undefined, replyFile: parsed.reply_file.path, ...sha, ...version }
+  }
+  return { ok: parsed.ok, status, body: parsed.body, ...version, ...(parsed.role === undefined ? {} : { role: parsed.role }), ...(parsed.card_policies_error === undefined ? {} : { cardPoliciesError: parsed.card_policies_error }) }
 }
 
 // What a refusal says: the server's own message (or error), and for plan_mismatch which plan the
@@ -85,12 +106,19 @@ export function isSignedOut(o: ToolOutcome): boolean {
 
 // The agent gate. A session must hold a team agent before it reads a plan or a card, and two things say it holds none.
 // The MCP's own halt: once `session_connect` answered that no agent can be signed in as, every other dashboard call answers that block as an
-// error result (`{state, instruction, ...}` as JSON, status 0) until a `session_connect` holds one. And the dashboard's own 403 for a
-// session whose agent was released (the session ended and came back): the envelope's body is `{error, state, instruction}`.
+// error result (`{state, policies, ...}` as JSON, status 0) until a `session_connect` holds one. And the dashboard's own 403 for a
+// session whose agent was released (the session ended and came back): the envelope's body is `{error, state, policies}`.
 // The state when the outcome is either, else null.
 export type AgentBlock = 'agent_needed' | 'agent_limit_reached' | 'agent_not_held'
 const AGENT_BLOCKS: readonly string[] = ['agent_needed', 'agent_limit_reached', 'agent_not_held']
 export function agentBlockOf(o: ToolOutcome): AgentBlock | null {
+  return agentRefusalOf(o)?.state ?? null
+}
+
+// The agent gate's refusal itself, with the server's `instruction` and the cap it names: the same answer `agentBlockOf` reads the state from.
+// The words arrive as `policies[]` (`{key, text}`), never as an `instruction`, which a refusal need not carry
+export type AgentRefusal = { state: AgentBlock; [field: string]: unknown }
+export function agentRefusalOf(o: ToolOutcome): AgentRefusal | null {
   if (o.ok) return null
   let refusal: any
   if (o.status === 0) {
@@ -105,8 +133,8 @@ export function agentBlockOf(o: ToolOutcome): AgentBlock | null {
   } else {
     return null
   }
-  if (refusal === null || typeof refusal !== 'object' || typeof refusal.instruction !== 'string') return null
-  return AGENT_BLOCKS.includes(refusal.state) ? (refusal.state as AgentBlock) : null
+  if (refusal === null || typeof refusal !== 'object' || typeof refusal.state !== 'string') return null
+  return AGENT_BLOCKS.includes(refusal.state) ? (refusal as AgentRefusal) : null
 }
 
 // who revoked the key, when the text is the MCP's stop halt for a key a person revoked (see KEY_REVOKED_HALT); null for
