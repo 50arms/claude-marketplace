@@ -333,7 +333,7 @@ describe('the decision table', () => {
 
 describe('the program a repo worktree command runs under', () => {
   const ENV = { ProgramFiles: 'C:\\Program Files', programFilesX86: 'C:\\Program Files (x86)', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }
-  const BASH = ['bash', 'scripts/50arms-command.sh', 'add-worktree', 'ID=AB-7']
+  const BASH = ['bash', '.50arms/50arms-command.sh', 'add-worktree', 'ID=AB-7']
 
   test('the candidates come from the environment only, in order, and an unset folder names none', () => {
     expect(gitBashCandidates(ENV)).toEqual(['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe', 'C:\\Users\\u\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'])
