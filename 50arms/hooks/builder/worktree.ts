@@ -109,7 +109,7 @@ export const isBelowFolder = (path: string, folder: string): boolean => {
   return !file.split('/').some(part => part === '.' || part === '..') && file.startsWith(`${plain(folder)}/`)
 }
 
-const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
+const CARD_BRANCH = new RegExp(`^card/(${CARD_ID.source})$`, 'u')
 
 // the card whose branch the session stands on, when it is another card's
 export const otherCardOf = (standing: Standing, card: string): string | null => {

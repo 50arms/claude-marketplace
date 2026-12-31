@@ -226,7 +226,30 @@ describe('a brief', () => {
   })
 })
 
+// CP-337: the card ids 50 Arms accepts, and so the ones a brief may name
+describe('the card a structured brief names', () => {
+  for (const id of ['CP-200', 'A1-7', 'JOB-DX-10476', 'DX-1-IMPORT', 'DX-1-IMPORTED-3', 'JOB-DX-5-IMPORT-2'])
+    test(`${id} is read as a card id`, () => {
+      expect(briefOf(brief({ card: id }))).toMatchObject({ brief: { target: { kind: 'card', id } } })
+    })
+
+  for (const id of ['job-dx-5', 'JOB-DX', 'JOB-JOB-DX-5', 'DX-1-FOO', 'DX-1 ', 'card/DX-1'])
+    test(`${JSON.stringify(id)} is refused as no card id`, () => {
+      expect(briefOf(brief({ card: id }))).toEqual({ refuse: '"card" is not a card id (for example ABC-12)' })
+    })
+})
+
 describe('a start with a structured brief', () => {
+  // CP-337
+  test("that names a Job card starts the sub-agent with the Job card's instruction in its system prompt", async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, { instruction: async (_profile, query) => ({ instruction: `The card ${query.card}.`, tools: TOOLS_ANSWER, hints: HINTS }) })
+    const { out } = await agentCall(types, env, w, call({ prompt: brief({ card: 'JOB-DX-10476' }) }))
+    expect(out.deny).toBeUndefined()
+    expect(w.started.map(s => s.subagentType)).toEqual([nth(1, 'work-job-dx-10476')])
+    expect(w.registered[0].prompt).toContain('The card JOB-DX-10476.')
+  })
+
   // the regression test: on the released plugin the engine denied this start as naming no agent it can dispatch
   test('starts a sub-agent: the engine records one start of its type and the call is answered with it, not denied', async () => {
     const types = fresh()
