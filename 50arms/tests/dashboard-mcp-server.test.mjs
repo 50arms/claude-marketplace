@@ -747,6 +747,7 @@ describe("the launcher process", () => {
     await first.closed;
     await until(() => recordedVersionOrNull(env) === B, "the refresh recorded the publish");
     await until(() => stages().length === 0 && readdirSync(path.join(dataDir, "dashboard-mcp", A, ".leases")).length === 0, "the refresh child is done");
+    const asked = registry.requests().length;
     const next = runAsync();
     let stdout = "";
     next.child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -754,7 +755,8 @@ describe("the launcher process", () => {
     await next.closed;
     assert.equal(stdout, `ran ${B}`, "the next start runs the newly published version");
     assert.equal(next.stderr(), "");
-    await until(() => readdirSync(path.join(dataDir, "dashboard-mcp", B, ".leases")).length === 0, "the next start's refresh is done");
+    // its refresh leases B before it asks the registry: an empty lease folder alone also means "not started yet", and a child that writes while the folder is removed fails the removal
+    await until(() => registry.requests().length > asked && readdirSync(path.join(dataDir, "dashboard-mcp", B, ".leases")).length === 0, "the next start's refresh is done");
   });
 
   test("DX-5314: a refresh that fails after the launcher exited writes ONE line to refresh.log, and the NEXT launcher prints it to its stderr", async () => {
