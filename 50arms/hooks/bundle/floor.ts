@@ -1,5 +1,6 @@
 import { diskFaultLine, floorsUnavailableLine } from '../context/disk'
 import { missingNodeLine } from '../context/node'
+import { tokenLeakFault } from '../context/token-leak'
 import { STALE_MCP_FIX, delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
 import { machineRegisteredNote } from '../plan/registration'
 import { permissionExpiredNote, revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from '../plan/notes'
@@ -76,7 +77,7 @@ export const isLateLine = (text: string): boolean => LATE_OPENINGS.some(opening 
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
 // (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the disk
-// check's fault lines). Each is reported under `session.bind` (set once in `floorLines`).
+// check's fault lines, the failed token leak check). Each is reported under `session.bind` (set once in `floorLines`).
 const slot = (name: string): string => `{{slot:${name}}}`
 
 export type NoticeReason =
@@ -84,7 +85,7 @@ export type NoticeReason =
   | 'revoke_note' | 'revoke_note_failed'
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
   | 'permission_expired' | 'machine_registered'
-  | 'report_failed' | 'disk_check_failed' | 'disk_floors_unavailable' | 'node_missing'
+  | 'report_failed' | 'disk_check_failed' | 'disk_floors_unavailable' | 'node_missing' | 'token_leak_check_failed'
   | 'card_type_base'
 
 const NOTICES: { reason: NoticeReason; text: string }[] = [
@@ -108,6 +109,7 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
   { reason: 'node_missing', text: missingNodeLine(slot('node_path')) },
+  { reason: 'token_leak_check_failed', text: tokenLeakFault(slot('reason')) },
   { reason: 'card_type_base', text: CARD_TYPE_BASE },
 ]
 

@@ -1,8 +1,8 @@
 ---
 id: topic.plugin-own-texts
 type: Topic
-title: "The texts the plugin still computes and tells itself: finished sub-agents, session start, the disk notice and the rebase notice"
-summary: "A few agent texts stay in the plugin because the policy catalog has no event or slot for them. This page covers each one, the dashboard server names, the machine disk notice and the rebase notice."
+title: "The texts the plugin still computes and tells itself: finished sub-agents, session start, the disk notice, the Windows memory leak and the rebase notice"
+summary: "A few agent texts stay in the plugin because the policy catalog has no event or slot for them. This page covers each one, the dashboard server names, the machine disk notice, the Windows memory leak message and the rebase notice."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
@@ -11,13 +11,13 @@ why_it_matters: "Most agent texts live in 50 Arms as behavior policies. The few 
 rules:
   - "The texts on this page are the ones the plugin computes and tells itself. A text moves to the bundle wherever the policy catalog has its event and slots."
   - "The Finished head is the plugin's own text: the bundle's subagent.stop texts follow it."
-  - "The disk notice and the rebase notice keep their own words in the plugin, because the policy catalog does not carry them."
+  - "The disk notice, the Windows memory leak message and the rebase notice keep their own words in the plugin, because the policy catalog does not carry them."
   - "Only the usage-pacing calls ask which dashboard server the session has. Every other call uses the plugin's own server."
 watch_out_for:
   - "The disk notice keeps the plugin's own words, but its measured free bytes also fill the disk_free slot for a bundle text attached to tool.after. Change the bundle text, never the notice's wording here."
   - "Whether a tool.call fires inside a sub-agent in a real session is UNVERIFIED live."
 provenance:
-  cards: [CP-1, CP-108, CP-144, CP-146, DX-7767]
+  cards: [CP-1, CP-108, CP-144, CP-146, CP-445, DX-7767]
   plans: [PLAN-151]
 ---
 
@@ -158,6 +158,38 @@ WSL. It is never the root of the home directory.
 Tests: `50arms/tests/disk-notice.test.mjs` (pure) and
 `50arms/tests/disk-notice-hooks.test.tsx` (the hooks, on the kit's fake host).
 Whether `tool.call` fires inside a sub-agent in a real session is UNVERIFIED live.
+
+## The Windows security-token memory leak (CP-445)
+
+Windows can leak security tokens: kernel memory (pool tag `Toke`) that only a restart
+frees. DX-7089 holds the findings. The plugin looks for the leak and tells the person
+once how to fix it. It never changes a Windows setting itself. `context/token-leak.ts`
+is the pure part, and `lookForTokenLeak` in `register.tsx` does the look.
+
+- **When.** At a session start on Windows (never in WSL), at most once every 6 hours
+  over all sessions of the user. The look is detached, so no session waits for it.
+- **Which sessions.** Only one whose conversation a person can read: it has a surface,
+  or the desktop app hosts it. A headless run has neither. One started from a desktop
+  session's shell inherits `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, so
+  `CLAUDE_CODE_CHILD_SESSION` rules it out. A run that is ruled out does not use up the
+  6 hours.
+- **The read.** One PowerShell process, about a second, no administrator rights
+  (EV-3661): the bytes of the `Toke` entry and the live `ForegroundLockTimeout`.
+- **The message.** Above 1 GB, a prompt that starts a turn of its own: the memory held,
+  that a restart frees it, and the command that sets `ForegroundLockTimeout` to 0, with
+  its side effect. When the setting is already 0 only the restart is suggested.
+- **One session looks.** Sessions often start together (a release reloads every open
+  one), and the store has no compare-and-set. Each writes its claim (`tokenLeakClaim`),
+  waits longer than a write can wait for the store file's lock, and looks only if its
+  claim still stands.
+- **Told once.** `tokenLeakTold` is written only once the session took the prompt. After
+  that the plugin never looks again. It is a key of its own, so no claim can erase it. A
+  prompt the session refused is a toast, and the next look tells it.
+- **A failed read.** Told to the session's own agent once per look, with the reason, and
+  never taken as "no leak".
+
+Tests: `50arms/tests/token-leak-hooks.test.tsx`. The kit fakes the process, so the
+PowerShell program itself is checked by hand on Windows.
 
 ## The rebase notice (CP-144, DX-7767)
 

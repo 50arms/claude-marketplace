@@ -26,6 +26,8 @@ import { announcedBy, changesPlanView, endedWithParent, endsByReport, endsRun, f
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
 import { taskNoticeOf } from './context/task-notice'
+import { TOKEN_LEAK_ARGV, TOKEN_LEAK_CLAIM_KEY, TOKEN_LEAK_CLAIM_SETTLES_MS, TOKEN_LEAK_LIMIT_BYTES, TOKEN_LEAK_READ_TIMEOUT_MS, TOKEN_LEAK_TOLD_KEY, isSameClaim, parseTokenLeakAnswer, sessionHasReader, tokenLeakClaimOf, tokenLeakFault, tokenLeakLookDue, tokenLeakNotice } from './context/token-leak'
+import type { TokenLeakReading } from './context/token-leak'
 import type { TaskNotice } from './context/task-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
 import type { DiskEnv, HostKind } from './context/disk'
@@ -4396,6 +4398,7 @@ async function onSessionStart($: any, e: any, next: any) {
   dashboardAnswered = false
   detach($, 'Usage pacing', primePacing($))
   detach($, 'Looking for the Node this machine names', tellMissingNode($))
+  detach($, 'Looking for the Windows security-token memory leak', lookForTokenLeak($))
   detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => ensureReadyLoop($)).then(() => waitForMcp($)).then(() => ensureReadyLoop($)))
   // the relay does not wait for that load: it starts from the plan the session is on, and is looked for again while the read fails
   detach($, 'Plan event relay start', startRelayWhenKnown($))
@@ -4406,6 +4409,42 @@ async function onSessionStart($: any, e: any, next: any) {
   } finally {
     // once this hook has ended, so the courier is a loop no running hook started
     $.clock.after(0, () => detach($, 'Telling the session', runCourier($)))
+  }
+}
+
+// At a session start on Windows, at most once every 6 hours over all the user's sessions: how much kernel memory leaked security tokens hold (context/token-leak.ts says what that is).
+// Detached from the session start, since the read starts a PowerShell process. The person is told once ever, by a prompt that starts a turn of its own, and counts as told only once the session took it.
+async function lookForTokenLeak($: any): Promise<void> {
+  if (!(await isWindows($))) return
+  const isChild = Boolean(await $.env.get('CLAUDE_CODE_CHILD_SESSION'))
+  if (!sessionHasReader({ surfaces: await $.session.surfaces(), isDesktopHosted: await read($, desktopHosted), isChild })) return
+  if (typeof (await storeOp($, { op: 'get', key: TOKEN_LEAK_TOLD_KEY })) === 'number') return
+  if (!(await claimTokenLeakLook($))) return
+  const reading = await readTokenLeak($)
+  if (!reading.ok) return tellModel($, tokenLeakFault(reading.reason))
+  if (reading.tokenBytes <= TOKEN_LEAK_LIMIT_BYTES) return
+  const text = tokenLeakNotice(reading.tokenBytes, reading.lockTimeout)
+  const failure = await submitEvent(relayLine(text))
+  if (failure !== null) return notToldToast($, failure, text)
+  await storeOp($, { op: 'set', key: TOKEN_LEAK_TOLD_KEY, value: await $.clock.now() })
+}
+
+// True for the one session that is to look now: the look is due, and this session's claim still stands once every session that started with it has written its own.
+async function claimTokenLeakLook($: any): Promise<boolean> {
+  const claim = { at: await $.clock.now(), by: String(await $.session.id()) }
+  const lastClaim = async () => tokenLeakClaimOf(await storeOp($, { op: 'get', key: TOKEN_LEAK_CLAIM_KEY }))
+  if (!tokenLeakLookDue(await lastClaim(), claim.at)) return false
+  await storeOp($, { op: 'set', key: TOKEN_LEAK_CLAIM_KEY, value: claim })
+  await $.clock.sleep(TOKEN_LEAK_CLAIM_SETTLES_MS)
+  return isSameClaim(await lastClaim(), claim)
+}
+
+async function readTokenLeak($: any): Promise<TokenLeakReading> {
+  try {
+    const run = await $.process.run(TOKEN_LEAK_ARGV, { timeoutMs: TOKEN_LEAK_READ_TIMEOUT_MS })
+    return parseTokenLeakAnswer(run.exitCode, String(run.stdout), String(run.stderr))
+  } catch (err) {
+    return { ok: false, reason: errMessage(err) }
   }
 }
 

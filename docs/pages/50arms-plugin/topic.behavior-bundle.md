@@ -280,6 +280,7 @@ function, called with `{{slot:name}}` placeholders. The floor holds:
 - the relay failure lines;
 - the revoked-key, sign-in and expired-permission notes;
 - the disk check's fault lines;
+- the failed check for the Windows security-token memory leak;
 - the machine-registered note, told before any sign-in (DEC-3503);
 - the failure line that a failed report tells;
 - the refusals that a plugin check decides and that no policy words: the
