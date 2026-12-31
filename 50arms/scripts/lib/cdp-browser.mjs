@@ -177,7 +177,7 @@ async function stopBrowser(child, exited, exitWaitMs) {
 }
 
 /**
- * The browser's environment. On Windows Chrome writes its unfinished component downloads into the temporary folder and leaves
+ * The browser's environment. On Windows Chrome downloads packages of its own into the temporary folder and leaves
  * them there when it is stopped, so it gets one of its own. TMPDIR stays as it is: Chrome puts a socket there on macOS and
  * Linux, and a longer folder can take that socket's path over the system's length limit.
  */
