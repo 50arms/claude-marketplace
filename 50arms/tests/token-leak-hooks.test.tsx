@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // The kit fakes the process: its answer by program, every run in `runCalls`, every prompt that woke the session in `woken`, every appended row in `relay.told`.
 import { describe, expect } from 'claude-code/testing'
 
-import { parseTokenLeakAnswer } from '../hooks/context/token-leak'
+import { TOKEN_LEAK_CLAIM_SETTLES_MS, parseTokenLeakAnswer } from '../hooks/context/token-leak'
 import { test, SURFACES, dashboard, startSession, woken, type ProcessAnswer } from './plan-kit'
 
 const GIB = 1024 ** 3
@@ -23,16 +23,19 @@ function windowsHost(on: any, given: ProcessAnswer | (() => Promise<ProcessAnswe
   return d
 }
 
+// the session start's look, past the wait for the claims of sessions that started with it
+const looked = (d: any) => d.clock.advance(TOKEN_LEAK_CLAIM_SETTLES_MS)
+
 // another session start on the same store, `ms` later
 async function startLater($: any, d: any, surface: string, ms: number) {
   d.suspend(ms)
   await startSession($, d, surface)
-  await d.clock.settle()
+  await looked(d)
 }
 
 async function startHeadless($: any, d: any) {
   await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
-  await d.clock.settle()
+  await looked(d)
 }
 
 describe('the token leak read, pure part', () => {
@@ -57,7 +60,7 @@ for (const surface of SURFACES) {
     async function started($: any, on: any, given: ProcessAnswer) {
       const d = windowsHost(on, given)
       await startSession($, d, surface)
-      await d.clock.settle()
+      await looked(d)
       return d
     }
 
@@ -104,7 +107,7 @@ for (const surface of SURFACES) {
       const d = windowsHost(on, answer(2 * GIB))
       d.relay.dropPrompts('refused by a hook')
       await startSession($, d, surface)
-      await d.clock.settle()
+      await looked(d)
       expect(leakPrompts(d)).toEqual([])
       expect(d.toasts.filter((t: string) => t.includes('Could not tell the model') && t.includes('2.0 GB'))).toHaveLength(1)
       d.relay.acceptPrompts()
@@ -121,17 +124,34 @@ for (const surface of SURFACES) {
       expect(reads(d)).toHaveLength(2)
     })
 
+    test('of two sessions that both find the look due while the store file is locked, one looks and tells', async ($, on) => {
+      const d = windowsHost(on, answer(2 * GIB))
+      const unlock = d.relay.lockStore()
+      await startSession($, d, surface)
+      d.world.sessionId = 'sess-second'
+      await startSession($, d, surface)
+      unlock()
+      await looked(d)
+      await looked(d)
+      expect(reads(d)).toHaveLength(1)
+      expect(leakPrompts(d)).toHaveLength(1)
+      await startLater($, d, surface, 7 * HOUR)
+      expect(reads(d)).toHaveLength(1)
+    })
+
     test('while a read is unanswered the session starts, takes a prompt, and a second session starts no second read', async ($, on) => {
       let release!: (a: ProcessAnswer) => void
       const held = new Promise<ProcessAnswer>(resolve => (release = resolve))
       const d = windowsHost(on, () => held)
       await startSession($, d, surface)
+      await looked(d)
       expect(reads(d)).toHaveLength(1)
       expect((await $.prompt.submit({ text: 'hello' })).text).toBe('hello')
       await startSession($, d, surface)
+      await looked(d)
       expect(reads(d)).toHaveLength(1)
       release(answer(13_000_000))
-      await d.clock.settle()
+      await looked(d)
     })
 
     test('a refused read and a non-zero exit are each told once to the session agent, sent to 50 Arms by neither, and do not count as told', async ($, on) => {
@@ -162,7 +182,7 @@ for (const surface of SURFACES) {
       test(`on ${host} no read runs`, async ($, on) => {
         const d = windowsHost(on, answer(2 * GIB), { env })
         await startSession($, d, surface)
-        await d.clock.settle()
+        await looked(d)
         expect(reads(d)).toEqual([])
       })
     }
@@ -175,7 +195,7 @@ describe('which sessions look for the token leak', () => {
     await startHeadless($, d)
     expect(reads(d)).toEqual([])
     await startSession($, d, 'terminal')
-    await d.clock.settle()
+    await looked(d)
     expect(reads(d)).toHaveLength(1)
   })
 

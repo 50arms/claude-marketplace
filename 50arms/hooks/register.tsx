@@ -26,7 +26,7 @@ import { announcedBy, changesPlanView, endedWithParent, endsByReport, endsRun, f
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
 import { taskNoticeOf } from './context/task-notice'
-import { TOKEN_LEAK_KEY, TOKEN_LEAK_LIMIT_BYTES, TOKEN_LEAK_READ_TIMEOUT_MS, parseTokenLeakAnswer, sessionHasReader, tokenLeakArgv, tokenLeakFault, tokenLeakLookDue, tokenLeakNotice, tokenLeakRecordOf } from './context/token-leak'
+import { TOKEN_LEAK_ARGV, TOKEN_LEAK_CLAIM_KEY, TOKEN_LEAK_CLAIM_SETTLES_MS, TOKEN_LEAK_LIMIT_BYTES, TOKEN_LEAK_READ_TIMEOUT_MS, TOKEN_LEAK_TOLD_KEY, isSameClaim, parseTokenLeakAnswer, sessionHasReader, tokenLeakClaimOf, tokenLeakFault, tokenLeakLookDue, tokenLeakNotice } from './context/token-leak'
 import type { TokenLeakReading } from './context/token-leak'
 import type { TaskNotice } from './context/task-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
@@ -4415,27 +4415,33 @@ async function onSessionStart($: any, e: any, next: any) {
 // At a session start on Windows, at most once every 6 hours over all the user's sessions: how much kernel memory leaked security tokens hold (context/token-leak.ts says what that is).
 // Detached from the session start, since the read starts a PowerShell process. The person is told once ever, by a prompt that starts a turn of its own, and counts as told only once the session took it.
 async function lookForTokenLeak($: any): Promise<void> {
-  const argv = tokenLeakArgv(hostKindOf({ SystemDrive: await $.env.get('SystemDrive'), WSL_DISTRO_NAME: await $.env.get('WSL_DISTRO_NAME') }))
-  if (argv === null) return
+  if (!(await isWindows($))) return
   const isChild = Boolean(await $.env.get('CLAUDE_CODE_CHILD_SESSION'))
   if (!sessionHasReader({ surfaces: await $.session.surfaces(), isDesktopHosted: await read($, desktopHosted), isChild })) return
-  const now = await $.clock.now()
-  // nothing may come between this read and the write: sessions that start together would each look
-  const record = tokenLeakRecordOf(await storeOp($, { op: 'get', key: TOKEN_LEAK_KEY }))
-  if (!tokenLeakLookDue(record, now)) return
-  await storeOp($, { op: 'set', key: TOKEN_LEAK_KEY, value: { lookedAt: now, toldAt: null } })
-  const reading = await readTokenLeak($, argv)
+  if (typeof (await storeOp($, { op: 'get', key: TOKEN_LEAK_TOLD_KEY })) === 'number') return
+  if (!(await claimTokenLeakLook($))) return
+  const reading = await readTokenLeak($)
   if (!reading.ok) return tellModel($, tokenLeakFault(reading.reason))
   if (reading.tokenBytes <= TOKEN_LEAK_LIMIT_BYTES) return
   const text = tokenLeakNotice(reading.tokenBytes, reading.lockTimeout)
   const failure = await submitEvent(relayLine(text))
   if (failure !== null) return notToldToast($, failure, text)
-  await storeOp($, { op: 'set', key: TOKEN_LEAK_KEY, value: { lookedAt: now, toldAt: await $.clock.now() } })
+  await storeOp($, { op: 'set', key: TOKEN_LEAK_TOLD_KEY, value: await $.clock.now() })
 }
 
-async function readTokenLeak($: any, argv: string[]): Promise<TokenLeakReading> {
+// True for the one session that is to look now: the look is due, and this session's claim still stands once every session that started with it has written its own.
+async function claimTokenLeakLook($: any): Promise<boolean> {
+  const claim = { at: await $.clock.now(), by: String(await $.session.id()) }
+  const lastClaim = async () => tokenLeakClaimOf(await storeOp($, { op: 'get', key: TOKEN_LEAK_CLAIM_KEY }))
+  if (!tokenLeakLookDue(await lastClaim(), claim.at)) return false
+  await storeOp($, { op: 'set', key: TOKEN_LEAK_CLAIM_KEY, value: claim })
+  await $.clock.sleep(TOKEN_LEAK_CLAIM_SETTLES_MS)
+  return isSameClaim(await lastClaim(), claim)
+}
+
+async function readTokenLeak($: any): Promise<TokenLeakReading> {
   try {
-    const run = await $.process.run(argv, { timeoutMs: TOKEN_LEAK_READ_TIMEOUT_MS })
+    const run = await $.process.run(TOKEN_LEAK_ARGV, { timeoutMs: TOKEN_LEAK_READ_TIMEOUT_MS })
     return parseTokenLeakAnswer(run.exitCode, String(run.stdout), String(run.stderr))
   } catch (err) {
     return { ok: false, reason: errMessage(err) }

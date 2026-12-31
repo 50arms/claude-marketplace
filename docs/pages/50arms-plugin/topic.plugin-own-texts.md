@@ -178,9 +178,13 @@ is the pure part, and `lookForTokenLeak` in `register.tsx` does the look.
 - **The message.** Above 1 GB, a prompt that starts a turn of its own: the memory held,
   that a restart frees it, and the command that sets `ForegroundLockTimeout` to 0, with
   its side effect. When the setting is already 0 only the restart is suggested.
-- **Told once.** The store key `tokenLeak` holds `lookedAt` and `toldAt`. `toldAt` is
-  written only once the session took the prompt. After that the plugin never looks
-  again. A prompt the session refused is a toast, and the next look tells it.
+- **One session looks.** Sessions often start together (a release reloads every open
+  one), and the store has no compare-and-set. Each writes its claim (`tokenLeakClaim`),
+  waits longer than a write can wait for the store file's lock, and looks only if its
+  claim still stands.
+- **Told once.** `tokenLeakTold` is written only once the session took the prompt. After
+  that the plugin never looks again. It is a key of its own, so no claim can erase it. A
+  prompt the session refused is a toast, and the next look tells it.
 - **A failed read.** Told to the session's own agent once per look, with the reason, and
   never taken as "no leak".
 

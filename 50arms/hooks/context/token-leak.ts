@@ -1,4 +1,5 @@
-import type { HostKind } from './disk'
+import { STORE_LOCK_WAIT_MS } from '../store/locked'
+import { formatGiB } from './disk'
 
 // Windows can leak security tokens: kernel memory (pool tag `Toke`) it takes when a program starts a child process shortly after real keyboard or
 // mouse input, and gives back only at a restart. It mostly stops while the live ForegroundLockTimeout is 0, which Windows resets at every sign-in. The
@@ -10,12 +11,16 @@ export const TOKEN_LEAK_LIMIT_BYTES = GIB
 // the worst leak adds about 0.3 GB in this time, so a more frequent look would learn little
 export const TOKEN_LEAK_LOOK_EVERY_MS = 6 * 60 * 60_000
 export const TOKEN_LEAK_READ_TIMEOUT_MS = 20_000
-export const TOKEN_LEAK_KEY = 'tokenLeak'
+// the claim of the session that looks, and the time a session took the message: two keys, so that no claim can overwrite the time told
+export const TOKEN_LEAK_CLAIM_KEY = 'tokenLeakClaim'
+export const TOKEN_LEAK_TOLD_KEY = 'tokenLeakTold'
+// Sessions that start together can all find the look due, and each one's claim can wait this long for the store file's lock (the host's own tries on top of the
+// plugin's). The store has no compare-and-set, so each waits it out after its claim: by then every rival has written, and only the one whose claim still stands looks.
+export const TOKEN_LEAK_CLAIM_SETTLES_MS = STORE_LOCK_WAIT_MS + 3_000
 
 const FAULT_MAX = 300
 
-// `lookedAt`: when a session last began a look; `toldAt`: when a session took the message, null until one has
-export type TokenLeakRecord = { lookedAt: number; toldAt: number | null }
+export type TokenLeakClaim = { at: number; by: string }
 
 export type TokenLeakReading = { ok: true; tokenBytes: number; lockTimeout: number } | { ok: false; reason: string }
 
@@ -44,11 +49,7 @@ const READ_SCRIPT = [
 // What the person can paste into a PowerShell window; a registry edit would not do, since Windows overwrites the value at sign-in. 3 is SPIF_UPDATEINIFILE | SPIF_SENDCHANGE.
 export const LOCK_TIMEOUT_COMMAND = `Add-Type -Name Fg -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, IntPtr c, uint d);'; [W.Fg]::SystemParametersInfo(0x2001, 0, [IntPtr]::Zero, 3)`
 
-// Only a Windows host has the leak: a WSL session's processes are not the leaking ones.
-export function tokenLeakArgv(kind: HostKind | null): string[] | null {
-  if (kind !== 'windows') return null
-  return ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', READ_SCRIPT]
-}
+export const TOKEN_LEAK_ARGV = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', READ_SCRIPT]
 
 // An answer that is not both figures is a failure with its reason, never "no leak".
 export function parseTokenLeakAnswer(exitCode: number, stdout: string, stderr: string): TokenLeakReading {
@@ -59,25 +60,25 @@ export function parseTokenLeakAnswer(exitCode: number, stdout: string, stderr: s
   return { ok: true, tokenBytes: Number(found[1]), lockTimeout: Number(found[2]) }
 }
 
-// The stored record, or null when there is none (or it is of no known shape).
-export function tokenLeakRecordOf(stored: unknown): TokenLeakRecord | null {
-  const { lookedAt, toldAt } = (stored ?? {}) as Partial<TokenLeakRecord>
-  if (typeof lookedAt !== 'number') return null
-  return { lookedAt, toldAt: typeof toldAt === 'number' ? toldAt : null }
+// The stored claim, or null when there is none (or it is of no known shape).
+export function tokenLeakClaimOf(stored: unknown): TokenLeakClaim | null {
+  const { at, by } = (stored ?? {}) as Partial<TokenLeakClaim>
+  return typeof at === 'number' && typeof by === 'string' ? { at, by } : null
 }
+
+export const isSameClaim = (a: TokenLeakClaim | null, b: TokenLeakClaim): boolean => a !== null && a.at === b.at && a.by === b.by
 
 // Whether a person can read this session's conversation: it is drawn somewhere, or the desktop app hosts it (nobody need be viewing it now). A headless run
 // has no surface, but one started from a desktop session's shell inherits the desktop's marker, and CLAUDE_CODE_CHILD_SESSION (`isChild`) tells it apart.
 export const sessionHasReader = (s: { surfaces: readonly string[]; isDesktopHosted: boolean; isChild: boolean }): boolean =>
   s.surfaces.length > 0 || (s.isDesktopHosted && !s.isChild)
 
-export const tokenLeakLookDue = (record: TokenLeakRecord | null, now: number): boolean =>
-  record === null || (record.toldAt === null && now - record.lookedAt >= TOKEN_LEAK_LOOK_EVERY_MS)
+export const tokenLeakLookDue = (last: TokenLeakClaim | null, now: number): boolean => last === null || now - last.at >= TOKEN_LEAK_LOOK_EVERY_MS
 
 // What the session's agent is to tell the person.
 export function tokenLeakNotice(tokenBytes: number, lockTimeout: number): string {
   const lines = [
-    `Windows on this computer is leaking memory. Its kernel holds ${(tokenBytes / GIB).toFixed(1)} GB of security tokens that it does not free; a healthy computer holds about 13 MB. This is a bug in Windows, and the computer slows down as it grows.`,
+    `Windows on this computer is leaking memory. Its kernel holds ${formatGiB(tokenBytes)} of security tokens that it does not free; a healthy computer holds about 13 MB. This is a bug in Windows, and the computer slows down as it grows.`,
     'Tell the person this now, in your reply and in plain words, with what they can do: 50 Arms says it only this once. Run no command and change no setting for it yourself; the person decides.',
     '- A restart of the computer frees the memory.',
   ]
