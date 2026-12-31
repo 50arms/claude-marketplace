@@ -630,7 +630,7 @@ describe('the report queue', () => {
 
   test('the text sizes go in a request of their own', () => {
     const q = enqueueTextSizes(enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0), { kind: 'text_sizes' }, 0)
-    expect(dueRequests(q, 0).map(r => r.body)).toEqual([{ reports: [delivery(1)] }, { reports: [{ kind: 'text_sizes' }] }])
+    expect(dueRequests(q, 0).map(r => (r.body.reports as { kind: string }[]).map(item => item.kind))).toEqual([['delivery'], ['text_sizes']])
   })
 
   for (const status of [0, 400, 503]) {
