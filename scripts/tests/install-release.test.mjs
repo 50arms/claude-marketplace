@@ -308,12 +308,9 @@ test("the command refuses a merged branch other than main and changes nothing", 
 });
 
 // CP-404: the delivery runner passes the merged branch to the make target as MERGED_BRANCH; the target must hand that value to the command.
-// CP-397 / CP-446: `deliver` is the name a batch opened under the old delivery profile still runs, until CP-446 removes it.
-for (const target of ["install-release", "deliver"]) {
-  test(`make ${target} hands the MERGED_BRANCH it is given to the release install command`, () => {
-    const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-    const r = spawnSync("make", ["-s", "-C", repo, target, "MERGED_BRANCH=feature"], { encoding: "utf8" });
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /merged branch must be main\b.*\(got "feature"\)/);
-  });
-}
+test("make install-release hands the MERGED_BRANCH it is given to the release install command", () => {
+  const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const r = spawnSync("make", ["-s", "-C", repo, "install-release", "MERGED_BRANCH=feature"], { encoding: "utf8" });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /merged branch must be main\b.*\(got "feature"\)/);
+});

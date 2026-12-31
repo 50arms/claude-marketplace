@@ -123,9 +123,7 @@ per batch check (`make worker-core-pin`, `frontmatter-lint`, `general-audience`,
   `DANX_BATTERY_HEAD` from the environment.
 - The Makefile also holds `bump` and `install-release`. The repo's board registers them and names
   them as steps of its delivery profile (the checks as checks or tests steps, `bump` before
-  the merge, `install-release` after it). A second target, `deliver`, only calls
-  `install-release`: it is the step's old name, which a batch opened under the old profile
-  still runs, and CP-446 removes it (CP-397).
+  the merge, `install-release` after it).
 
 ### The bump
 
