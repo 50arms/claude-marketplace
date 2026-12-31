@@ -100,6 +100,7 @@ describe('the decision table', () => {
     const seen = { standing, record, commands: 0, entered: [] as string[], told: [] as string[], stop: new AbortController() }
     const env: CheckEnv = {
       record: async () => seen.record,
+      beside: async () => [],
       remember: async (card, change) => void (seen.record = seen.record?.card === card ? { ...seen.record, ...change } : seen.record),
       standing: async () => seen.standing,
       worktree: async () => (seen.commands++, { path: WORKTREE }),
@@ -111,6 +112,7 @@ describe('the decision table', () => {
         seen.standing = { kind: 'linked', branch: 'wt', top: path }
         return null
       },
+      exit: async () => null,
       tell: async text => void seen.told.push(text),
       now: async () => clock,
       waitFor: run => run,

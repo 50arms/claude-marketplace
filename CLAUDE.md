@@ -60,6 +60,7 @@ Read `topic.team-agent-and-band`.
 - Keep the worktree check the FIRST step of the one `agent.spawn` hook, before `spawnGuard`; never add a second `agent.spawn` registration without a matcher.
 - Make a hook wait on another hook through `waitForHook`, never a bare promise or `$.clock.sleep`.
 - Never refuse Bash or read a path a call names in this check.
+- Start a sub-agent for a card the session claimed, or a fix job it accepted, only through `startInPlace`: a brief naming any other card never moves the session (CP-419).
 - Never take a session out of a worktree without telling it both folders before its next command, and never in the middle of a turn except within the model's own call (`leaveOwed`, CP-368).
 Read `topic.card-worktree-and-subagents`.
 
