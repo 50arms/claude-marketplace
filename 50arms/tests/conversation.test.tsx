@@ -44,11 +44,11 @@ describe('the conversation a call names (pure)', () => {
   })
 
   test("a model call's statement names the loop it runs in, and a connect's the thread's real title or none", () => {
-    expect(modelCallStatement(undefined)).toEqual({ v: 1, conversation: 'main' })
-    expect(modelCallStatement('a1')).toEqual({ v: 1, conversation: 'a1' })
-    expect(modelCallStatement('a/1')).toEqual({ v: 1, conversation: null })
-    expect(modelCallStatement(undefined, { title: 'Tendai: DX-9 A card' })).toEqual({ v: 1, conversation: 'main', title: 'Tendai: DX-9 A card' })
-    expect(modelCallStatement('a1', { title: null })).toEqual({ v: 1, conversation: 'a1', title: null })
+    expect(modelCallStatement(undefined, null)).toEqual({ v: 1, conversation: 'main' })
+    expect(modelCallStatement('a1', null)).toEqual({ v: 1, conversation: 'a1' })
+    expect(modelCallStatement('a/1', null)).toEqual({ v: 1, conversation: null })
+    expect(modelCallStatement(undefined, null, { title: 'Tendai: DX-9 A card' })).toEqual({ v: 1, conversation: 'main', title: 'Tendai: DX-9 A card' })
+    expect(modelCallStatement('a1', null, { title: null })).toEqual({ v: 1, conversation: 'a1', title: null })
   })
 
   test("a call's file is named by its plain tool use id under the tool-use folder; any other id names none", () => {
@@ -135,6 +135,28 @@ describe('the conversation every call to the platform server names', () => {
     expect(k.callFiles()).toEqual([])
     expect(k.d.world.fsRemoved.filter((p: string) => p.includes('/tool-use/'))).toHaveLength(4)
   })
+
+  // CP-361: the server keeps the folder it started in, so each call names the one its conversation works in now
+  test('a call made after the session moved into another folder is served in that folder', async ($, on) => {
+    const k = await started($, on)
+    const startedIn = k.d.world.cwd
+    await k.call({})
+    k.d.world.cwd = '/work/worktrees/CP-9'
+    await k.call({})
+    expect(k.served.map(e => e.session_root)).toEqual([startedIn, '/work/worktrees/CP-9'])
+  })
+
+  for (const [name, folder] of [['cannot be read', null], ['is no absolute path', 'worktrees/CP-9']] as const) {
+    test(`a call whose working folder ${name} names its conversation and no folder, and the person is told once`, async ($, on) => {
+      const k = await started($, on)
+      k.d.world.cwd = folder
+      await k.call({})
+      await k.call({})
+      expect(k.served.map(e => e.conversation)).toEqual(['main', 'main'])
+      expect(k.served.every(e => !('session_root' in e))).toBe(true)
+      expect(k.d.toasts.filter((t: string) => t.startsWith('A 50 Arms call could not name its folder'))).toHaveLength(1)
+    })
+  }
 
   test('every tool of the server is named, not only 50arms_api', async ($, on) => {
     const k = await started($, on)

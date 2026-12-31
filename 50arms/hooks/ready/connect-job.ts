@@ -60,7 +60,7 @@ function quotedOutput(text: string): string {
 // Why a worktree could not be prepared: `error` for the agent of this session, which can quote what the command printed, and `report`, all that 50 Arms gets.
 export type WorktreeFailure = { error: string; report: WorktreeFailureReport }
 
-const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+export const isAbsolute = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
 
 // The worktree's path from the command's run: by its contract the command exits 0 and its last line of standard output is the worktree's absolute path. Anything else is the error.
 export function worktreePathOf(argv: readonly string[], run: { exitCode: number; stdout: string; stderr: string }): { path: string } | WorktreeFailure {
