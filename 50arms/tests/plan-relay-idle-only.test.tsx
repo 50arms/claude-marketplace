@@ -1,7 +1,7 @@
 import "./run-tests-with-npm-test.generated"
 // CP-284: 50 Arms marks a record meant only for an idle session (`idleOnly`: the idle nudge and the queued-job nudge, which say "nothing of yours is running"). Claude Code queues a submitted prompt behind a running
 // turn, where the plugin cannot look at it again, so the plugin holds such a record until the session has stayed idle for one whole wait of the relay (20 s), then drops it when a sub-agent or a background command of
-// the session runs and delivers it otherwise. The surface makes no difference to any of it, so one is tested.
+// the session (one that 50 Arms still counts as running) runs and delivers it otherwise. The surface makes no difference to any of it, so one is tested.
 import { describe, expect } from 'claude-code/testing'
 
 import { readWaitAnswer } from '../hooks/relay/answer'
