@@ -1,6 +1,6 @@
 import "../../50arms/tests/designated-test-container.mjs";
-// scripts/tests/verify-delivery.test.mjs — post-delivery check for
-// the delivery command (DX-3057). Runs scripts/verify-delivery.mjs for real
+// scripts/tests/verify-install.test.mjs — post-install check for
+// the release install command (DX-3057). Runs scripts/verify-install.mjs for real
 // via execFileSync against fs.mkdtempSync fixtures holding a fake
 // installed_plugins.json + a fake plugin cache tree — mirrors
 // check-injection-budget.test.mjs's style (real subprocess, real exit code,
@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const SCRIPT = path.join(REPO_ROOT, "scripts", "verify-delivery.mjs");
+const SCRIPT = path.join(REPO_ROOT, "scripts", "verify-install.mjs");
 
 const MARKETPLACE = "50arms";
 const PLUGIN = "50arms";
@@ -54,7 +54,7 @@ function run(installedFile, cacheRoot, expected) {
 }
 
 test("(a) every user + project row at the expected version, cache current → exit 0", () => {
-  const tmp = mkTmpDir("verify-delivery-a-");
+  const tmp = mkTmpDir("verify-install-a-");
   const projectDir = path.join(tmp, "some-project");
   fs.mkdirSync(projectDir);
   const installedFile = writeInstalledFile(tmp, [
@@ -70,7 +70,7 @@ test("(a) every user + project row at the expected version, cache current → ex
 });
 
 test("(b) a stale project row that sessions in its folder load → exit 1, output names that row", () => {
-  const tmp = mkTmpDir("verify-delivery-b-");
+  const tmp = mkTmpDir("verify-install-b-");
   const projectDir = path.join(tmp, "stale-project");
   fs.mkdirSync(projectDir);
   const installedFile = writeInstalledFile(tmp, [
@@ -87,7 +87,7 @@ test("(b) a stale project row that sessions in its folder load → exit 1, outpu
 });
 
 test("(c) a row whose projectPath doesn't exist → SKIPPED, exit 0 when nothing else fails", () => {
-  const tmp = mkTmpDir("verify-delivery-c-");
+  const tmp = mkTmpDir("verify-install-c-");
   const missingProjectPath = path.join(tmp, "does-not-exist");
   const installedFile = writeInstalledFile(tmp, [
     { scope: "user", version: "1.2.3" },
@@ -102,7 +102,7 @@ test("(c) a row whose projectPath doesn't exist → SKIPPED, exit 0 when nothing
 });
 
 test("(d) the newest cache dir behind the expected version → exit 1", () => {
-  const tmp = mkTmpDir("verify-delivery-d-");
+  const tmp = mkTmpDir("verify-install-d-");
   const installedFile = writeInstalledFile(tmp, [{ scope: "user", version: "1.2.3" }]);
   const cacheRoot = path.join(tmp, "cache");
   writeCacheTree(cacheRoot, ["1.2.2"]);
@@ -125,7 +125,7 @@ function writeRepoWithWorktree(dir) {
 }
 
 test("(e) a worktree's own stale row behind its repository's row → named with its version, exit 0", () => {
-  const tmp = mkTmpDir("verify-delivery-e-");
+  const tmp = mkTmpDir("verify-install-e-");
   const { main, worktree } = writeRepoWithWorktree(tmp);
   const installedFile = writeInstalledFile(tmp, [
     { scope: "project", version: "1.2.3", projectPath: main },
@@ -141,7 +141,7 @@ test("(e) a worktree's own stale row behind its repository's row → named with 
 });
 
 test("(f) a worktree's stale row that stands first is what its whole repository loads → exit 1, output names it", () => {
-  const tmp = mkTmpDir("verify-delivery-f-");
+  const tmp = mkTmpDir("verify-install-f-");
   const { main, worktree } = writeRepoWithWorktree(tmp);
   const installedFile = writeInstalledFile(tmp, [
     { scope: "project", version: "1.1.0", projectPath: worktree },

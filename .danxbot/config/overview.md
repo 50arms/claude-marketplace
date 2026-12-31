@@ -13,8 +13,8 @@ auto-update to whatever VERSION each plugin advertises.
   rules/*.md                    # always-on rule files
   agents/*.md                   # subagent definitions
 .claude-plugin/marketplace.json # declares every plugin dir (source of truth)
-Makefile                        # the delivery commands: the six checks, `bump` (before the merge), `deliver` (after it)
-scripts/bump.mjs, scripts/deliver.mjs   # what `make bump` and `make deliver` run
+Makefile                        # the delivery commands: the six checks, `bump` (before the merge), `install-release` (after it)
+scripts/bump.mjs, scripts/install-release.mjs   # what `make bump` and `make install-release` run
 ```
 
 ## How distribution works (the load-bearing fact)
