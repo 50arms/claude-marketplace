@@ -5,7 +5,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { SPAWNED_KEPT, announcedBy, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter } from '../hooks/context/record'
 import { BRIEFED_CARDS_DEADLINE_MS } from '../hooks/reports/briefs'
-import { INTERIM_NOTE } from '../hooks/context/interim-notice'
+import { INTERIM_NOTE } from '../hooks/context/task-notice'
 import { test, SURFACES, EVENT_TEXT, bundleEvent, finishedAgentsText, dashboard, deliveredReports, startSession } from './plan-kit'
 
 // the mechanism whose over-cap entry still goes to a file with a pointer (CP-197: the plugin context mechanism's is split instead)
@@ -317,7 +317,7 @@ for (const surface of SURFACES) {
       await spawn($, 'a1', { prompt: 'Build CP-15 on its branch', description: 'Build the search box' })
       await startAgent($)
       await stopAgent($)
-      expect((await notice($, INTERIM('a1'))).drop).toBeDefined()
+      expect(finishesIn(await notice($, INTERIM('a1')))).toEqual([])
       await startAgent($)
       await stopAgent($)
       const r = await notice($, FINAL('a1'))

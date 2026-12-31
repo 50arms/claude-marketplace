@@ -29,7 +29,7 @@ main conversation. The plugin keeps only the text that keeps itself working
   evaluates and delivers 50 Arms' texts, the hold when they cannot arrive,
   the delivery size limits, the role and card policies.
 - **What the plugin still tells on its own** — finished sub-agents, the
-  disk notice, the rebase notice, the interim sub-agent notice.
+  disk notice, the rebase notice.
 - **The team agent, the band and sign-in** — the band, its buttons, the
   agent gate, machine registration, toasts and the title lock.
 - **Card worktrees and sub-agent starts** — how a card session stands in its
