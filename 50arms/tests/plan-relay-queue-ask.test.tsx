@@ -98,8 +98,10 @@ describe("the dispatch queue's ask to a ready agent", () => {
     let answer = () => {}
     await push(d, ASK)
     d.world.apiHolds.push({ method: 'GET', path: '/api/plan-sessions/me', hold: new Promise<void>(resolve => (answer = resolve)) })
-    await d.clock.advance(SOON_MS)
+    // the turn starts while the first check is still out: a later wait makes a check of its own, which would rightly show the ask to the idle session
+    for (let waited = 0; waited < SOON_MS && d.world.apiHolds.length > 0; waited += 100) await d.clock.advance(100)
     expect(d.world.apiHolds).toEqual([])
+    expect(texts(d)).toEqual([])
     await $.turn.start(START)
     d.world.queueAsk = null
     answer()
