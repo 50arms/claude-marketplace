@@ -327,11 +327,11 @@ nothing to carry the briefing. So `classic.SessionStart` detaches `resumeAfterCo
 ### Size
 
 `session.compact` carries no token count and `$.session.usage()` is the main conversation's.
-So a streaming `turn.step` hook (`noteAgentStep`) records each sub-agent's last response
+So the streaming `turn.step` hook (`noteStep`, a sub-agent's part `noteAgentStep`) records each sub-agent's last response
 (prompt tokens and model from the step's `usage`, `agentSizes`).
 
-- A main-loop step never reaches the hook (the registration matches an `agentId`) and takes
-  no slot. `AGENT_SIZES_KEEP` sub-agents are kept.
+- A main-loop step notes only the model and effort it runs on (`topic.platform-mcp-version`)
+  and takes no slot. `AGENT_SIZES_KEEP` sub-agents are kept.
 - The hook only observes (DX-5562): a wrong-form agent id (`subagentKey` throws) is told once
   and the step returns, never failing the sub-agent's request.
 

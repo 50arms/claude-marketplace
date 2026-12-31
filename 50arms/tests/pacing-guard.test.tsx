@@ -420,6 +420,21 @@ describe('the agent.spawn hook', () => {
     expect(d.claimsReleased).toEqual([])
   })
 
+  // CP-317: the test's own Agent tool starts the sub-agent for the call, as the engine's does
+  for (const [name, budget, told] of [['takes the last free slot', 3, true], ['has room', 9, false]] as const) {
+    test(`an ordinary Agent call whose start ${name} is ${told ? 'answered with the model asked for and the model it runs on' : 'answered with no such note'}`, async ($, on) => {
+      on('tool.check', () => ({ decision: 'allow' }) as any)
+      on('tool.call', { tool: 'Agent' }, async (_$: any, e: any) => {
+        const started = await $.agent.spawn({ tool_use_id: e.tool_use_id, prompt: e.prompt, subagentType: e.subagent_type, model: e.model } as any)
+        return { result: { status: 'async_launched', agentId: started.agentId }, text: 'ran', isError: false } as any
+      })
+      await session($, on, { pacingLine: { body: wire({ budget, sub_agents: 2 }) } })
+      const out: any = await $.tool.call({ tool: 'Agent', tool_use_id: 'toolu_1', subagent_type: 'Explore', prompt: 'look', description: 'look', model: 'opus', effort: 'high' } as any)
+      const notes = (out.context ?? []).filter((t: string) => t.includes('opus') && t.includes('haiku'))
+      expect(notes).toHaveLength(told ? 1 : 0)
+    })
+  }
+
   test('a designer start that takes the last free slot is started on the model it asked for, and is never moved to a smaller model (DEC-2387)', async ($, on) => {
     const d = await session($, on, { pacingLine: { body: wire({ budget: 3, sub_agents: 2 }) } })
     const r = await spawn($, { ...DESIGN, model: 'opus' })
@@ -938,7 +953,7 @@ describe('failures of the guard itself', () => {
     const toasts: string[] = []
     const env: PacingEnv = { now: () => Promise.reject(new Error('clock down')), within: (_ms, work) => work, call: () => Promise.reject(new Error('never reached')), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(false), sleep: () => Promise.resolve(), toast: t => void toasts.push(t) }
     const started = { model: 'm', agentId: 'a' }
-    const guard = spawnGuard(env)
+    const guard = spawnGuard(env, () => {})
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     for (let i = 0; i < 2; i++) expect((await guard(e, async () => started)).deny).toMatch(/^Usage pacing: the spawn could not claim its slot.*clock down/)
     expect(toasts).toHaveLength(1)
@@ -953,7 +968,7 @@ describe('failures of the guard itself', () => {
     const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: refused } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     let started = false
-    const r = await spawnGuard(env)(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
+    const r = await spawnGuard(env, () => {})(e, async () => { started = true; return { model: 'm', agentId: 'a' } as any })
     expect(started).toBe(false)
     expect(r.deny).toMatch(floorRe('subagent.refused.pacing_queue'))
     expect(r.deny).not.toMatch(NO_SLOT)
@@ -966,14 +981,14 @@ describe('failures of the guard itself', () => {
     const env = (body: object): PacingEnv => ({ now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords })
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     const started = async () => ({ model: 'm', agentId: 'a' }) as any
-    const r = await spawnGuard(env(queued))(e, started)
+    const r = await spawnGuard(env(queued), () => {})(e, started)
     expect(r.deny).toContain(floorOf('subagent.refused.pacing_ticket_waiting', { pacing_ticket_place: '1', pacing_hold_minutes: '10' }))
     expect(r.deny).not.toContain('tkt-7')
-    const unqueued = await spawnGuard(env({ ...queued, ticket: null }))(e, started)
+    const unqueued = await spawnGuard(env({ ...queued, ticket: null }), () => {})(e, started)
     expect(unqueued.deny).toMatch(NO_SLOT)
     expect(unqueued.deny).not.toContain('ticket')
     // 50 Arms sends the ticket id as a JSON number (its database BIGINT), not text: the spawn is refused with its queue place named, never as an unclaimable spawn
-    const numeric = await spawnGuard(env({ ...queued, ticket: { id: 150, place: 1, state: 'waiting', hold_minutes: 10 } }))(e, started)
+    const numeric = await spawnGuard(env({ ...queued, ticket: { id: 150, place: 1, state: 'waiting', hold_minutes: 10 } }), () => {})(e, started)
     expect(numeric.deny).toContain(floorOf('subagent.refused.pacing_ticket_waiting', { pacing_ticket_place: '1', pacing_hold_minutes: '10' }))
     expect(numeric.deny).not.toContain('150')
     expect(numeric.deny).not.toContain('malformed')
@@ -999,7 +1014,7 @@ describe('failures of the guard itself', () => {
     }
     const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
     let started = false
-    const r = await spawnGuard(env)(e, async () => { started = true; return { deny: 'host refused' } as any })
+    const r = await spawnGuard(env, () => {})(e, async () => { started = true; return { deny: 'host refused' } as any })
     expect(started).toBe(true)
     expect(r.deny).toBe('host refused')
     expect(tokens).toHaveLength(1)
@@ -1037,7 +1052,7 @@ describe('failures of the guard itself', () => {
       resetPacing()
       const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body: answer(refusal) } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
-      return (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
+      return (await spawnGuard(env, () => {})(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
     }
     expect(await deny('budget')).toMatch(NO_SLOT)
     expect(await deny('level')).toMatch(/this account is not on pace/)
@@ -1050,7 +1065,7 @@ describe('failures of the guard itself', () => {
       const body = { account: 'uuid:u1', level: 'on_pace', budget: 3, resets_at: RESET, main_agents: 2, sub_agents: 1, reserved_agents: 1, line: 'Pacing line.', spend: null, limits: [{ limit: 'five_hour', level: 'on_pace', state: 'spare', headroom_minutes: 60, resets_in_minutes: 100, used_percent: 3, target_percent: 95, critical_percent: 99, resets_at: RESET }], worst_limit: 'five_hour', reason: null, claimed: false, claim_id: null, refusal, ticket: null }
       const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: true, status: 200, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {} }
       const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
-      const denied = (await spawnGuard(env)(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
+      const denied = (await spawnGuard(env, () => {})(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
       expect(denied).toMatch(/could not claim its slot.*without naming a valid cause/)
       // a failed claim names no ticket to wait on, so the text never orders a pacing pause
       expect(denied).toContain('This refusal names no ticket to wait on, so do not pause on pacing')
