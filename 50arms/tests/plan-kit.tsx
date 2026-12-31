@@ -760,8 +760,8 @@ export function dashboard(
     giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv and the folder it runs in, for a program a test answers per command.
     processes: {} as Record<string, ProcessAnswer | ((argv: string[], cwd: string | undefined) =>ProcessAnswer | Promise<ProcessAnswer>)>,
-    // the folder the session's shell is in, and the session's project root
-    cwd: SESSION_ROOT,
+    // the folder the session's shell is in (null: it cannot be read), and the session's project root
+    cwd: SESSION_ROOT as string | null,
     root: SESSION_ROOT,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
@@ -1998,7 +1998,10 @@ export function dashboard(
     return { value: undefined } as any
   })
   on('env.get', (_$: any, e: any) => ({ value: liveEnv[e.name] }) as any)
-  on('session.cwd', () => ({ value: world.cwd }) as any)
+  on('session.cwd', () => {
+    if (world.cwd === null) throw new Error('the working folder cannot be read')
+    return { value: world.cwd } as any
+  })
   on('session.root', () => ({ value: world.root }) as any)
   // Every `$.process.run` the plugin makes, as its argv, and the folder each ran in
   const runCalls: string[][] = []
