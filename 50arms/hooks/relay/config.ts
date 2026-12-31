@@ -13,6 +13,14 @@ export const RELAY_TOOL = 'plan_events_wait'
 // plugin reload ends fast on the server.
 export const WAIT_MS = 20_000
 
+// Claude Code starts no turn from its queue while a plugin's call to an MCP server is open, and the relay always has one open: a message waiting as a turn ended entered only when that call
+// was over (measured: up to WAIT_MS later). So as a main turn ends, the open wait is replaced by a short one (the shortest the server takes; a newer wait ends the older at once), and after it the relay
+// makes no call for QUEUE_PAUSE_MS, in which the queue is served: a next wait made at once would hold it again. The plugin's other calls of a turn's end hold the queue as well, so
+// TURN_END_WAITS short waits, each with its pause, pass before the relay waits long again; a turn that starts ends them.
+export const TURN_END_WAIT_MS = 1_000
+export const QUEUE_PAUSE_MS = 500
+export const TURN_END_WAITS = 3
+
 // The dashboard counts a session's calls at most once a minute, so only a call made at least this long after the one before it is sure to be counted (the minute, and a margin for the way there).
 export const COUNTED_AGAIN_MS = 65_000
 

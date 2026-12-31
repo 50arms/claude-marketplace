@@ -107,6 +107,7 @@ Read `topic.hooks-module`.
 
 ## The plan event relay (DX-5398, DX-5602, CP-301)
 - Never await a delivery in the relay loop: it only takes events, queues them in the outbox and polls on from the newest cursor it took.
+- Never leave a long `$.mcp.call` open as a main turn ends: Claude Code serves no queued message until it is over (CP-290).
 - Count an event delivered when `$.prompt.submit` or the note append is called for it, never when its promise settles; issue events strictly in the server's order and put a refused one back at its place.
 - Write every queued event to the `relayOutbox` atom before the poll that acknowledges it, and remove it only after its cursor is stored.
 - Bound every host call `issueOutbox` and `settleOutbox` await with `hostCall`; never leave the outbox head waiting unbounded.
