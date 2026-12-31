@@ -820,6 +820,7 @@ export function dashboard(
     const answers = world.routeAnswers[`${method} ${path}`]
     const scripted = typeof answers === 'function' ? answers(body) : answers
     if (scripted !== undefined && scripted !== null) return reply(scripted.body, scripted.status)
+    if (method === 'POST' && /^\/api\/plan-sessions\/me\/start-names\/start-[A-Za-z0-9_-]+\/(started|given-up)$/.test(path)) return reply({ outcome: 'recorded' })
     if (method === 'POST' && path === '/api/computer-requests') return reply(world.computerAsk)
     if (method === 'POST' && path === '/api/computer-requests/claim') return reply(world.computerClaim)
     if (method === 'POST' && path === '/api/computer-requests/failure') return reply(world.computerFailure)
