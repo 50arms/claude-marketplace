@@ -16,7 +16,7 @@ The session "Shelfwise: search books" you started (local_61d5e678-7063-4899-be62
 </system-reminder>`
 
 describe('the sub-agent finish notice (pure)', () => {
-  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: false }
+  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null, messageWaiting: false, runEnded: false, ownWorkLeft: false }
   test('it names the agent by description and id and by the cards its brief named', () => {
     expect(finishedAgentLabel('a1', agent, [])).toBe('"Build the search box" (a1)')
     expect(finishedAgentLabel('a1', agent, ['CP-1', 'CP-2'])).toBe('"Build the search box" (a1) (its brief named CP-1, CP-2)')

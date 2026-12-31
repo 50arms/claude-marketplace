@@ -57,17 +57,17 @@ describe('the sub-agent briefs (pure)', () => {
 })
 
 describe('whether a sub-agent outlives its turn (pure)', () => {
-  const agent = { description: 'Build', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: false }
+  const agent = { description: 'Build', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ownWorkLeft: false }
   test('a background one the plugin is told the end of does, until that end; every other one ends with its turn', () => {
     expect(outlivesTurn(agent)).toBe(true)
     expect(outlivesTurn({ ...agent, runEnded: true })).toBe(false)
-    expect(outlivesTurn({ ...agent, direct: false, isOwnStart: true })).toBe(true)
+    expect(outlivesTurn({ ...agent, direct: false, resumed: { earlierCalls: [], hasStopped: false } })).toBe(true)
     expect(outlivesTurn({ ...agent, direct: false })).toBe(false)
     expect(outlivesTurn({ ...agent, background: false })).toBe(false)
     expect(outlivesTurn(undefined)).toBe(false)
   })
   test("a background agent's report is no end while its own command runs, unless its run failed or was stopped; the run that command wakes it for starts with nothing left running", () => {
-    const left = { ...agent, isOwnStart: true, ownWorkLeft: true }
+    const left = { ...agent, ownWorkLeft: true }
     expect(reportWaits(left, 'completed')).toBe(true)
     expect(reportWaits(left, 'failed')).toBe(false)
     expect(reportWaits(left, 'stopped')).toBe(false)
@@ -82,7 +82,7 @@ for (const surface of SURFACES) {
     const TYPE_OF_START = '50arms:work-dx-1-l-1'
     const TRANSCRIPT = '/x/agent-a1.jsonl'
     const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
-    const RECORD = { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false }
+    const RECORD = { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ownWorkLeft: false }
 
     async function started($: any, on: any) {
       answerReportEvents(on)
@@ -142,9 +142,9 @@ for (const surface of SURFACES) {
       expect((await stopAgent($)).block).toBeUndefined()
     }
     const stopLeavingCommand = ($: any, d: any) => stopWith($, d, COMMAND)
-    async function ownStart($: any, on: any, over: Record<string, unknown> = {}) {
+    async function ownStart($: any, on: any) {
       const { d, start } = await started($, on)
-      d.seedState('spawnedAgents', { a1: { ...RECORD, ...over } })
+      d.seedState('spawnedAgents', { a1: RECORD })
       d.seedState('ownStartReports', { a1: { to: null, description: 'Work', deliver: true, notice: null } })
       d.world.files[TRANSCRIPT] = ''
       await start()
@@ -328,24 +328,22 @@ for (const surface of SURFACES) {
       await d.clock.settle()
     }
 
-    for (const [what, over] of [['the main session', {}], ['another sub-agent', { direct: false, parent: 'p1' }]] as const) {
-      test(`CP-415: a start of the plugin's own for ${what} that ends a turn while its own command runs is not told as finished and keeps its row open; both come once, at the end of the turn that command wakes it for`, async ($, on) => {
-        const d = await ownStart($, on, over)
-        await stopLeavingCommand($, d)
-        await reportOf($, 'The tests still run.')
-        await endTurn($)
-        await d.clock.settle()
-        expect(running(d)).toEqual(['a1'])
-        expect(finishes(d)).toEqual([])
-        expect(endsTold(d)).toEqual([])
-        expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
-        await wokenToTheEnd($, d, 'They passed.')
-        if (what === 'the main session') await notice($)
-        await d.clock.settle()
-        expect(running(d)).toEqual([])
-        expect(finishes(d)).toHaveLength(1)
-      })
-    }
+    test("CP-415: a start of the plugin's own that ends a turn while its own command runs is not told as finished and keeps its row open; both come once, at the end of the turn that command wakes it for", async ($, on) => {
+      const d = await ownStart($, on)
+      await stopLeavingCommand($, d)
+      await reportOf($, 'The tests still run.')
+      await endTurn($)
+      await d.clock.settle()
+      expect(running(d)).toEqual(['a1'])
+      expect(finishes(d)).toEqual([])
+      expect(endsTold(d)).toEqual([])
+      expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
+      await wokenToTheEnd($, d, 'They passed.')
+      await notice($)
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
+    })
 
     test('CP-415: what a sub-agent wrote before it waits for its own command is told at once, as waiting; the engine tells the end of the turn that command wakes it for, so the plugin tells no second report and names the finish once', async ($, on) => {
       const d = await ownStart($, on)
@@ -382,38 +380,10 @@ for (const surface of SURFACES) {
       expect(finishes(d)).toHaveLength(1)
     })
 
-    // Claude Code keeps no task for a start of the plugin's own, so its notice for the sub-agent that waits for one reads as final. `isOwnStart` false: one Claude Code started itself, or one a first child's report already resumed.
-    test("CP-444: a final notice of a sub-agent that waits for a start of the plugin's own ends nothing and is told as a wait; that start's report goes to the sub-agent, and its next final notice is its finish", async ($, on) => {
-      const { d, start } = await started($, on)
-      const child = { ...RECORD, description: 'Child', direct: false, parent: 'a1' }
-      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false }, ag9: child })
-      d.seedState('ownStartReports', { ag9: { to: 'a1', description: 'Child', deliver: true, notice: null } })
-      await start()
-      await startAgent($)
-      await stopWith($, d, CHILD)
-      await endTurn($)
-      d.world.agents = [{ id: 'a1', type: 'x', description: 'Work', status: 'completed' }]
-      const waiting = await notice($)
-      expect(finishedLines(waiting)).toEqual([])
-      expect(waiting.context).toContain(waitingNotice('Work', 'a1', ''))
-      await d.clock.settle()
-      expect(running(d)).toContain('a1')
-      await $.agent.report({ agentId: 'ag9', subagentType: TYPE_OF_START, status: 'completed', text: 'Child done.', provider: { plugin: '50arms', tier: 'user' } } as any)
-      await d.clock.settle()
-      expect(d.sends).toContainEqual({ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'Child done.') })
-      expect(d.relay.submitted.filter((t: string) => t.includes('Child done.'))).toEqual([])
-      await spawn($, 'a1', { resume: { agentId: 'a1' } })
-      await stopAgent($)
-      await endTurn($)
-      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
-      await d.clock.settle()
-      expect(running(d)).toEqual([])
-    })
-
     test("CP-444: a final notice of a sub-agent whose command still reads as open, while the plugin owes only another caller a report, is its finish: Claude Code knows of the command", async ($, on) => {
       const { d, start } = await started($, on)
-      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false } })
-      d.seedState('ownStartReports', { ag9: { to: 'a2', description: 'Child', deliver: true, notice: null } })
+      d.seedState('spawnedAgents', { a1: { ...RECORD } })
+      d.seedState('ownStartReports', { 'ag9 toolu_r': { to: 'a2', description: 'Child', deliver: true, notice: null, resumedBy: 'caller' } })
       await start()
       await startAgent($)
       await stopLeavingCommand($, d)
@@ -438,7 +408,7 @@ for (const surface of SURFACES) {
     // a1, a background sub-agent of the main session, runs; its children ag9 and ag8 have ended and a1 has read that; a2 is another one of the main session's
     async function withEndedChild($: any, on: any) {
       const { d, engine, start } = await started($, on)
-      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false, callId: 'toolu_a1' }, a2: { ...RECORD, isOwnStart: false, callId: 'toolu_a2' }, ag9: childEnded, ag8: childEnded })
+      d.seedState('spawnedAgents', { a1: { ...RECORD, callId: 'toolu_a1' }, a2: { ...RECORD, callId: 'toolu_a2' }, ag9: childEnded, ag8: childEnded })
       await start()
       await startAgent($)
       return Object.assign(d, { engine })
@@ -613,11 +583,11 @@ for (const surface of SURFACES) {
       expect(running(d)).toEqual([])
     })
 
-    test('CP-448: a sub-agent the plugin wakes with a report still owes its end to the sub-agent that started it', async ($, on) => {
+    test('CP-448: a sub-agent the plugin wakes with a report still owes its end to the sub-agent that resumed it', async ($, on) => {
       const { d, start } = await started($, on)
-      // a1 waits for ag9, which waits for a start of its own, g1, whose report wakes it
-      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false, ownWorkLeft: true, callId: 'toolu_a1' }, ag9: { ...CHILD_RECORD, ownWorkLeft: true }, g1: { ...CHILD_RECORD, parent: 'ag9' } })
-      d.seedState('ownStartReports', { g1: { to: 'ag9', description: 'Grandchild', deliver: true, notice: null } })
+      // a1 waits for ag9, which it resumed and which waits for a child it resumed, g1, whose report wakes it
+      d.seedState('spawnedAgents', { a1: { ...RECORD, ownWorkLeft: true, callId: 'toolu_a1' }, ag9: { ...CHILD_RECORD, ownWorkLeft: true, callId: 'toolu_c', resumed: { earlierCalls: ['toolu_child'], hasStopped: true } }, g1: { ...CHILD_RECORD, parent: 'ag9' } })
+      d.seedState('ownStartReports', { 'ag9 toolu_c': { to: 'a1', description: 'Child', deliver: true, notice: null, resumedBy: 'caller' }, 'g1 toolu_r': { to: 'ag9', description: 'Grandchild', deliver: true, notice: null, resumedBy: 'caller' } })
       await start()
       listed(d, 'completed')
       // the engine resumes ag9 while the plugin's message to it is being sent
