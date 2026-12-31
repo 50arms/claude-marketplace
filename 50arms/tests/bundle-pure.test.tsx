@@ -12,7 +12,7 @@ import { HOLD_FIXES, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, 
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, isNoticeDue, leavesReadyList, noticeLine, noticeOf, phaseOf, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { NO_BEHAVIOR, owe, owedAt, owedOfEarlierRelease, settleOwed } from '../hooks/bundle/state'
 import type { Behavior } from '../hooks/bundle/state'
-import { EMPTY_QUEUE, RETRY_DELAYS_MS, bandLine, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
+import { EMPTY_QUEUE, RETRY_DELAYS_MS, bandLine, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, enqueueTextSizes, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
 const V2 = 'b'.repeat(64)
@@ -627,6 +627,18 @@ describe('the report queue', () => {
     expect(again.loud).toHaveLength(1)
     expect(again.queue.entries).toEqual([])
   })
+
+  test('the text sizes go in a request of their own', () => {
+    const q = enqueueTextSizes(enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0), { kind: 'text_sizes' }, 0)
+    expect(dueRequests(q, 0).map(r => (r.body.reports as { kind: string }[]).map(item => item.kind))).toEqual([['delivery'], ['text_sizes']])
+  })
+
+  for (const status of [0, 400, 503]) {
+    test(`text sizes whose send failed with status ${status} are dropped at once, with nothing loud and nothing reported`, () => {
+      const s = settleFailure(enqueueTextSizes(EMPTY_QUEUE, { kind: 'text_sizes' }, 0), [1], status, 'refused', 5, '0.17.167')
+      expect(s).toEqual({ queue: { ...EMPTY_QUEUE, next: 2 }, loud: [], dropped: true })
+    })
+  }
 
   test('a failed floor send follows the same bound', () => {
     const q = enqueueFloor(EMPTY_QUEUE, { plugin_version: '0.17.167', lines: [] }, 0)

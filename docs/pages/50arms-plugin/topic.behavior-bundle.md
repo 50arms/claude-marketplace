@@ -337,7 +337,7 @@ context's next prompt or tool result tells the rest.
 ## Reports to the dashboard
 
 Reports are sent in the background by `flushReports` (`reports.ts`). A hook
-never awaits them. There are three kinds:
+never awaits them. There are four kinds:
 
 - `kind: "delivery"`: each delivery of a text.
 - `kind: "hold"`: each hold. An open report is sent only for a hold that 50 Arms
@@ -347,6 +347,10 @@ never awaits them. There are three kinds:
   refusal (400, 428) quoted as the reason. Any other failure says only its status, or `no
   answer`: its words can be the machine's, and stay in the session (CP-413).
 
+- `kind: "text_sizes"`: the sizes of the repo's instruction files and of the
+  plugin's own texts (see "The text sizes" below). It is never retried and never
+  loud, unlike what follows.
+
 They go to `POST /api/plan-sessions/me/behavior-events`. A failed report is kept
 in `$.state`, so a hot reload keeps it. It is retried at 1, 2 and 4 minutes. It is
 never retried after a 400 or 428. Then it fails loudly: the context is told once,
@@ -354,6 +358,30 @@ and the band shows the failure until a later report is sent. That later report a
 lets a new failure be told again. The `report_failed` itself does neither, since it
 only records the failure (CP-212). No report delays a hook. The plugin's own writes
 sign nothing (DX-7947, acceptance criterion 76319).
+
+## The text sizes
+
+50 Arms lists the size of every text agents are sent (PLAN-202 GOAL-2). Two kinds
+it cannot see: the instruction files of a connected repo, which Claude Code loads
+from the checkout, and the plugin's own texts. `reportTextSizes` sends their sizes,
+never a text, once in a session, from the first load that finds it signed in with
+its agent (CP-440). The report's shape is set on DX-12921 (CHK-123745).
+
+- `repo` is the GitHub `owner/name` of the checkout's `origin`. A checkout of a repo
+  the team has not connected reports nothing.
+- The instruction files (the root `CLAUDE.md` and every file under `.claude/rules`)
+  are read from `origin/HEAD`, never the working folder, so a card's draft is not
+  taken for the repo's text. `as_of` is that commit's time. A checkout with no
+  `origin/HEAD` reports nothing; `git remote set-head origin --auto` names it.
+- The plugin's own texts are the prompt stamp at its widest and the floor lines, each
+  once with its slots unfilled. An installed plugin has no git history, so each
+  carries a hash, and 50 Arms keeps when it first saw it. The stamp is made from fixed
+  times, so its hash changes only with its wording.
+- `chars` counts Unicode code points.
+- A report that fails, for any cause, is dropped with a debug log line
+  (`topic.dashboard-reports` says why).
+
+The tests are `50arms/tests/text-sizes.test.tsx`.
 
 ## Telling a text outside its own hook
 

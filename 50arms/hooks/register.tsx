@@ -14,7 +14,7 @@ import { CARD_TYPE_BASE, SIGN_IN_INVITATION, floorBody, workflowText } from './b
 import type { WorkflowPart } from './bundle/floor'
 import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdOn, holdReport, isNoticeDue, leavesQueue, leavesReadyList, noticeLine, noticeOf, phaseOf, release, reportStepOf, timeoutFailure } from './bundle/hold'
 import type { Failure, Hold, Notice, Retell } from './bundle/hold'
-import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
+import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, enqueueTextSizes, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
 import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, holdEndsDelivered, hookTold, isHeard, isRoleTold, keepItems, lacksMoments, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, textsWait, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
@@ -117,6 +117,7 @@ import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GI
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
+import { TIP_QUESTION, changeQuestion, filesOf, filesQuestion, instructionFile, isConnected, textQuestion, textSizesItem, tipOf, type InstructionFile } from './reports/text-sizes'
 import { RELAY_HOLD_PATH, relayHoldBody, relayHoldClearBody } from './reports/relay-hold'
 import { bgWaitVerdict, leftBehindLine, movedOutputPaths, parseTranscript } from './reports/bg-wait-guard'
 import type { Counts as BgWaitCounts, Verdict } from './reports/bg-wait-guard'
@@ -198,6 +199,8 @@ const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as 
 // the start texts this conversation is still owed: a start that found the session without a usable key (signed out, or its key revoked) could not ask 50 Arms for them. The first load that finds the
 // session signed in turns this into a pending start (`source: 'sign-in'`), so the start texts reach the model on its next prompt or tool result, from the moment it signs in. A later start of the session takes its place (onClassicSessionStart).
 const mantraOwed = atom({ plugin: '50arms', key: 'mantraOwed' } as const, false)
+// the session whose text sizes were measured for 50 Arms: each session measures them once, and a reload keeps it
+const textSizesOf = atom({ plugin: '50arms', key: 'textSizesOf' } as const, null as string | null)
 // the interim sub-agent notices held back from the model (hooks/context/interim-notice.ts), kept by $.state across a reload of the module
 const heldNotices = atom({ plugin: '50arms', key: 'heldNotices' } as const, [] as HeldNotice[])
 // The machine's free-space notice (hooks/context/disk.ts). Told per agent (the main thread and each sub-agent), so a tool call repeats an unchanged
@@ -732,7 +735,10 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   // a loaded view knows the plan itself: what the model named is stale from here
   if (loaded.phase === 'ready') await update($, modelPlan, () => null)
   // signed in, with its team agent: whatever the session's start could not tell it, it is told now. Before the view says so: a hook that finds the session signed in then finds the start waiting, and reads no role by itself
-  if (isSignedInWithAgent(loaded)) await giveOwedMantra($)
+  if (isSignedInWithAgent(loaded)) {
+    await giveOwedMantra($)
+    void settleDetached(reportTextSizes($)).catch(err => logTextSizesDropped($, errMessage(err)))
+  }
   await update($, view, cur => {
     told = []
     if (loaded.phase === 'load-failed' && cur.phase !== 'load-failed') told.push(`Plan load failed: ${loaded.error}`)
@@ -8458,17 +8464,78 @@ async function runFlush($: any): Promise<void> {
   flushTimer = next === null ? null : $.clock.after(Math.max(next - (await $.clock.now()), 1_000), () => detach($, 'Reporting what the plugin delivered', flushReports($)))
 }
 
+// ---- the sizes of the texts only this machine can see ----
+
+// git may walk a long history for a date; nothing waits for it
+const TEXT_SIZES_GIT_TIMEOUT_MS = 30_000
+
+// The one place a failure of this report goes, whatever it is: no toast, no word to the agent and no report of it (hooks/bundle/reports.ts says why)
+const logTextSizesDropped = ($: any, why: string): void => $.ui.log(`50arms: the text sizes report was dropped: ${why.slice(0, CALL_ERROR_MAX)}`)
+
+// Once in a session, from the first load that finds it signed in with its agent. A session in no connected repo, or in a checkout that names no default branch, reports nothing. No hook waits for it.
+async function reportTextSizes($: any): Promise<void> {
+  const session = String(await $.session.id())
+  const claim = { won: false }
+  await update($, textSizesOf, cur => {
+    claim.won = cur !== session
+    return session
+  })
+  if (!claim.won) return
+  const root = String(await $.session.root())
+  const from = await folderRepo($, root)
+  if ('error' in from || !(await isConnectedRepo($, from.origin))) return
+  const named = await gitText($, root, TIP_QUESTION)
+  if (named === null) return
+  const tip = tipOf(named)
+  const item = textSizesItem(from.origin, tip.at, await pluginVersion($), await instructionFiles($, root, tip.commit))
+  const now = await $.clock.now()
+  await update($, behavior, cur => ({ ...cur, queue: enqueueTextSizes(cur.queue, item, now) }))
+  await flushReports($)
+}
+
+async function isConnectedRepo($: any, origin: string): Promise<boolean> {
+  const answer = await api($, 'GET', '/api/repos', { query: { q: origin, fields: { github_remote: true } } })
+  if (!answer.ok) throw new Error(`the connected repos could not be read (${errText(answer)})`)
+  return isConnected(origin, answer.body.repos)
+}
+
+// One file at a time, so a repo with many rules starts no crowd of git processes. A file git cannot read is left out.
+async function instructionFiles($: any, root: string, commit: string): Promise<InstructionFile[]> {
+  const listed = await gitText($, root, filesQuestion(commit))
+  if (listed === null) throw new Error('git could not list the instruction files')
+  const files: InstructionFile[] = []
+  for (const { blob, name } of filesOf(listed)) {
+    const text = await gitText($, root, textQuestion(blob))
+    const changed = await gitText($, root, changeQuestion(commit, name))
+    if (text !== null && changed !== null) files.push(instructionFile(name, text, changed))
+  }
+  return files
+}
+
+// git's whole answer, or null when it gave none
+async function gitText($: any, cwd: string, argv: string[]): Promise<string | null> {
+  try {
+    const out = await $.process.run(argv, { cwd, timeoutMs: TEXT_SIZES_GIT_TIMEOUT_MS })
+    return out.exitCode === 0 && !out.isStdoutTruncated ? String(out.stdout) : null
+  } catch {
+    return null
+  }
+}
+
 async function settleSendFailure($: any, ids: number[], sent: Api, version: string): Promise<void> {
   const at = await $.clock.now()
   let loud: Loud[] = []
   let contexts: string[] = []
+  let dropped = false
   await update($, behavior, cur => {
     const settled = settleFailure(cur.queue, ids, sent.status, errText(sent).slice(0, CALL_ERROR_MAX), at, version)
     const told = toTell(settled.queue, settled.loud)
     loud = settled.loud
+    dropped = settled.dropped
     contexts = told.contexts
     return { ...cur, queue: told.queue, floorLoud: cur.floorLoud || settled.loud.some(l => l.what === 'floor send') }
   })
+  if (dropped) logTextSizesDropped($, errText(sent))
   // a report that failed loudly: each agent context it concerned is told once, and the band shows it until a later report is sent
   for (const l of loud) for (const key of l.contexts) if (contexts.includes(key)) await tellContext($, key, failureLine(l.reason))
 }
