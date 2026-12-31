@@ -251,16 +251,34 @@ for (const surface of SURFACES) {
       expect((await $.classic.SubagentStop({ ...ENVELOPE, transcript_path: '/work/main.jsonl', agent_transcript_path: '/work/agent.jsonl' }))?.block).toMatch(/b1/)
     })
 
-    test('a missing agent_transcript_path, or a file that is not there, lets the stop go with one toast naming it, told once', async ($, on) => {
+    const skipToasts = (d: any) => d.toasts.filter((t: string) => t.startsWith('50 Arms sub-agent background-wait check skipped'))
+
+    test('a missing agent_transcript_path lets the stop go with one toast naming it, told once', async ($, on) => {
       const d = await started($, on)
       d.world.files['/work/main.jsonl'] = open
-      const mine = () => d.toasts.filter((t: string) => t.startsWith('50 Arms sub-agent background-wait check skipped'))
       expect((await $.classic.SubagentStop({ ...ENVELOPE, transcript_path: '/work/main.jsonl' }))?.block).toBeUndefined()
       expect((await $.classic.SubagentStop({ ...ENVELOPE, transcript_path: '/work/main.jsonl' }))?.block).toBeUndefined()
-      expect(mine()).toEqual(['50 Arms sub-agent background-wait check skipped: the SubagentStop event has no agent_transcript_path'])
-      expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/gone.jsonl' }))?.block).toBeUndefined()
-      expect(mine()).toHaveLength(2)
-      expect(mine()[1]).toContain('/work/gone.jsonl')
+      expect(skipToasts(d)).toEqual(['50 Arms sub-agent background-wait check skipped: the SubagentStop event has no agent_transcript_path'])
+    })
+
+    test('CP-439: a sub-agent whose own transcript file does not exist stops with no toast', async ($, on) => {
+      const d = await started($, on)
+      for (const id of ['a0897927e901bcfff', 'b1234567890abcdef']) {
+        expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_id: id, agent_transcript_path: `/work/subagents/agent-${id}.jsonl` }))?.block).toBeUndefined()
+      }
+      expect(skipToasts(d)).toEqual([])
+    })
+
+    test('CP-439: transcripts of several sub-agents that exist but cannot be read for one cause are told in one toast, though each refusal names its own file', async ($, on) => {
+      const d = await started($, on)
+      d.world.fsReadDenial = (path: string) => `EACCES: permission denied, open '${path}'`
+      for (const id of ['a1', 'a2', 'a3']) {
+        const path = `/work/subagents/agent-${id}.jsonl`
+        d.world.files[path] = open
+        expect((await $.classic.SubagentStop({ ...ENVELOPE, agent_id: id, agent_transcript_path: path }))?.block).toBeUndefined()
+      }
+      expect(skipToasts(d)).toHaveLength(1)
+      expect(skipToasts(d)[0]).toContain('EACCES: permission denied')
     })
 
     test('CP-415: a transcript larger than one file read answers is read whole, so its open run is still refused', async ($, on) => {

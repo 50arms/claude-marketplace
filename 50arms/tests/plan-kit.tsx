@@ -748,6 +748,8 @@ export function dashboard(
     files: {} as Record<string, string>,
     // CP-175: a file's modification time (epoch ms) as `$.fs.stat` answers it; a file with none answers 0
     fileTimes: {} as Record<string, number>,
+    // CP-439: the refusal `$.fs.read` answers for a file that exists but cannot be read, by its path; none by default
+    fsReadDenial: undefined as undefined | ((path: string) => string | undefined),
     // DX-4993: what `git status --porcelain=v1 -b` prints in the session's directory (the resume briefing), or its exit code when it fails
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
     // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
@@ -1938,6 +1940,8 @@ export function dashboard(
     // CP-146: the plugin names its own version from its manifest (`<plugin root>/.claude-plugin/plugin.json`), whatever the root is
     if (path.endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ name: '50arms', version: world.pluginVersion }) } as any
     if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
+    const denial = world.fsReadDenial?.(path)
+    if (denial !== undefined) return { deny: denial } as any
     // CP-415: a range of a file's bytes, and the engine's refusal of a read that would answer more than 4 MiB
     const bytes = new TextEncoder().encode(world.files[path])
     const asked = e.as === 'bytes' ? bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)) : bytes
