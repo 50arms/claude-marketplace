@@ -22,7 +22,7 @@ watch_out_for:
   - "The plugin names no MCP version. The registry's latest decides which MCP a session runs, so release this plugin right after latest moves to the first MCP that has session_connect."
   - "Neither band button has a tooltip: ButtonProps in the host types has no such prop."
 provenance:
-  cards: [CP-83, CP-88, CP-89, CP-94, CP-100, CP-187, DX-5554, DX-6894, DX-6917, DX-7026, DX-4321]
+  cards: [CP-83, CP-88, CP-89, CP-94, CP-100, CP-187, CP-333, DX-5554, DX-6894, DX-6917, DX-7026, DX-4321]
   plans: [PLAN-151]
 ---
 
@@ -169,6 +169,10 @@ follows moves the mark to what the view says. It then connects again with that t
   band and never as a toast. The model is told the band shows them (`signInShownNote`,
   `permissionShownNote`). A person pressing Sign in while a request already waits does
   nothing: the band already draws it.
+- A permission request belongs to the conversation that opened it (CP-333, DEC-6016). A
+  `/clear` carries the open requests: each stays on the band and is claimed until it is
+  decided, but its decision is told only to the conversation that opened it. Asking for the
+  same request again in the new conversation makes it that conversation's own.
 - A toast is kept only for an event with no other visual indicator (a failure, a refusal,
   a denied sign-in, the ready loop's reports). An outcome the band, the thread or the
   engine's own UI already shows (signed in, Disconnected, Revoked, signed out, access
