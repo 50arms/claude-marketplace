@@ -169,12 +169,13 @@ for (const surface of SURFACES) {
     const running = JSONL([call('t1', 'Bash', { command: 'make test', run_in_background: true }), result('t1', LAUNCH('b1'))])
     const clean = JSONL([call('t1', 'Bash', { command: 'ls' }), result('t1', 'x')])
     const ENVELOPE = { agent_id: 'a1', session_id: 's1', agent_type: 'x', stop_hook_active: false }
+    const RECORDS = { a1: { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false } }
     // what the sub-agent's last stop recorded: whether it left work of its own running
     const leftWork = (d: any) => d.stateWrites.filter((w: any) => w.key === 'spawnedAgents').at(-1)?.value.a1.ownWorkLeft
     async function started($: any, on: any) {
       on('classic.SubagentStop', () => ({}) as any)
       const d = dashboard(on, {})
-      d.seedState('spawnedAgents', { a1: { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false } })
+      d.seedState('spawnedAgents', RECORDS)
       await startSession($, d, surface)
       return d
     }
@@ -191,6 +192,16 @@ for (const surface of SURFACES) {
         expect(d.toasts).toEqual([])
       })
     }
+
+    test("CP-444: a start of the plugin's own that ended leaves nothing running, though no notice of its end is in the transcript", async ($, on) => {
+      const d = await started($, on)
+      d.world.files['/work/agent.jsonl'] = CHILD
+      for (const [childEnded, left] of [[false, true], [true, false]] as const) {
+        d.seedState('spawnedAgents', { ...RECORDS, ag9: { ...RECORDS.a1, direct: false, parent: 'a1', runEnded: childEnded } })
+        await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' })
+        expect(leftWork(d)).toBe(left)
+      }
+    })
 
     test("it reads the sub-agent's own file, `agent_transcript_path`, and never the main session's `transcript_path`", async ($, on) => {
       const d = await started($, on)

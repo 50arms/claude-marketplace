@@ -300,6 +300,9 @@ export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolea
   return { next: { ...cur, [r.agentId]: { ...entry, notice: waits ? waitingNotice(entry.description, r.agentId, r.text) : reportNotice(entry.description, r.agentId, r.status, r.text) } }, first: true }
 }
 
+// Whether the plugin still owes the sub-agent `caller` the report of a start it made: the engine keeps no task for that start, so it does not know that the sub-agent waits for it.
+export const owesReportTo = (cur: OwnStartReports, caller: string): boolean => Object.values(cur).some(entry => entry.to === caller && entry.deliver)
+
 // The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to the loop that made the call, and raises the report's `agent.report` inside the call, before
 // the call answers.
 export const HANDBACK_TOOL = /^SubagentHandback$/

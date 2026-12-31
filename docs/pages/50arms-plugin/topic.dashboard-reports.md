@@ -192,6 +192,10 @@ runs, whose end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, an
   model was asked for a message after it, or until a `TaskStop` of its id. Reading its output
   or naming its id closes nothing. A sub-agent the plugin itself started sends its caller no
   such notice, so its end is read from the plugin's record (`runEnded`).
+- Claude Code keeps no task for a start of the plugin's own, so its notice for a sub-agent
+  that waits for one reads as final. While the plugin still owes that sub-agent the report
+  (`owesReportTo`), such a notice ends nothing: the session is told of a wait, and the
+  report resumes the sub-agent (`waitsForOwnStart`, CP-444).
 - The answer is only as good as that read. One `$.fs.read` answers at most 4 MiB and refuses
   a larger file whole, and the transcript of a long-running sub-agent is larger, so it is read
   in ranges (`readWholeFile`). Before that the check was skipped on each of the six real cases

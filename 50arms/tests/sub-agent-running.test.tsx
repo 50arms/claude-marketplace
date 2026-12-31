@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { SPAWNED_KEPT, outlivesTurn, reportWaits, runStarted } from '../hooks/context/record'
-import { waitingNotice } from '../hooks/builder/card-type'
+import { reportNotice, waitingNotice } from '../hooks/builder/card-type'
 import { NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from '../hooks/reports/briefs'
 import { test, SURFACES, activityRows, answerReportEvents, dashboard, finishes, startSession } from './plan-kit'
 
@@ -375,6 +375,34 @@ for (const surface of SURFACES) {
       expect(endsTold(d)).toHaveLength(1)
       expect(running(d)).toEqual([])
       expect(finishes(d)).toHaveLength(1)
+    })
+
+    // Claude Code keeps no task for a start of the plugin's own, so its notice for the sub-agent that waits for one reads as final. `isOwnStart` false: one Claude Code started itself, or one a first child's report already resumed.
+    test("CP-444: a final notice of a sub-agent that waits for a start of the plugin's own ends nothing and is told as a wait; that start's report goes to the sub-agent, and its next final notice is its finish", async ($, on) => {
+      const { d, start } = await started($, on)
+      const child = { ...RECORD, description: 'Child', direct: false, parent: 'a1' }
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false }, ag9: child })
+      d.seedState('ownStartReports', { ag9: { to: 'a1', description: 'Child', deliver: true, notice: null } })
+      await start()
+      await startAgent($)
+      await stopWith($, d, CHILD)
+      await endTurn($)
+      d.world.agents = [{ id: 'a1', type: 'x', description: 'Work', status: 'completed' }]
+      const waiting = await notice($)
+      expect(finishedLines(waiting)).toEqual([])
+      expect(waiting.context).toContain(waitingNotice('Work', 'a1', ''))
+      await d.clock.settle()
+      expect(running(d)).toContain('a1')
+      await $.agent.report({ agentId: 'ag9', subagentType: TYPE_OF_START, status: 'completed', text: 'Child done.', provider: { plugin: '50arms', tier: 'user' } } as any)
+      await d.clock.settle()
+      expect(d.sends).toContainEqual({ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'Child done.') })
+      expect(d.relay.submitted).toEqual([])
+      await spawn($, 'a1', { resume: { agentId: 'a1' } })
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
     })
 
     test('an agent pushed out of the spawn record stops counting as running: nothing could end it later', async ($, on) => {

@@ -115,7 +115,7 @@ import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PEND
 import { DESIGNER_PROFILE, designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
 import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
-import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
+import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, owesReportTo, waitingNotice, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { TIP_QUESTION, changeQuestion, filesOf, filesQuestion, instructionFile, isConnected, textQuestion, textSizesItem, tipOf, type InstructionFile } from './reports/text-sizes'
@@ -5910,7 +5910,8 @@ async function promptItems($: any, e: any, budget: Budget): Promise<Item[]> {
   const pending = await takeTry($, budget, takeStart)
   const signedIn = await signedInWithAgent($)
   // the finish this prompt announces waits with the others before anything is told, so a held context's line counts it as owed
-  const finished = await finishNoticeLabel($, taskNoticeOf(e.origin, e.text))
+  const notice = taskNoticeOf(e.origin, e.text)
+  const finished = await finishNoticeLabel($, notice)
   if (finished.length > 0) await update($, finishedAgents, cur => [...cur, ...finished])
   const bundled = signedIn ? textsOrNotice(await tellEvent($, 'prompt.submit', null, budget, { waitMs: pending === null ? BUNDLE_WAIT_MS : CONTEXT_DEADLINE_MS })) : []
   // the moments the conversation still owes ride with the prompt, as the start events it was owed did
@@ -5919,7 +5920,7 @@ async function promptItems($: any, e: any, budget: Budget): Promise<Item[]> {
   const entries = await noticeStartEntries($, pending, 'prompt', MAIN_AGENT, budget)
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
   const stopped = await subagentStopEntries($, budget)
-  return [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped)]
+  return [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped), ...asItems(await waitLines($, notice))]
 }
 
 // An interim sub-agent notice (the sub-agent ended a turn with a command of its own still running) is kept from the model: it notifies again with its
@@ -6818,8 +6819,19 @@ async function noteResume($: any, to: string, text: unknown): Promise<void> {
 async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<FinishedAgent[]> {
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
-  if (announcedBy(agent) !== 'notice' || agent === undefined) return []
+  if (announcedBy(agent) !== 'notice' || agent === undefined || (await waitsForOwnStart($, notice.taskId))) return []
   return endBackgroundAgent($, notice.taskId, agent)
+}
+
+// Whether a sub-agent ended its turn to wait for a start of the plugin's own. The engine keeps no task for that start, so its notice for the waiting sub-agent reads as final; the run goes on, since the awaited report resumes it.
+async function waitsForOwnStart($: any, id: string): Promise<boolean> {
+  return waitsForOwnWork((await read($, spawnedAgents))[id]) && owesReportTo(await read($, ownStartReports), id)
+}
+
+// What the main session is told beside such a notice, which says only that the sub-agent completed
+async function waitLines($: any, notice: TaskNotice | null): Promise<string[]> {
+  if (notice === null || notice.interim || !(await waitsForOwnStart($, notice.taskId))) return []
+  return [waitingNotice((await read($, spawnedAgents))[notice.taskId]?.description ?? '', notice.taskId, '')]
 }
 
 // A background sub-agent's real end (its final task notice, or the report `agent.report` reads as the end of a start of the plugin's own): its holds and owed texts end with it, a hold past the hold line reported, and its brief ends.
