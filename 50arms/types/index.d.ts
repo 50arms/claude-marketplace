@@ -104,8 +104,9 @@ export type PermissionRequest = { url: string; code: string; publicId: string; p
 export type WatchedPermissionRequest = PermissionRequest & { conversation: string }
 
 // the main loop's turn as the delivery of an urgent event or a sub-agent's report needs it: whether a turn is running now, and the uuids the engine answered the appends of the notes
-// with, for the notes appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts).
-export type TurnState = { isRunning: boolean; pending: string[] }
+// with, for the notes appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts). `asks`: for each of those notes that is an ask of the dispatch queue, by its
+// uuid, the card it asks about (absent: none is).
+export type TurnState = { isRunning: boolean; pending: string[]; asks?: Record<string, string> }
 
 // the event relay's state, as the events warning (a toast on the change into it) is built from it. `streaming`: waiting on the server for events (or just
 // delivered some); `retrying`: the last wait or delivery failed and the relay tries again on its own (`detail` is the cause);
