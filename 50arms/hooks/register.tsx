@@ -6537,7 +6537,7 @@ async function onSubagentStart($: any, e: any, next: any) {
   detach($, '50 Arms activity report', reportSubagentStart($, e))
   // the sub-agent's type is a matcher field as well as a slot, so an attachment can leave a type out (a fork, which carries its parent's conversation and all it was told)
   const profile = String(e.agent_type ?? '')
-  const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($, next.signal), { owes: true, subAgentStart: true, matchers: { profile }, extra: { sub_agent_id: String(e.agent_id), profile, ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
+  const started = (await signedInWithAgent($)) ? textsOrNotice(await tellEvent($, 'subagent.start', e.agent_id, await hookBudget($, next.signal), { owes: true, matchers: { profile }, extra: { sub_agent_id: String(e.agent_id), profile, ...(pacingLevel(await $.clock.now()) === null ? {} : { pacing_level: pacingLevel(await $.clock.now()) as string }) } })) : []
   const pacing = await pacingLine(pacingEnv($, next.signal))
   return withLine(started.reduce((acc, text) => withLine(acc, text), r), pacing)
 }
@@ -8934,11 +8934,10 @@ type EventOutcome = { kind: 'texts'; entries: string[]; groups: number[]; tryId?
 
 // `owes`: a start event, owed and told once a bundle arrives. `owed`: what the call does with the owed start events (`settleOwed`): only the notice beside a tool call (`only`) tells them.
 // `mechanisms`: the mechanisms this hook can carry; a text of another is never decided, so it is neither counted told nor reported delivered.
-// `subAgentStart`: the texts go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply (`entriesOf`).
 // `role`: the role a model's connect reply carried whole (`session.bind` only): it is counted told and reported, never fetched, and no entry is rendered for it (the reply already carried it).
 // `parts`: the card's policy parts the same reply carried whole, `[]` when the dashboard serves none; absent when the reply left them out, so this call claims neither them nor a fetch of them and the next hook tells them alone.
 // `toldAgain`: the caller keeps what this event tells and tells it again when the context is held.
-type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; toldAgain?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; role?: BundleComputed; parts?: readonly BundleComputed[]; subAgentStart?: boolean }
+type MomentIn = { matchers?: Record<string, string>; extra?: Record<string, string>; owes?: boolean; toldAgain?: boolean; waitMs?: number; owed?: OwedTaking; mechanisms?: readonly string[]; role?: BundleComputed; parts?: readonly BundleComputed[] }
 
 // the slots the plugin owns, filled for the ones an event's texts name
 // Each source a slot needs is read only when a named slot needs it, and ends by `deadlineAt` (the hook's one deadline), a source cut off by it being a stated failure.
@@ -8977,10 +8976,10 @@ async function carrierFile($: any, event: string, entry: Entry): Promise<string>
 }
 
 // What a hook tells, one entry per mechanism (`entriesOf`): the text itself (the plugin context mechanism's split into entries within its cap, never a file) or, for another mechanism over its cap, the pointer to the file holding it. A text whose file cannot be written was not delivered: the context is held (the caller's catch), never told a warning in its place.
-async function renderEntries($: any, bundle: Bundle, event: string, deliveries: readonly Delivery[], subAgentStart: boolean): Promise<{ entries: string[]; groups: number[] }> {
+async function renderEntries($: any, bundle: Bundle, event: string, deliveries: readonly Delivery[]): Promise<{ entries: string[]; groups: number[] }> {
   const rendered: string[] = []
   const groups: number[] = []
-  for (const entry of entriesOf(bundle, deliveries, subAgentStart)) {
+  for (const entry of entriesOf(bundle, deliveries)) {
     groups.push(entry.group)
     if (entry.overCap === null) {
       rendered.push(entry.text)
@@ -9086,7 +9085,7 @@ async function tellEvent($: any, event: string, agentId: unknown, budget: Budget
       const at = await $.clock.now()
       for (const d of decision.deliveries) made.push({ d, at })
     }
-    rendered = moment.role === undefined ? await renderEntries($, bundle, event, made.map(x => x.d), moment.subAgentStart === true) : { entries: [], groups: [] }
+    rendered = moment.role === undefined ? await renderEntries($, bundle, event, made.map(x => x.d)) : { entries: [], groups: [] }
   } catch (err: any) {
     if (role !== null) await oweTry($, budget, role)
     if (!(err instanceof BundleShapeError)) throw err
