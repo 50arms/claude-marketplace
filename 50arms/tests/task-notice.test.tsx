@@ -19,6 +19,7 @@ describe('reading a notice', () => {
   test('a result is not interim, and a failed or killed task is not either', () => {
     expect(taskNoticeOf(FROM_ENGINE, FINAL('a1'))).toEqual({ taskId: 'a1', interim: false })
     expect(taskNoticeOf(FROM_ENGINE, notice('a1', '', 'failed'))).toEqual({ taskId: 'a1', interim: false })
+    expect(taskNoticeOf(FROM_ENGINE, notice('a1', '', 'killed'))).toEqual({ taskId: 'a1', interim: false })
   })
 
   test('only an engine task notification counts: the same words from a person or a plugin are text', () => {
