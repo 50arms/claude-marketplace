@@ -114,7 +114,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
   event,
   matchers: ['tool_name', 'tool_command', 'tool_path'],
   hook_slots: extra.hookSlots ?? [],
-  mechanisms: [{ mechanism: extra.mechanism ?? 'plugin.context', cap: extra.cap ?? null, over_cap_pointer: extra.cap === undefined ? null : extra.pointer ?? 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', sub_agent: null }],
+  mechanisms: [{ mechanism: extra.mechanism ?? 'plugin.context', cap: extra.cap ?? null, over_cap_pointer: extra.cap === undefined ? null : extra.pointer ?? 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }],
   attachments: texts.map((text, i) => ({
     attachment_id: (extra.id ?? 1000) + i,
     mechanism: extra.mechanism ?? 'plugin.context',
@@ -133,7 +133,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
 export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
   const sections: Record<string, unknown> = {}
   const ids = new Map<string, string>()
-  const mechanisms: { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent: null }[] = []
+  const mechanisms: { mechanism: string; cap: number | null; over_cap_pointer: string | null }[] = []
   const wire = events.map(event => {
     // a mechanism has one cap in a bundle: the event a test gives a cap wins over the kit's uncapped default
     for (const m of event.mechanisms) {
@@ -141,7 +141,7 @@ export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
       if (listed === -1) mechanisms.push(m)
       else if (m.cap !== null) mechanisms[listed] = m
     }
-    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null, sub_agent: null })
+    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null })
     return {
       event: event.event,
       matchers: event.matchers,

@@ -13,7 +13,7 @@ const UPDATE_ORDER = process.env.STAND_IN_UPDATE_ORDER;
 const TOOLS = ["50arms_api", "session_connect", "plan_events_wait", "restart_notice"];
 
 const computed = (key, text) => ({ key, mechanism: "plugin.context", frequency: "every", text, chars: [...text].length, rules: [] });
-const mechanism = (key) => ({ mechanism: key, cap: null, over_cap_pointer: null, sub_agent: null });
+const mechanism = (key) => ({ mechanism: key, cap: null, over_cap_pointer: null });
 const bindEvent = { event: "session.bind", matchers: [], hook_slots: [], mechanism_keys: ["plugin.context"], attachments: [], computed: [], reads: [] };
 const updateEvent = { event: "session.update_ready", matchers: [], hook_slots: ["notice_label", "ready_path"], mechanism_keys: ["plugin.prompt"], attachments: [{ attachment_id: 1, mechanism: "plugin.prompt", frequency: "every", matcher: null, section_ids: ["order"] }], computed: [], reads: [] };
 const orderSection = { label: "rule", kind: "rule", text: UPDATE_ORDER, chars: UPDATE_ORDER?.length, rules: [{ ref: "BPR-1", content_hash: "c".repeat(64) }], slots: [] };
