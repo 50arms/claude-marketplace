@@ -149,9 +149,9 @@ PLAN-151 comment 31877: a path for an older platform server lives at most 24 hou
   of the same-named arguments (DX-10631).
 - `conversation_model` and `conversation_effort` say what the calling conversation runs on
   (CP-317, DEC-5977), beside the name on both kinds of call. 50 Arms records them on the
-  gate round a reviewer signs, so usage pacing's move to a smaller model shows there.
+  gate round a reviewer signs, so a review that ran on another model than asked shows there.
   - A sub-agent's are its `lastRequest` in `$.agent.list()`: what its last model request
-    really ran on, after a pacing move, a fallback or a cap. The list's own `effort` is only
+    really ran on, after a fallback or a cap. The list's own `effort` is only
     the one set for it, and is absent for a sub-agent that takes a default.
   - The main conversation's are those of its latest `turn.step`, noted as the request starts
     (`noteStep`, `mainRunsOn`): nothing else gives a hook its effort before a call goes out.
