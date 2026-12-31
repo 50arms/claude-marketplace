@@ -246,12 +246,12 @@ export const startFailedReason = (brief: Brief, failure: string) =>
 export const subAgentFailedReason = (agentId: string, status: Report['status'], text: string) =>
   `The sub-agent ${agentId} ${status === 'stopped' ? 'was stopped' : 'failed'}${text.trim() === '' ? '.' : `; what it had written: ${text}`}`
 
-// What the plugin tells the loop that started a background sub-agent when it ends and the engine did not hand its report back (the engine gives such a start no task, so without a hand-back it tells nothing): the report as
+// What the plugin tells the main conversation, which started a background sub-agent, or the sub-agent that resumed it, when it ends and the engine did not hand its report back (the engine gives such a start no task, so without a hand-back it tells nothing): the report as
 // the sub-agent wrote it, under a line naming it.
 export const reportNotice = (description: string, agentId: string, status: Report['status'], text: string) =>
   `[50 Arms sub-agent report] "${description}" (agent ${agentId}) ${status === 'completed' ? 'finished' : status === 'stopped' ? 'was stopped' : 'failed'}.${text.trim() === '' ? '' : `\n\n${text}`}`
 
-// What the plugin tells that loop instead when the sub-agent ended its turn with background work of its own still running: what it wrote, at once and as no end, since that work wakes it. Its first line never reads as `reportNotice`'s.
+// What the plugin tells the main conversation instead when the sub-agent ended its turn with background work of its own still running: what it wrote, at once and as no end, since that work wakes it. Its first line never reads as `reportNotice`'s.
 export const waitingNotice = (description: string, agentId: string, text: string) =>
   `[50 Arms sub-agent waiting] "${description}" (agent ${agentId}) ended its turn while background work of its own still runs. It is not done: that work wakes it when it ends, and its end is told then.${text.trim() === '' ? '' : ` What it wrote:\n\n${text}`}`
 
@@ -338,7 +338,7 @@ export const isUnreported = (cur: OwnStartReports, run: string): boolean => cur[
 // Whether the plugin still owes the sub-agent `caller` the report of a run it resumed: the engine wakes nobody for such a run, so it does not know that the sub-agent waits for it.
 export const owesReportTo = (cur: OwnStartReports, caller: string): boolean => Object.values(cur).some(entry => entry.to === caller && entry.deliver)
 
-// The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to the loop that made the call, and raises the report's `agent.report` inside the call, before
+// The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to its caller, and raises the report's `agent.report` inside the call, before
 // the call answers.
 export const HANDBACK_TOOL = /^SubagentHandback$/
 

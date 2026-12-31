@@ -874,7 +874,7 @@ describe('the types a session holds', () => {
 })
 
 // CP-269 (CHK-94273): the end of a start the plugin made itself, through the whole plugin and the kit's stand-in dashboard. The engine gives such a start no task notice, so its first report is its end: the brief and the
-// agent's context end, the finish is recorded where every sub-agent's is (naming the description and the cards its brief named), and the report is told to the loop that made the call from `$.state` until it is delivered.
+// agent's context end, the finish is recorded where every sub-agent's is (naming the description and the cards its brief named), and the report is told to the main conversation from `$.state` until it is delivered.
 // The test engine answers a plugin's own `$.agent.spawn` with no agent id (the live engine's core sets it), so the start itself cannot run here: each case seeds what the spawn hook records at the start (the owed record, the
 // spawn record, the brief's cards) and raises the engine's report. The start's own steps are the cases above.
 // The engine's answer to a start the plugin makes itself, held: a plugin's own `$.agent.spawn` runs beneath the plugin, so a plugin of a tier beneath it stands in for the engine, and it answers only after a minute of the harness clock.
