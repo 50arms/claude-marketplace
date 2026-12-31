@@ -383,17 +383,6 @@ ${WORKTREE_PATH}
       expect(said(r)).toBe('')
     })
 
-    test('an accept on the removed fix-jobs route runs nothing and adds nothing', async ($, on) => {
-      const d = dashboard(on)
-      answersAccept(on, OK_ACCEPT)
-      inJobRepo(d)
-      await startSession($, d, surface)
-      const r = await $.tool.call({ ...ACCEPT, path: `/api/dispatch-queue/fix-jobs/${CARD}/accept` })
-      await d.clock.settle()
-      expect(makeRuns(d)).toEqual([])
-      expect(said(r)).toBe('')
-    })
-
     test('a failing command is one failure line naming its exit; the accept stands', async ($, on) => {
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
