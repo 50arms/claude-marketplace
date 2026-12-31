@@ -22,7 +22,7 @@ watch_out_for:
   - "The plugin pins no MCP version. A 50 Arms MCP from before the DX-5033 release refuses the unknown background key; that is one staleMcpLine sentence, never a retry."
   - "A session held for a stale MCP cannot recover by anything it runs: the desktop app's connector reconnect re-dials only a failed server, and a stale one still answers, so the plugin asks for no reconnect and exempts no recovery tool."
 provenance:
-  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-422, CP-424, CP-426, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106, CP-425]
+  cards: [CP-138, CP-210, CP-366, CP-410, CP-413, CP-415, CP-370, CP-422, CP-424, CP-426, DX-4235, DX-4951, DX-4997, DX-5033, DX-5062, DX-5093, DX-5694, DX-10106, CP-425]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -162,7 +162,8 @@ an agent that stays idle; a lost turn end keeps an idle agent's place taken. So 
 - A session on no plan and no card may have no row to report on: 50 Arms answers 404, and
   the word is dropped quietly.
 - A plan or card connect sends the current activity again as a new word, since the row it
-  connects may hold a stale one.
+  connects may hold a stale one. So does a sign-in alone (CP-370): it gives the session its row and its
+  place on the ready list, and a word sent before the row was there was dropped.
 - Tests: `50arms/tests/turn-activity.test.tsx`.
 
 ### When a sub-agent's run ends (CP-138, CP-210, EV-2645)
