@@ -1000,6 +1000,10 @@ describe('failures of the guard itself', () => {
       expect(deny).toContain('Propose a team agent.\n\nGive the person its link.')
     })
 
+    test('is refused with the next step the answer names when it carries no policy text or instruction', async () => {
+      expect(await denyFor(400, { error: 'bad_request', next_step: 'Read the spec again.' })).toContain('Read the spec again.')
+    })
+
     test('is refused with its status alone when the answer has no body', async () => {
       expect(await denyFor(502, null)).toContain('(the spawn claim answered 502)')
     })

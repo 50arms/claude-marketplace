@@ -331,7 +331,7 @@ const wordsOf = (value: unknown): string | null => (typeof value === 'string' &&
 function claimRefusedByStatus(r: Api): Claim {
   const body = r.body !== null && typeof r.body === 'object' ? r.body : {}
   const code = wordsOf(body.error)
-  const message = wordsOf(body.message) ?? wordsOf(body.display_message)
+  const message = wordsOf(body.message)
   const failure = `the spawn claim answered ${r.status}${code === null ? '' : ` ${code}`}${message === null ? '' : `: ${message}`}`
   const nextStep = policyWords(body) ?? wordsOf(body.instruction) ?? wordsOf(body.next_step)
   return nextStep === null ? { kind: 'failed', failure } : { kind: 'failed', failure, nextStep }
