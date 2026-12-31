@@ -507,8 +507,6 @@ export function dashboard(
     // CP-43 / DX-9227: the session's ready mark as the dashboard holds it (its sign-in marks it, the report that its clear ran marks it again; a test sets it for the sign-in), the releases the plugin reported cleared, a scripted answer to that report,
     // a scripted answer to the plan-less claim, the status a card read answers, what the plan read adds to its answer, and what the /clear command does
     readyMark: null as string | null,
-    // CP-363: the card of the dispatch queue's ask that still stands for the session, as its own read names it (`queue_ask`); null when none stands
-    queueAsk: null as string | null,
     agentClaim: null as object | null,
     clearedReports: [] as string[],
     // `/50arms connect`: what the three computer-request routes answer (a test scripts another with `routeAnswers`), how the spawned client start ends, and
@@ -602,6 +600,8 @@ export function dashboard(
     card: null as { id: string; title: string } | null,
     // CP-149: the session holds a queued job (its plan_sessions row exists with no plan and no card)
     holdsQueuedJob: false,
+    // CP-370: the card of the dispatch queue's ask that stands for the session (GET /api/plan-sessions/me `queue_ask`); null for none
+    queueAsk: null as string | null,
     // what DELETE /api/plan-sessions/me/card (the band's leave of a held card) answers: the leave works (default), a 500, or a 200 that names no card left
     cardLeave: 'ok' as 'ok' | 'boom' | 'noLeftCard',
     // the order the band's leaves and Revoke ran in: `plan`, `card`, `person-disconnect`, `release` of the team agent

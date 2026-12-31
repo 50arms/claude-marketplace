@@ -17,7 +17,8 @@ import type { AckRef } from '../../types'
 // required on every record. A record that lacks one comes from a server older than this plugin, which stops the relay with the update step (never a default); one whose
 // value is there and of the wrong type is malformed. An `idleOnly` record (a nudge to go on with held work) is meant only for a session with nothing running, so it is
 // held and judged (the shared core's `idleOnlyStep` in hooks/worker-core.ts; register.tsx `lookAtHeldNudge` says why).
-// `askCard` is on an ask of the dispatch queue alone: the card it asks the session to hold or take. Such an ask is soon over, so an unread one wakes the session only while it stands (relay/delivery.ts).
+// `askCard` is the card a record of the dispatch queue asks the session to hold or take; the ask is soon over. One that is not urgent is the ask to a ready agent, held and judged too (relay/ask.ts); an urgent
+// one is a note in the running turn, and an unread one wakes the session only while it stands (relay/delivery.ts).
 export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[]; askCard?: string }
 export type WaitAnswer =
   | { kind: 'events'; events: RelayEvent[] }
@@ -45,7 +46,7 @@ const isRecord = (x: any): boolean =>
   x !== null && typeof x === 'object' && typeof x.text === 'string' && x.text !== '' && typeof x.cursor === 'string' && x.cursor !== ''
 export const isAckList = (x: any): x is AckRef[] =>
   Array.isArray(x) && x.every(a => a !== null && typeof a === 'object' && Number.isSafeInteger(a.eventId) && a.eventId > 0 && Number.isSafeInteger(a.attempt) && a.attempt >= 1)
-export const isAskCard = (x: any): x is string | undefined => x === undefined || (typeof x === 'string' && x !== '')
+export const isAskCard = (x: unknown): x is string | undefined => x === undefined || (typeof x === 'string' && x !== '')
 const isEvent = (x: any): x is RelayEvent => isRecord(x) && typeof x.urgent === 'boolean' && typeof x.idleOnly === 'boolean' && isAckList(x.acks) && isAskCard(x.askCard)
 // the fields every record must carry
 const REQUIRED_FIELDS = ['urgent', 'idleOnly', 'acks'] as const

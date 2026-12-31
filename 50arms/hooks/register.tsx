@@ -98,6 +98,7 @@ import { AGENT_LIMIT_TOAST, NO_AGENT_STATES, noAgentInstruction, signInStep } fr
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, isAbsolute, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
+import { standingAskOf, type HeldAsk } from './relay/ask'
 import { isCountedCall } from './relay/counted-call'
 import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, QUEUE_PAUSE_MS, TURN_END_WAIT_MS, TURN_END_WAITS, WAIT_MS, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
@@ -273,6 +274,8 @@ const relayOutbox = atom({ plugin: '50arms', key: 'relayOutbox' } as const, [] a
 const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as HeldNudge | null)
 // `countsFrom`: a call of the session made from then on is one the dashboard is sure to count after it decided the nudge (dropOutdatedNudge)
 type HeldNudge = { planId: number | null; text: string; holds: string; countsFrom: number }
+// the held ask of the dispatch queue (relay/ask.ts)
+const heldAsk = atom({ plugin: '50arms', key: 'heldAsk' } as const, null as HeldAsk | null)
 // when the session or a sub-agent of it last called 50 Arms (the call's start, then its answer), the plugin's own calls left out; null before the first
 const lastModelCallAt = atom({ plugin: '50arms', key: 'lastModelCallAt' } as const, null as number | null)
 // the worktree failures of a connected fix job already told to the model (ready/connect-job.ts): a repeat of the same job's identical failure adds no line to its connect answer
@@ -361,6 +364,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     spawnedAgents: read($, spawnedAgents),
     relayOutbox: read($, relayOutbox),
     heldNudge: read($, heldNudge),
+    heldAsk: read($, heldAsk),
     lastModelCallAt: read($, lastModelCallAt),
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
@@ -440,6 +444,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, spawnedAgents, () => carried.spawnedAgents),
     update($, relayOutbox, () => carried.relayOutbox),
     update($, heldNudge, () => carried.heldNudge),
+    update($, heldAsk, () => carried.heldAsk),
     update($, lastModelCallAt, () => carried.lastModelCallAt),
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
@@ -2621,17 +2626,22 @@ async function runSignInWatch($: any, watch: SignInWatch): Promise<void> {
         if (step.kind === 'agent_needed') {
           // signed in with no team agent free: proposing one is the session's own job, which a person then confirms, so the model is told what to do and the person is shown no toast
           await signInCompleted($)
+          await reportActivityOnSignIn($)
           await tell(shown, noAgentInstruction(step.refusal))
           return
         }
         if (step.kind === 'stop') {
           // a refused team agent is a signed-in session (the key is stored): its tool list is due like any sign-in's
-          if (step.signedIn === true) await signInCompleted($)
+          if (step.signedIn === true) {
+            await signInCompleted($)
+            await reportActivityOnSignIn($)
+          }
           $.ui.toast(step.message)
           return
         }
         // signed in (even if the plan was refused): the key is stored, and the view reads the truth
         await signInCompleted($)
+        await reportActivityOnSignIn($)
         if (step.kind !== 'done') $.ui.toast(step.message)
         // the model did not press Sign in, so it is told it is signed in (and where), as connect tells it
         const target = typeof (watch.args as any).target === 'string' ? (watch.args as any).target : null
@@ -3681,11 +3691,9 @@ async function pointAtNotes($: any, unread: UnreadNotes): Promise<void> {
 // is woken for the ask) and is toasted, since nothing else shows it.
 async function isAskStanding($: any, cards: string[]): Promise<boolean> {
   const me = await api($, 'GET', '/api/plan-sessions/me')
-  const ask = me.ok ? me.body?.queue_ask : undefined
-  if (ask === null) return false
-  if (typeof ask?.card_id === 'string') return cards.includes(ask.card_id)
-  const why = me.ok ? 'bad_response: GET /api/plan-sessions/me answered no queue_ask' : errText(me)
-  $.ui.toast(`An ask of the dispatch queue could not be checked, so the session is woken for it: ${why}`.slice(0, TOAST_ERROR_MAX))
+  const standing = me.ok ? standingAskOf(me.body) : { error: errText(me) }
+  if ('card' in standing) return standing.card !== null && cards.includes(standing.card)
+  $.ui.toast(`An ask of the dispatch queue could not be checked, so the session is woken for it: ${standing.error}`.slice(0, TOAST_ERROR_MAX))
   return true
 }
 
@@ -3816,6 +3824,12 @@ async function issueOutbox($: any): Promise<void> {
           if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
           continue
         }
+        // the dispatch queue's ask to a ready agent: it leaves the stream here as well, and is judged once the session is idle (lookAtHeldAsk). An urgent ask, to hold a card beside other work, is for the running turn
+        if (next.event.askCard !== undefined && !next.event.urgent) {
+          await hostCall($, 'holding the ask', holdAsk($, next, next.event.askCard))
+          if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
+          continue
+        }
         // a re-send of an event the session already holds, while its turn runs, is delivered in effect (its cursor moves, it leaves the outbox) but not issued again
         // (a record that asks for no acknowledgement, the common case, reads nothing and awaits nothing extra)
         const asks = next.event.acks.length > 0
@@ -3934,6 +3948,60 @@ async function submitHeldNudge($: any, nudge: HeldNudge): Promise<void> {
   await update($, heldNudge, cur => cur ?? nudge)
   // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
   if (!heldForInput(failure)) $.ui.toast(`Nudge not delivered, tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
+}
+
+// Whether a wait of the relay, a short one included, has ended with an ask held and the session idle, and no turn started since: a prompt queued ahead of the ask has had the time to start its turn.
+let askSawIdle = false
+
+async function holdAsk($: any, next: Queued, card: string): Promise<void> {
+  askSawIdle = false
+  await update($, heldAsk, () => ({ planId: next.planId, cursor: next.event.cursor, text: next.event.text, card }))
+  // an ask stands for about a minute, so an idle session does not sit out a long wait first; a running turn's end shortens the waits itself
+  if (!(await read($, turn)).isRunning) shortenWaits()
+}
+
+// The held ask, looked at as a wait of the relay ends with no event. True while one is held.
+async function lookAtHeldAsk($: any, run: RelayRun): Promise<boolean> {
+  const held = await read($, heldAsk)
+  if (held === null) return false
+  if (held.planId !== run.planId) {
+    // the session has moved onto a plan, or off one, since
+    await takeHeldAsk($, held)
+    return false
+  }
+  const isIdle = !(await read($, turn)).isRunning
+  if (isIdle && askSawIdle) detach($, 'Plan event delivery', submitHeldAsk($, held))
+  askSawIdle = isIdle
+  return true
+}
+
+// Takes `ask` out of `heldAsk`; false when it is no longer the one held, so nothing submits an ask twice.
+async function takeHeldAsk($: any, ask: HeldAsk): Promise<boolean> {
+  let isTaken = false
+  await update($, heldAsk, cur => {
+    isTaken = cur !== null && cur.cursor === ask.cursor
+    return isTaken ? null : cur
+  })
+  return isTaken
+}
+
+async function submitHeldAsk($: any, ask: HeldAsk): Promise<void> {
+  const notDelivered = (why: string) => $.ui.toast(`Queued work not delivered, tried again: ${why}`.slice(0, TOAST_ERROR_MAX))
+  // a read that does not answer keeps the ask for the next wait
+  const now = await sessionPlan($)
+  if (now.kind === 'unreachable') return
+  if (now.kind === 'failed') return notDelivered(now.reason)
+  const standing = now.kind === 'not-connected' && now.roleKey === 'none' ? standingAskOf(now.me) : { card: null }
+  if ('error' in standing) return notDelivered(`bad_response: ${standing.error}`)
+  const stands = standing.card === ask.card
+  // a turn that began during the read would keep the prompt until it ends, out of the plugin's reach: the ask waits for that end and is judged again
+  if (stands && (await read($, turn)).isRunning) return
+  if (!(await takeHeldAsk($, ask)) || !stands) return
+  const failure = await submitEvent(relayLine(ask.text))
+  if (failure === null) return
+  await update($, heldAsk, cur => cur ?? ask)
+  // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
+  if (!heldForInput(failure)) notDelivered(failure)
 }
 
 // The retrying state of an outbox failure clears once no put-back event waits. A delivery's call does this too, not only its settle: a re-issued put-back
@@ -4146,8 +4214,11 @@ async function handleAnswer($: any, run: RelayRun, got: WaitAnswer, cursor: stri
     if ((await read($, view)).phase === 'blocked') detach($, 'Plan refresh', refresh($, true))
     await queueEvents($, run, got.events)
     if (got.events.length > 0) idleSinceLastWait = false
-    // a short wait as a turn ends is no whole wait of idleness
-    else if (outbox.length === 0 && !run.isShort) await lookAtHeldNudge($, run)
+    else if (outbox.length === 0) {
+      const holdsAsk = await lookAtHeldAsk($, run)
+      // a short wait as a turn ends is no whole wait of idleness
+      if (!holdsAsk && !run.isShort) await lookAtHeldNudge($, run)
+    }
     const last = got.events[got.events.length - 1]
     // the refresh is detached: the environment going away under it is not a failure
     if (last !== undefined) detach($, 'Plan refresh', refresh($, true))
@@ -4926,7 +4997,10 @@ function answerOf(ran: any) {
 async function afterCardConnect($: any, e: any, next: any) {
   const ran = await next(e)
   if (keyStoredAnswer(ran)) await signInCompleted($)
-  if (!answerOf(ran).ok) return ran
+  if (!answerOf(ran).ok) {
+    if (keyStoredAnswer(ran)) await reportActivityOnSignIn($)
+    return ran
+  }
   if (e.disconnect !== true) await reportActivityOnConnect($)
   detach($, 'Plan refresh', refreshAfterSignIn($))
   return ran
@@ -4960,6 +5034,7 @@ async function afterPlanConnect($: any, e: any, next: any, plan: { id: number } 
   if (modelConnected !== null) startRelay($, modelConnected.id)
   // connected mid-turn or mid-compaction, the dashboard must not read idle until the next change
   if (modelConnected !== null) await reportActivityOnConnect($)
+  else if (signedIn && !leaving) await reportActivityOnSignIn($)
   if (modelConnected !== null) await update($, modelPlan, () => modelConnected)
   else if (leaving && answer.ok) await update($, modelPlan, () => null)
   detach($, 'Plan refresh', (signedIn ? refreshAfterSignIn($) : refresh($, true)).then(() => reportUsageNow($)))
@@ -5995,8 +6070,9 @@ async function toolItems($: any, e: any, r: any, notice: Item[], budget: Budget)
 // nothing can be said, never a line: a person revoked its key, or the agent gate holds it (its own tools already tell the model). `failed`: the read itself broke (a dashboard fault).
 // `connected` carries the plan the session is on (the relay starts from it); `unreachable` is the plugin's server not connected yet (quiet to
 // the model, retried by the relay's start).
+// `me`: the whole answer, for the ask that stands for a session holding nothing (`standingAskOf`).
 // `roleKey`: what the session's row says it holds, for the role (`roleKeyOf`): a session on no plan can hold a card.
-type SessionPlan = { kind: 'connected'; planId: number; roleKey: string } | { kind: 'not-connected'; roleKey: string } | { kind: 'signed-out' } | { kind: 'silent' } | { kind: 'unreachable' } | { kind: 'failed'; reason: string; refusal?: Refusal }
+type SessionPlan = { kind: 'connected'; planId: number; roleKey: string } | { kind: 'not-connected'; roleKey: string; me: unknown } | { kind: 'signed-out' } | { kind: 'silent' } | { kind: 'unreachable' } | { kind: 'failed'; reason: string; refusal?: Refusal }
 
 // The ONE place a key that is gone or revoked is made quiet (its own tools say so, never a failure line): this read is the first of every
 // context lookup, so a later read that finds the key gone in between is an ordinary failure line.
@@ -6022,7 +6098,7 @@ async function sessionPlan($: any): Promise<SessionPlan> {
   if ('error' in holds) return { kind: 'failed', reason: `bad_response: ${holds.error}` }
   // a session with no row, or a registered one on no plan (it holds a team agent, a stand-alone card, or neither yet: a row whose plan_id is null)
   const planId = r.body.session === null ? null : r.body.session.plan_id
-  if (planId === null) return { kind: 'not-connected', roleKey: roleKeyOf({ card: holds.card, connected: null }) }
+  if (planId === null) return { kind: 'not-connected', roleKey: roleKeyOf({ card: holds.card, connected: null }), me: r.body }
   return typeof planId === 'number' ? { kind: 'connected', planId, roleKey: roleKeyOf({ card: holds.card, connected: { id: planId } }) } : { kind: 'failed', reason: 'bad_response: GET /api/plan-sessions/me answered a session whose plan_id is neither a plan id nor null' }
 }
 
@@ -6950,6 +7026,7 @@ async function onTurnStart($: any, e: any, next: any) {
   readyTurns++
   turnBeginning = {}
   idleSinceLastWait = false
+  askSawIdle = false
   if (relayRun !== null) relayRun.shortWaits = 0
   cancelKeepalive()
   const since = await read($, idleSince)
@@ -7548,8 +7625,18 @@ async function reportCompactionEnd($: any): Promise<void> {
 // A plan or card connect landed (a first connect, a move or a reconnect): the dashboard's row has no activity yet, or a stale one, so the session's current
 // activity is sent now. The view is not loaded yet at this point (its refresh is detached), so the send does not wait on it.
 async function reportActivityOnConnect($: any): Promise<void> {
-  const busy = await mainIsCompacting($)
-  await reportTurnActivity($, busy ? 'compacting' : (await read($, turn)).isRunning ? 'in_turn' : 'idle', true)
+  await reportTurnActivity($, await activityNow($), true)
+}
+
+// A sign-in alone gives the session its row on the dashboard and puts it on the ready list, where a session whose turn is not known to run is asked to take a card. A word sent before the row was there was
+// dropped, so the current one is sent now; one the view cannot send yet stays owed until the load that follows the sign-in.
+async function reportActivityOnSignIn($: any): Promise<void> {
+  await reportTurnActivity($, await activityNow($))
+}
+
+async function activityNow($: any): Promise<TurnActivity> {
+  if (await mainIsCompacting($)) return 'compacting'
+  return (await read($, turn)).isRunning ? 'in_turn' : 'idle'
 }
 
 // The one report that names the sub-agents this process has alive (`liveAgents`), owed by a new process until 50 Arms takes it: 50 Arms ends every older sub-agent row of the session the list leaves out,

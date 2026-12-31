@@ -18,12 +18,13 @@ rules:
   - "A queued relayOutbox entry not in the shape toPending writes is refused (StalePendingError), never read with a default."
   - "As a main turn ends the relay gives up its long wait for short ones with pauses: Claude Code starts no turn from its queue while a plugin's MCP call is open."
   - "A record meant only for an idle session (idleOnly) is held in the heldNudge atom and judged by lookAtHeldNudge, never submitted by issueOutbox."
+  - "The dispatch queue's ask to a ready agent (askCard, not urgent) is held in the heldAsk atom and submitted only by submitHeldAsk, while the session is idle and 50 Arms still names its card in queue_ask."
 watch_out_for:
   - "Delivered means handed over, not acknowledged: an event can be lost if Claude Code exits while its prompt is still queued behind a running turn."
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-377, CP-425, CP-290]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-370, CP-377, CP-425, CP-290]
   plans: [PLAN-151]
 ---
 
@@ -270,6 +271,27 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   with the update step and delivers nothing (CP-301). A value that is no boolean is a
   malformed answer.
 - Tests: `plan-relay-idle-only.test.tsx`.
+
+## The dispatch queue's ask is held until the session is idle (CP-370)
+
+The dispatch queue offers a **ready agent** (a signed-in session holding no card or plan) a
+card for about a minute, then asks another agent. That record carries `askCard`, the card's
+id, and is not urgent. Submitted during a turn, its prompt would wait in Claude Code's queue
+until the turn ends, out of the plugin's reach, and start a turn for an ask that is over.
+
+- `issueOutbox` never submits one: it goes to the `heldAsk` atom (the newest replaces an
+  older one), its cursor is stored, and the events behind it go on.
+- `lookAtHeldAsk` judges it as a wait ends with no event. It needs one wait that ended with the
+  session idle before it, so that a prompt queued ahead has started its turn. A short wait
+  counts, unlike for a nudge, and `holdAsk` shortens the waits of an idle session: an ask cannot
+  sit out a wait of `WAIT_MS`.
+- `submitHeldAsk` reads `GET /api/plan-sessions/me` and submits only while `queue_ask.card_id`
+  is the ask's card and the session holds nothing. Any other answer drops the ask. A read that
+  fails keeps it for the next wait, with a toast. A turn that starts during the read keeps it
+  held.
+- An urgent record with `askCard` is the other ask, to hold a card beside running work: it
+  enters the running turn as every urgent record does.
+- Tests: `plan-relay-queue-ask.test.tsx`.
 
 ## The relay's failures: retries, and stops that name the update (DX-4233, CP-301)
 
