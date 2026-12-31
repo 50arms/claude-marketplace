@@ -514,7 +514,7 @@ let eventsToastHeld = false
 // x-danx-session-id header. EVERY call here is the plugin's background work, never the agent's own, so it carries
 // `background: true` (the MCP turns it into a request header): the dashboard keeps the session registered and live for it but does not take it as
 // the agent acting, which would end the agent's pause. The agent's own 50arms_api calls never pass through here. Any rejection (including the engine's "no such server") is an error shown as one.
-// A call on the plugin's own server names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, else the main conversation; hooks/context/conversation.ts).
+// A call on the plugin's own server names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, a start name where it reads the instruction of one that has not started, else the main conversation; hooks/context/conversation.ts).
 // A platform server too old to take the argument refuses it, and that refusal is the "older than the plugin" failure, which tells the person the fix.
 async function api($: any, method: string, path: string, extra: ApiExtra = {}, server: string = SERVER): Promise<Api> {
   const { conversation: given, ...rest } = extra

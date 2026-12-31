@@ -1028,6 +1028,13 @@ describe('the start name 50 Arms receives', () => {
     expect(toasts()).toEqual([])
   })
 
+  test('that 50 Arms never takes stops being sent after ten tries, and the person is shown it', async ($, on) => {
+    const { d, reports, toasts } = await givenUpAgainst($, on, [{ status: 503, body: { error: 'down' } }])
+    for (let minute = 0; minute < 15; minute++) await d.clock.advance(60_000)
+    expect(reports()).toHaveLength(10)
+    expect(toasts()).toHaveLength(1)
+  })
+
   test('is not sent again after a refusal no retry changes, which the person is shown', async ($, on) => {
     const { d, reports, toasts } = await givenUpAgainst($, on, [{ status: 409, body: { error: 'start_name_ended' } }])
     await d.clock.advance(60_000)
