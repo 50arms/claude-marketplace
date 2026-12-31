@@ -271,9 +271,9 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
 // when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
 // `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
 // `handback`: the sub-agent's hand-back call runs now, so the engine is delivering its report itself and the plugin tells nothing unless that call fails.
-// `resumedBy`: set on the report of a resumed run, owed to the sub-agent that waits for it. Claude Code tells the end of such a run to the sub-agent that resumed it (`caller`) only while that one's turn runs, and to the main
-// conversation otherwise, so a sub-agent that stopped to wait would never wake. `plugin`: the plugin's own delivery of a report resumed it, and its end is still owed to the sub-agent its run belongs to.
-export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; resumedBy?: 'caller' | 'plugin' }
+// `resumedBy`: set on the report of a resumed run, owed to the sub-agent that waits for it. Claude Code tells the end of such a run to the sub-agent that resumed it (`caller`) only with a later model request of the turn it is
+// in, and to the main conversation otherwise, so a sub-agent that stopped to wait would never wake. `inTurn`: the run ended during that turn, so the report is held until a request carries the end or the turn stops without one. `plugin`: the plugin's own delivery of a report resumed it, and its end is still owed to the sub-agent its run belongs to.
+export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; resumedBy?: 'caller' | 'plugin'; inTurn?: true }
 // by the run it is owed for: a start's is its agent id, a resumed run's is `resumedRun`
 export type OwnStartReports = Record<string, OwnStartReport>
 
@@ -298,8 +298,8 @@ export const endedCallerNotice = (caller: string, notice: string) => `The sub-ag
 
 // the record after a sub-agent's report: the first report of a start the record holds (`first`) is its finish, unless it `waits`; a start that is told gets its notice (`owed`), any other is no longer owed anything. `waits`: the sub-agent stopped with work of
 // its own running, so its report is told as that. A later report (a resume's, or that of the run its own work woke it for) changes nothing: that run has a task, and the engine tells its end.
-// Every run of the sub-agent whose report is owed ends with this one: an agent resumed while it only waited has one for each caller. `isTold`: whether Claude Code tells the end to that caller itself, decided as the report comes.
-export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean, isTold: (caller: string) => boolean = () => false): { next: OwnStartReports; first: boolean } {
+// Every run of the sub-agent whose report is owed ends with this one: an agent resumed while it only waited has one for each caller. `isInTurn`: whether that caller's turn runs as the report comes, so Claude Code may tell it.
+export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean, isInTurn: (caller: string) => boolean = () => false): { next: OwnStartReports; first: boolean } {
   const unreported = runsOf(cur, r.agentId).filter(run => cur[run]!.notice === null)
   // Claude Code tells a resumed run's end to the last one that resumed it alone
   const newest = unreported.at(-1)
@@ -312,12 +312,24 @@ export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolea
     first = true
     // a caller that resumed it twice is told by the later run's record
     const isRepeat = unreported.findLast(later => cur[later]!.to === entry.to) !== run
-    const told = isRepeat || (entry.resumedBy === 'caller' && run === newest && entry.to !== null && isTold(entry.to))
+    const inTurn = entry.resumedBy === 'caller' && run === newest && entry.to !== null && isInTurn(entry.to)
     const notice = waits ? waitingNotice(entry.description, r.agentId, r.text) : reportNotice(entry.description, r.agentId, r.status, r.text)
-    next = told || !entry.deliver ? ownReportSettled(next, run) : { ...next, [run]: { ...entry, notice } }
+    next = isRepeat || !entry.deliver ? ownReportSettled(next, run) : { ...next, [run]: { ...entry, notice, ...(inTurn ? { inTurn } : {}) } }
   }
   return { next, first }
 }
+
+const heldInTurnOf = (cur: OwnStartReports, caller: string): string[] => Object.keys(cur).filter(run => cur[run]!.to === caller && cur[run]!.inTurn === true)
+
+/** The record as a model request of `caller` starts: it carries Claude Code's own word of every run that ended during the turn. */
+export const inTurnTold = (cur: OwnStartReports, caller: string): OwnStartReports => heldInTurnOf(cur, caller).reduce(ownReportSettled, cur)
+
+/** The record as the turn of `caller` stops: no request came after the runs that are still held, so the plugin tells them. */
+export const inTurnUntold = (cur: OwnStartReports, caller: string): OwnStartReports =>
+  heldInTurnOf(cur, caller).reduce((next, run) => {
+    const { inTurn: _held, ...entry } = cur[run]!
+    return { ...next, [run]: entry }
+  }, cur)
 
 /** Whether the run's report has not come yet. */
 export const isUnreported = (cur: OwnStartReports, run: string): boolean => cur[run]?.notice === null
@@ -354,10 +366,10 @@ export function ownReportSettled(cur: OwnStartReports, run: string): OwnStartRep
   return rest
 }
 
-// the notices owed now, oldest first: a notice whose hand-back call still runs is the engine's to deliver until that call answers
+// the notices owed now, oldest first: a notice whose hand-back call still runs is the engine's to deliver until that call answers, and one held in its caller's turn waits for that turn
 export type OwedReport = { run: string; entry: OwnStartReport; notice: string }
 export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] =>
-  Object.entries(cur).flatMap(([run, entry]) => (entry.notice === null || entry.handback === true ? [] : [{ run, entry, notice: entry.notice }]))
+  Object.entries(cur).flatMap(([run, entry]) => (entry.notice === null || entry.handback === true || entry.inTurn === true ? [] : [{ run, entry, notice: entry.notice }]))
 
 // one start's own record in memory: what its spawn and its foreground answer need. A reload of the plugin drops it with the hook that waits on it; whether the engine then ends that waiting call is not measured, and what the plugin owes is in `$.state`.
 type Start = { callId: unknown; brief: Brief; message: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }

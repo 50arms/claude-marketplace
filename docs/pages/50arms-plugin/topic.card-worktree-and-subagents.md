@@ -348,8 +348,8 @@ background sub-agent ends.
   to wait for work of its own (`waitsForOwnWork`) is sent it, since that resume is what it
   waits for (CP-444).
 - A run that another sub-agent resumed with a message is owed to that sub-agent too, and
-  sent only when it has stopped to wait: the engine tells a caller whose turn still runs, and
-  the main conversation otherwise (CP-448; "When a sub-agent's run ends" on
+  sent unless the engine told it: the engine tells a caller only with a later model request of
+  its turn, and the main conversation otherwise (CP-448; "When a sub-agent's run ends" on
   `topic.dashboard-reports`). A run the main conversation resumed is the engine's to tell.
 - The call's `name` is carried to the start; its `isolation` cannot be (a start of the
   plugin takes none), so a call that names one is refused.

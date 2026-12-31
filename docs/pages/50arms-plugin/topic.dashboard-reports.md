@@ -199,10 +199,11 @@ runs, whose end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, an
   report resumes the sub-agent (`waitsForOwnStart`, CP-444).
 - A sub-agent that resumes its ended child with a message waits for it in the same way
   (CP-448). Claude Code tells the end of a resumed run to the sub-agent that resumed it only
-  while that one's turn runs; once it has stopped, the main session alone is told and
-  nothing wakes it (EV-3667). So the `agent.spawn` hook owes the caller the report of the
+  with a later model request of the turn it is in; otherwise the main session alone is told
+  and nothing wakes it (EV-3667). So the `agent.spawn` hook owes the caller the report of the
   run before the run starts, and the plugin sends it if the caller had stopped to wait when
-  the run ended (asked once, as `agent.report` arrives). A message that starts no run owes nothing.
+  the run ended. When the run ends during the caller's turn, the report is held (`inTurn`):
+  the caller's next model request settles it, and a stop without one sends it. A message that starts no run owes nothing.
 - Such a report is owed by run (`resumedRun`), not by sub-agent: a sub-agent resumed again,
   or by a second caller, has one entry for each, and its end settles every one still open.
 - A resumed run that ends through the engine's hand-back tool is told to a waiting caller

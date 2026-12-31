@@ -471,11 +471,26 @@ for (const surface of SURFACES) {
       await resume($, 'ag9', 'a1')
       listed(d, 'running')
       await childReport($)
+      await modelRequest($)
+      await stopWith($, d, CHILD_CLOSED)
+      expect(leftWork(d)).toBe(false)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toHaveLength(1)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([])
+    })
+
+    test('CP-448: a resumed child that ends while its caller writes its last message is sent to the caller, which counts as waiting until then', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      listed(d, 'running')
+      await childReport($)
       await d.clock.settle()
       expect(sentTo(d, 'a1')).toEqual([])
       await stopWith($, d, CHILD_CLOSED)
-      await endTurn($)
-      expect(finishedLines(await notice($))).toHaveLength(1)
+      expect(leftWork(d)).toBe(true)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([{ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'TWO') }])
     })
 
     test('CP-448: a resumed child that stops only to wait for its own command keeps its caller waiting, and the caller is told its end alone', async ($, on) => {
@@ -562,10 +577,21 @@ for (const surface of SURFACES) {
       listed(d, 'running')
       d.engine.starting = () => childReport($)
       await resume($, 'ag9', 'a1')
+      await modelRequest($)
       await stopWith($, d, CHILD_CLOSED)
       expect(leftWork(d)).toBe(false)
       await d.clock.settle()
       expect(running(d)).not.toContain('ag9')
+    })
+
+    test('CP-448: a caller in its turn is sent the end of its child when the main session resumed that child last', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      await resume($, 'ag9')
+      listed(d, 'running')
+      await childReport($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([{ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'TWO') }])
     })
 
     test('CP-448: a resume that Claude Code refused does not make its caller wait', async ($, on) => {
