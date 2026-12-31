@@ -245,8 +245,8 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   older one), its cursor is stored, and the events behind it go on.
 - `lookAtHeldNudge` judges it as a wait ends with no event (the core's `idleOnlyStep`,
   `hooks/worker-core.ts`): it waits until one WHOLE wait has passed with the session idle
-  and no turn started, then drops it when `runningAgents`, `readyShells` or `heldNotices`
-  holds anything (the dashboard decides a new one after the session's next call), else
+  and no turn started, then drops it when `runningAgents` or `readyShells`
+  holds anything (a sub-agent that waits for its own work stays in `runningAgents`; the dashboard decides a new one after the session's next call), else
   submits it.
 - **A nudge the session's own work outdated is dropped (CP-377).** A nudge held through a
   turn in which the session, or a sub-agent of it, calls 50 Arms says something that is no
