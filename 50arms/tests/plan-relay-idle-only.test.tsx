@@ -20,6 +20,7 @@ const CONNECT_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', targ
 const LEAVE_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7', disconnect: true } as any
 // longer than the two waits the plugin needs to see the session idle
 const LONG_IDLE_MS = 3 * WAIT_MS
+// a command is aged with `d.suspend`, which moves the clock the plugin reads without running the 90 waits in between
 const MINUTE_MS = 60_000
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 // the model's own call that the dashboard counts as the session at work
@@ -71,7 +72,7 @@ describe('a record meant only for an idle session', () => {
     await $.turn.start(START)
     await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
     await $.turn.complete(TURN)
-    await d.clock.advance(28 * MINUTE_MS)
+    d.suspend(28 * MINUTE_MS)
     await push(d, NUDGE)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([])
@@ -83,7 +84,7 @@ describe('a record meant only for an idle session', () => {
     await $.turn.start(START)
     await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
     await $.turn.complete(TURN)
-    await d.clock.advance(30 * MINUTE_MS)
+    d.suspend(30 * MINUTE_MS)
     await push(d, NUDGE)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
@@ -94,7 +95,7 @@ describe('a record meant only for an idle session', () => {
     await $.turn.start(START)
     await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
     await $.turn.complete(TURN)
-    await d.clock.advance(30 * MINUTE_MS)
+    d.suspend(30 * MINUTE_MS)
     await $.turn.start(START)
     await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
     await push(d, NUDGE)
