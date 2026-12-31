@@ -22,7 +22,7 @@ import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
 import { MAIN_CONVERSATION, RUNS_ON_UNKNOWN, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, runsOnOf, staleToolUseFiles, type RunsOn, toolUseDir, toolUseFilePath } from './context/conversation'
-import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, waitsForOwnWork, type SpawnedAgent } from './context/record'
+import { announcedBy, changesPlanView, endedWithParent, endsByReport, endsRun, finishedAgentLabel, firstRunOver, heldOnlyByMessage, isEarlierRunsNotice, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnRecord, spawnedAfter, turnStopped, waitsForOwnWork, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
@@ -6542,6 +6542,8 @@ async function readWholeFile($: any, path: string): Promise<string> {
 // session's and holds none of its lines, so there is never a fallback to it). A missing path or an unreadable file is one toast and counts as nothing left. A file that does not exist is no fault: an agent that
 // wrote no transcript started nothing. A moved run's output file counts only when it exists.
 async function leavesOwnWork($: any, e: any): Promise<boolean> {
+  // asked inside an `update`: a `read` answers what stood as the stop's hook began. The report of a sub-agent it started or resumed that the plugin still owes it wakes it
+  if (typeof e.agent_id === 'string' && owesReportTo(await update($, ownStartReports, cur => cur), e.agent_id)) return true
   const path = e.agent_transcript_path
   if (typeof path !== 'string' || path === '') return ownWorkFault($, 'the SubagentStop event has no agent_transcript_path'), false
   try {
@@ -6552,8 +6554,8 @@ async function leavesOwnWork($: any, e: any): Promise<boolean> {
       // a path that cannot be looked up (a quote naming a path this host never had) is a file this host does not have
       if (await $.fs.exists(out).catch(() => false)) existing.add(out)
     }
-    // a start of the plugin's own sends the agent that made it no task notice: its end is in the record
-    const ended = Object.entries(await read($, spawnedAgents)).flatMap(([id, agent]) => (agent.isOwnStart && agent.runEnded ? [id] : []))
+    // a start of the plugin's own sends the agent that made it no task notice, and a run that another agent resumed may send it none: both ends are in the record
+    const ended = Object.entries(await read($, spawnedAgents)).flatMap(([id, agent]) => (firstRunOver(agent) ? [id] : []))
     return openWork(lines, e.agent_id, existing, new Set(ended)).length > 0
   } catch (err: any) {
     ownWorkFault($, `reading the transcript failed (${transcriptReadCause(err, path)})`)
@@ -6748,7 +6750,7 @@ async function onSubagentStop($: any, e: any, next: any) {
   // written before the stop goes on: the report of a start of the plugin's own follows its stop within a second, and must find it
   if (id !== null) {
     const ownWorkLeft = await leavesOwnWork($, e)
-    await updateSpawned($, id, cur => ({ ...cur, ownWorkLeft }))
+    await updateSpawned($, id, cur => turnStopped(cur, ownWorkLeft))
   }
   const agent = id === null ? undefined : (await read($, spawnedAgents))[id]
   if (!outlivesTurn(agent)) await noteRunningAgent($, e.agent_id, false)
@@ -6805,7 +6807,7 @@ async function noteResume($: any, to: string, text: unknown): Promise<void> {
 async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<FinishedAgent[]> {
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
-  if (announcedBy(agent) !== 'notice' || agent === undefined || (await waitsForOwnStart($, notice.taskId))) return []
+  if (announcedBy(agent) !== 'notice' || agent === undefined || isEarlierRunsNotice(agent, notice.toolUseId) || (await waitsForOwnStart($, notice.taskId))) return []
   return endBackgroundAgent($, notice.taskId, agent)
 }
 
@@ -6870,7 +6872,16 @@ async function nextOwedReport($: any, failed: ReadonlyMap<string, string>): Prom
 
 const REFUSED_REPORT = 'A sub-agent report the session refused'
 
-// Tells each owed report of a start of the plugin's own, oldest first, one pump at a time. A report is DELIVERED when the engine call that carries it is made (as the relay's events are): it leaves `$.state` then, so a reload
+// the sub-agents a report is being sent to now: a resume raised meanwhile with no caller is that message's
+const reportSends = new Set<string>()
+
+// Whether Claude Code itself told the end of a resumed run to whoever hears of it: to the sub-agent that resumed it while its turn runs, or to the main conversation, which is enough once nobody waits for it.
+async function engineTold($: any, to: string, resumedBy: 'caller' | 'plugin'): Promise<boolean> {
+  if (resumedBy === 'caller' && listedAlive(await $.agent.list(), to)) return true
+  return !(await callerRuns($, to))
+}
+
+// Tells each owed report of a start of the plugin's own, or of a run a sub-agent resumed, oldest first, one pump at a time. A report is DELIVERED when the engine call that carries it is made (as the relay's events are): it leaves `$.state` then, so a reload
 // of the plugin neither strands it nor tells it twice, and the pump does not wait for a prompt that settles only when the turn ends. A report to the main conversation that the session then refuses is put back (after the ones now owed)
 // and tried again. A send to a calling sub-agent that fails, or a caller list that cannot be read, leaves that report where it is for the next try and holds no other report back. A failure is shown once however often it is tried again.
 // A calling sub-agent that has ended is sent nothing, since a message would resume it: its report comes whole to the main conversation instead. One that ended its turn to wait for this report is sent it: the resume is what it waits for.
@@ -6882,9 +6893,14 @@ function deliverOwnReports($: any): Promise<void> {
       for (let owed = await nextOwedReport($, failed); owed !== null; owed = await nextOwedReport($, failed)) {
         const agentId = owed.agentId
         try {
-          const to = owed.entry.to
+          const { to, resumedBy } = owed.entry
+          if (to !== null && resumedBy !== undefined && (await engineTold($, to, resumedBy))) {
+            await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
+            continue
+          }
           if (to !== null && (await callerRuns($, to))) {
-            const sent = await $.session.send({ to: { agentId: to }, text: owed.notice })
+            reportSends.add(to)
+            const sent = await $.session.send({ to: { agentId: to }, text: owed.notice }).finally(() => reportSends.delete(to))
             if (sent?.isDelivered !== true) throw new Error(`the report of ${agentId} to ${to} was not delivered (${sent?.reason ?? 'no reason given'})`)
             await update($, ownStartReports, cur => ownReportSettled(cur, agentId))
             continue
@@ -9402,6 +9418,8 @@ export const register: Register = (on, options) => {
     }
     // usage pacing denies a sub-agent spawn or lets it through as asked (never a tool call: saving work stays possible)
     const env = pacingEnv($, next.signal)
+    // the plugin's delivery of a report wakes a sub-agent for the caller its run already has
+    const byPlugin = e.resume !== undefined && e.parentAgentId === undefined && reportSends.has(e.resume.agentId)
     // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
     const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
     if (started.deny === undefined) {
@@ -9418,21 +9436,29 @@ export const register: Register = (on, options) => {
       if (typeof started.agentId === 'string' && started.agentId !== '') {
         const agentId = started.agentId
         await update($, agentBriefs, cur => briefSpawned(cur, agentId, e.prompt))
-        const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
-        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false, isOwnStart: cardTypes.ownStart(e) !== null, ownWorkLeft: false }
+        const caller = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
+        const description = typeof e.description === 'string' ? e.description : ''
+        let parent = caller
         let evicted: string[] = []
         await update($, spawnedAgents, cur => {
+          const previous = cur[agentId]
+          parent = byPlugin ? (previous?.parent ?? null) : caller
+          const spawned = spawnRecord({ description, background: e.background === true, direct: parent === null, parent, isOwnStart: cardTypes.ownStart(e) !== null, callId: e.tool_use_id }, e.resume !== undefined, previous)
           const after = spawnedAfter(cur, agentId, spawned)
           evicted = after.evicted
           return after.agents
         })
+        if (e.resume !== undefined && parent !== null) {
+          const owed = { to: parent, description, deliver: true, resumedBy: byPlugin ? 'plugin' : 'caller' } as const
+          await update($, ownStartReports, cur => ownStartRecorded(cur, agentId, owed))
+        }
         // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
         await update($, agentBriefs, cur => briefsDropped(cur, evicted))
         for (const gone of evicted) {
           await noteRunEnded($, gone)
           await endAgentContext($, gone, false)
         }
-        // a resume raises no SubagentStart, so the agent counts as running again, and its activity row opens again, from here
+        // a resume may raise no SubagentStart (Claude Code 2.1.358 raises one after this, older ones did not), so the agent counts as running again, and its activity row opens again, from here
         if (e.resume !== undefined) {
           await noteRunningAgent($, agentId, true)
           detach($, '50 Arms activity report', reportSubagentStart($, { agent_id: agentId, agent_type: e.subagentType }))
@@ -9476,7 +9502,7 @@ export const register: Register = (on, options) => {
       return received.next
     })
     // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and one made from a sub-agent, whose notice goes to that sub-agent, by its report
-    if (!waits && (first || (agent?.isOwnStart === true && !agent.direct))) {
+    if (!waits && (first || (agent !== undefined && endsByReport(agent)))) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {
         await finishBackgroundAgent($, report.agentId, agent)

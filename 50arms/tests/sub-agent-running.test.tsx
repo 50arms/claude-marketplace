@@ -421,6 +421,137 @@ for (const surface of SURFACES) {
       expect(finishes(d)).toHaveLength(1)
     })
 
+    // CP-448: a sub-agent resumed with a message. ag9 is a child of a1, resumed by it or by another; Claude Code tells the end of a resumed run to the resumer only while its turn runs.
+    const CHILD_RECORD = { ...RECORD, description: 'Child', direct: false, parent: 'a1', callId: 'toolu_child' }
+    const childEnded = { ...CHILD_RECORD, runEnded: true }
+    const resume = ($: any, id: string, parentAgentId?: string) => spawn($, id, { prompt: 'go', description: id === 'ag9' ? 'Child' : 'Work', resume: { agentId: id }, ...(parentAgentId === undefined ? {} : { parentAgentId }) })
+    const childReport = ($: any) => $.agent.report({ agentId: 'ag9', parentAgentId: 'a1', subagentType: 'general-purpose', status: 'completed', text: 'TWO', provider: { plugin: 'engine', tier: 'core' } } as any)
+    const listed = (d: any, status: string) => (d.world.agents = [{ id: 'a1', type: 'x', description: 'Work', status }])
+    const sentTo = (d: any, id: string) => d.sends.filter((s: any) => s.to === id && s.text.startsWith('[50 Arms sub-agent'))
+    const leftWork = (d: any, id = 'a1') => d.stateWrites.filter((w: any) => w.key === 'spawnedAgents').at(-1)?.value[id].ownWorkLeft
+    // a1, a background sub-agent of the main session, runs; its child ag9 has ended and a1 has read that
+    async function withEndedChild($: any, on: any, over: Record<string, unknown> = {}) {
+      const { d, start } = await started($, on)
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false, callId: 'toolu_a1', ...over }, ag9: childEnded })
+      await start()
+      await startAgent($)
+      return d
+    }
+
+    test('CP-448: a sub-agent that resumed its ended child and stopped to wait for it is told as waiting, is sent the child\'s report, and is finished at its next final notice', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      await stopWith($, d, CHILD_CLOSED)
+      await endTurn($)
+      listed(d, 'completed')
+      const told = await notice($)
+      expect(finishedLines(told)).toEqual([])
+      expect(told.context).toContain(waitingNotice('Work', 'a1', ''))
+      await d.clock.settle()
+      expect(running(d)).toContain('a1')
+      await childReport($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([{ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'TWO') }])
+      await resume($, 'a1')
+      await stopWith($, d, CHILD_CLOSED)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+    })
+
+    test('CP-448: a resumed child that ends while its caller\'s turn still runs is not told a second time by the plugin, and the caller does not count as waiting', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      listed(d, 'running')
+      await childReport($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([])
+      await stopWith($, d, CHILD_CLOSED)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toHaveLength(1)
+    })
+
+    test('CP-448: a resumed child that stops only to wait for its own command keeps its caller waiting, and the caller is told its end alone', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a1')
+      await stopWith($, d, CHILD_CLOSED)
+      listed(d, 'completed')
+      d.world.files['/x/agent-ag9.jsonl'] = COMMAND.join('\n')
+      const stopChild = () => $.classic.SubagentStop({ agent_id: 'ag9', agent_type: 'x', agent_transcript_path: '/x/agent-ag9.jsonl', background_tasks: [] } as any)
+      await stopChild()
+      await childReport($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([])
+      await startAgent($, 'ag9')
+      d.world.files['/x/agent-ag9.jsonl'] = CLOSED.join('\n')
+      await stopChild()
+      await childReport($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([{ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'TWO') }])
+    })
+
+    test('CP-448: a child that another agent resumed does not keep its first caller waiting, while it runs or after it ended', async ($, on) => {
+      const d = await withEndedChild($, on)
+      await resume($, 'ag9', 'a2')
+      await stopWith($, d, CHILD)
+      expect(leftWork(d)).toBe(false)
+      await childReport($)
+      await d.clock.settle()
+      await stopWith($, d, CHILD)
+      expect(leftWork(d)).toBe(false)
+    })
+
+    test('CP-448: a message to an ended child that was never delivered does not make its caller wait', async ($, on) => {
+      const d = await withEndedChild($, on)
+      d.setSendMode('refused')
+      expect((await $.session.send({ to: 'ag9', text: 'go' })).isDelivered).toBe(false)
+      await stopWith($, d, CHILD_CLOSED)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toHaveLength(1)
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+    })
+
+    test('CP-448: a sub-agent the plugin wakes with a report still owes its end to the sub-agent that started it', async ($, on) => {
+      const { d, start } = await started($, on)
+      // a1 waits for ag9, which waits for a start of its own, g1, whose report wakes it
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false, ownWorkLeft: true, callId: 'toolu_a1' }, ag9: { ...CHILD_RECORD, ownWorkLeft: true }, g1: { ...CHILD_RECORD, parent: 'ag9' } })
+      d.seedState('ownStartReports', { g1: { to: 'ag9', description: 'Grandchild', deliver: true, notice: null } })
+      await start()
+      listed(d, 'completed')
+      // the engine resumes ag9 while the plugin's message to it is being sent
+      const sending = d.holdSends()
+      await $.agent.report({ agentId: 'g1', parentAgentId: 'ag9', subagentType: TYPE_OF_START, status: 'completed', text: 'ok', provider: { plugin: '50arms', tier: 'user' } } as any)
+      await sending.reached
+      await resume($, 'ag9')
+      sending.release()
+      await d.clock.settle()
+      expect(sentTo(d, 'ag9')).toHaveLength(1)
+      await childReport($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([{ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'TWO') }])
+    })
+
+    // a busy session takes a notice late: the sub-agent may have been resumed since the stop it tells
+    for (const [what, callOf] of [['naming the call that began the earlier run', '<tool-use-id>toolu_a1</tool-use-id>\n'], ['naming no call, before the resumed run stopped', '']] as const) {
+      test(`CP-448: a late notice of an earlier stop, ${what}, does not end the resumed run; that run's own notice does`, async ($, on) => {
+        const d = await withEndedChild($, on)
+        await stopWith($, d, CHILD_CLOSED)
+        await endTurn($)
+        await resume($, 'a1')
+        const late = await $.prompt.submit({ text: `<task-notification>\n<task-id>a1</task-id>\n${callOf}<status>completed</status>\n<summary>Agent "Work" finished</summary>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
+        expect(finishedLines(late)).toEqual([])
+        await d.clock.settle()
+        expect(running(d)).toContain('a1')
+        await stopWith($, d, CHILD_CLOSED)
+        await endTurn($)
+        expect(finishedLines(await notice($))).toHaveLength(1)
+        await d.clock.settle()
+        expect(running(d)).toEqual([])
+      })
+    }
+
     test('an agent pushed out of the spawn record stops counting as running: nothing could end it later', async ($, on) => {
       const { d, start } = await started($, on)
       await start()

@@ -271,7 +271,9 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
 // when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
 // `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
 // `handback`: the sub-agent's hand-back call runs now, so the engine is delivering its report itself and the plugin tells nothing unless that call fails.
-export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true }
+// `resumedBy`: set on the report of a resumed run, owed to the sub-agent that waits for it. Claude Code tells the end of such a run to the sub-agent that resumed it (`caller`) only while that one's turn runs, and to the main
+// conversation otherwise, so a sub-agent that stopped to wait would never wake. `plugin`: the plugin's own delivery of a report resumed it, and its end is still owed to the sub-agent its run belongs to.
+export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; resumedBy?: 'caller' | 'plugin' }
 export type OwnStartReports = Record<string, OwnStartReport>
 
 // the record after the engine started a sub-agent of the plugin's own start. Every entry is owed something until its report is told, so none is ever evicted: the engine reports a run that ends or is stopped, which ends the entry.
@@ -293,6 +295,8 @@ export const endedCallerNotice = (caller: string, notice: string) => `The sub-ag
 export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean): { next: OwnStartReports; first: boolean } {
   const entry = cur[r.agentId]
   if (entry === undefined || entry.notice !== null) return { next: cur, first: false }
+  // a resumed run that only waits stays owed: its caller goes on waiting and is told the end
+  if (waits && entry.resumedBy !== undefined) return { next: cur, first: false }
   if (!entry.deliver) {
     const { [r.agentId]: _answered, ...rest } = cur
     return { next: rest, first: true }
