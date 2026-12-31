@@ -189,7 +189,11 @@ export async function designerCallCheck(env: Pick<PacingEnv, 'refusalWords'>, in
   return { decision: 'deny', reason: await env.refusalWords([shortfall, designerFix(graded.grade)], agentId) }
 }
 
-export function spawnGuard(env: PacingEnv) {
+// A start the guard moved: the model it was asked for (null: the call named none) and the model it runs on, as the engine answered it.
+export type ModelMove = { asked: string | null; runsOn: string }
+
+// `onMoved` hears of each start that began on another model than it asked for, before the start is answered.
+export function spawnGuard(env: PacingEnv, onMoved: (e: AgentSpawnInput, move: ModelMove) => void) {
   return async (e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> => {
     const designer = designerStartOf(e.prompt)
     const claim = await claimSlot(env)
@@ -203,7 +207,9 @@ export function spawnGuard(env: PacingEnv) {
     if (claim.kind === 'claimed') decision = decideSpawn(claim.pacing?.verdict ?? null, e.fork ? e.parentModel : e.model, designer !== null)
     try {
       // a fork ignores `model`, so there is nothing to rewrite
-      const started = await next(decision.kind === 'downgrade' && !e.fork ? { ...e, model: decision.model } : e)
+      const movedTo = decision.kind === 'downgrade' && !e.fork ? decision.model : null
+      const started = await next(movedTo === null ? e : { ...e, model: movedTo })
+      if (movedTo !== null && started.deny === undefined) onMoved(e, { asked: e.model ?? null, runsOn: started.model })
       // The host's refusal gives the claim back by its client token
       if (claim.kind === 'claimed' && started.deny !== undefined) await releaseClaim(env, claim.clientToken)
       return started

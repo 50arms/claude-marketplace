@@ -21,7 +21,7 @@ import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } fr
 import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, isFinalRefusal, opened, retryDelay, settled } from './permission/prompts'
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
-import { callConversation, modelCallStatement, namedBeside, ownCallStamped, staleToolUseFiles, toolUseDir, toolUseFilePath } from './context/conversation'
+import { MAIN_CONVERSATION, RUNS_ON_UNKNOWN, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, runsOnKeys, runsOnOf, staleToolUseFiles, type RunsOn, toolUseDir, toolUseFilePath } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
@@ -515,9 +515,10 @@ let eventsToastHeld = false
 async function api($: any, method: string, path: string, extra: ApiExtra = {}, server: string = SERVER): Promise<Api> {
   const { conversation: given, ...rest } = extra
   const conversation = server === SERVER ? callConversation(true, undefined, given) : null
+  const named = conversation === null ? {} : { conversation, ...runsOnKeys(await conversationRunsOn($, conversation)) }
   let res
   try {
-    res = await $.mcp.call(server, '50arms_api', { method, path, ...rest, background: true, ...(conversation === null ? {} : { conversation }) })
+    res = await $.mcp.call(server, '50arms_api', { method, path, ...rest, background: true, ...named })
   } catch (err: any) {
     const failed = await failedCall($, err)
     // the engine's "no connected MCP tool" is the server absent, a session with no key, or a sign-in whose tool list is still due: serverStanding tells them apart, and only the second is signed out
@@ -535,10 +536,13 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
 
 // Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts). A call the plugin made names it in its arguments: the conversation it named,
 // else the main conversation. The model's own call (a sub-agent the plugin started included: its calls are its model's) goes out exactly as the model sent it, since auto permission mode reviewed
-// it so and a change voids its verdict for every other call of the response: its conversation, the folder that conversation works in, and on a call after which the plugin names the thread the thread's real title, are written beside it, to the file
+// it so and a change voids its verdict for every other call of the response: its conversation, what that conversation runs on, the folder it works in, and on a call after which the plugin names the thread the thread's real title, are written beside it, to the file
 // the server reads for that call by its tool use id, and the file is removed once the call has answered. Registered after every other tool.call hook, so it runs innermost, just before the call goes out.
 async function onConversationStamp($: any, e: any, next: any) {
-  if (!namedBeside(next.origin, e)) return next(ownCallStamped(e))
+  if (!namedBeside(next.origin, e)) {
+    const own = ownCallStamped(e)
+    return next({ ...own, ...runsOnKeys(await conversationRunsOn($, own.conversation)) })
+  }
   const path = await writeCallStatement($, e, next.origin)
   const startedAt = await $.clock.now()
   await update($, lastModelCallAt, () => startedAt)
@@ -562,7 +566,7 @@ async function writeCallStatement($: any, e: any, origin: { plugin: string }): P
     if (path === null) throw new Error(`the call's tool use id ${JSON.stringify(e.tool_use_id)} names no file`)
     // a connect, or a pickup, which connects a session that holds nothing: the server reads the title's presence as "the plugin names this thread", and orders the model no rename
     const title = e.tool === toolName('session_connect') || isPickup(e) ? await realTitleOf($, e, origin) : null
-    await $.fs.write(path, JSON.stringify(modelCallStatement(e.agentId, await callFolder($), title ?? undefined)))
+    await $.fs.write(path, JSON.stringify(modelCallStatement(e.agentId, await callFolder($), await conversationRunsOn($, conversationOf(e.agentId)), title ?? undefined)))
     return path
   } catch (err) {
     tellCallNamingFault($, `A 50 Arms call could not name its conversation, so 50 Arms counts it as the whole session's: ${errMessage(err)}`)
@@ -575,6 +579,23 @@ function tellCallNamingFault($: any, fault: string): void {
   if (callNamingFaultsTold.has(text)) return
   callNamingFaultsTold.add(text)
   $.ui.toast(text)
+}
+
+// What the main conversation's last model request ran on, noted as the request starts (`noteStep`), so before any call its response makes. Module state: a reload knows nothing until the next request,
+// and a call made in between names neither.
+let mainRunsOn: RunsOn = RUNS_ON_UNKNOWN
+
+const conversationRunsOn = async ($: any, conversation: unknown): Promise<RunsOn> => (conversation === MAIN_CONVERSATION ? mainRunsOn : agentRunsOn($, conversation))
+
+// What a sub-agent runs on: its last request as the engine sent it, after a pacing move, a fallback or a cap. The list's own `effort` is only the one set for the agent and is absent for one that takes a default.
+async function agentRunsOn($: any, agentId: unknown): Promise<RunsOn> {
+  try {
+    const listed: { id: string; lastRequest?: { model: string; effort?: string | number } }[] = await $.agent.list()
+    return runsOnOf(listed.find(a => a.id === agentId)?.lastRequest)
+  } catch (err) {
+    tellCallNamingFault($, `A 50 Arms call could not name the model and effort it runs on, so 50 Arms records them as unavailable: ${errMessage(err)}`)
+    return RUNS_ON_UNKNOWN
+  }
 }
 
 // The absolute folder the conversation making the call works in now: inside a hook `$.session.cwd()` is the calling loop's own, a sub-agent's included, where `$.session.root()` is the session's.
@@ -8157,8 +8178,14 @@ async function onPreCompact($: any, e: any, next: any) {
 
 // ---- each sub-agent is gated, and recommended, on its own --------------------------------------------------------------------------------------------
 
-// Every model request of a sub-agent notes its context: `turn.step` (streaming) hands back the response with the usage the API reported and the model that answered. Only a
-// sub-agent's request reaches this hook: the registration matches an `agentId`, and that matcher is the one place that keeps the main loop out (its size is `$.session.usage()`).
+// Every model request, as it starts and as it is answered (`turn.step`, streaming). The main conversation's notes only what it runs on, as it starts; its response streams through untouched.
+async function* noteStep($: any, e: any, next: any): any {
+  if (e.agentId !== undefined) return yield* noteAgentStep($, e, next)
+  mainRunsOn = runsOnOf(e)
+  return yield* next(e)
+}
+
+// Every model request of a sub-agent notes its context: `turn.step` hands back the response with the usage the API reported and the model that answered. `noteStep` keeps the main loop out (its size is `$.session.usage()`).
 // The request carries every message that waited for the sub-agent as it starts, so the message is taken here, before the request goes on: a tool call's end is too early to say so, since a message sent after it and before the request is carried too.
 // The rest of the bookkeeping is plain arithmetic over a typed usage and a Map; the one thing that can throw is `subagentKey` on an id Claude Code never produces, which is caught, told once and ends the note without failing the request. It returns nothing, which the typed contract of a streaming hook defines as "its last next(e)'s result
 // stands": the response the model gave passes on untouched (a test asserts the result a caller reads).
@@ -9204,8 +9231,8 @@ export const register: Register = (on, options) => {
   // last response is noted at `turn.step`
   on('session.compact', onSessionCompactSeen)
   on('session.compact', { trigger: /^(auto|precompute)$/ }, onSessionCompact)
-  // only a sub-agent's requests (an agentId): the main loop's every streamed chunk would otherwise cross into the plugin for nothing
-  on('turn.step', { agentId: /.+/ }, noteAgentStep)
+  // every loop's requests: the main conversation's effort is readable nowhere else before its calls go out. A streamed chunk crossing into the plugin costs about 0.3 ms, far less than the time between two
+  on('turn.step', noteStep)
   on('session.measure', onMeasure)
   // The card session's worktree check on an Edit, Write or NotebookEdit of the main conversation: the move is made and that one call is refused, naming where the session now stands, unless its path is already below the worktree
   // (its check on a sub-agent start is the first step of the one agent.spawn hook below: the engine refuses a second agent.spawn registration without a matcher)
@@ -9236,7 +9263,7 @@ export const register: Register = (on, options) => {
     // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
     const env = pacingEnv($, next.signal)
     // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
-    const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
+    const started = await spawnGuard(env, (moved, move) => cardTypes.noteMove(moved, move))(e, x => cardTypes.onSpawn(x, next))
     if (started.deny === undefined) {
       // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
       // Whether the start has already reported is asked inside the write, the same step the report's own write takes, so a report that lands first (and may already be told) is never followed by a fresh entry.

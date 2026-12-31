@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 // model's own call is never changed (a change voids auto mode's verdict for the whole response); it is named beside it, in a file by its tool use id the server reads.
 import { describe, expect } from 'claude-code/testing'
 
-import { TOOL_USE_FILE_MAX_AGE_MS, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, reportAgentId, staleToolUseFiles, toolUseFilePath, withConversation } from '../hooks/context/conversation'
+import { RUNS_ON_UNKNOWN, TOOL_USE_FILE_MAX_AGE_MS, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, reportAgentId, runsOnOf, staleToolUseFiles, toolUseFilePath, withConversation } from '../hooks/context/conversation'
 import { dueRequests, enqueueDelivery, EMPTY_QUEUE } from '../hooks/bundle/reports'
 import { toolName } from '../hooks/plan/config'
 import { staleMcpLine } from '../hooks/relay/refusal'
@@ -44,11 +44,19 @@ describe('the conversation a call names (pure)', () => {
   })
 
   test("a model call's statement names the loop it runs in, and a connect's the thread's real title or none", () => {
-    expect(modelCallStatement(undefined, null)).toEqual({ v: 1, conversation: 'main' })
-    expect(modelCallStatement('a1', null)).toEqual({ v: 1, conversation: 'a1' })
-    expect(modelCallStatement('a/1', null)).toEqual({ v: 1, conversation: null })
-    expect(modelCallStatement(undefined, null, { title: 'Tendai: DX-9 A card' })).toEqual({ v: 1, conversation: 'main', title: 'Tendai: DX-9 A card' })
-    expect(modelCallStatement('a1', null, { title: null })).toEqual({ v: 1, conversation: 'a1', title: null })
+    expect(modelCallStatement(undefined, null, RUNS_ON_UNKNOWN)).toEqual({ v: 1, conversation: 'main' })
+    expect(modelCallStatement('a1', null, RUNS_ON_UNKNOWN)).toEqual({ v: 1, conversation: 'a1' })
+    expect(modelCallStatement('a/1', null, RUNS_ON_UNKNOWN)).toEqual({ v: 1, conversation: null })
+    expect(modelCallStatement(undefined, null, RUNS_ON_UNKNOWN, { title: 'Tendai: DX-9 A card' })).toEqual({ v: 1, conversation: 'main', title: 'Tendai: DX-9 A card' })
+    expect(modelCallStatement('a1', null, RUNS_ON_UNKNOWN, { title: null })).toEqual({ v: 1, conversation: 'a1', title: null })
+  })
+
+  // CP-317: a value the server's own shape check would drop, or a file it would refuse whole, is never written
+  test('what a request ran on is its model id and effort level or number; a value the server would not keep is unknown', () => {
+    expect(runsOnOf({ model: 'claude-haiku-5-5', effort: 'xhigh' })).toEqual({ model: 'claude-haiku-5-5', effort: 'xhigh' })
+    expect(runsOnOf({ model: 'claude-opus-5-6[1m]', effort: 4096 })).toEqual({ model: 'claude-opus-5-6[1m]', effort: '4096' })
+    expect(runsOnOf({ model: 'claude-haiku-5-5' })).toEqual({ model: 'claude-haiku-5-5', effort: null })
+    for (const request of [undefined, {}, { model: '', effort: '' }, { model: 'm'.repeat(129), effort: 'e'.repeat(33) }, { model: 'opus; drop', effort: 'very high' }]) expect(runsOnOf(request)).toEqual(RUNS_ON_UNKNOWN)
   })
 
   test("a call's file is named by its plain tool use id under the tool-use folder; any other id names none", () => {
@@ -111,6 +119,9 @@ describe('the conversation every call to the platform server names', () => {
     on('tool.call', { tool: toolName('50arms_api') }, (_$: any, e: any) => serve(e))
     on('tool.call', { tool: toolName('docs_read') }, (_$: any, e: any) => serve(e))
     on('tool.call', () => ({ result: {}, text: 'done' }) as any)
+    on('turn.step', async function* (_$: any, e: any) {
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+    } as any)
     const d = dashboard(on, given.mcp === undefined ? {} : { mcp: given.mcp })
     world = d.world
     await startSession($, d, 'terminal')
@@ -119,7 +130,12 @@ describe('the conversation every call to the platform server names', () => {
     const own = () => d.calls.filter((c: any) => c.tool === '50arms_api').map((c: any) => c.args)
     // the call files on the fixture's disk now
     const callFiles = () => Object.keys(d.world.files).filter(p => p.startsWith(`${HOME_DIR}/.config/danxbot/tool-use/`))
-    return { d, reached, served, call, own, callFiles }
+    // one model request of the main conversation
+    const request = async (ran: { model: string; effort?: string }) => {
+      const stream = $.turn.step({ turnId: 't1', index: 0, messageCount: 4, ...ran })
+      while (!(await stream.next()).done);
+    }
+    return { d, reached, served, call, own, callFiles, request }
   }
 
   test("the model's call goes out exactly as the model sent it, and is served naming `main` for the main conversation and the agent id for a sub-agent, whatever the model put there", async ($, on) => {
@@ -134,6 +150,50 @@ describe('the conversation every call to the platform server names', () => {
     await k.d.clock.settle()
     expect(k.callFiles()).toEqual([])
     expect(k.d.world.fsRemoved.filter((p: string) => p.includes('/tool-use/'))).toHaveLength(4)
+  })
+
+  // CP-317: 50 Arms records these on the gate round a call signs
+  const ranOn = (e: any) => [e.conversation_model, e.conversation_effort]
+  const HAIKU = { id: 'a1', type: 'general-purpose', description: 'review', status: 'running', effort: 'max', lastRequest: { at: 0, model: 'claude-haiku-5-5', effort: 'medium' } }
+
+  test("the main conversation's call is served naming the model and effort of its latest request, and neither before its first", async ($, on) => {
+    const k = await started($, on)
+    await k.call({})
+    await k.request({ model: 'claude-opus-5-6', effort: 'high' })
+    await k.call({})
+    await k.request({ model: 'claude-sonnet-5-6' })
+    await k.call({})
+    expect(k.served.map(ranOn)).toEqual([[undefined, undefined], ['claude-opus-5-6', 'high'], ['claude-sonnet-5-6', undefined]])
+    expect(k.reached.every(e => !('conversation_model' in e) && !('conversation_effort' in e))).toBe(true)
+  })
+
+  test("a sub-agent's call is served naming what its last request ran on, never the effort set for it or the main conversation's", async ($, on) => {
+    const k = await started($, on)
+    await k.request({ model: 'claude-opus-5-6', effort: 'high' })
+    k.d.world.agents = [HAIKU, { ...HAIKU, id: 'a2', lastRequest: undefined }] as any
+    await k.call({ agentId: 'a1' })
+    await k.call({ agentId: 'a2' })
+    await k.call({ agentId: 'unlisted' })
+    expect(k.served.map(ranOn)).toEqual([['claude-haiku-5-5', 'medium'], [undefined, undefined], [undefined, undefined]])
+  })
+
+  test("a sub-agent's call whose agent list cannot be read still runs named, with no model or effort, and the person is told once", async ($, on) => {
+    const k = await started($, on)
+    k.d.world.agentsUnreadable = true
+    await k.call({ agentId: 'a1' })
+    await k.call({ agentId: 'a1' })
+    expect(k.served.map(e => [e.conversation, ...ranOn(e)])).toEqual([['a1', undefined, undefined], ['a1', undefined, undefined]])
+    expect(k.d.toasts.filter((t: string) => t.startsWith('A 50 Arms call could not name the model and effort'))).toHaveLength(1)
+  })
+
+  test("the plugin's own calls name the model and effort of the main conversation's latest request", async ($, on) => {
+    const k = await started($, on)
+    await k.request({ model: 'claude-opus-5-6', effort: 'high' })
+    const before = k.own().length
+    await forceRefresh($, k.d)
+    const after = k.own().slice(before)
+    expect(after.length).toBeGreaterThan(0)
+    expect(after.every((a: any) => a.conversation_model === 'claude-opus-5-6' && a.conversation_effort === 'high')).toBe(true)
   })
 
   // CP-361: the server keeps the folder it started in, so each call names the one its conversation works in now

@@ -1,6 +1,7 @@
 import type { AgentSpawnInput, AgentSpawnResult, BuiltinToolResults } from 'claude-code'
 
 import { serverToolName } from '../plan/config'
+import type { ModelMove } from '../plan/pacing-guard'
 import { BROWSER_SERVER } from '../relay/browser'
 
 // A sub-agent holds its agent role and its job's behavior policies in its system prompt, where its own compaction cannot remove them and nothing has to fetch them.
@@ -266,6 +267,16 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
   prompt,
 })
 
+// What the loop that made an Agent call reads after its answer when usage pacing moved the start to another model. It never opens with the words of a pacing refusal: the start was made.
+export const movedNote = (move: ModelMove) =>
+  `This sub-agent was asked for on ${move.asked ?? 'no named model'} and runs on ${move.runsOn}: it took the last free slot of the account's sub-agent budget, and usage pacing starts such a sub-agent on the smallest model.`
+
+// the call's answer with the note of its move: beside the result, or at the end of the refusal of a foreground start whose sub-agent ran and failed
+export function withMovedNote(answer: any, move: ModelMove): any {
+  const note = movedNote(move)
+  return answer.deny === undefined ? { ...answer, context: [...(answer.context ?? []), note] } : { ...answer, deny: `${answer.deny}\n\n${note}` }
+}
+
 // What the plugin owes the loop that made a start of its own, kept in `$.state` (`ownStartReports`) so a reload of the plugin loses none of it: written when the engine starts the sub-agent, given its notice
 // when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
 // `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
@@ -331,13 +342,15 @@ export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] =>
   Object.entries(cur).flatMap(([agentId, entry]) => (entry.notice === null || entry.handback === true ? [] : [{ agentId, entry, notice: entry.notice }]))
 
 // one start's own record in memory: what its spawn and its foreground answer need. A reload of the plugin drops it with the hook that waits on it; whether the engine then ends that waiting call is not measured, and what the plugin owes is in `$.state`.
-type Start = { brief: Brief; message: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
+type Start = { callId: unknown; brief: Brief; message: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
 
 export class CardTypes {
   // the type registered for each start, by its short name, with the card it works on (null: a start of another target)
   private readonly types = new Map<string, Registered & { card: string | null }>()
   // the starts the plugin made itself, by the type's full name (one start's own type)
   private readonly starts = new Map<string, Start>()
+  // the Agent calls under way, by their id, each with the move usage pacing made of its start (null: none)
+  private readonly calls = new Map<unknown, ModelMove | null>()
   // the number of this load's last start, which names its type with the load's tag
   private startCount = 0
 
@@ -355,8 +368,27 @@ export class CardTypes {
     return [...this.types.values()].some(t => t.agent === agent) ? resuming : null
   }
 
-  // `tool.call` of the Agent tool: a structured brief is read, its start's own type registered, the sub-agent started by the plugin and the model's call answered here. Any other call goes on.
+  // `agent.spawn`, moved to another model by usage pacing: kept for the answer of the Agent call that made the start (the plugin's own start is found by its type, any other names its call). A start no
+  // Agent call waits on (a workflow's, a resume's) has no answer to carry it.
+  noteMove(e: AgentSpawnInput, move: ModelMove): void {
+    const callId = this.starts.get(e.subagentType)?.callId ?? e.tool_use_id
+    if (this.calls.has(callId)) this.calls.set(callId, move)
+  }
+
+  // `tool.call` of the Agent tool: the call is answered (`answerAgentCall`), and an answer whose start usage pacing moved to another model says so.
   async onAgentCall(env: CardTypeEnv, e: Record<string, unknown>, next: (e: any) => Promise<any>): Promise<any> {
+    this.calls.set(e.tool_use_id, null)
+    try {
+      const answer = await this.answerAgentCall(env, e, next)
+      const move = this.calls.get(e.tool_use_id) ?? null
+      return move === null ? answer : withMovedNote(answer, move)
+    } finally {
+      this.calls.delete(e.tool_use_id)
+    }
+  }
+
+  // The Agent call's own answer: a structured brief is read, its start's own type registered, the sub-agent started by the plugin and the model's call answered here. Any other call goes on.
+  private async answerAgentCall(env: CardTypeEnv, e: Record<string, unknown>, next: (e: any) => Promise<any>): Promise<any> {
     const fork = e.subagent_type === 'fork'
     const read = fork ? null : briefOf(e.prompt)
     // a fork runs on its parent's model and effort and ignores both, so only another start must name them
@@ -377,7 +409,7 @@ export class CardTypes {
     const parent = isText(e.agentId) ? e.agentId : undefined
     let ended!: (r: Report) => void
     const end = new Promise<Report>(resolve => (ended = resolve))
-    const start: Start = { brief, message: isText(brief.message) ? brief.message : START_MESSAGE, description, parent: parent ?? null, background: await env.isBackground(), agentId: null, reported: false, ended, end }
+    const start: Start = { callId: e.tool_use_id, brief, message: isText(brief.message) ? brief.message : START_MESSAGE, description, parent: parent ?? null, background: await env.isBackground(), agentId: null, reported: false, ended, end }
     this.starts.set(type, start)
     const began = await env.now()
     let started: Started
