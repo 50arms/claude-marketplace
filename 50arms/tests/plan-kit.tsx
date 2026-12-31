@@ -600,6 +600,8 @@ export function dashboard(
     card: null as { id: string; title: string } | null,
     // CP-149: the session holds a queued job (its plan_sessions row exists with no plan and no card)
     holdsQueuedJob: false,
+    // CP-370: the card of the dispatch queue's ask that stands for the session (GET /api/plan-sessions/me `queue_ask`); null for none
+    queueAsk: null as string | null,
     // what DELETE /api/plan-sessions/me/card (the band's leave of a held card) answers: the leave works (default), a 500, or a 200 that names no card left
     cardLeave: 'ok' as 'ok' | 'boom' | 'noLeftCard',
     // the order the band's leaves and Revoke ran in: `plan`, `card`, `person-disconnect`, `release` of the team agent
@@ -850,6 +852,7 @@ export function dashboard(
             : { attached: options.attached ?? world.listener === 'healthy', state: world.listener, nextStep: world.listener === 'healthy' ? null : NEXT_STEP(world.listener) },
         // DX-6692: the session's ready loop and whether its job has ended, as the server judges it
         ready_loop: readyLoopView(),
+        queue_ask: world.queueAsk === null ? null : { card_id: world.queueAsk },
         ...(options.dashboardUrl === NO_DASHBOARD_URL ? {} : { dashboard_url: options.dashboardUrl === undefined ? DASHBOARD_URL : options.dashboardUrl }),
         ...(world.clientVersions === undefined ? {} : { clientVersions: world.clientVersions }),
       })
@@ -987,7 +990,7 @@ export function dashboard(
     calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string; session_root?: string }[],
     // CP-296: a server from before the release that takes `session_root` (0.1.806 or older) refuses a call that carries it: as a rejection, or as an error result; null is a server that takes it
     refusesRoot: null as 'rejection' | 'error result' | null,
-    buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[] }[],
+    buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[]; askCard?: string }[],
     plan: undefined as number | undefined,
     script: [] as (() => any)[],
     stopped: undefined as { reason: string; detail: string; fix: string } | undefined,
@@ -2154,7 +2157,7 @@ export function dashboard(
     // (DX-4721: every record the server answers carries a boolean `urgent`; a test that does not say is a not-urgent record)
     // (DX-5846: so does `acks`, the events the record asks the session to acknowledge; a test that does not say asks for none)
     // (CP-284: so does `idleOnly`, whether the record is meant only for an idle session; a test that says `idleOnly: undefined` is a server too old to send it)
-    push: (...events: { cursor: string; text: string; urgent?: boolean; idleOnly?: boolean; acks?: { eventId: number; attempt: number }[] }[]) => {
+    push: (...events: { cursor: string; text: string; urgent?: boolean; idleOnly?: boolean; acks?: { eventId: number; attempt: number }[]; askCard?: string }[]) => {
       server.buffer.push(...events.map(e => ({ urgent: false, idleOnly: false, acks: [], ...e })))
       server.wake?.()
     },
