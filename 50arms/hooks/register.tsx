@@ -100,7 +100,7 @@ import type { RelayEvent, WaitAnswer } from './relay/answer'
 import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, isAbsolute, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
 import { standingAskOf, type HeldAsk } from './relay/ask'
 import { isCountedCall } from './relay/counted-call'
-import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, QUEUE_PAUSE_MS, TURN_END_WAIT_MS, TURN_END_WAITS, WAIT_MS, backoffMs } from './relay/config'
+import { COMMAND_COUNTS_MS, COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, QUEUE_PAUSE_MS, TURN_END_WAIT_MS, TURN_END_WAITS, WAIT_MS, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
@@ -3889,9 +3889,12 @@ async function dropOutdatedNudge($: any, e: any, startedAt: number, isAccepted: 
   if (isCountedCall(e, isAccepted)) await update($, heldNudge, cur => (cur !== null && startedAt >= cur.countsFrom ? null : cur))
 }
 
-// Anything of the session at work besides its main turn: a sub-agent, a background command, or a sub-agent that stopped with a command of its own still running (its finish is still to come).
+// Anything of the session at work besides its main turn: a sub-agent, a background command young enough to count (COMMAND_COUNTS_MS), or a sub-agent that stopped with a command of its own still
+// running (its finish is still to come).
 async function isWorkRunning($: any): Promise<boolean> {
-  return (await read($, runningAgents)).length > 0 || (await read($, readyShells)).length > 0 || (await read($, heldNotices)).length > 0
+  if ((await read($, runningAgents)).length > 0 || (await read($, heldNotices)).length > 0) return true
+  const now = await $.clock.now()
+  return Object.values(await read($, shellStarts)).some(start => now - start.startedAt < COMMAND_COUNTS_MS)
 }
 
 // The held nudge (an idle-only record: a nudge that says nothing of the session is running), looked at as a wait of the relay ends with no event, and judged by the shared
@@ -3899,8 +3902,8 @@ async function isWorkRunning($: any): Promise<boolean> {
 // prompt hook hear it, so the record is judged before it is submitted:
 //   wait    -> a turn runs, or no whole wait has passed yet in which the session stayed idle: a prompt already queued as the turn ended enters
 //              only after the relay's first short wait (relay/config.ts) and would start a turn ahead of the record
-//   drop    -> the session is idle and a sub-agent or a background command of it runs: the record is untrue; the dashboard decides a new one after the session's next call
-//   deliver -> the session is idle and nothing of it runs
+//   drop    -> the session is idle and a sub-agent or a background command of it counts as running (isWorkRunning): the record is untrue; the dashboard decides a new one after the session's next call
+//   deliver -> the session is idle and nothing of it counts as running
 // It stays in `heldNudge` until its prompt is submitted (submitHeldNudge), so a call the session makes meanwhile still drops it.
 async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
   const held = await read($, heldNudge)

@@ -24,6 +24,10 @@ export const TURN_END_WAITS = 3
 // The dashboard counts a session's calls at most once a minute, so only a call made at least this long after the one before it is sure to be counted (the minute, and a margin for the way there).
 export const COUNTED_AGAIN_MS = 65_000
 
+// How long after its start a background command counts as running work of the session. The dashboard counts it for the same 30 minutes, then sends its nudges again: a command left up on purpose
+// (a preview server) never ends, and counted for longer here it would drop every one of them.
+export const COMMAND_COUNTS_MS = 30 * 60_000
+
 // The wait before a retry of a failed call, one schedule for every failure (the last step repeats). The server keeps heartbeating the
 // dashboard for 40 s after the last call it saw (HEARTBEAT_ACTIVITY_WINDOW_MS in the MCP server's relay)
 // and a pending call counts as activity, so the longest gap between two calls is the
