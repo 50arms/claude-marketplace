@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { readWaitAnswer } from '../hooks/relay/answer'
-import { COMMAND_COUNTS_MS, COUNTED_AGAIN_MS, WAIT_MS } from '../hooks/relay/config'
+import { COUNTED_AGAIN_MS, WAIT_MS } from '../hooks/relay/config'
 import { isCountedCall } from '../hooks/relay/counted-call'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
 import { test, dashboard, REQUIRED_VERSIONS_RUN, startSession, answerEngineClear, engineClears } from './plan-kit'
@@ -21,6 +21,7 @@ const CONNECT_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', targ
 const LEAVE_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7', disconnect: true } as any
 // longer than the two waits the plugin needs to see the session idle
 const LONG_IDLE_MS = 3 * WAIT_MS
+const MINUTE_MS = 60_000
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 // the model's own call that the dashboard counts as the session at work
 const CARD_READ = { tool: API, method: 'GET', path: '/api/issues/CP-7' } as any
@@ -66,23 +67,24 @@ describe('a record meant only for an idle session', () => {
     expect(d.stored.get(KEY)).toMatchObject({ planId: 23, cursor: 'c1' })
   })
 
-  test('a nudge is dropped while a background command of the session runs', async ($, on) => {
+  test('a nudge is dropped while a background command of the session that started less than 30 minutes ago runs', async ($, on) => {
     const d = await started($, on)
     await $.turn.start(START)
-    await push(d, NUDGE)
     await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
     await $.turn.complete(TURN)
+    await d.clock.advance(28 * MINUTE_MS)
+    await push(d, NUDGE)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([])
   })
 
   // 50 Arms counts a background command as running work for 30 minutes from its start, so a nudge it sends after that is meant for the session although the command is still up
-  test('a nudge is delivered when the only running work is a background command older than 50 Arms counts it as running', async ($, on) => {
+  test('a nudge is delivered when the only running work is a background command that started 30 minutes ago', async ($, on) => {
     const d = await started($, on)
     await $.turn.start(START)
     await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
     await $.turn.complete(TURN)
-    await d.clock.advance(COMMAND_COUNTS_MS)
+    await d.clock.advance(30 * MINUTE_MS)
     await push(d, NUDGE)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
@@ -93,7 +95,7 @@ describe('a record meant only for an idle session', () => {
     await $.turn.start(START)
     await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
     await $.turn.complete(TURN)
-    await d.clock.advance(COMMAND_COUNTS_MS)
+    await d.clock.advance(30 * MINUTE_MS)
     await $.turn.start(START)
     await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
     await push(d, NUDGE)
