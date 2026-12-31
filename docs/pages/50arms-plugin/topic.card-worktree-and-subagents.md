@@ -76,10 +76,10 @@ the folder it began in, so such a start must begin in that card's worktree.
   several cards run side by side. A session that cannot go back is told, and its next step for
   the held card moves it.
 - **One at a time** (`inTurn`): the session has one folder, so while it has such a card its
-  starts and edits take turns, each until the sub-agent has begun or the edit is made. The
-  main conversation's Bash and PowerShell commands wait for the step under way
-  (`placeSettled`), so a relative path never acts in another card's worktree; no command is
-  read or refused. A leave that comes due meanwhile stays owed until the turn ends.
+  starts and edits take turns, each until the sub-agent has begun or the edit is made. A
+  leave that comes due meanwhile stays owed until the turn ends. No hook sits on Bash, so
+  nothing can hold up a commit or a push: a command that runs at the very moment of such a
+  start can run in the other card's worktree, so name the folder in a command sent beside one.
 - **An edit** goes on when the session has entered such a worktree itself.
 
 A session on a plan holds no card, so none of this acts on it: it works in a fix job's worktree

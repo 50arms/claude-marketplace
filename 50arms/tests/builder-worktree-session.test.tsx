@@ -860,27 +860,4 @@ describe("a sub-agent for a card the session has beside the one it holds", () =>
     await spawnFor($, JOB)
     expect(app.began).toEqual([JOB_WORKTREE, WORKTREE, WORKTREE])
   })
-
-  test("a command sent beside such a start runs where the session stands, not in the other card's worktree", async ($, on) => {
-    const { d, app } = build(on)
-    const ranIn: string[] = []
-    on('tool.call', { tool: 'PowerShell' }, () => {
-      ranIn.push(d.world.root)
-      return { result: {}, text: 'done' } as any
-    })
-    await startSession($, d, 'desktop')
-    await claims($, app, BELOW)
-    // the worktree is made only once the command waits for the start
-    let asked = () => {}
-    let waits = () => {}
-    const making = new Promise<void>(resolve => (asked = resolve))
-    const waited = new Promise<void>(resolve => (waits = resolve))
-    d.world.processes['node -e'] = () => (waits(), { stdout: '' })
-    d.world.processes['make'] = async () => (asked(), await waited, { stdout: `${worktreeOf(BELOW)}\n` })
-    const start = spawnFor($, BELOW)
-    await making
-    await Promise.all([start, $.tool.call({ tool: 'PowerShell', command: 'git status' } as any)])
-    expect(app.began).toEqual([worktreeOf(BELOW)])
-    expect(ranIn).toEqual([REPO])
-  })
 })

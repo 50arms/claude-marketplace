@@ -114,7 +114,7 @@ import type { HeadWatch, Queued } from './relay/outbox'
 import { classifierRefusal, isStaleMcpRefusal, staleMcpLine, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { DESIGNER_PROFILE, designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
-import { editInPlace, faultVerdict, isCheckedStart, isPlaceTaken, noteOwnMove, noteRefusedEntry, placeSettled, startFault, startInPlace, type CheckEnv } from './builder/guard'
+import { editInPlace, faultVerdict, isCheckedStart, isPlaceTaken, noteOwnMove, noteRefusedEntry, startFault, startInPlace, type CheckEnv } from './builder/guard'
 import { besideWith, besideWithout, cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, owesReportTo, waitingNotice, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
@@ -9516,11 +9516,6 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: PANE_TOOLS }, ($, e, next) => guardPaneCall(paneGuardEnv($), e as any, subagentOf(e as any, next.origin), next)).catch(($, e, next) =>
     next.called || subagentOf(e as any, next.origin) === null ? next(e) : { deny: guardFailedRefusal(String(next.error.message ?? next.error.kind)) },
   )
-  // a command of the main conversation begins only once no sub-agent start has the session in another card's worktree, so its relative paths act where the model takes it to be; the command itself is never read or refused
-  on('tool.call', { tool: /^(Bash|PowerShell)$/ }, async ($, e, next) => {
-    if (e.agentId === undefined && !raisedByPlugin(next.origin, e)) await placeSettled(run => waitForHook($, run))
-    return next(e)
-  }).catch(($, e, next) => next(e))
   on('tool.call', { tool: 'EnterWorktree' }, onOwnMove)
   on('tool.call', { tool: 'ExitWorktree' }, onOwnMove)
   // The card session's worktree check on a sub-agent start comes FIRST, before usage pacing claims a slot: the move, and the repo's command that can run for minutes, are over before the claim (a claim lapses in 50 Arms after a

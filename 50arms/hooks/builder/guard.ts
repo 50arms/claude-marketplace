@@ -196,10 +196,6 @@ export async function worktreeCheck(env: CheckEnv, step: Step): Promise<Verdict>
 
 // Rows 11 to 13. The session has ONE folder, and a sub-agent begins where the session stands at that moment.
 let turnTaken: Promise<unknown> | null = null
-// waits until no step has the session's folder to itself
-export async function placeSettled(waitFor: CheckEnv['waitFor']): Promise<void> {
-  while (turnTaken !== null) await waitFor(turnTaken)
-}
 export const isPlaceTaken = (): boolean => turnTaken !== null
 
 async function inTurn<T>(env: CheckEnv, run: () => Promise<T>): Promise<T> {
