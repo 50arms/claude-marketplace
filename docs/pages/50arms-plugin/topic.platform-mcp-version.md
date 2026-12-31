@@ -22,7 +22,7 @@ watch_out_for:
   - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as staleMcpLine (isStaleMcpRefusal), which holds the session with the line naming the fix."
   - "On Windows a detached refresh child gets a hard terminate, so its npm and stage are left to the next prune."
 provenance:
-  cards: [CP-221, CP-298, CP-299, CP-301, CP-330, CP-340, DX-4321, DX-5075, DX-5314]
+  cards: [CP-221, CP-298, CP-299, CP-301, CP-317, CP-330, CP-340, DX-4321, DX-5075, DX-5314]
   plans: [PLAN-151]
 ---
 
@@ -130,7 +130,8 @@ PLAN-151 comment 31877: a path for an older platform server lives at most 24 hou
   one call of a response voids auto mode's verdict for every other call of it, a Bash
   call included (EV-1601).
 - Instead, just before the model's call goes out, the innermost `tool.call` hook
-  (`onConversationStamp`) writes `{v: 1, conversation, session_root?, title?}` to
+  (`onConversationStamp`) writes `{v: 1, conversation, conversation_model?,
+  conversation_effort?, session_root?, title?}` to
   `~/.config/danxbot/tool-use/<tool use id>.json` and removes the file once the call
   has answered. `title` is set only on a call after which the plugin names the thread, a
   desktop session's connect or card pickup: the real title (`realTitleOf`), or null when
@@ -146,6 +147,19 @@ PLAN-151 comment 31877: a path for an older platform server lives at most 24 hou
 - The platform server reads that file by the `claudecode/toolUseId` Claude Code sends
   with every call (the same id the hook sees, EV-1603) and takes its values in place
   of the same-named arguments (DX-10631).
+- `conversation_model` and `conversation_effort` say what the calling conversation runs on
+  (CP-317, DEC-5977), beside the name on both kinds of call. 50 Arms records them on the
+  gate round a reviewer signs, so usage pacing's move to a smaller model shows there.
+  - A sub-agent's are its `lastRequest` in `$.agent.list()`: what its last model request
+    really ran on, after a pacing move, a fallback or a cap. The list's own `effort` is only
+    the one set for it, and is absent for a sub-agent that takes a default.
+  - The main conversation's are those of its latest `turn.step`, noted as the request starts
+    (`noteStep`, `mainRunsOn`): nothing else gives a hook its effort before a call goes out.
+    This effort is the one the request asked for, so a limit that lowers it on the way out
+    is not seen. A gate reviewer is a sub-agent, so its round is not affected.
+  - A value that cannot be read is left out, never guessed: before a conversation's first
+    request, right after a hot reload of the plugin, for a workflow's agent (the list has
+    none), or on a model that takes no effort.
 - A file that cannot be written leaves the call unnamed and is toasted once; the call
   still runs.
 - Each session start prunes files older than an hour, left behind by a process that
