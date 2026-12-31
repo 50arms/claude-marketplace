@@ -737,7 +737,7 @@ async function applyLoaded($: any, loaded: any, heldAtStart: { key: string; toke
   // signed in, with its team agent: whatever the session's start could not tell it, it is told now. Before the view says so: a hook that finds the session signed in then finds the start waiting, and reads no role by itself
   if (isSignedInWithAgent(loaded)) {
     await giveOwedMantra($)
-    void reportTextSizes($).catch(err => logTextSizesDropped($, errMessage(err)))
+    void settleDetached(reportTextSizes($)).catch(err => logTextSizesDropped($, errMessage(err)))
   }
   await update($, view, cur => {
     told = []
