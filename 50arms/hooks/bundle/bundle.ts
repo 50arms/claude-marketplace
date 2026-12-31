@@ -98,16 +98,7 @@ function mechanismListed(v: unknown, where: string): BundleMechanism {
   if (!isString(mo.mechanism)) shape(`${where} has no mechanism`)
   const cap = mo.cap === null || mo.cap === undefined ? null : isCount(mo.cap) ? mo.cap : shape(`${where}.cap is not a count`)
   const pointer = mo.over_cap_pointer === null || mo.over_cap_pointer === undefined ? null : isString(mo.over_cap_pointer) ? mo.over_cap_pointer : shape(`${where}.over_cap_pointer is not text`)
-  // a sub-agent's first context's own cap and pointer, or null where that context is served as the rest
-  if (mo.sub_agent === undefined) shape(`${where} has no sub_agent`)
-  let subAgent: BundleMechanism['sub_agent'] = null
-  if (mo.sub_agent !== null) {
-    const so = record(mo.sub_agent, `${where}.sub_agent`)
-    if (!isCount(so.cap)) shape(`${where}.sub_agent.cap is not a count`)
-    const subPointer = so.over_cap_pointer === null || so.over_cap_pointer === undefined ? null : isString(so.over_cap_pointer) ? so.over_cap_pointer : shape(`${where}.sub_agent.over_cap_pointer is not text`)
-    subAgent = { cap: so.cap, over_cap_pointer: subPointer }
-  }
-  return { mechanism: mo.mechanism, cap, over_cap_pointer: pointer, sub_agent: subAgent }
+  return { mechanism: mo.mechanism, cap, over_cap_pointer: pointer }
 }
 
 function eventOf(v: unknown, where: string): BundleEvent {
@@ -489,9 +480,7 @@ export function splitText(text: string, limit: number): string[] {
   return pieces
 }
 
-// `subAgentStart`: the entries go into a sub-agent's first context (its SubagentStart hook), where a mechanism's `sub_agent` cap and pointer apply instead of its own (the plugin context keeps 10,000 with a pointer there, the
-// settings-hook limit never measured past). Everywhere else, and for a mechanism with no `sub_agent`, the mechanism's own.
-export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAgentStart = false): Entry[] {
+export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[]): Entry[] {
   // the texts one entry is made of: the deliveries of one mechanism joined (the first of them places the entry), except a delivery of its own, which is an entry (a group) of its own
   const units: { mechanism: string; parts: string[] }[] = []
   const shared = new Map<string, { mechanism: string; parts: string[] }>()
@@ -507,14 +496,12 @@ export function entriesOf(bundle: Bundle, deliveries: readonly Delivery[], subAg
   return units.flatMap(({ mechanism, parts }, group): Entry[] => {
     const text = parts.join('\n\n')
     const listed = bundle.mechanisms.find(m => m.mechanism === mechanism) ?? shape(`mechanism "${mechanism}" is not listed`)
-    const sub = subAgentStart ? listed.sub_agent : null
     const fullChars = length(text)
-    // the plugin context is split (a pointer today's bundle still names for it is ignored), unless a sub-agent's first context has a pointer of its own
-    if (mechanism === PLUGIN_CONTEXT && (sub === null || sub.over_cap_pointer === null)) {
-      return splitText(text, Math.min(sub?.cap ?? listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, group }))
+    // the plugin context is split; a pointer the bundle names for it is ignored
+    if (mechanism === PLUGIN_CONTEXT) {
+      return splitText(text, Math.min(listed.cap ?? ENTRY_MAX_CHARS, ENTRY_MAX_CHARS)).map(piece => ({ mechanism, text: piece, overCap: null, group }))
     }
-    const cap = sub === null ? listed.cap : sub.cap
-    const pointer = sub === null ? listed.over_cap_pointer : sub.over_cap_pointer
+    const { cap, over_cap_pointer: pointer } = listed
     if (cap === null || fullChars <= cap) return [{ mechanism, text, overCap: null, group }]
     if (pointer === null) shape(`mechanism "${mechanism}" has a cap and no over_cap_pointer`)
     return [{ mechanism, text, overCap: { cap, pointer, fullChars }, group }]
