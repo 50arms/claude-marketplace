@@ -174,7 +174,7 @@ Read `topic.compaction-handshake`.
 ## Delivering a card and a release (CP-193, CP-194)
 - A card reaches `main` only through `npm run deliver`: never merge a card branch into `main`, never run the finalize script's push, never push to `main` by hand.
 - Never write a check's command anywhere but the root `Makefile`; the delivery profile names only targets.
-- No builder runs `make bump`, `make deliver` or `scripts/update-plugins.sh` to ship a change: delivery bumps, delivers and verifies.
+- No builder runs `make bump`, `make install-release` or `scripts/update-plugins.sh` to ship a change: the delivery runner bumps, installs the release and verifies it.
 - Set the card's release size above `patch` when sessions already running cannot work with the change, and plan the quick revert on the card. No release size waits for the operator.
 - Never test, verify or file AC or problems about the delivered version reaching or loading in a new session.
 - Run `make live-check-end` as soon as a live check is done, a failed one included, and keep a live check short.
