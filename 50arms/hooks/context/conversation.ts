@@ -55,9 +55,11 @@ export function runsOnOf(request: { model?: unknown; effort?: unknown } | undefi
 export type RunsOnKeys = { conversation_model?: string; conversation_effort?: string }
 export const runsOnKeys = (r: RunsOn): RunsOnKeys => ({ ...(r.model === null ? {} : { conversation_model: r.model }), ...(r.effort === null ? {} : { conversation_effort: r.effort }) })
 
-// The plugin's own call to the platform server as it is sent: its `conversation` the one it was made for, else the main conversation.
-export function ownCallStamped<T extends Record<string, unknown>>(e: T): T {
-  return withConversation(e, callConversation(true, e.agentId, e[CONVERSATION_ARG]))
+// The plugin's own call to the platform server as it is sent: its `conversation` the one it was made for, else the main conversation, with what that conversation runs on.
+export function ownCallStamped<T extends Record<string, unknown>>(e: T, runsOn: RunsOn): T {
+  const stamped = withConversation(e, callConversation(true, e.agentId, e[CONVERSATION_ARG]))
+  const keys = runsOnKeys(runsOn)
+  return Object.keys(keys).length === 0 ? stamped : { ...stamped, ...keys }
 }
 
 // Whether a call to the platform server is the model's own, named beside it, rather than the plugin's own, named in its arguments. A sub-agent the plugin started

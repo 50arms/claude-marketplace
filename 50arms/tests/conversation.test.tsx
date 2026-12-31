@@ -36,11 +36,17 @@ describe('the conversation a call names (pure)', () => {
   })
 
   test("the plugin's own call names the conversation it was made for, else the main one", () => {
-    expect(ownCallStamped({ method: 'GET' })).toEqual({ method: 'GET', conversation: 'main' })
-    expect(ownCallStamped({ agentId: 'a1' }).conversation).toBe('main')
-    expect(ownCallStamped({ agentId: 'a1', conversation: 'a2' }).conversation).toBe('a2')
+    expect(ownCallStamped({ method: 'GET' }, RUNS_ON_UNKNOWN)).toEqual({ method: 'GET', conversation: 'main' })
+    expect(ownCallStamped({ agentId: 'a1' }, RUNS_ON_UNKNOWN).conversation).toBe('main')
+    expect(ownCallStamped({ agentId: 'a1', conversation: 'a2' }, RUNS_ON_UNKNOWN).conversation).toBe('a2')
     const right = { method: 'GET', conversation: 'main' }
-    expect(ownCallStamped(right)).toBe(right)
+    expect(ownCallStamped(right, RUNS_ON_UNKNOWN)).toBe(right)
+  })
+
+  // CP-317: Claude Code passes the plugin's own `$.mcp.call` through the hook that calls this; the test engine does not, so the hook's own-call side is tested here
+  test("the plugin's own call names the model and effort its conversation runs on, and leaves out one that is not known", () => {
+    expect(ownCallStamped({ method: 'GET' }, { model: 'claude-opus-5-6', effort: 'high' })).toEqual({ method: 'GET', conversation: 'main', conversation_model: 'claude-opus-5-6', conversation_effort: 'high' })
+    expect(ownCallStamped({ method: 'GET', conversation: 'a1' }, { model: 'claude-haiku-5-5', effort: null })).toEqual({ method: 'GET', conversation: 'a1', conversation_model: 'claude-haiku-5-5' })
   })
 
   test("a model call's statement names the loop it runs in, and a connect's the thread's real title or none", () => {
@@ -184,16 +190,6 @@ describe('the conversation every call to the platform server names', () => {
     await k.call({ agentId: 'a1' })
     expect(k.served.map(e => [e.conversation, ...ranOn(e)])).toEqual([['a1', undefined, undefined], ['a1', undefined, undefined]])
     expect(k.d.toasts.filter((t: string) => t.startsWith('A 50 Arms call could not name the model and effort'))).toHaveLength(1)
-  })
-
-  test("the plugin's own calls name the model and effort of the main conversation's latest request", async ($, on) => {
-    const k = await started($, on)
-    await k.request({ model: 'claude-opus-5-6', effort: 'high' })
-    const before = k.own().length
-    await forceRefresh($, k.d)
-    const after = k.own().slice(before)
-    expect(after.length).toBeGreaterThan(0)
-    expect(after.every((a: any) => a.conversation_model === 'claude-opus-5-6' && a.conversation_effort === 'high')).toBe(true)
   })
 
   // CP-361: the server keeps the folder it started in, so each call names the one its conversation works in now

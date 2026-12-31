@@ -21,7 +21,7 @@ import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } fr
 import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, isFinalRefusal, opened, retryDelay, settled } from './permission/prompts'
 import type { PromptReport, PromptState } from './permission/prompts'
 import { stamp as nextStamp } from './context/stamp'
-import { MAIN_CONVERSATION, RUNS_ON_UNKNOWN, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, runsOnKeys, runsOnOf, staleToolUseFiles, type RunsOn, toolUseDir, toolUseFilePath } from './context/conversation'
+import { MAIN_CONVERSATION, RUNS_ON_UNKNOWN, callConversation, conversationOf, modelCallStatement, namedBeside, ownCallStamped, runsOnOf, staleToolUseFiles, type RunsOn, toolUseDir, toolUseFilePath } from './context/conversation'
 import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLabel, heldOnlyByMessage, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnedAfter, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
@@ -538,10 +538,7 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
 // it so and a change voids its verdict for every other call of the response: its conversation, what that conversation runs on, the folder it works in, and on a call after which the plugin names the thread the thread's real title, are written beside it, to the file
 // the server reads for that call by its tool use id, and the file is removed once the call has answered. Registered after every other tool.call hook, so it runs innermost, just before the call goes out.
 async function onConversationStamp($: any, e: any, next: any) {
-  if (!namedBeside(next.origin, e)) {
-    const own = ownCallStamped(e)
-    return next({ ...own, ...runsOnKeys(await conversationRunsOn($, own.conversation)) })
-  }
+  if (!namedBeside(next.origin, e)) return next(ownCallStamped(e, await conversationRunsOn($, callConversation(true, e.agentId, e.conversation))))
   const path = await writeCallStatement($, e, next.origin)
   const startedAt = await $.clock.now()
   await update($, lastModelCallAt, () => startedAt)
@@ -9390,7 +9387,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: toolName('session_connect') }, onConnectCall)
   // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran still sends it: the plugin's own call naming its
   // conversation, the model's own unchanged (never a change auto mode did not review)
-  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called || namedBeside(next.origin, e) ? next(e) : next(ownCallStamped(e))))
+  on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called || namedBeside(next.origin, e) ? next(e) : next(ownCallStamped(e, RUNS_ON_UNKNOWN))))
   on('classic.UserPromptSubmit', onPromptTitle)
   on('ui.render', { component: 'AbovePrompt' }, drawBand)
   on('ui.render', { component: 'SessionMode' }, drawSessionMode)
