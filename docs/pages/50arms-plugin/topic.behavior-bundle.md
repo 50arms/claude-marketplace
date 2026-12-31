@@ -314,6 +314,12 @@ A pacing refusal (`pacingRefusal`) is named by its cause: `subagent.refused.paci
 `.pacing_ticket_waiting` or `.pacing_ticket_ready` when the answer names a ticket.
 The hold minutes of a ticket are the answer's own.
 
+A claim that could not be made is refused in the plugin's own words
+(`claimFailedReason`), because there is no answer to word it from. When 50 Arms
+answered the claim with an error status, those words carry its refusal (CP-319):
+the status, `error` and message, then what to do: the texts of `policies[]`, else
+`instruction`, else `next_step`. An answer with no body is told by its status alone.
+
 A designer refusal is its shortfall event, then its fix event
 (`subagent.refused.designer_fix_call`). The refusal is judged on the model's own
 Agent call (`designerCallCheck`, DEC-5715), from the call's `model` and `effort`.

@@ -1,6 +1,7 @@
 import { errText } from './load'
 import type { Api } from './load'
 import { isSignedOut } from './mcp'
+import { policyWords } from './sign-in'
 import type { UsageBody } from '../worker-core'
 import type { WorkflowPart } from '../bundle/floor'
 
@@ -233,7 +234,8 @@ export type Claim =
   // `pacing` is null for a refusal whose answer reads no figures (a ready ticket)
   | { kind: 'refused'; pacing: Pacing | null; why: RefusalCause; ticket: ClaimTicket | null }
   | { kind: 'unknown' }
-  | { kind: 'failed'; failure: string }
+  // `nextStep`: what 50 Arms' own refusal says to do, in its words; absent when the answer carries none
+  | { kind: 'failed'; failure: string; nextStep?: string }
 
 // An answer carrying no account figures at all: every pacing-line key null and `reason` null (the granted ready-ticket answer, DEC-3533 v4).
 function figuresAbsent(body: any): boolean {
@@ -322,6 +324,19 @@ async function reachDashboard(env: PacingEnv, startedAt: number, late: string, c
   }
 }
 
+const wordsOf = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null)
+
+// A claim 50 Arms answered with an error status: the status with the refusal's code and message, and what it says to do. An answer with no
+// body is told by its status alone.
+function claimRefusedByStatus(r: Api): Claim {
+  const body = r.body !== null && typeof r.body === 'object' ? r.body : {}
+  const code = wordsOf(body.error)
+  const message = wordsOf(body.message) ?? wordsOf(body.display_message)
+  const failure = `the spawn claim answered ${r.status}${code === null ? '' : ` ${code}`}${message === null ? '' : `: ${message}`}`
+  const nextStep = policyWords(body) ?? wordsOf(body.instruction) ?? wordsOf(body.next_step)
+  return nextStep === null ? { kind: 'failed', failure } : { kind: 'failed', failure, nextStep }
+}
+
 // One deadline-bound claim. Never rejects. A good answer also replaces the cache, so the sub-agent's pacing line is the one the claim saw.
 export async function claimSlot(env: PacingEnv): Promise<Claim> {
   // a claim still in flight across resetPacing (a new session start) must not write the new session's state
@@ -361,7 +376,7 @@ export async function claimSlot(env: PacingEnv): Promise<Claim> {
     const r = reached.r
     // signed out: outside pacing (50 Arms counts none of this session's agents, so there is no cap to hold its spawns to)
     if (isSignedOut(r)) return { kind: 'unknown' }
-    if (!r.ok) return { kind: 'failed', failure: r.status === 0 ? errText(r) : `the spawn claim answered ${r.status}` }
+    if (!r.ok) return r.status === 0 ? { kind: 'failed', failure: errText(r) } : claimRefusedByStatus(r)
     const claim = parseClaim(r.body, clientToken)
     // a claimed answer too malformed to use: 50 Arms took the slot, so it is given back by its token like a cut-off claim
     if (claim.kind === 'failed' && r.body?.claimed === true) giveBack()

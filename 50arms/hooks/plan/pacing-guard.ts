@@ -165,11 +165,13 @@ export function designerFix(grade: DesignerGrade): WorkflowPart {
 
 // Why a spawn is refused when its claim could not be made (fail closed).
 // Refusal (section 565 "Refusals" of the event-system plan): the spawn guard is fail-closed when the claim cannot be made, so this refusal stays code.
-export function claimFailedReason(failure: string): string {
+// `nextStep` is what 50 Arms' refusal of the claim says to do, passed on in its own words.
+export function claimFailedReason(failure: string, nextStep?: string): string {
+  const again = nextStep === undefined ? 'once the dashboard answers.' : `once you have done what 50 Arms says:\n\n${nextStep}`
   return (
     `${REFUSAL_PREFIX} the spawn could not claim its slot from 50 Arms (${failure}). The budget is a strict cap, so no sub-agent starts until the ` +
     'claim can be made. This refusal names no ticket to wait on, so do not pause on pacing: record any unrecorded state on the card it ' +
-    'concerns and start the spawn again once the dashboard answers.'
+    `concerns and start the spawn again ${again}`
   )
 }
 
@@ -199,7 +201,7 @@ export function spawnGuard(env: PacingEnv, onMoved: (e: AgentSpawnInput, move: M
     const claim = await claimSlot(env)
     if (claim.kind === 'failed') {
       reportClaimFailure(env, claim.failure)
-      return { deny: claimFailedReason(claim.failure) }
+      return { deny: claimFailedReason(claim.failure, claim.nextStep) }
     }
     // 50 Arms refused the claim, so the spawn is refused, worded from 50 Arms' own cause whatever the plugin's reading of the verdict says
     if (claim.kind === 'refused') return { deny: await env.refusalWords(pacingRefusal(claim.pacing?.verdict ?? null, claim.why, claim.ticket), e.parentAgentId) }
