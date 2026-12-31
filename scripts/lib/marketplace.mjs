@@ -1,4 +1,4 @@
-// The marketplace's plugins as the bump and the delivery read them: marketplace.json is the one list of what is a plugin, each entry's
+// The marketplace's plugins as the bump and the release install read them: marketplace.json is the one list of what is a plugin, each entry's
 // `source` its directory, and `<dir>/.claude-plugin/plugin.json` its manifest, whose `version` is what the marketplace loader compares.
 import fs from "node:fs";
 import path from "node:path";
