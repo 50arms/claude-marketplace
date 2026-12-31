@@ -17,7 +17,8 @@ import type { AckRef } from '../../types'
 // required on every record. A record that lacks one comes from a server older than this plugin, which stops the relay with the update step (never a default); one whose
 // value is there and of the wrong type is malformed. An `idleOnly` record (a nudge to go on with held work) is meant only for a session with nothing running, so it is
 // held and judged (the shared core's `idleOnlyStep` in hooks/worker-core.ts; register.tsx `lookAtHeldNudge` says why).
-// `askCard` is the card a record of the dispatch queue offers the session. One that is not urgent is the ask to a ready agent, held and judged too (relay/ask.ts).
+// `askCard` is the card a record of the dispatch queue asks the session to hold or take; the ask is soon over. One that is not urgent is the ask to a ready agent, held and judged too (relay/ask.ts); an urgent
+// one is a note in the running turn, and an unread one wakes the session only while it stands (relay/delivery.ts).
 export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[]; askCard?: string }
 export type WaitAnswer =
   | { kind: 'events'; events: RelayEvent[] }
