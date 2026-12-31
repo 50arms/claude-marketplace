@@ -13,6 +13,10 @@ export const CONVERSATION_ARG = 'conversation'
 // the main conversation's name, as the server reads it
 export const MAIN_CONVERSATION = 'main'
 
+// The name the plugin reads a sub-agent's instruction under, `start-<mark>`: the read claims a gate reviewer's gate before Claude Code has given the sub-agent an id. 50 Arms tells it from an agent id by the
+// prefix and is told afterwards which sub-agent it became, or that it was given up. `mark` is unique to the start, across reloads of the plugin too.
+export const startNameOf = (mark: string): string => `start-${mark}`
+
 // a name the server keeps: letters, digits, `_` and `-`, at most 128 of them (the server's argument takes at most 128 characters)
 const CONVERSATION_NAME = /^[A-Za-z0-9_-]{1,128}$/
 

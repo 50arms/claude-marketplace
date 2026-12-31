@@ -16,6 +16,7 @@ rules:
   - "A sub-agent's brief is a JSON object naming its profile and exactly one target. Nothing is inferred from the session's held card, the agent type or the brief's wording."
   - "A sub-agent type is one start's own: never reuse one for a later start."
   - "Only the main session starts a sub-agent from a brief that names a profile: a sub-agent's call is refused before anything is read."
+  - "A start's instruction is read under its own start name, never `main`, and every such name ends once: tied to the sub-agent's id, or given up."
   - "Never answer an Agent call's hook with a string: the engine accepts only the Agent tool's own output shape."
 watch_out_for:
   - "A hook has 10 s of its own, which stand still only while a $ call of that same hook runs, and $.clock.sleep is the one $ call that does not stop them. A hook that waits on another hook waits through waitForHook, never a bare promise or a sleep."
@@ -23,7 +24,7 @@ watch_out_for:
   - "A rules file written into a worktree does not reach a sub-agent: a sub-agent takes its instruction files from the parent's project."
   - "Several things are not shown yet: see the lists at the end of each section."
 provenance:
-  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, CP-415, CP-419, CP-453, DX-10304]
+  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, CP-400, CP-415, CP-419, CP-453, DX-10304]
   plans: [PLAN-151]
 ---
 
@@ -301,6 +302,32 @@ A type is one start's own because its prompt carries that start's `system_messag
 engine resumes a finished sub-agent under its type: a later start of the same profile and
 target never changes the prompt an earlier sub-agent runs or is resumed under, and starts
 never wait on one another.
+
+### The start name: whose claim a gate reviewer's read makes (CP-400, DEC-7600, DEC-7606)
+
+A gate reviewer's instruction read claims its gate on the card: no other agent can claim it
+meanwhile, and only the claimant's verdict signs the gate's rules. The read comes before the
+sub-agent has an id (Claude Code gives it only in the answer to the start), so it names a
+**start name** as its conversation: `start-<load>-<n>` (`startNameOf`), the same mark that
+names the start's type. A read that starts nothing (the designer floor's, for a fork) names
+`main`.
+
+Each start name ends once (`endStartName`, sent by `reportStartNameEnd` in `register.tsx`):
+
+- **Tied** when the start has answered the sub-agent's id:
+  `POST /api/plan-sessions/me/start-names/<name>/started` with `agent_id`. The claim, and the
+  record of the texts already sent, are the sub-agent's from then on.
+- **Given up** (`.../given-up`) by every start that ends without a sub-agent after its read
+  was sent, the read's own failure and a failed hook included, so the gate can be claimed
+  again. 50 Arms takes it even before it has seen the read.
+
+The report runs apart from the start: it never delays or refuses one. A failure that may pass
+is sent again for about six minutes, and a refusal no retry changes is a toast. A dispatched
+agent's key belongs to no session: 50 Arms holds its claims by the dispatch and answers
+`start_name_needs_session_key`, which is no failure.
+
+A reload of the plugin between the read and its report loses the report: that claim then ends
+with the session.
 
 ### Why the hook starts it (EV-946, EV-950)
 

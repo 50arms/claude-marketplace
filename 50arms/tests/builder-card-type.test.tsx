@@ -39,14 +39,18 @@ type World = {
   // the spawns' prompts as the spawn hooks above the type's own hook saw them
   seenPrompts: string[]
   known: Set<string>
+  // the start name each instruction read named, and what 50 Arms was told of each: the sub-agent it became, or null (given up)
+  startNames: string[]
+  ended: [string, string | null][]
 }
 
 // the fake engine and its environment: `background` is what the engine does with a sub-agent, `started` what its own start answers instead of starting (undefined: it starts)
 function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Record<string, string> = {}, opts: { background?: boolean; started?: () => Promise<Started | undefined> } = {}) {
-  const w: World = { registered: [], disposed: [], reads: [], statusReads: [], warned: [], started: [], seenPrompts: [], known: new Set() }
+  const w: World = { registered: [], disposed: [], reads: [], statusReads: [], warned: [], started: [], seenPrompts: [], known: new Set(), startNames: [], ended: [] }
   let n = 0
   const env: CardTypeEnv = {
-    instruction: async (profile, query) => (w.reads.push([profile, ...Object.entries(query).map(([k, v]) => `${k}=${v}`)].join(' ')), { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: HINTS }),
+    instruction: async (profile, query, startName) => (w.startNames.push(startName), w.reads.push([profile, ...Object.entries(query).map(([k, v]) => `${k}=${v}`)].join(' ')), { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: HINTS }),
+    endStartName: (startName, agentId) => void w.ended.push([startName, agentId]),
     server: async () => 'plugin:50arms:platform',
     baseText: () => CARD_TYPE_BASE,
     register: async spec => {
@@ -291,8 +295,8 @@ describe('a start with a structured brief', () => {
     expect((await agentCall(types, env, w, medium)).out.deny).toBeUndefined()
     expect(judged).toEqual([[low, HINTS], [medium, HINTS]])
     expect(w.registered.map(s => s.effort)).toEqual(['medium'])
-    expect(w.started.map(s => [s.subagentType, s.model])).toEqual([[nth(1, 'gate-designer-cp-200'), 'opus']])
-    expect(types.isOwnStart(nth(1, 'gate-designer-cp-200'))).toBe(true)
+    expect(w.started.map(s => [s.subagentType, s.model])).toEqual([[nth(2, 'gate-designer-cp-200'), 'opus']])
+    expect(types.isOwnStart(nth(2, 'gate-designer-cp-200'))).toBe(true)
     expect(types.isOwnStart('general-purpose')).toBe(false)
   })
 
@@ -567,14 +571,15 @@ describe('a start with a structured brief', () => {
 
   test('refuses with the cause when its Agent call hook failed, and an ordinary call goes on', async () => {
     const types = fresh()
+    const { env } = worldOf(types)
     const passed: any[] = []
     const next = async (e: any) => (passed.push(e), { ok: true })
-    expect((await types.onAgentCallFailed(call(), { kind: 'throw', message: 'register blew up' }, next)).deny).toBe(typeCallFailedReason(BRIEF, 'register blew up'))
-    expect((await types.onAgentCallFailed(call(), { kind: 'timeout' }, next)).deny).toBe(typeCallFailedReason(BRIEF, 'it ran past its budget'))
-    expect((await types.onAgentCallFailed(call({ prompt: 'profile: work' }), { kind: 'throw', message: 'x' }, next)).deny).toBe(briefRefusedReason('the brief is written as YAML, and the plugin reads a JSON object'))
+    expect((await types.onAgentCallFailed(env, call(), { kind: 'throw', message: 'register blew up' }, next)).deny).toBe(typeCallFailedReason(BRIEF, 'register blew up'))
+    expect((await types.onAgentCallFailed(env, call(), { kind: 'timeout' }, next)).deny).toBe(typeCallFailedReason(BRIEF, 'it ran past its budget'))
+    expect((await types.onAgentCallFailed(env, call({ prompt: 'profile: work' }), { kind: 'throw', message: 'x' }, next)).deny).toBe(briefRefusedReason('the brief is written as YAML, and the plugin reads a JSON object'))
     expect(passed).toEqual([])
     const other = call({ prompt: 'Look around.' })
-    expect(await types.onAgentCallFailed(other, { kind: 'throw', message: 'x' }, next)).toEqual({ ok: true })
+    expect(await types.onAgentCallFailed(env, other, { kind: 'throw', message: 'x' }, next)).toEqual({ ok: true })
     expect(passed).toEqual([other])
   })
 
@@ -626,7 +631,7 @@ describe('a start with a structured brief', () => {
     expect(out.deny).toContain('A sub-agent never fetches its instruction any more')
     expect((await agentCall(types, env, w, call({ prompt: 'work CP-200' }))).out.deny).toBe(retiredBriefReason('work CP-200', '{"profile": "work", "card": "CP-200", "message": "<the rest of the brief>"}'))
     // refused the same when the Agent call hook itself failed
-    expect((await types.onAgentCallFailed(call({ prompt: 'policy-writer library' }), { kind: 'throw', message: 'x' }, async () => ({ ok: true }))).deny).toBe(retiredBriefReason('policy-writer library', '{"profile": "policy-writer", "behavior_library": true, "message": "<the rest of the brief>"}'))
+    expect((await types.onAgentCallFailed(env, call({ prompt: 'policy-writer library' }), { kind: 'throw', message: 'x' }, async () => ({ ok: true }))).deny).toBe(retiredBriefReason('policy-writer library', '{"profile": "policy-writer", "behavior_library": true, "message": "<the rest of the brief>"}'))
     expect(wentOn).toBe(0)
     expect(w.reads).toEqual([])
     expect(w.started).toEqual([])
@@ -642,6 +647,67 @@ describe('a start with a structured brief', () => {
     expect((await types.onSpawnFailed(spawn(TYPE, brief()), next)).deny).toBe(typeFailedReason(BRIEF))
     expect(passed).toEqual([])
     expect(await types.onSpawnFailed(spawn('Explore', 'Look around.'), next)).toEqual({ model: 'm', agentId: 'a9' })
+  })
+})
+
+// CP-400 (DEC-7600): a gate reviewer's instruction read claims its gate before the reviewer has an id, so it names a start name, which ends once: as the sub-agent it became, or given up
+describe('the start name an instruction is read under', () => {
+  const review = (over: Record<string, unknown> = {}) => call({ prompt: brief({ profile: 'gate-reviewer', gate: 'code-architecture' }), ...over })
+
+  test('is one of its own for each start, across a reload of the plugin too, and never main', async () => {
+    const before = fresh()
+    const one = worldOf(before)
+    await agentCall(before, one.env, one.w, review({ tool_use_id: 'toolu_a' }))
+    await agentCall(before, one.env, one.w, review({ tool_use_id: 'toolu_b' }))
+    const reloaded = new CardTypes('m')
+    const two = worldOf(reloaded)
+    await agentCall(reloaded, two.env, two.w, review({ tool_use_id: 'toolu_c' }))
+    const names = [...one.w.startNames, ...two.w.startNames]
+    expect(new Set(names).size).toBe(3)
+    expect(names.every(n => /^start-[A-Za-z0-9_-]+$/.test(n))).toBe(true)
+  })
+
+  test('is tied once to the id of the sub-agent that started', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { out } = await agentCall(types, env, w, review())
+    expect(w.ended).toEqual([[w.startNames[0], out.result.agentId]])
+  })
+
+  test('is tied while a foreground sub-agent still runs, and stays tied when that sub-agent fails', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, {}, {}, { background: false })
+    const running = agentCall(types, env, w, call())
+    await settle()
+    expect(w.ended).toEqual([[w.startNames[0], 'a1']])
+    await ends(types, env, { agentId: 'a1', status: 'failed', text: '' })
+    expect((await running).out.deny).toBeDefined()
+    expect(w.ended).toHaveLength(1)
+  })
+
+  const refused: [string, Partial<CardTypeEnv>][] = [
+    ['whose instruction read fails, since 50 Arms may have claimed the gate all the same', { instruction: async () => Promise.reject(new Error('timeout')) }],
+    ['the designer check refuses', { designerCheck: async () => ({ deny: 'below the floor' }) }],
+    ['whose role answers no tools', { instruction: async () => ({ instruction: INSTRUCTION, tools: undefined, hints: HINTS }) }],
+    ['whose type the engine will not register', { register: async () => Promise.reject(new Error('the spec is refused')) }],
+    ['the engine cannot make', { start: async () => Promise.reject(new Error('the engine is full')) }],
+    ['a spawn hook refuses', { start: async () => ({ deny: 'Usage pacing refused this start.' }) }],
+    ['the engine answers with no agent id', { start: async () => ({}) }],
+  ]
+  for (const [what, over] of refused)
+    test(`is given up, once, by a start ${what}`, async () => {
+      const types = fresh()
+      const { env, w } = worldOf(types, over)
+      expect((await agentCall(types, env, w, review())).out.deny).toBeDefined()
+      expect(w.ended).toEqual([['start-l-1', null]])
+    })
+
+  test('is given up when the Agent call hook itself fails after the read', async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types, { isBackground: async () => Promise.reject(new Error('limits blew up')) })
+    await expect(agentCall(types, env, w, review())).rejects.toThrow('limits blew up')
+    await types.onAgentCallFailed(env, review(), { kind: 'throw', message: 'limits blew up' }, async () => ({ ok: true }))
+    expect(w.ended).toEqual([[w.startNames[0], null]])
   })
 })
 
@@ -893,6 +959,89 @@ const heldEngine = {
   },
 }
 const testWithHeldEngine = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [heldEngine] }, body))
+
+// CP-400: the same through the whole plugin: what 50 Arms receives
+describe('the start name 50 Arms receives', () => {
+  const REVIEW = brief({ profile: 'gate-reviewer', gate: 'code-architecture' })
+  const READ = '/api/agent-profiles/gate-reviewer/instruction'
+  const answer = { status: 200, body: { instruction: INSTRUCTION, tools: TOOLS_ANSWER, hints: HINTS } }
+
+  async function reviewSession($: any, on: any) {
+    on('classic.SessionStart', () => ({}) as any)
+    on('classic.SubagentStart', () => ({}) as any)
+    on('agent.limits', () => ({ value: { concurrent: 20, depth: 3, isBackgroundEnabled: true } }) as any)
+    const types: string[] = []
+    on('agent.register', (_$: any, e: any) => (types.push(`50arms:${e.name}`), { value: { agent: `50arms:${e.name}` } }) as any)
+    const d = dashboard(on)
+    d.world.routeAnswers[`GET ${READ}`] = answer
+    await startSession($, d, 'desktop')
+    const sent = (match: (path: string) => boolean) => d.calls.filter((c: any) => c.tool === '50arms_api' && match(c.args.path)).map((c: any) => c.args)
+    const reports = () => sent(p => p.includes('/start-names/'))
+    const readName = () => sent(p => p === READ)[0].conversation
+    const start = () => $.tool.call({ tool: 'Agent', ...call({ prompt: REVIEW }) } as any)
+    return { d, types, sent, reports, readName, start }
+  }
+
+  testWithHeldEngine("is the conversation of the instruction read, and is tied to the sub-agent's id by a call of the main conversation", async ($, on) => {
+    const { d, types, reports, readName, start } = await reviewSession($, on)
+    const running = start()
+    await d.clock.settle()
+    // the held engine starts the sub-agent
+    await $.agent.spawn({ subagentType: types[0], prompt: REVIEW, description: 'build', model: 'sonnet', background: true } as any)
+    await d.clock.advance(60_000)
+    expect(((await running) as any).deny).toBeUndefined()
+    await d.clock.settle()
+    expect(readName()).toMatch(/^start-/)
+    expect(reports()).toMatchObject([{ method: 'POST', path: `/api/plan-sessions/me/start-names/${readName()}/started`, body: { agent_id: 'a1' }, conversation: 'main' }])
+  })
+
+  test('is given up when the start is refused after the read', async ($, on) => {
+    const { d, reports, readName, start } = await reviewSession($, on)
+    d.world.routeAnswers[`GET ${READ}`] = { status: 200, body: { instruction: INSTRUCTION, hints: HINTS } }
+    expect(((await start()) as any).deny).toBeDefined()
+    await d.clock.settle()
+    expect(reports().map((r: any) => r.path)).toEqual([`/api/plan-sessions/me/start-names/${readName()}/given-up`])
+  })
+
+  // a start whose name 50 Arms answers with `answers`, in order, the last again and again
+  async function givenUpAgainst($: any, on: any, answers: { status: number; body: unknown }[]) {
+    const k = await reviewSession($, on)
+    const { d } = k
+    let read = ''
+    // the name is known once the read is sent, before its end is reported
+    d.world.routeAnswers[`GET ${READ}`] = () => {
+      read = k.sent(p => p === READ).at(-1)?.conversation ?? read
+      d.world.routeAnswers[`POST /api/plan-sessions/me/start-names/${read}/given-up`] = () => (answers.length > 1 ? answers.shift()! : answers[0])
+      return { status: 200, body: { instruction: INSTRUCTION, hints: HINTS } }
+    }
+    await k.start()
+    await d.clock.settle()
+    const toasts = () => d.toasts.filter((t: string) => t.startsWith('Telling 50 Arms that a sub-agent did not start failed'))
+    return { ...k, toasts }
+  }
+
+  test('is sent again after a failure that may pass, until 50 Arms takes it', async ($, on) => {
+    const { d, reports, toasts } = await givenUpAgainst($, on, [{ status: 503, body: { error: 'down' } }, { status: 200, body: { outcome: 'recorded' } }])
+    expect(reports()).toHaveLength(1)
+    await d.clock.advance(60_000)
+    expect(reports()).toHaveLength(2)
+    expect(toasts()).toEqual([])
+  })
+
+  test('is not sent again after a refusal no retry changes, which the person is shown', async ($, on) => {
+    const { d, reports, toasts } = await givenUpAgainst($, on, [{ status: 409, body: { error: 'start_name_ended' } }])
+    await d.clock.advance(60_000)
+    expect(reports()).toHaveLength(1)
+    expect(toasts()).toHaveLength(1)
+  })
+
+  test("of an agent whose key belongs to no session is not 50 Arms' to end: the refusal is no failure", async ($, on) => {
+    const { d, reports, toasts } = await givenUpAgainst($, on, [{ status: 403, body: { error: 'start_name_needs_session_key' } }])
+    await d.clock.advance(60_000)
+    expect(reports()).toHaveLength(1)
+    expect(toasts()).toEqual([])
+  })
+})
 
 for (const surface of SURFACES) {
   describe(`the end of a structured start on ${surface}`, () => {

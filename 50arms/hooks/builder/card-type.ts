@@ -1,5 +1,6 @@
 import type { AgentSpawnInput, AgentSpawnResult, BuiltinToolResults } from 'claude-code'
 
+import { startNameOf } from '../context/conversation'
 import { CARD_ID } from '../plan/card-ref'
 import { serverToolName } from '../plan/config'
 import { BROWSER_SERVER } from '../relay/browser'
@@ -27,7 +28,12 @@ import { BROWSER_SERVER } from '../relay/browser'
 // A type is one start's own (its prompt carries that start's `system_message`, and the engine resumes a finished sub-agent under its type): each start reads the instruction again and
 // registers a type of its own, so each sub-agent is given the policies as they are at its start, and a later start of the same profile and target never changes the system prompt
 // an earlier sub-agent runs, or is resumed, under. Each registration also removes the types of Done or Cancelled cards (a type of any other target stays); every type ends with the
-// session. The pure part is here; every `$` call is in the hooks module, which hands each call of this one its calls (`CardTypeEnv`).
+// session.
+//
+// The instruction is read under the start's own start name (`startNameOf`), never the main conversation's: a gate reviewer's read claims its gate, and the sub-agent has no id yet. Each name read under ends
+// once: tied to the sub-agent's id when it has started, else given up, so the gate it claimed can be claimed again (`endStartName`).
+//
+// The pure part is here; every `$` call is in the hooks module, which hands each call of this one its calls (`CardTypeEnv`).
 
 export type Registered = { agent: string; dispose: () => Promise<void> }
 
@@ -36,8 +42,10 @@ export type InstructionRead = { instruction: string; tools: unknown; hints: unkn
 
 export type CardTypeEnv = {
   // the agent profile instruction of the profile for the instruction query (`instructionQuery`: the target, and the gate a gate reviewer's names), whole, and the answer's `tools` and
-  // `hints` as they came (`toolsOf` reads the tools, the designer check the hints); throws with the reason when it cannot be read (an unknown profile, target or gate is one)
-  instruction: (profile: string, query: Record<string, string>) => Promise<InstructionRead>
+  // `hints` as they came (`toolsOf` reads the tools, the designer check the hints); throws with the reason when it cannot be read (an unknown profile, target or gate is one). `startName`: the conversation the read names
+  instruction: (profile: string, query: Record<string, string>, startName: string) => Promise<InstructionRead>
+  // tells 50 Arms what became of a start name: the sub-agent `agentId`, or given up (null). It runs apart from the start, which never waits for it or fails by it.
+  endStartName: (startName: string, agentId: string | null) => void
   // the session's own dashboard MCP server, whose names the role's platform tools take (an operator session's is the plugin's, a dispatched agent's `platform`)
   server: () => Promise<string>
   // the plugin's base text that opens the type's system prompt
@@ -380,8 +388,10 @@ export class CardTypes {
   private readonly types = new Map<string, Registered & { card: string | null }>()
   // the starts the plugin made itself, by the type's full name (one start's own type)
   private readonly starts = new Map<string, Start>()
-  // the number of this load's last start, which names its type with the load's tag
+  // the number of this load's last start, which with the load's tag is the start's mark: it names its type and its start name
   private startCount = 0
+  // the start names not yet ended, by their Agent call's id
+  private readonly openStartNames = new Map<unknown, string>()
 
   // `load`: a tag no other load of the plugin in the session has (lowercase letters and digits). A reload numbers its starts from 1 again, and the engine's resume of a sub-agent
   // started before it asks for that sub-agent's type by name: the tag keeps a new start's type from taking that name, so the resume never runs under another start's prompt.
@@ -413,6 +423,20 @@ export class CardTypes {
     const { brief } = read
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
     if (e.isolation !== undefined) return { deny: isolationRefusedReason(brief, String(e.isolation)) }
+    const answer = await this.startFrom(env, brief, e)
+    // a start that never got its sub-agent gives its name up; one tied to its sub-agent has none open any more
+    if ('deny' in answer) this.endStartName(env, e, null)
+    return answer
+  }
+
+  private endStartName(env: CardTypeEnv, call: Record<string, unknown>, agentId: string | null): void {
+    const name = this.openStartNames.get(call.tool_use_id)
+    if (name === undefined) return
+    this.openStartNames.delete(call.tool_use_id)
+    env.endStartName(name, agentId)
+  }
+
+  private async startFrom(env: CardTypeEnv, brief: Brief, e: Record<string, unknown>): Promise<{ result: AgentToolResult } | { deny: string }> {
     const made = await this.prepare(env, brief, e)
     if ('deny' in made) return made
     const type = made.agent
@@ -438,6 +462,7 @@ export class CardTypes {
       this.starts.delete(type)
       return { deny: startFailedReason(brief, 'the engine answered no agent id') }
     }
+    this.endStartName(env, e, agentId)
     if (start.background) return { result: launchedAnswer(agentId, description, e.prompt as string) }
     const report = await env.wait(end)
     if (report.status !== 'completed') return { deny: subAgentFailedReason(agentId, report.status, report.text) }
@@ -445,9 +470,10 @@ export class CardTypes {
   }
 
   // `tool.call` of the Agent tool, failed (threw, or ran past its budget): a structured brief is refused with the cause, never left to the engine, which could only deny its type.
-  onAgentCallFailed(e: Record<string, unknown>, failure: HookFailure, next: (e: any) => Promise<any>): Promise<any> | any {
+  onAgentCallFailed(env: CardTypeEnv, e: Record<string, unknown>, failure: HookFailure, next: (e: any) => Promise<any>): Promise<any> | any {
     const read = e.subagent_type === 'fork' ? null : briefOf(e.prompt)
     if (read === null) return next(e)
+    this.endStartName(env, e, null)
     return { deny: 'brief' in read ? typeCallFailedReason(read.brief, failureText(failure)) : refusalOf(read) }
   }
 
@@ -496,8 +522,13 @@ export class CardTypes {
   private async prepare(env: CardTypeEnv, brief: Brief, call: Record<string, unknown>): Promise<Registered | { deny: string }> {
     let read: InstructionRead
     let server: string
+    this.startCount += 1
+    const mark = `${this.load}-${this.startCount}`
+    const startName = startNameOf(mark)
+    // open before the read is sent: one that fails here may still have claimed the gate in 50 Arms
+    this.openStartNames.set(call.tool_use_id, startName)
     try {
-      read = await env.instruction(brief.profile, instructionQuery(brief))
+      read = await env.instruction(brief.profile, instructionQuery(brief), startName)
       server = await env.server()
     } catch (err) {
       return { deny: instructionFailedReason(brief, messageOf(err)) }
@@ -509,8 +540,7 @@ export class CardTypes {
     const card = cardOf(brief.target)
     await this.removeFinished(env, card)
     try {
-      this.startCount += 1
-      const spec = cardTypeSpec(brief, `${this.load}-${this.startCount}`, env.baseText(), read.instruction, tools.tools, call.effort as string)
+      const spec = cardTypeSpec(brief, mark, env.baseText(), read.instruction, tools.tools, call.effort as string)
       const registered = await env.register(spec)
       // the engine's handle carries its drop as a function that is not one of its own enumerable keys, so a copy of its keys would lose it: the drop is called on the handle itself
       this.types.set(spec.name, { agent: registered.agent, dispose: () => registered.dispose(), card })
