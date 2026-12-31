@@ -135,6 +135,12 @@ describe('background sub-agents', () => {
     expect(open([...spawned, call('s3', 'TaskStop', { task_id: 'ag9' })])).toEqual([])
   })
 
+  test('a launch answer in two text blocks gives its id from the block it is in, not glued to the next block', () => {
+    const answered = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: [{ type: 'text', text: 'Async agent launched successfully.\nagentId: ag9' }, { type: 'text', text: 'tail' }] }] } }
+    expect(open([spawned[0], answered])).toEqual(['s1'])
+    expect(open([spawned[0], answered, ended(), say('done')])).toEqual([])
+  })
+
   test('a notice that it only waits for work of its own leaves it open', () => {
     expect(open([...spawned, ended(`<note>The agent ${INTERIM_NOTE}.</note>`), say('ok')])).toEqual(['s1'])
   })

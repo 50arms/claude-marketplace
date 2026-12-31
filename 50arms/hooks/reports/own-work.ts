@@ -32,10 +32,11 @@ function isHarnessTaskOutput(path: string, id: string): boolean {
   return dir === 'tasks' && file === `${id}.output` && SESSION_UUID.test(session ?? '') && parts.slice(0, -3).some(part => /^claude(-\d+)?$/i.test(part))
 }
 
-export function resultText(content: unknown): string {
+/** A tool result's text; `between` goes between its blocks. */
+export function resultText(content: unknown, between = ''): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
-  return content.map((c: any) => (c && typeof c.text === 'string' ? c.text : '')).join('')
+  return content.map((c: any) => (c && typeof c.text === 'string' ? c.text : '')).join(between)
 }
 
 function lineText(line: Line): string {
@@ -129,7 +130,8 @@ export function openWork(lines: Line[], agentId: string, existing: OutputFiles, 
       } else if (line.type === 'assistant' && block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task')) {
         agentCalls.add(block.id)
       } else if (line.type === 'user' && block.type === 'tool_result' && agentCalls.has(block.tool_use_id)) {
-        const id = resultText(block.content).match(AGENT_LAUNCHED)?.[1]
+        // a line break between the blocks, so the id is never glued to the next block's text
+        const id = resultText(block.content, '\n').match(AGENT_LAUNCHED)?.[1]
         if (id !== undefined) started.set(block.tool_use_id, { id, launched: true, stopped: false })
       } else if (line.type === 'user' && block.type === 'tool_result') {
         const call = bashCalls.get(block.tool_use_id)

@@ -1105,7 +1105,8 @@ for (const surface of SURFACES) {
     })
 
     test('a report for a sub-agent that has ended is never sent to it, since a message would resume it: it comes whole to the main conversation', async ($, on) => {
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }) })
+      const caller = { description: 'caller', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false }
+      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: { ...spawned(), a77: caller } })
       d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'completed' }]
       await reportOf($)
       await d.clock.settle()
