@@ -448,8 +448,8 @@ declare module 'claude-code' {
       lastStamp: StampState
       // the sub-agents that finished and whose finish the main session has not been told yet: it rides the main loop's next tool result or prompt, one text however many finished.
       finishedAgentRecords: FinishedAgent[]
-      // what the plugin owes the loop that made a start of its own, by the started sub-agent's id: the caller (null: the main conversation), the description, whether its report is told (a background start whose report the engine did not hand back), the notice once the report arrived, and `handback` while the sub-agent's hand-back call runs; an entry goes only when the notice is told or the engine delivered it (see hooks/builder/card-type.ts).
-      ownStartReports: Record<string, { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true }>
+      // what the plugin owes the loop that made a start of its own, by the started sub-agent's id, and the sub-agent that resumed another with a message, by that run (`resumedRun`): the caller (null: the main conversation), the description, whether its report is told (a background start whose report the engine did not hand back), the notice once the report arrived, `handback` while the sub-agent's hand-back call runs, and `resumedBy` for a resumed run (the caller's message, or the plugin's own delivery of a report), `inTurn` while its report is held in the caller's turn; an entry goes only when the notice is told or the engine delivered it (see hooks/builder/card-type.ts).
+      ownStartReports: Record<string, { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; resumedBy?: 'caller' | 'plugin'; inTurn?: true }>
       // the disk notice last told to each agent (see DiskTold), so a tool call repeats it only on a change or after a few minutes.
       diskTold: DiskTold
       // the last disk measurement (see DiskMeasured), reused by tool calls for a minute.
@@ -529,8 +529,8 @@ declare module 'claude-code' {
       personContexts: string[]
       // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/briefs.ts).
       agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
-      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled, whether the plugin started it itself, whether its last stop left a command of its own running), by agent id, the newest 200 (see hooks/context/record.ts).
-      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean; isOwnStart: boolean; ownWorkLeft: boolean }>
+      // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled, whether the plugin started it itself, whether its last stop left work of its own running, the call that began it, and for a resumed run the calls of the runs before it and whether it has ended a turn), by agent id, the newest 200 (see hooks/context/record.ts).
+      spawnedAgents: Record<string, { description: string; background: boolean; direct: boolean; parent: string | null; messageWaiting: boolean; runEnded: boolean; isOwnStart: boolean; ownWorkLeft: boolean; callId: string; resumed?: { earlierCalls: string[]; hasStopped: boolean } }>
       // the policy bundle's state: the bundle held, what each agent context was told, the holds, the owed start events and the report queue (see hooks/bundle/state.ts).
       behavior: Behavior
       // what the session holds, for the role, as the last accepted connect that changed it named it, with the token of that connect; null once a ready load that began after it lands.

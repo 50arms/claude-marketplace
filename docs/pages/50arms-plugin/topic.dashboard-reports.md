@@ -85,8 +85,8 @@ records that it waits ("When a sub-agent's run ends" below).
 
 - **Activity** (`POST /api/plan-sessions/me/activity`):
   - a sub-agent's start at `classic.SubagentStart`;
-  - its resume at `agent.spawn` with a `resume` (a resume raises no
-    `classic.SubagentStart`);
+  - its resume at `agent.spawn` with a `resume` (Claude Code 2.1.358 raises
+    `classic.SubagentStart` after it, older versions did not);
   - its end, once per run, when the run ends (next section);
   - a background shell's start at `tool.call` when the call's result names a
     `backgroundTaskId`, labelled by the call's own `description` redacted
@@ -178,7 +178,8 @@ runs, whose end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, an
 | Sub-agent | Its run ends |
 | --- | --- |
 | foreground, another agent's background one the engine started, or one this session never saw spawn | at each turn's end |
-| background, started by the engine for the main session, or resumed | at its final task notice |
+| background, started by the engine for the main session, or resumed by the main session | at its final task notice |
+| resumed by another sub-agent | at its report, unless its stop left work of its own running |
 | background, started by the plugin itself (a structured brief) | at its first report; when its stop left work of its own running, at the end of a later turn: at its final task notice, or at that turn's report when another sub-agent started it |
 | any, whose turn failed or was interrupted | at that turn's end |
 
@@ -196,6 +197,26 @@ runs, whose end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, an
   that waits for one reads as final. While the plugin still owes that sub-agent the report
   (`owesReportTo`), such a notice ends nothing: the session is told of a wait, and the
   report resumes the sub-agent (`waitsForOwnStart`, CP-444).
+- A sub-agent that resumes its ended child with a message waits for it in the same way
+  (CP-448). Claude Code tells the end of a resumed run to the sub-agent that resumed it only
+  with a later model request of the turn it is in; otherwise the main session alone is told
+  and nothing wakes it (EV-3667). So the `agent.spawn` hook owes the caller the report of the
+  run before the run starts, and the plugin sends it if the caller had stopped to wait when
+  the run ended. When the run ends during the caller's turn, the report is held (`inTurn`):
+  the caller's next model request settles it, and a stop without one sends it. A message that starts no run owes nothing.
+- Such a report is owed by run (`resumedRun`), not by sub-agent: a sub-agent resumed again,
+  or by a second caller, has one entry for each, and its end settles every one still open.
+- A resumed run that ends through the engine's hand-back tool is told to a waiting caller
+  without its text, since the engine may have withheld that report.
+- Not covered: a caller that Claude Code itself started in the background for another
+  sub-agent is not woken (`outlivesTurn` is false for it). Claude Code 2.1.358 ran each such
+  start in the foreground.
+- A resumed run belongs to whoever resumed it, so it never keeps the child's first caller
+  waiting (`firstRunOver`). When the plugin's own delivery of a report resumed the
+  sub-agent, its caller stays the one it had.
+- A busy session takes a task notice late, sometimes after the sub-agent was resumed. A
+  run's first notice names the call that began the run and a later one names none, so a
+  notice of an earlier run is recognised and ends nothing (`isEarlierRunsNotice`, EV-3667).
 - The answer is only as good as that read. One `$.fs.read` answers at most 4 MiB and refuses
   a larger file whole, and the transcript of a long-running sub-agent is larger, so it is read
   in ranges (`readWholeFile`). Before that the check was skipped on each of the six real cases
