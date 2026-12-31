@@ -519,8 +519,6 @@ declare module 'claude-code' {
       liveAgentsReport: { processStartedAt: number; tries: number; told: boolean } | null
       // the id of the session whose text sizes were measured for 50 Arms (see hooks/reports/text-sizes.ts); null before the first.
       textSizesOf: string | null
-      // the interim sub-agent notices held back from the model, each with the task id it names and the epoch ms it was first held (see hooks/context/interim-notice.ts).
-      heldNotices: { taskId: string; text: string; heldAt: number }[]
       // the permission prompts open now and the report of them 50 Arms is still owed (see hooks/permission/prompts.ts); a module reload keeps an unsent report.
       permissionPrompts: PromptState
       // the report of what the person typed last that 50 Arms is still owed (see hooks/reports/person-message.ts); a module reload keeps it.

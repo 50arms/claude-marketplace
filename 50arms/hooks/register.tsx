@@ -26,8 +26,8 @@ import { announcedBy, changesPlanView, endedWithParent, endsRun, finishedAgentLa
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
 import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
-import { heldReason, nextWakeMs, receive, releasedText, splitDue, taskNoticeOf } from './context/interim-notice'
-import type { HeldNotice, TaskNotice } from './context/interim-notice'
+import { taskNoticeOf } from './context/task-notice'
+import type { TaskNotice } from './context/task-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
 import type { DiskEnv, HostKind } from './context/disk'
 import { APP_VERSION_FILE, checkoutBehind, versionFaultLine } from './context/app-version'
@@ -200,8 +200,6 @@ const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as 
 const mantraOwed = atom({ plugin: '50arms', key: 'mantraOwed' } as const, false)
 // the session whose text sizes were measured for 50 Arms: each session measures them once, and a reload keeps it
 const textSizesOf = atom({ plugin: '50arms', key: 'textSizesOf' } as const, null as string | null)
-// the interim sub-agent notices held back from the model (hooks/context/interim-notice.ts), kept by $.state across a reload of the module
-const heldNotices = atom({ plugin: '50arms', key: 'heldNotices' } as const, [] as HeldNotice[])
 // The machine's free-space notice (hooks/context/disk.ts). Told per agent (the main thread and each sub-agent), so a tool call repeats an unchanged
 // notice to the same agent only after DISK_REPEAT_MS; measured at most once per DISK_MEASURE_MS; the Windows home found once per session.
 const diskTold = atom({ plugin: '50arms', key: 'diskTold' } as const, {} as DiskTold)
@@ -357,7 +355,6 @@ async function carryAcrossConversation($: any): Promise<void> {
     runningAgents: read($, runningAgents),
     liveAgentsReport: read($, liveAgentsReport),
     reports: read($, reports),
-    heldNotices: read($, heldNotices),
     agentBriefs: read($, agentBriefs),
     spawnedAgents: read($, spawnedAgents),
     relayOutbox: read($, relayOutbox),
@@ -437,7 +434,6 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, runningAgents, () => carried.runningAgents),
     update($, liveAgentsReport, () => carried.liveAgentsReport),
     update($, reports, () => carried.reports),
-    update($, heldNotices, () => carried.heldNotices),
     update($, agentBriefs, () => carried.agentBriefs),
     update($, spawnedAgents, () => carried.spawnedAgents),
     update($, relayOutbox, () => carried.relayOutbox),
@@ -3900,10 +3896,10 @@ async function dropOutdatedNudge($: any, e: any, startedAt: number, isAccepted: 
   if (isCountedCall(e, isAccepted)) await update($, heldNudge, cur => (cur !== null && startedAt >= cur.countsFrom ? null : cur))
 }
 
-// Anything of the session at work besides its main turn: a sub-agent, a background command young enough to count (COMMAND_COUNTS_MS), or a sub-agent that stopped with a command of its own still
-// running (its finish is still to come).
+// Anything of the session at work besides its main turn: a sub-agent (one that stopped to wait for work of its own counts until its finish, `outlivesTurn`) or a background command young enough
+// to count (COMMAND_COUNTS_MS).
 async function isWorkRunning($: any): Promise<boolean> {
-  if ((await read($, runningAgents)).length > 0 || (await read($, heldNotices)).length > 0) return true
+  if ((await read($, runningAgents)).length > 0) return true
   const now = await $.clock.now()
   return Object.values(await read($, shellStarts)).some(start => now - start.startedAt < COMMAND_COUNTS_MS)
 }
@@ -5894,8 +5890,6 @@ async function wslHome($: any): Promise<string | null> {
 // archive that session once its work is finished (the registry's side_session_turn_end text). A finished sub-agent's reminder to record its result,
 // owed by the main session, rides this prompt too when it has not ridden a tool result.
 async function onPromptStamp($: any, e: any, next: any) {
-  const held = await holdInterimNotice($, e)
-  if (held !== null) return { drop: held }
   // runs beside the reads below, and is over, or past its wait, before the prompt enters: an agreed clear that has not run is taken back before the turn its person starts
   const reporting = reportTyped($, e)
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts detached, so it never holds the prompt
@@ -5953,54 +5947,6 @@ async function promptItems($: any, e: any, budget: Budget): Promise<Item[]> {
   const side = isSideSessionNotice(e.text) && signedIn ? textsOf(await tellEvent($, 'side_session.turn_end', null, budget)) : []
   const stopped = await subagentStopEntries($, budget)
   return [...asItems(bundled), ...owedItems, ...entries, ...asItems(side), ...asItems(stopped), ...asItems(await waitLines($, notice))]
-}
-
-// An interim sub-agent notice (the sub-agent ended a turn with a command of its own still running) is kept from the model: it notifies again with its
-// result, and a wake-up for every interim one is a paid turn. The result for the same task, or the wait running out (releaseDueNotices), settles it.
-// Returns the reason shown to the person when the notice is held, else null (the prompt goes on). A reload cancels the timer, so each prompt re-arms it.
-async function holdInterimNotice($: any, e: any): Promise<string | null> {
-  const notice = taskNoticeOf(e.origin, e.text)
-  if (notice === null) {
-    await armNoticeRelease($)
-    return null
-  }
-  const now = await $.clock.now()
-  let holds = false
-  await update($, heldNotices, cur => {
-    const r = receive(cur, notice, e.text, now)
-    holds = r.holds
-    return r.held
-  })
-  await armNoticeRelease($)
-  return holds ? heldReason(notice.taskId) : null
-}
-
-let noticeTimer: { cancel: () => void } | null = null
-
-// One pending timer, a slice of the wait for the soonest held notice (a handle, so a module variable).
-async function armNoticeRelease($: any): Promise<void> {
-  const held = await read($, heldNotices)
-  const wait = nextWakeMs(held, await $.clock.now())
-  noticeTimer?.cancel()
-  noticeTimer = wait === null ? null : $.clock.after(wait, () => detach($, 'Held sub-agent notice', releaseDueNotices($)))
-}
-
-// The held notices whose wait is over are told to the model, as a prompt a plugin sends (it wakes an idle session and queues behind a running turn).
-async function releaseDueNotices($: any): Promise<void> {
-  noticeTimer = null
-  const now = await $.clock.now()
-  let due: HeldNotice[] = []
-  await update($, heldNotices, cur => {
-    const split = splitDue(cur, now)
-    due = split.due
-    return split.rest
-  })
-  await armNoticeRelease($)
-  for (const h of due) {
-    const text = releasedText(h, now)
-    const failure = await submitEvent(text)
-    if (failure !== null) notToldToast($, failure, text)
-  }
 }
 
 // the texts the bundle tells for a finished tool call of a signed-in session: the matcher fields are the tool, its command and its path
@@ -6854,7 +6800,7 @@ async function noteResume($: any, to: string, text: unknown): Promise<void> {
   await update($, agentBriefs, cur => briefResumed(cur, to, refs))
 }
 
-// A final task notice for a sub-agent the main loop spawned in the background is that agent's finish (an interim notice is held before it gets here): the
+// A final task notice for a sub-agent the main loop spawned in the background is that agent's finish (an interim notice is none: the sub-agent only waits for work of its own): the
 // finish rides the notice's own prompt (with the registry's `sub_agent_stop` text). The cards of the last message to the agent end with it; its own brief stays, so a resume that ends again names those cards too.
 async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<FinishedAgent[]> {
   if (notice === null || notice.interim) return []

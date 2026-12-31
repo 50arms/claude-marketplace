@@ -247,8 +247,8 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   `hooks/worker-core.ts`): it waits until one WHOLE wait has passed with the session idle
   and no turn started, then drops it when `isWorkRunning` holds (the dashboard decides a new
   one after the session's next call), else submits it. Running work is anything in
-  `runningAgents` or `heldNotices`, or a background command in `shellStarts` younger than
-  `COMMAND_COUNTS_MS`.
+  `runningAgents` (a sub-agent that waits for its own work stays there), or a background
+  command in `shellStarts` younger than `COMMAND_COUNTS_MS`.
 - **A background command counts for 30 minutes from its start (CP-451, DEC-818).** The
   dashboard counts it for the same time. A command left up on purpose, such as a preview
   server, never ends: counted for as long as it runs, it dropped every later nudge while the

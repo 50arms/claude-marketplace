@@ -3,7 +3,7 @@ import "./run-tests-with-npm-test.generated"
 // (CP-444), reads `agent_transcript_path` and only it, and records what the stop left.
 import { describe, expect } from 'claude-code/testing'
 
-import { INTERIM_NOTE } from '../hooks/context/interim-notice'
+import { INTERIM_NOTE } from '../hooks/context/task-notice'
 import { movedOutputPaths, openWork, parseTranscript } from '../hooks/reports/own-work'
 import { FS_READ_MAX_BYTES, SURFACES, dashboard, startSession, test } from './plan-kit'
 

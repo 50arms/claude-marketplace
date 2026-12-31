@@ -7,7 +7,7 @@
 // Each is closed by a completion notice the agent was asked for a message after, or by a TaskStop of its id. A read of its output, or a mention of its id, closes nothing: work that was looked at still runs.
 // The plugin's own start of a sub-agent has no such notice: its end is known from the plugin's record (`endedAgents`).
 
-import { isInterimNotice } from '../context/interim-notice'
+import { isInterimNotice } from '../context/task-notice'
 
 // The harness's own launch messages (a Bash call that asked for `run_in_background` has the first; a call moved after its timeout has the second).
 const LAUNCHED = /^\s*Command running in background with ID:\s*([^\s.,)]+)/
