@@ -5,7 +5,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { readWaitAnswer } from '../hooks/relay/answer'
-import { COUNTED_AGAIN_MS, WAIT_MS } from '../hooks/relay/config'
+import { COMMAND_COUNTS_MS, COUNTED_AGAIN_MS, WAIT_MS } from '../hooks/relay/config'
 import { isCountedCall } from '../hooks/relay/counted-call'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
 import { test, dashboard, REQUIRED_VERSIONS_RUN, startSession, answerEngineClear, engineClears } from './plan-kit'
@@ -32,7 +32,8 @@ describe('a record meant only for an idle session', () => {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SubagentStop', () => ({}) as any)
-    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+    let commands = 0
+    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `bg${++commands}` }, text: 'running' }) as any)
     // the model's own connect holds the card on the dashboard's row, and its leave ends that hold
     on('tool.call', { tool: CONNECT_JOB.tool }, (_$: any, e: any) => {
       d.world.card = e.disconnect ? null : { id: e.target, title: 'A queued job' }
@@ -70,6 +71,32 @@ describe('a record meant only for an idle session', () => {
     await $.turn.start(START)
     await push(d, NUDGE)
     await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
+    await $.turn.complete(TURN)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
+  })
+
+  // 50 Arms counts a background command as running work for 30 minutes from its start, so a nudge it sends after that is meant for the session although the command is still up
+  test('a nudge is delivered when the only running work is a background command older than 50 Arms counts it as running', async ($, on) => {
+    const d = await started($, on)
+    await $.turn.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
+    await $.turn.complete(TURN)
+    await d.clock.advance(COMMAND_COUNTS_MS)
+    await push(d, NUDGE)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+  })
+
+  test('a nudge is dropped while a younger background command runs beside one too old to count', async ($, on) => {
+    const d = await started($, on)
+    await $.turn.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
+    await $.turn.complete(TURN)
+    await d.clock.advance(COMMAND_COUNTS_MS)
+    await $.turn.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
+    await push(d, NUDGE)
     await $.turn.complete(TURN)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([])
