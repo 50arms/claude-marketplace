@@ -4,7 +4,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { SPAWNED_KEPT, outlivesTurn, reportWaits, runStarted } from '../hooks/context/record'
-import { waitingNotice } from '../hooks/builder/card-type'
+import { reportNotice, waitingNotice } from '../hooks/builder/card-type'
 import { NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from '../hooks/reports/briefs'
 import { test, SURFACES, activityRows, answerReportEvents, dashboard, finishes, startSession } from './plan-kit'
 
@@ -125,11 +125,18 @@ for (const surface of SURFACES) {
       line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Command running in background with ID: b1. Output is being written to: /tmp/b1.output' }] } }),
     ]
     const CLOSED = [...COMMAND, line({ type: 'user', message: { content: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>' } }), line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Passed.' }] } })]
-    // the guard refuses the stop until its refusals in a row are spent, then lets it through with the command left running
-    async function stopLeavingCommand($: any, d: any) {
-      d.world.files[TRANSCRIPT] = COMMAND.join('\n')
-      for (let refused = 0; (await stopAgent($)).block !== undefined; refused++) if (refused > 10) throw new Error('the stop was never let through')
+    // the same for a background sub-agent of its own: it looked at the child, which names its id, and has no notice of the child's end
+    const CHILD = [
+      line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 's1', name: 'Agent', input: { prompt: 'x' } }] } }),
+      line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'Async agent launched successfully.\nagentId: ag9 (internal ID)' }] } }),
+      line({ type: 'assistant', message: { content: [{ type: 'text', text: 'ag9 still works.' }] } }),
+    ]
+    const CHILD_CLOSED = [...CHILD, line({ type: 'user', message: { content: '<task-notification>\n<task-id>ag9</task-id>\n<status>completed</status>\n</task-notification>' } }), line({ type: 'assistant', message: { content: [{ type: 'text', text: 'It passed.' }] } })]
+    async function stopWith($: any, d: any, transcript: string[]) {
+      d.world.files[TRANSCRIPT] = transcript.join('\n')
+      expect((await stopAgent($)).block).toBeUndefined()
     }
+    const stopLeavingCommand = ($: any, d: any) => stopWith($, d, COMMAND)
     async function ownStart($: any, on: any, over: Record<string, unknown> = {}) {
       const { d, start } = await started($, on)
       d.seedState('spawnedAgents', { a1: { ...RECORD, ...over } })
@@ -346,6 +353,72 @@ for (const surface of SURFACES) {
       expect(d.relay.submitted).toHaveLength(1)
       expect(finishedLines(await notice($))).toHaveLength(1)
       expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
+    })
+
+    test("CP-444: a start of the plugin's own that ends a turn while its own background sub-agent runs is told as waiting and keeps its row open", async ($, on) => {
+      const d = await ownStart($, on)
+      await stopWith($, d, CHILD)
+      await reportOf($, 'The child still works.')
+      await endTurn($)
+      await d.clock.settle()
+      expect(d.relay.submitted).toEqual([waitingNotice('Work', 'a1', 'The child still works.')])
+      expect(running(d)).toEqual(['a1'])
+      expect(finishes(d)).toEqual([])
+    })
+
+    test("CP-444: a start of the plugin's own that read the end of its own background sub-agent is told as finished and its row closes", async ($, on) => {
+      const d = await ownStart($, on)
+      await stopWith($, d, CHILD_CLOSED)
+      await reportOf($)
+      await endTurn($)
+      await d.clock.settle()
+      expect(endsTold(d)).toHaveLength(1)
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
+    })
+
+    // Claude Code keeps no task for a start of the plugin's own, so its notice for the sub-agent that waits for one reads as final. `isOwnStart` false: one Claude Code started itself, or one a first child's report already resumed.
+    test("CP-444: a final notice of a sub-agent that waits for a start of the plugin's own ends nothing and is told as a wait; that start's report goes to the sub-agent, and its next final notice is its finish", async ($, on) => {
+      const { d, start } = await started($, on)
+      const child = { ...RECORD, description: 'Child', direct: false, parent: 'a1' }
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false }, ag9: child })
+      d.seedState('ownStartReports', { ag9: { to: 'a1', description: 'Child', deliver: true, notice: null } })
+      await start()
+      await startAgent($)
+      await stopWith($, d, CHILD)
+      await endTurn($)
+      d.world.agents = [{ id: 'a1', type: 'x', description: 'Work', status: 'completed' }]
+      const waiting = await notice($)
+      expect(finishedLines(waiting)).toEqual([])
+      expect(waiting.context).toContain(waitingNotice('Work', 'a1', ''))
+      await d.clock.settle()
+      expect(running(d)).toContain('a1')
+      await $.agent.report({ agentId: 'ag9', subagentType: TYPE_OF_START, status: 'completed', text: 'Child done.', provider: { plugin: '50arms', tier: 'user' } } as any)
+      await d.clock.settle()
+      expect(d.sends).toContainEqual({ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'Child done.') })
+      expect(d.relay.submitted.filter((t: string) => t.includes('Child done.'))).toEqual([])
+      await spawn($, 'a1', { resume: { agentId: 'a1' } })
+      await stopAgent($)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+    })
+
+    test("CP-444: a final notice of a sub-agent whose command still reads as open, while the plugin owes only another caller a report, is its finish: Claude Code knows of the command", async ($, on) => {
+      const { d, start } = await started($, on)
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false } })
+      d.seedState('ownStartReports', { ag9: { to: 'a2', description: 'Child', deliver: true, notice: null } })
+      await start()
+      await startAgent($)
+      await stopLeavingCommand($, d)
+      await endTurn($)
+      const told = await notice($)
+      expect(finishedLines(told)).toEqual([expect.stringContaining('"Work" (a1)')])
+      expect(told.context).not.toContain(waitingNotice('Work', 'a1', ''))
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
     })
 
     test('an agent pushed out of the spawn record stops counting as running: nothing could end it later', async ($, on) => {

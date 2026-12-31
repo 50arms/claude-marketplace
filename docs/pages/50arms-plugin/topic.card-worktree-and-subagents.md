@@ -309,7 +309,7 @@ background sub-agent ends.
 - The hook therefore answers a start of this session's default (background tasks on,
   `$.agent.limits()`) at once with an `async_launched` object (no output file: the
   plugin's start has none).
-- The sub-agent's first report is its end, unless its stop left a command of its own
+- The sub-agent's first report is its end, unless its stop left work of its own
   running (next section). `agent.report` records it in `$.state`
   (`ownStartReports`, written at the start by the `agent.spawn` hook, so a reload of the
   plugin loses none of it), ends the sub-agent's agent context and records its
@@ -344,7 +344,9 @@ background sub-agent ends.
   holds the reports owed to other callers or to the main conversation.
 - A report to the main conversation says it is a sub-agent's report, not a plan event.
 - A calling sub-agent that has ended (`$.agent.list()`) is sent nothing, since a message
-  would resume it: its report comes whole to the main conversation. A later report of that
+  would resume it: the report comes whole to the main conversation. One that ended its turn
+  to wait for work of its own (`waitsForOwnWork`) is sent it, since that resume is what it
+  waits for (CP-444). A later report of that
   sub-agent, which is a resume's and has a task of its own, is the engine's to deliver.
 - The call's `name` is carried to the start; its `isolation` cannot be (a start of the
   plugin takes none), so a call that names one is refused.
@@ -355,10 +357,10 @@ background sub-agent ends.
   measured) and answers with a `completed` object holding the final text. The counts the
   plugin cannot see (tool uses, tokens) are 0.
 
-### A sub-agent that waits for its own command is not told as finished (CP-415)
+### A sub-agent that waits for its own work is not told as finished (CP-415, CP-444)
 
-A sub-agent can end its turn while a background command it started still runs; the
-command's end wakes it. For a start of the plugin's own, the engine reports that first
+A sub-agent can end its turn while a background command or sub-agent it started still
+runs; the end of that work wakes it. For a start of the plugin's own, the engine reports that first
 stop as `completed` all the same, and tells the session nothing itself.
 
 - That report is no finish (`reportWaits`): nothing is recorded as finished, and its text
@@ -366,7 +368,7 @@ stop as `completed` all the same, and tells the session nothing itself.
   50 Arms does not read as an end. It is never held back: the text is often the real
   report (the last one then only says "that was an old search"), a command such as a
   server may never end, and a hold hides a sub-agent that never wakes (DEC-837).
-- The run the command wakes it for has a task, so the engine announces its end with its
+- The run that work wakes it for has a task, so the engine announces its end with its
   own task notice. In order come `SubagentStart` (no `agent.spawn`), `SubagentStop`,
   `agent.report`, then the notice (EV-2661). So the plugin tells no second report, and the
   finish is recorded at that notice (`finishNoticeLabel`). Only a start made from another

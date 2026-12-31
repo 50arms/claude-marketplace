@@ -182,7 +182,7 @@ sub-agents that only a waiting message holds (`heldOnlyByMessage`).
   Half a tick means two looks of the ticker, never two that turn ends made seconds
   apart, because Claude Code may be about to resume it.
 - One found alive in between starts over, and so does every one at a reload of the module.
-- One whose own background command still runs is left alone, since that command wakes it.
+- One whose own background work still runs is left alone, since that work wakes it.
 - A finish the clear overtakes is dropped with the conversation it was for (`resetCleared`),
   so the next job is not told of the last one's sub-agent.
 - A list that cannot be read ends nothing and is told once.
