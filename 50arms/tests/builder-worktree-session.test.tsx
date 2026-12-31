@@ -10,11 +10,17 @@ const REPO = '/work/repo'
 const WORKTREE = `${REPO}/.claude/worktrees/AB-7`
 const JOB_WORKTREE = `${REPO}/.claude/worktrees/batch-fix`
 const OTHER_WORKTREE = `${REPO}/.claude/worktrees/XY-9`
+// two cards below the held one, and a fix job accepted beside it
+const BELOW = 'AB-8'
+const BELOW_TOO = 'AB-9'
+const JOB = 'JOB-AB-20'
+const worktreeOf = (card: string) => `${REPO}/.claude/worktrees/${card}`
 const CONNECT = 'mcp__plugin_50arms_platform__session_connect'
 const FIX_JOB = { item_id: 41, repo: 'app', worktree: { branch: 'batch-fix', commit: 'abc123' }, worktree_command: ['make', 'add-worktree', 'BRANCH={branch}', 'AT={commit}'] }
 const PACING = { account: 'a', level: 'on_pace', budget: 9, resets_at: '2026-10-08T12:00:00.000Z', main_agents: 1, sub_agents: 0, reserved_agents: 0, line: 'ok', spend: null, limits: null, worst_limit: null, reason: null }
 
 const spawn = ($: any) => $.agent.spawn({ prompt: 'Build it.', description: 'build', subagentType: 'general-purpose', background: false } as any)
+const spawnFor = ($: any, card: string) => $.agent.spawn({ prompt: JSON.stringify({ profile: 'work', card }), description: 'build', subagentType: 'general-purpose', background: false } as any)
 const edit = ($: any, tool = 'Write') => $.tool.call({ tool, file_path: `${REPO}/a.ts`, content: 'x' } as any)
 const enter = ($: any, path = WORKTREE) => $.tool.call({ tool: 'EnterWorktree', path } as any)
 const exit = ($: any) => $.tool.call({ tool: 'ExitWorktree', action: 'keep' } as any)
@@ -55,6 +61,8 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
       return { asked, release }
     },
     entered: [] as string[],
+    // the folder the session stood in as the engine began each sub-agent
+    began: [] as string[],
     exited: 0,
     // the app's refusal of an EnterWorktree or an ExitWorktree, and whether an accepted move shows in the session's folder
     refusesEnter: null as string | null,
@@ -62,7 +70,7 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
     refusesCd: null as string | null,
     moveShows: true,
     origin: 'git@github.com:Acme/App.git',
-    branches: { [WORKTREE]: 'card/AB-7', [JOB_WORKTREE]: 'batch-fix', [OTHER_WORKTREE]: 'card/XY-9' } as Record<string, string>,
+    branches: { [WORKTREE]: 'card/AB-7', [JOB_WORKTREE]: 'batch-fix', [OTHER_WORKTREE]: 'card/XY-9', [worktreeOf(BELOW)]: `card/${BELOW}`, [worktreeOf(BELOW_TOO)]: `card/${BELOW_TOO}` } as Record<string, string>,
     claimsWhenMade: [] as number[],
     // the server's answer to the model's own 50arms_api call, by `<method> <path>`
     answers: {} as Record<string, { status: number; body: unknown }>,
@@ -70,7 +78,7 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
   const d = dashboard(on, { pacingLine: { body: PACING }, ...(over.stateSteps === true ? { stateSteps: true } : {}) })
   d.world.card = over.card === null ? null : { id: CARD, title: 'the card' }
   d.world.boards = { 9: { repo_name: 'app' } }
-  d.world.cardBoards = { [CARD]: 9 }
+  d.world.cardBoards = { [CARD]: 9, [BELOW]: 9, [BELOW_TOO]: 9 }
   d.world.repos = [{ name: 'app', github_remote: { owner: 'acme', repo: 'app' }, worktree_card_command: ['make', 'add-worktree', 'ID={card}'] }]
   d.world.processes['git'] = (argv, cwd = '') => {
     // CP-344: a job's worktree command runs from the main checkout git lists first
@@ -81,13 +89,16 @@ function build(on: any, over: { card?: string | null; stateSteps?: boolean } = {
   }
   d.world.processes['make'] = argv => {
     app.claimsWhenMade.push(d.claimsAllowed.length)
-    return { stdout: `linking node_modules\n${argv.some(a => a.startsWith('BRANCH=')) ? JOB_WORKTREE : WORKTREE}\n` }
+    return { stdout: `linking node_modules\n${argv.some(a => a.startsWith('BRANCH=')) ? JOB_WORKTREE : worktreeOf(argv.find(a => a.startsWith('ID='))!.slice(3))}\n` }
   }
   const standsIn = (path: string) => {
     d.world.cwd = path
     d.world.root = path
   }
-  on('agent.spawn', async (_$: any, e: any) => ({ model: e.model ?? 'm', agentId: `a${d.claimsAllowed.length}` }) as any)
+  on('agent.spawn', async (_$: any, e: any) => {
+    app.began.push(d.world.root)
+    return { model: e.model ?? 'm', agentId: `a${d.claimsAllowed.length}` } as any
+  })
   on('tool.call', { tool: 'EnterWorktree' }, (_$: any, e: any) => {
     // the app judges the call from the shell's folder, and never enters the one the shell is in
     const refused = app.refusesEnter ?? (e.path === d.world.cwd ? `Cannot enter worktree: ${e.path} is the current working directory.` : null)
@@ -737,5 +748,139 @@ describe('leaving the worktree', () => {
     app.refusesExit = 'refused by the app'
     expect((await leaveCard($, d)).deny).toBeUndefined()
     expect(toldOf(d)).toHaveLength(1)
+  })
+})
+
+// CP-419: a session holding a Feature builds the cards below it, and one holding a card works a fix job it accepted beside it
+describe("a sub-agent for a card the session has beside the one it holds", () => {
+  const claims = async ($: any, app: any, card: string) => {
+    answersTransition(app, card, 200, { issue: { id: card, status: 'In Progress' } })
+    await transition($, card, 'pickup')
+  }
+  const acceptsJob = ($: any, app: any) => {
+    app.answers[`POST /api/dispatch-queue/jobs/${JOB}/accept`] = { status: 200, body: { fixJob: FIX_JOB } }
+    return $.tool.call({ tool: API, method: 'POST', path: `/api/dispatch-queue/jobs/${JOB}/accept` } as any)
+  }
+
+  test('one for a claimed card begins in that card\'s worktree, and the session is back in the main checkout it stood in', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await claims($, app, BELOW)
+    expect((await spawnFor($, BELOW)).deny).toBeUndefined()
+    expect(app.began).toEqual([worktreeOf(BELOW)])
+    expect(d.world.root).toBe(REPO)
+  })
+
+  test("started together for the held card and two claimed ones, each begins in its own card's worktree, and the session ends in the held card's", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await claims($, app, BELOW)
+    await claims($, app, BELOW_TOO)
+    const started = await Promise.all([spawnFor($, CARD), spawnFor($, BELOW), spawnFor($, BELOW_TOO), spawn($)])
+    expect(started.map((s: any) => s.deny)).toEqual([undefined, undefined, undefined, undefined])
+    expect([...app.began].sort()).toEqual([WORKTREE, WORKTREE, worktreeOf(BELOW), worktreeOf(BELOW_TOO)].sort())
+    expect(d.world.root).toBe(WORKTREE)
+  })
+
+  test('a second start for the same claimed card right after the first begins there too', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await claims($, app, BELOW)
+    await spawnFor($, BELOW)
+    await spawnFor($, BELOW)
+    expect(app.began).toEqual([worktreeOf(BELOW), worktreeOf(BELOW)])
+  })
+
+  test("a brief naming a card the session never claimed, or one it handed back or finished, begins in the held card's worktree", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawnFor($, 'XY-9')
+    await claims($, app, BELOW)
+    await transition($, BELOW, 'rollback_pickup')
+    await spawnFor($, BELOW)
+    await claims($, app, BELOW_TOO)
+    answersTransition(app, BELOW_TOO, 200, { issue: { id: BELOW_TOO, status: 'Done' } })
+    await transition($, BELOW_TOO, 'complete')
+    await spawnFor($, BELOW_TOO)
+    expect(app.began).toEqual([WORKTREE, WORKTREE, WORKTREE])
+    expect(app.entered).toEqual([WORKTREE])
+  })
+
+  test('a refused pickup claims nothing', async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    answersTransition(app, BELOW, 409, { error: 'held' })
+    await transition($, BELOW, 'pickup')
+    await spawnFor($, BELOW)
+    expect(app.began).toEqual([WORKTREE])
+  })
+
+  test("a move the app refuses refuses the start, which names the claimed card and never begins in another card's worktree; the session's own entry then lets it through", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await spawn($)
+    await claims($, app, BELOW)
+    app.refusesEnter = 'the app refused'
+    expect((await spawnFor($, BELOW)).deny).toContain(BELOW)
+    expect(app.began).toEqual([WORKTREE])
+    app.refusesEnter = null
+    await enter($, worktreeOf(BELOW))
+    expect((await spawnFor($, BELOW)).deny).toBeUndefined()
+    expect(app.began).toEqual([WORKTREE, worktreeOf(BELOW)])
+  })
+
+  test("a session the app does not let back is told once, and its next start for the held card moves it to that card's worktree", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await claims($, app, BELOW)
+    app.refusesExit = 'refused by the app'
+    expect((await spawnFor($, BELOW)).deny).toBeUndefined()
+    expect(d.relay.told.filter((t: string) => t.includes(worktreeOf(BELOW)))).toHaveLength(1)
+    await spawnFor($, CARD)
+    expect(app.began).toEqual([worktreeOf(BELOW), WORKTREE])
+  })
+
+  test("an edit after the session entered a claimed card's worktree itself is made there", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await claims($, app, BELOW)
+    await enter($, worktreeOf(BELOW))
+    expect((await edit($)).deny).toBeUndefined()
+    expect(d.world.root).toBe(worktreeOf(BELOW))
+  })
+
+  test("a sub-agent for a fix job accepted beside the held card begins in the job's worktree until the job is given back", async ($, on) => {
+    const { d, app } = build(on)
+    await startSession($, d, 'desktop')
+    await acceptsJob($, app)
+    await spawnFor($, JOB)
+    await spawn($)
+    app.answers[`POST /api/dispatch-queue/jobs/${JOB}/give-back`] = { status: 200, body: {} }
+    await $.tool.call({ tool: API, method: 'POST', path: `/api/dispatch-queue/jobs/${JOB}/give-back` } as any)
+    await spawnFor($, JOB)
+    expect(app.began).toEqual([JOB_WORKTREE, WORKTREE, WORKTREE])
+  })
+
+  test("a command sent beside such a start runs where the session stands, not in the other card's worktree", async ($, on) => {
+    const { d, app } = build(on)
+    const ranIn: string[] = []
+    on('tool.call', { tool: 'PowerShell' }, () => {
+      ranIn.push(d.world.root)
+      return { result: {}, text: 'done' } as any
+    })
+    await startSession($, d, 'desktop')
+    await claims($, app, BELOW)
+    // the worktree is made only once the command waits for the start
+    let asked = () => {}
+    let waits = () => {}
+    const making = new Promise<void>(resolve => (asked = resolve))
+    const waited = new Promise<void>(resolve => (waits = resolve))
+    d.world.processes['node -e'] = () => (waits(), { stdout: '' })
+    d.world.processes['make'] = async () => (asked(), await waited, { stdout: `${worktreeOf(BELOW)}\n` })
+    const start = spawnFor($, BELOW)
+    await making
+    await Promise.all([start, $.tool.call({ tool: 'PowerShell', command: 'git status' } as any)])
+    expect(app.began).toEqual([worktreeOf(BELOW)])
+    expect(ranIn).toEqual([REPO])
   })
 })

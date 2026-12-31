@@ -1,7 +1,9 @@
-import { isBelowFolder, isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
+import { briefOf } from './card-type'
+import { backFailedText, isBelowFolder, isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
 
 // The worktree check of a card session. It decides for the main conversation of a session that holds a card, just before it starts a sub-agent and just before it edits a file (Edit, Write, NotebookEdit). It reads
-// the card the session holds, never one named in a brief, and never a path a call names or a Bash command.
+// the card the session holds, and the session's cards BESIDE it: those it claimed (a Feature is built through the cards below it) and the fix jobs it accepted. A card a brief names counts only when it is one of these.
+// It never reads a path a call names to choose a folder, nor a Bash command.
 //
 // THE RULE: no fault leaves a session unable to edit or to start a sub-agent, and none lets it work in a shared checkout because it asked twice. A refusal names a way out the session takes by itself, without 50 Arms; it
 // stands until the session has taken that way out, or the app has shown it does not work. The first row that fits decides.
@@ -19,11 +21,18 @@ import { isBelowFolder, isCardsWorktree, isRefusable, isRightPlace, movedText, o
 //     (`noteRefusedEntry`): goes on, told, settled. A refusal that names another running session's worktree is no proof while the path is only guessed; for the path the command named it ends the refusal. Trade-off kept on purpose, so a repo with worktree names of its own is never locked: before the repo's
 //     command has named a path, a refusal entering any linked worktree on no other card's branch counts;
 // 10. every other failed move there, however often the step is repeated, 50 Arms being unreadable and a folder of unknown origin included: refused, with the cause and the way out.
+// A card beside the held one:
+// 11. a start whose brief names it is decided by rows 1 to 10 for THAT card, on a record of its own, and begins in its worktree; then the session goes back to where it stood (a running sub-agent keeps the folder it began
+//     in). Where those rows let the start go on without the move, it goes on as a start for the held card does. A session that cannot go back is told, and its next step for the held card moves it;
+// 12. an edit while the session stands in such a card's worktree, where only its own EnterWorktree leaves it, goes on;
+// 13. while the session has such a card, its starts and edits go one at a time, from the check until the sub-agent has begun or the edit is made, so none acts in a folder another one moved the session to.
 // Whatever the check throws, or running past its time, is a failed move like any other (`faultVerdict`).
 export type CheckEnv = {
   // what the session holds, as 50 Arms last answered it, and what the check did about it; null: no card
   record: () => Promise<CardWorktree | null>
-  // changes the record while the session still holds that card
+  // the session's cards beside the held one, each with a record of its own
+  beside: () => Promise<CardWorktree[]>
+  // changes the record of that card, the held one or one beside it, while the session still has it
   remember: (card: string, change: Partial<CardWorktree>) => Promise<void>
   // ONE git call: where the session stands now
   standing: () => Promise<Standing>
@@ -35,6 +44,8 @@ export type CheckEnv = {
   cd: (folder: string) => Promise<{ error: string } | null>
   // the engine's own EnterWorktree: null when the session is in, else why not
   enter: (path: string) => Promise<{ error: string } | null>
+  // the engine's own ExitWorktree with `keep`, back to the folder the session was opened in: null when it is there, else why not
+  exit: () => Promise<{ error: string } | null>
   tell: (text: string) => Promise<void>
   now: () => Promise<number>
   // waits for what another hook is doing without spending this hook's own 10 s
@@ -87,10 +98,14 @@ async function failed(env: CheckEnv, { card, last }: CardWorktree, standing: Sta
 }
 
 // The app accepted the session's own EnterWorktree or ExitWorktree: the session stands where IT went, so nothing an earlier decision found about its place says anything now, the decision the calls of one message share included.
-export async function noteOwnMove(env: Pick<CheckEnv, 'record' | 'remember'>): Promise<void> {
+export async function noteOwnMove(env: Pick<CheckEnv, 'record' | 'beside' | 'remember'>): Promise<void> {
   shared = null
-  const record = await env.record()
-  if (record !== null && (record.last !== null || record.stays !== null)) await env.remember(record.card, { stays: null, last: null })
+  for (const record of await allRecords(env)) if (record.last !== null || record.stays !== null) await env.remember(record.card, { stays: null, last: null })
+}
+
+async function allRecords(env: Pick<CheckEnv, 'record' | 'beside'>): Promise<CardWorktree[]> {
+  const held = await env.record()
+  return held === null ? [] : [held, ...(await env.beside())]
 }
 
 // What the app answers to a call the session can make good by itself: input the tool never ran on (it was not loaded, or its arguments are wrong), and a session that entered one worktree and may go straight only to one under
@@ -102,9 +117,13 @@ const OTHER_SESSION = /(?:belongs|held|owned)\b[^.\n]*\banother (?:running )?Cla
 // The app refused the session's own EnterWorktree into the folder `at`, with `text`, while its shell stood in `shell`. After a refusal of the check that proves the way out shut, when both hold:
 // - `at` is the card's worktree. A mistyped path, a worktree not made yet or another card's proves nothing. Before the repo's command has ever named the path, a worktree on no other card's branch may be it: entered, row 7 would take it.
 // - The shell stood in the session's own folder. The app judges the call from the shell's folder, and refuses the very worktree a shell went into with `cd`, or every one from a folder outside the repo, until it goes back.
-export async function noteRefusedEntry(env: Pick<CheckEnv, 'record' | 'remember' | 'standing'>, { at, shell, text }: { at: Standing; shell: Standing; text: string }): Promise<void> {
-  const record = await env.record()
-  if (record?.last !== 'refused' || at.kind !== 'linked' || NO_PROOF.test(text)) return
+type RefusedEntry = { at: Standing; shell: Standing; text: string }
+export async function noteRefusedEntry(env: Pick<CheckEnv, 'record' | 'beside' | 'remember' | 'standing'>, entry: RefusedEntry): Promise<void> {
+  for (const record of await allRecords(env)) await noteRefusedFor(env, record, entry)
+}
+
+async function noteRefusedFor(env: Pick<CheckEnv, 'remember' | 'standing'>, record: CardWorktree, { at, shell, text }: RefusedEntry): Promise<void> {
+  if (record.last !== 'refused' || at.kind !== 'linked' || NO_PROOF.test(text)) return
   const mayBeCards = record.tree === null && record.job === null && otherCardOf(at, record.card) === null
   if (!mayBeCards && !isCardsWorktree(at, record)) return
   if (mayBeCards && OTHER_SESSION.test(text)) return
@@ -174,3 +193,93 @@ export async function worktreeCheck(env: CheckEnv, step: Step): Promise<Verdict>
   }
   return verdict.go && verdict.moved !== undefined && refusedByMove(step, verdict.moved) ? { go: false, deny: movedText(record.card, verdict.moved) } : verdict
 }
+
+// Rows 11 to 13. The session has ONE folder, and a sub-agent begins where the session stands at that moment.
+let turnTaken: Promise<unknown> | null = null
+// waits until no step has the session's folder to itself
+export async function placeSettled(waitFor: CheckEnv['waitFor']): Promise<void> {
+  while (turnTaken !== null) await waitFor(turnTaken)
+}
+export const isPlaceTaken = (): boolean => turnTaken !== null
+
+async function inTurn<T>(env: CheckEnv, run: () => Promise<T>): Promise<T> {
+  while (turnTaken !== null) await env.waitFor(turnTaken)
+  // nothing is awaited between the last look and this step's place, so of two steps that waited one takes it; a stopped hook may never settle, so its stop lets the next step in
+  const mine = run()
+  const taken: Promise<unknown> = Promise.race([mine.catch(() => null), stopOf(env.signal)]).then(() => {
+    if (turnTaken === taken) turnTaken = null
+  })
+  turnTaken = taken
+  return mine
+}
+
+type Denied = { deny: string }
+type Beside = { env: CheckEnv; record: CardWorktree }
+
+// The check's environment for the card a start's brief names, when it is one beside the held card: the same table, on that card's own record. null: the start is the held card's.
+async function besideOf(env: CheckEnv, prompt: unknown): Promise<Beside | null> {
+  const read = briefOf(prompt)
+  if (read === null || !('brief' in read) || read.brief.target.kind !== 'card' || (await env.record()) === null) return null
+  const card = read.brief.target.id
+  const recordOf = async () => (await env.beside()).find(record => record.card === card) ?? null
+  const record = await recordOf()
+  return record === null ? null : { env: { ...env, record: recordOf }, record }
+}
+
+async function startForHeld<T>(env: CheckEnv, start: () => Promise<T>): Promise<T | Denied> {
+  const verdict = await worktreeCheck(env, 'start')
+  return verdict.go ? start() : { deny: verdict.deny }
+}
+
+// A sub-agent start in the worktree of the card it is for. `start` settles once the sub-agent has begun.
+export async function startInPlace<T>(env: CheckEnv, prompt: unknown, start: () => Promise<T>): Promise<T | Denied> {
+  if ((await env.beside()).length === 0) return startForHeld(env, start)
+  return inTurn(env, async () => {
+    const other = await besideOf(env, prompt)
+    return other === null ? startForHeld(env, start) : startBeside(env, other, start)
+  })
+}
+
+async function startBeside<T>(env: CheckEnv, other: Beside, start: () => Promise<T>): Promise<T | Denied> {
+  const home = await env.standing()
+  try {
+    const verdict = await decide(other.env, other.record).catch(err => faultVerdict(other.env, err instanceof Error ? err.message : String(err)))
+    if (!verdict.go) return { deny: verdict.deny }
+    const record = await other.env.record()
+    return record !== null && isCardsWorktree(await env.standing(), record) ? await start() : await startForHeld(env, start)
+  } finally {
+    await goBack(env, other, home)
+  }
+}
+
+// Only a session that stands in the other card's worktree was moved for it: a start that went on as the held card's stands where the held card's rows put it.
+async function goBack(env: CheckEnv, other: Beside, home: Standing): Promise<void> {
+  const { card } = other.record
+  const now = await env.standing()
+  const record = (await other.env.record()) ?? other.record
+  if (home.kind === 'unknown' || sameFolder(now.top, home.top) || !isCardsWorktree(now, record)) return
+  // the move showed, so nothing of it is left to judge the next start by
+  await env.remember(card, { last: null })
+  let refused = home.kind === 'linked' ? await env.enter(home.top) : await env.exit()
+  // the folder a session was opened in can be one the app enters no session into: leaving returns to it
+  if (refused !== null && home.kind === 'linked' && (await env.exit()) === null && sameFolder((await env.standing()).top, home.top)) refused = null
+  if (refused === null) return
+  shared = null
+  await env.tell(backFailedText(card, now.top, home.top, refused.error))
+}
+
+// An edit of the main conversation, which `edit` makes
+export async function editInPlace<T>(env: CheckEnv, path: string | null, edit: () => Promise<T>): Promise<T | Denied> {
+  const checked = async () => {
+    const verdict = await worktreeCheck(env, { edit: path })
+    return verdict.go ? edit() : { deny: verdict.deny }
+  }
+  if ((await env.beside()).length === 0) return checked()
+  return inTurn(env, async () => {
+    const [standing, beside] = [await env.standing(), await env.beside()]
+    return beside.some(record => isCardsWorktree(standing, record)) ? edit() : checked()
+  })
+}
+
+// a fault of the check on a start, judged for the card the start is for
+export const startFault = async (env: CheckEnv, prompt: unknown, fault: string): Promise<Verdict> => faultVerdict((await besideOf(env, prompt))?.env ?? env, fault)

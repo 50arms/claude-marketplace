@@ -512,6 +512,8 @@ declare module 'claude-code' {
       jobFailuresTold: { item_id: number | null; error: string }[]
       // the card the dashboard last answered the session holds, a fix job's own worktree, the card's worktree by its path, another folder the worktree check settled on, what its last decision did and whether the card's work is over (see CardWorktree in hooks/builder/worktree.ts); null when it holds none.
       cardWorktree: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean } | null
+      // the session's cards beside the held one, each with a record like it: claimed with a pickup, or a fix job accepted (see `besideWith` in hooks/builder/worktree.ts).
+      cardsBeside: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }[]
       // the cards the session let go of and whose place it has not been taken out of yet: a card let go in the middle of a turn is left when that turn ends (see `leaveOwed` in hooks/register.tsx).
       leavesOwed: { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }[]
       // the ids of this session's sub-agents running now (a start or a resume adds, the end of the run removes: a background one's is not each turn's end, see `outlivesTurn` in hooks/context/record.ts); the title shows the hammer mark while it is non-empty.
