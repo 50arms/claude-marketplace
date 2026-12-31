@@ -68,6 +68,7 @@ Read `topic.card-worktree-and-subagents`.
 - A sub-agent brief is JSON naming `profile` and exactly one target; infer nothing from the held card, the agent type or the brief's wording.
 - Refuse a sub-agent's Agent call whose brief names a profile before anything is read or registered: Claude Code lets only the main session's start run (CP-453).
 - Register one agent type per start and start it with `$.agent.spawn` from the Agent call's own hook; never leave the start to the engine (a type registered in that hook is not in its list) and never reuse a type for a later start.
+- Read a start's instruction under its own start name, never `main`, and end every start name once: tied to the sub-agent's id, or given up (CP-400).
 - Answer an Agent call's hook only in the Agent tool's own output shape (an object, never a string).
 - Refuse an Agent call that names no `model` or no `effort`; refuse a start whose instruction answer has no `tools`.
 Read `topic.card-worktree-and-subagents`.

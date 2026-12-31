@@ -513,7 +513,7 @@ let eventsToastHeld = false
 // x-danx-session-id header. EVERY call here is the plugin's background work, never the agent's own, so it carries
 // `background: true` (the MCP turns it into a request header): the dashboard keeps the session registered and live for it but does not take it as
 // the agent acting, which would end the agent's pause. The agent's own 50arms_api calls never pass through here. Any rejection (including the engine's "no such server") is an error shown as one.
-// A call on the plugin's own server names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, else the main conversation; hooks/context/conversation.ts).
+// A call on the plugin's own server names the conversation it is made for (`extra.conversation`, a sub-agent's id where the plugin acts for one, a start name where it reads the instruction of one that has not started, else the main conversation; hooks/context/conversation.ts).
 // A platform server too old to take the argument refuses it, and that refusal is the "older than the plugin" failure, which tells the person the fix.
 async function api($: any, method: string, path: string, extra: ApiExtra = {}, server: string = SERVER): Promise<Api> {
   const { conversation: given, ...rest } = extra
@@ -7403,18 +7403,35 @@ const cardTypes = new CardTypes(Math.random().toString(36).slice(2, 8))
 const CARD_TYPE_FAULT = 'A 50 Arms card agent type'
 
 // One text for every caller: the profile's instruction for the target (and a gate reviewer's gate), read whole from its reply file, with the role's tools and hints as answered (card-type.ts
-// `toolsOf` reads the tools, pacing-guard.ts `designerCallCheck` the hints); a profile, target or gate the dashboard does not know answers its refusal
-async function readInstruction($: any, profile: string, query: Record<string, string>): Promise<InstructionRead> {
-  const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query, reply_to_file: true })
+// `toolsOf` reads the tools, pacing-guard.ts `designerCallCheck` the hints); a profile, target or gate the dashboard does not know answers its refusal. `startName`: the start it is read for; a read that starts nothing is the main conversation's
+async function readInstruction($: any, profile: string, query: Record<string, string>, startName?: string): Promise<InstructionRead> {
+  const r = await api($, 'GET', `/api/agent-profiles/${profile}/instruction`, { query, reply_to_file: true, ...(startName === undefined ? {} : { conversation: startName }) })
   if (!r.ok) throw new Error(errText(r))
   const text = r.body?.instruction
   if (typeof text !== 'string' || text === '') throw new Error('bad_response: the answer carried no instruction')
   return { instruction: text, tools: r.body?.tools, hints: r.body?.hints }
 }
 
+// how often a start name's end is sent before it is given up as lost: about six minutes of `retryDelay`
+const START_NAME_TRIES = 10
+// the refusal of a key that belongs to no session (a dispatched agent's): 50 Arms holds its claims by the dispatch and keeps no start name of it, so there is nothing to end
+const NO_START_NAMES_OF_KEY = 'start_name_needs_session_key'
+
+// Tells 50 Arms that a start name became the sub-agent `agentId`, or was given up (null). Until it is told, a reviewer's verdict does not match its own claim, or the gate of a failed start stays claimed, so a failure that may pass is sent again.
+async function reportStartNameEnd($: any, startName: string, agentId: string | null): Promise<void> {
+  const path = `/api/plan-sessions/me/start-names/${startName}/${agentId === null ? 'given-up' : 'started'}`
+  for (let tries = 1; ; tries += 1) {
+    const r = await api($, 'POST', path, agentId === null ? {} : { body: { agent_id: agentId } })
+    if (r.ok || r.body?.error === NO_START_NAMES_OF_KEY || isSignedOut(r) || outcomeRevokedBy(r) !== null) return
+    if (tries === START_NAME_TRIES || isFinalRefusal(r.status, r.body?.error)) throw new Error(errText(r))
+    await $.clock.sleep(retryDelay(tries))
+  }
+}
+
 function cardTypeEnv($: any): CardTypeEnv {
   return {
-    instruction: (profile, query) => readInstruction($, profile, query),
+    instruction: (profile, query, startName) => readInstruction($, profile, query, startName),
+    endStartName: (startName, agentId) => detach($, agentId === null ? 'Telling 50 Arms that a sub-agent did not start' : 'Telling 50 Arms which sub-agent started', reportStartNameEnd($, startName, agentId)),
     // the role's platform tools are named for the server the session has: a dispatched agent's is `platform`, not the plugin's (DASHBOARD_SERVERS)
     server: () => liveServer($),
     baseText: () => CARD_TYPE_BASE,
@@ -9518,7 +9535,7 @@ export const register: Register = (on, options) => {
   // the Agent call of a start whose brief names an agent profile and a target: the hook registers the start's own type, starts the sub-agent itself and answers the call (the engine fixes the types a call may
   // start before its hook runs, so a type made here cannot be started by the call). The hook has a `.catch`: a throw or an overrun refuses such a start with its cause, and any other call goes on
   on('tool.call', { tool: 'Agent' }, ($, e, next) => cardTypes.onAgentCall(cardTypeEnv($), e as any, next)).catch(($, e, next) =>
-    next.called ? next(e) : cardTypes.onAgentCallFailed(e as any, next.error, next),
+    next.called ? next(e) : cardTypes.onAgentCallFailed(cardTypeEnv($), e as any, next.error, next),
   )
   // the registered types stay out of the model's list; a resume of an agent of one is offered
   on('agent.offer', async ($, e, next) => {
