@@ -42,11 +42,15 @@ function unreadNotes(uuids: string[], asks: Record<string, string> = {}): Unread
 
 // A note was appended, and the engine answered the append with `uuid`; `askCard` is the card it asks about when it is an ask of the dispatch queue. When the turn ended between the decision and the append (turn.complete landed in
 // between), no request of the turn will carry it: it is `unread` at once instead of a pending note.
-export function noteAppended(turn: TurnState, uuid: string, askCard?: string): { turn: TurnState; unread: UnreadNotes | null } {
+// `shownReport` is the path to POST once the note was shown.
+export function noteAppended(turn: TurnState, uuid: string, askCard?: string, shownReport?: string): { turn: TurnState; unread: UnreadNotes | null } {
   const asked = askCard === undefined ? turn.asks : { ...turn.asks, [uuid]: askCard }
   if (!turn.isRunning) return { turn, unread: unreadNotes([uuid], asked) }
-  return { turn: { ...turn, pending: [...turn.pending, uuid], ...(asked === undefined ? {} : { asks: asked }) }, unread: null }
+  return { turn: { ...turn, pending: [...turn.pending, uuid], ...(asked === undefined ? {} : { asks: asked }), ...(shownReport === undefined ? {} : { shownReports: { ...turn.shownReports, [uuid]: shownReport } }) }, unread: null }
 }
+
+// The shown reports the notes with these uuids name: owed once those notes were shown to the main agent.
+export const shownReportsOf = (turn: TurnState, uuids: readonly string[]): string[] => uuids.flatMap(uuid => turn.shownReports?.[uuid] ?? [])
 
 // A main-loop tool result went out: every note appended so far rides it (the same state back when none is pending).
 export const toolResultSent = (turn: TurnState): TurnState => (turn.pending.length === 0 ? turn : { isRunning: turn.isRunning, pending: [] })
