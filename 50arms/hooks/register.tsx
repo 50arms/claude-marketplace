@@ -5262,12 +5262,11 @@ async function mainCheckout($: any): Promise<{ path: string } | { error: string 
 // a session holding a plan or a card accepted a queued Job card beside it (`POST /api/dispatch-queue/jobs/<card>/accept`): the answer carries `fixJob`, the connect's shape, when the job is a fix job, so its
 // worktree is made the connect's way before the model reads the answer (onAckCall, the one handler of `50arms_api`); a job of any other kind answers no `fixJob` and needs nothing prepared. A refused accept
 // (any answer but ok) runs nothing.
-// `fix-jobs` is the older accept route, which the dashboard serves until it moves the beside accept to the general route: it is read only for that deploy and removed once it is out.
-const JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/(jobs|fix-jobs)\/([^/]+)\/accept$/
+const JOB_ACCEPT_PATH = /^\/api\/dispatch-queue\/jobs\/([^/]+)\/accept$/
 type JobAccept = { card: string; giveBack: string }
 function jobAcceptOf(e: any): JobAccept | null {
   const m = String(e.method).toUpperCase() === 'POST' ? JOB_ACCEPT_PATH.exec(String(e.path)) : null
-  return m === null ? null : { card: m[2], giveBack: `/api/dispatch-queue/${m[1]}/${m[2]}/give-back` }
+  return m === null ? null : { card: m[1], giveBack: `/api/dispatch-queue/jobs/${m[1]}/give-back` }
 }
 
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
