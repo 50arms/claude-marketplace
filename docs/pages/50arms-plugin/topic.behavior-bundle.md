@@ -309,7 +309,9 @@ case holds (`workflowWords`, `register.tsx`).
 
 A pacing refusal (`pacingRefusal`) is named by its cause: `subagent.refused.pacing_level`,
 `.pacing_budget`, or `.pacing_queue` for the claim's `reserved`. Then comes
-`.pacing_figures` when the claim's answer carries figures. Then comes
+`.pacing_figures` when the claim's answer carries figures. After the figures of a
+`.pacing_budget` refusal comes `.pacing_held` with the count of held slots
+(`reservedAgents`) when it is above 0. Then comes
 `.pacing_ticket_waiting` or `.pacing_ticket_ready` when the answer names a ticket.
 The hold minutes of a ticket are the answer's own.
 
