@@ -512,6 +512,65 @@ for (const surface of SURFACES) {
       expect(sentTo(d, 'a1')).toEqual([{ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'TWO') }])
     })
 
+    // CP-452: ag9 is a start of the plugin's own that a1 made; it ends its first turn while a command of its own still runs, and that command wakes it for its last
+    async function withWaitingChild($: any, on: any) {
+      const { d, start } = await started($, on)
+      d.seedState('spawnedAgents', { a1: { ...RECORD, isOwnStart: false }, ag9: CHILD_RECORD })
+      d.seedState('ownStartReports', { ag9: { to: 'a1', description: 'Child', deliver: true, notice: null } })
+      await start()
+      await startAgent($)
+      const childStops = async (transcript: string[], text: string) => {
+        d.world.files['/x/agent-ag9.jsonl'] = transcript.join('\n')
+        await $.classic.SubagentStop({ agent_id: 'ag9', agent_type: 'x', agent_transcript_path: '/x/agent-ag9.jsonl', background_tasks: [] } as any)
+        await $.agent.report({ agentId: 'ag9', parentAgentId: 'a1', subagentType: TYPE_OF_START, status: 'completed', text, provider: { plugin: '50arms', tier: 'user' } } as any)
+        await d.clock.settle()
+      }
+      return {
+        d,
+        childWaits: () => childStops(COMMAND, 'The tests run.'),
+        childEnds: async () => {
+          await startAgent($, 'ag9')
+          await childStops(CLOSED, 'They passed.')
+        },
+      }
+    }
+    const CHILD_WAITS = { to: 'a1', text: waitingNotice('Child', 'ag9', 'The tests run.') }
+    const CHILD_ENDED = { to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'They passed.') }
+
+    test("CP-452: a sub-agent that stopped to wait for a start of the plugin's own is told that the child waits and, though that woke it, keeps waiting until it is told the child's end; then it finishes", async ($, on) => {
+      const { d, childWaits, childEnds } = await withWaitingChild($, on)
+      await stopWith($, d, CHILD)
+      await endTurn($)
+      listed(d, 'completed')
+      await childWaits()
+      expect(sentTo(d, 'a1')).toEqual([CHILD_WAITS])
+      await resume($, 'a1')
+      await stopWith($, d, CHILD)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([])
+      await childEnds()
+      expect(sentTo(d, 'a1')).toEqual([CHILD_WAITS, CHILD_ENDED])
+      await resume($, 'a1')
+      await stopWith($, d, CHILD)
+      await endTurn($)
+      expect(finishedLines(await notice($))).toEqual([expect.stringContaining('"Work" (a1)')])
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+    })
+
+    test("CP-452: the end of a start of the plugin's own that waited for its own command is not told by the plugin to a caller whose turn goes on to another model request", async ($, on) => {
+      const { d, childWaits, childEnds } = await withWaitingChild($, on)
+      listed(d, 'running')
+      await childWaits()
+      await childEnds()
+      await modelRequest($)
+      await stopWith($, d, CHILD)
+      await endTurn($)
+      await d.clock.settle()
+      expect(sentTo(d, 'a1')).toEqual([CHILD_WAITS])
+      expect(leftWork(d)).toBe(false)
+    })
+
     test('CP-448: a child that another agent resumed does not keep its first caller waiting, while it runs or after it ended', async ($, on) => {
       const d = await withEndedChild($, on)
       await resume($, 'ag9', 'a2')
