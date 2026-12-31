@@ -201,9 +201,9 @@ const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as 
 // the start texts this conversation is still owed: a start that found the session without a usable key (signed out, or its key revoked) could not ask 50 Arms for them. The first load that finds the
 // session signed in turns this into a pending start (`source: 'sign-in'`), so the start texts reach the model on its next prompt or tool result, from the moment it signs in. A later start of the session takes its place (onClassicSessionStart).
 const mantraOwed = atom({ plugin: '50arms', key: 'mantraOwed' } as const, false)
-// the interim sub-agent notices held back from the model (hooks/context/interim-notice.ts), kept by $.state across a reload of the module
 // the session whose text sizes were measured for 50 Arms: each session measures them once, and a reload keeps it
 const textSizesOf = atom({ plugin: '50arms', key: 'textSizesOf' } as const, null as string | null)
+// the interim sub-agent notices held back from the model (hooks/context/interim-notice.ts), kept by $.state across a reload of the module
 const heldNotices = atom({ plugin: '50arms', key: 'heldNotices' } as const, [] as HeldNotice[])
 // The machine's free-space notice (hooks/context/disk.ts). Told per agent (the main thread and each sub-agent), so a tool call repeats an unchanged
 // notice to the same agent only after DISK_REPEAT_MS; measured at most once per DISK_MEASURE_MS; the Windows home found once per session.
