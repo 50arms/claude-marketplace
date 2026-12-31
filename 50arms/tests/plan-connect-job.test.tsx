@@ -383,16 +383,15 @@ ${WORKTREE_PATH}
       expect(said(r)).toBe('')
     })
 
-    test('an accept on the older fix-job route is prepared the same way and gives back on that route', async ($, on) => {
+    test('an accept on the removed fix-jobs route runs nothing and adds nothing', async ($, on) => {
       const d = dashboard(on)
       answersAccept(on, OK_ACCEPT)
       inJobRepo(d)
-      inRepo(d, { stdout: 'https://github.com/Flytedesk/other-repo.git' })
       await startSession($, d, surface)
       const r = await $.tool.call({ ...ACCEPT, path: `/api/dispatch-queue/fix-jobs/${CARD}/accept` })
       await d.clock.settle()
-      expect(said(r)).toContain('gave the job back')
-      expect(d.api.filter((a: any) => a.method === 'POST' && String(a.path).endsWith('/give-back')).map((a: any) => a.path)).toEqual([`/api/dispatch-queue/fix-jobs/${CARD}/give-back`])
+      expect(makeRuns(d)).toEqual([])
+      expect(said(r)).toBe('')
     })
 
     test('a failing command is one failure line naming its exit; the accept stands', async ($, on) => {

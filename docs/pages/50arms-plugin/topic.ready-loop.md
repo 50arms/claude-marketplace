@@ -333,12 +333,9 @@ job and none for any other kind, which needs nothing prepared.
 
 - The plugin first proves the main checkout is the job's repo (`folderRepoError`:
   its origin against the repo row's GitHub remote). A folder proven to be another
-  repo's gives the job back itself through the give-back of the route it accepted
-  by (`/api/dispatch-queue/jobs/<card>/give-back`), and any other failure leaves
+  repo's gives the job back itself through the job's give-back
+  (`/api/dispatch-queue/jobs/<card>/give-back`), and any other failure leaves
   the job with the session, whose line names that give-back.
-- The older `fix-jobs/<card>/accept` route is read the same way only until the
-  dashboard that moves the beside accept to the general route is deployed; its
-  removal is a card waiting on that deploy.
 
 Other facts of the job take:
 
