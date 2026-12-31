@@ -289,7 +289,6 @@ function, called with `{{slot:name}}` placeholders. The floor holds:
 - the machine-registered note, told before any sign-in (DEC-3503);
 - the failure line that a failed report tells;
 - the refusals that a plugin check decides and that no policy words: the
-  SubagentStop background-wait guard (`hooks/reports/bg-wait-guard.ts`), the
   compaction hold, and the spawn refusals for a claim or a grade that could not
   be read;
 - one floor line for each workflow text that is a policy (see the next section).
