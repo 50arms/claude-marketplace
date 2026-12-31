@@ -121,7 +121,7 @@ describe("a sub-agent's type", () => {
     expect(spec.effort).toBe('high')
     expect(spec.tools).toEqual(TOOLS)
     expect(spec.description).toBe('A work sub-agent of card CP-200, started by the plugin for its orchestrator.')
-    // the model is the start's own, never the type's: a downgrade of a start's model by the usage guard stands
+    // the model is the start's own, never the type's
     expect(spec).not.toHaveProperty('model')
   })
 
@@ -335,32 +335,6 @@ describe('a start with a structured brief', () => {
     expect(types.ownStart({ subagentType: TYPE, fork: true } as any)).toBeNull()
     expect(types.ownStart({ subagentType: TYPE, fork: false, resume: { agentId: 'a1' } } as any)).toBeNull()
   })
-
-  // CP-317: the pacing guard hears of the move as the spawn is answered, so before the call's own answer
-  for (const [how, background, status] of [['in the background', true, 'completed'], ['in the foreground', false, 'completed'], ['in the foreground, with a sub-agent that failed,', false, 'failed']] as const) {
-    test(`${how} a start moved to another model answers with the model asked for and the one it runs on, and the next start's answer does not`, async () => {
-      const types = fresh()
-      const { env, w } = worldOf(types, {}, {}, { background })
-      let moves = 1
-      const paced: CardTypeEnv = { ...env, start: async input => {
-        const started = await env.start(input)
-        if (moves-- > 0) types.noteMove({ ...input, tool_use_id: '' } as any, { asked: 'opus', runsOn: 'claude-haiku-5-5' })
-        return started
-      } }
-      const answers: any[] = []
-      for (const n of [1, 2]) {
-        const running = agentCall(types, paced, w, call({ model: 'opus' }))
-        await settle()
-        if (!background) await ends(types, paced, { agentId: `a${n}`, subagentType: nth(n), status })
-        answers.push((await running).out)
-      }
-      const read = answers.map(a => [a.deny ?? '', ...(a.context ?? [])].join('\n'))
-      expect(read[0]).toContain('opus')
-      expect(read[0]).toContain('claude-haiku-5-5')
-      expect(read[0]).not.toMatch(/^Usage pacing:/m)
-      expect(read[1]).not.toContain('claude-haiku-5-5')
-    })
-  }
 
   test("carries the call's name to the start, and refuses an isolation, which a start of the plugin's own cannot take, before anything is read", async () => {
     const types = fresh()

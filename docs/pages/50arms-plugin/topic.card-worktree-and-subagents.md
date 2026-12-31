@@ -118,15 +118,13 @@ second `agent.spawn` registration without a matcher (the module does not load), 
 order cannot be two registrations. The hook's `.catch` leaves a start the check already
 passed on alone (`passedStarts`), whatever pacing then does.
 
-### A start that pacing moves to another model says so (CP-317)
+### Pacing never changes a start's model (CP-318)
 
-A start that takes the last free slot runs on Haiku whatever model its call named
-(`decideSpawn`; a designer is exempt). The Agent call's answer then carries a note naming
-the model asked for and the one it runs on (`movedNote`): `spawnGuard` hands the move to
-`CardTypes.noteMove`, which keeps it under the call's id until `onAgentCall` answers. The
-note is the answer's `context`, or the end of the refusal when a foreground sub-agent
-failed, and never opens with `Usage pacing:`, the mark of a refused start. A start that no
-Agent call waits on, a workflow's or a `SendMessage` resume's, has no answer to carry it.
+A start that gets a slot, the last free one too, runs on the model and effort its call
+named, whatever its job: `spawnGuard` passes it on as it came. A start with no free slot
+is refused with `Usage pacing:` and waits for one. Work an agent is told to do inline, in
+its own session, starts no sub-agent, so it needs no slot: the guard hooks `agent.spawn`
+only and holds no other call.
 
 ### The calls of one message share one decision
 

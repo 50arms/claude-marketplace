@@ -9,8 +9,9 @@ import type { PacingEnv } from './pacing-line'
 // The usage-pacing guard on sub-agent spawns. The budget is a STRICT cap on SUB-AGENTS: N means exactly N sub-agents at all times; main threads are never paced.
 // So a spawn does not read a count and decide for itself: it CLAIMS its slot from 50 Arms (POST /api/pacing/agents/claim, which places the
 // session on its account itself and, under one lock, reads the live count and budget and takes the slot or refuses), and the plugin acts on the
-// answer. `pacing-line.ts` makes the claim (one deadline-bound call); this module decides which events word a refusal and fills their slots, picks the haiku downgrade for a claimed spawn
-// (`decideSpawn`, pure) and wires the handler (`spawnGuard`); register.tsx only wires the handler in with its dashboard call.
+// answer. `pacing-line.ts` makes the claim (one deadline-bound call); this module decides which events word a refusal and fills their slots
+// (`pacingRefusal`, pure) and wires the handler (`spawnGuard`); register.tsx only wires the handler in with its dashboard call.
+// A start that got its slot, the last free one too, runs on the model and effort its call asked for: pacing refuses a start or lets it through as it is, and never changes its model.
 //
 // A SCREEN DESIGNER is an Agent call whose brief names the designer profile (`designerStartOf`): a structured brief whose `profile` is it (`briefOf`, the one reader of that brief;
 // the retired plain-text brief is refused by the Agent call's own hook, and is no designer here). A design is always drawn by Opus or a better model, whatever the
@@ -19,8 +20,8 @@ import type { PacingEnv } from './pacing-line'
 // `tool.call` hook (`CardTypes.onAgentCall`, on the instruction it reads for the start anyway, before the start's type is registered; the engine's check of the plugin's own start after it carries no effort and is not judged), and in
 // the `tool.check` hook for a call no such hook answers (a fork), because the start hook is never given the call's `effort` but the call holds it all: its `model`, its `effort` and its brief. A designer call below the floor
 // on model or effort, or naming no model or no effort, is refused there before anything starts, with a reason naming the model and effort to pass; hints that cannot be read, or that name
-// no model or no effort, refuse it too (`designerGradeFailedReason`): no default floor stands in for them. This module's start guard (`spawnGuard`) only claims the slot and picks the haiku downgrade,
-// and `decideSpawn` never downgrades a designer. A designer refusal is not a pacing refusal (it does not start with the prefix below).
+// no model or no effort, refuse it too (`designerGradeFailedReason`): no default floor stands in for them. This module's start guard (`spawnGuard`) only claims the slot.
+// A designer refusal is not a pacing refusal (it does not start with the prefix below).
 //
 // The Agent tool's name, as the tool check sees it: `Agent`, and `Task` for an engine that still names it so.
 export const isAgentTool = (tool: string): boolean => tool === 'Agent' || tool === 'Task'
@@ -34,11 +35,7 @@ export const isAgentTool = (tool: string): boolean => tool === 'Agent' || tool =
 // The orchestrator profile recognises a paced refusal by its first words, `Usage pacing:`. The cause events' policies open with them (50 Arms keeps those locked), and so does every pacing
 // refusal worded here or in the floor.
 
-export type SpawnDecision = { kind: 'allow' } | { kind: 'downgrade'; model: 'haiku' }
-
-// ---- the decision ---------------------------------------------------------------------------------------------------------------
-
-// Model tiers, cheapest first. A spawn is only ever moved DOWN this list, never up.
+// Model tiers, cheapest first: what a designer's floor is compared on.
 const TIERS = ['haiku', 'sonnet', 'opus', 'fable'] as const
 type Tier = (typeof TIERS)[number]
 
@@ -46,13 +43,6 @@ export function tierOf(model: string | undefined): Tier | null {
   if (model === undefined) return null
   const lower = model.toLowerCase()
   return TIERS.find(t => lower.includes(t)) ?? null
-}
-
-// "Tight": the spawn would take the last free slot under a budget (at most TIGHT_FREE_SLOTS slots free). One rule, documented here and tested.
-export const TIGHT_FREE_SLOTS = 1
-// a slot that belongs to a queue ticket ahead of the spawn is not free (`reserved`).
-export function isTight(budget: number | null, running: number, reserved: number): boolean {
-  return budget !== null && budget - running - reserved <= TIGHT_FREE_SLOTS
 }
 
 // The first words of every pacing refusal (see the header).
@@ -83,21 +73,6 @@ function budgetOf(v: PacingVerdict): string {
 
 function resetOf(v: PacingVerdict): string {
   return v.resetsAt === null ? 'its reset time is unknown' : `usage resets at ${v.resetsAt}`
-}
-
-// The budget's unit is the ACCOUNT's running sub-agents (main threads and worker dispatches are counted as `mainAgents` but never compared), which the claim's
-// answer carries as `subAgents` (the count before this claim). `requested` is the model the call names (a fork: the parent's), or undefined when the call
-// names none: the start then runs on the parent's model, and haiku is the lowest tier, so it is moved to haiku whatever that model is. A refusal never reaches here (50 Arms refuses the claim itself); this picks the haiku downgrade for a claimed spawn taking the last free slot,
-// unless the spawn is a designer (never moved).
-export function decideSpawn(verdict: PacingVerdict | null, requested: string | undefined, designer: boolean): SpawnDecision {
-  if (verdict === null || designer) return { kind: 'allow' }
-  if (isTight(verdict.budget, verdict.subAgents, verdict.reservedAgents)) {
-    if (requested === undefined) return { kind: 'downgrade', model: 'haiku' }
-    const tier = tierOf(requested)
-    // an unknown model name is left alone: it cannot be placed on the tier list, so "below it" is not knowable
-    if (tier !== null && tier !== 'haiku') return { kind: 'downgrade', model: 'haiku' }
-  }
-  return { kind: 'allow' }
 }
 
 // The designer profile's name: a start whose structured brief's `profile` is it.
@@ -191,13 +166,8 @@ export async function designerCallCheck(env: Pick<PacingEnv, 'refusalWords'>, in
   return { decision: 'deny', reason: await env.refusalWords([shortfall, designerFix(graded.grade)], agentId) }
 }
 
-// A start the guard moved: the model it was asked for (null: the call named none) and the model it runs on, as the engine answered it.
-export type ModelMove = { asked: string | null; runsOn: string }
-
-// `onMoved` hears of each start that began on another model than it asked for, before the start is answered.
-export function spawnGuard(env: PacingEnv, onMoved: (e: AgentSpawnInput, move: ModelMove) => void) {
+export function spawnGuard(env: PacingEnv) {
   return async (e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<AgentSpawnResult>): Promise<AgentSpawnResult> => {
-    const designer = designerStartOf(e.prompt)
     const claim = await claimSlot(env)
     if (claim.kind === 'failed') {
       reportClaimFailure(env, claim.failure)
@@ -205,13 +175,8 @@ export function spawnGuard(env: PacingEnv, onMoved: (e: AgentSpawnInput, move: M
     }
     // 50 Arms refused the claim, so the spawn is refused, worded from 50 Arms' own cause whatever the plugin's reading of the verdict says
     if (claim.kind === 'refused') return { deny: await env.refusalWords(pacingRefusal(claim.pacing?.verdict ?? null, claim.why, claim.ticket), e.parentAgentId) }
-    let decision: SpawnDecision = { kind: 'allow' }
-    if (claim.kind === 'claimed') decision = decideSpawn(claim.pacing?.verdict ?? null, e.fork ? e.parentModel : e.model, designer !== null)
     try {
-      // a fork ignores `model`, so there is nothing to rewrite
-      const movedTo = decision.kind === 'downgrade' && !e.fork ? decision.model : null
-      const started = await next(movedTo === null ? e : { ...e, model: movedTo })
-      if (movedTo !== null && started.deny === undefined) onMoved(e, { asked: e.model ?? null, runsOn: started.model })
+      const started = await next(e)
       // The host's refusal gives the claim back by its client token
       if (claim.kind === 'claimed' && started.deny !== undefined) await releaseClaim(env, claim.clientToken)
       return started
