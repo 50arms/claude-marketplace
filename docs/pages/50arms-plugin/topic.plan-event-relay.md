@@ -24,7 +24,7 @@ watch_out_for:
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-370, CP-377, CP-425, CP-290]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-370, CP-377, CP-425, CP-290, CP-451]
   plans: [PLAN-151]
 ---
 
@@ -245,9 +245,14 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   older one), its cursor is stored, and the events behind it go on.
 - `lookAtHeldNudge` judges it as a wait ends with no event (the core's `idleOnlyStep`,
   `hooks/worker-core.ts`): it waits until one WHOLE wait has passed with the session idle
-  and no turn started, then drops it when `runningAgents`, `readyShells` or `heldNotices`
-  holds anything (the dashboard decides a new one after the session's next call), else
-  submits it.
+  and no turn started, then drops it when `isWorkRunning` holds (the dashboard decides a new
+  one after the session's next call), else submits it. Running work is anything in
+  `runningAgents` or `heldNotices`, or a background command in `shellStarts` younger than
+  `COMMAND_COUNTS_MS`.
+- **A background command counts for 30 minutes from its start (CP-451, DEC-818).** The
+  dashboard counts it for the same time. A command left up on purpose, such as a preview
+  server, never ends: counted for as long as it runs, it dropped every later nudge while the
+  dashboard stored each as delivered.
 - **A nudge the session's own work outdated is dropped (CP-377).** A nudge held through a
   turn in which the session, or a sub-agent of it, calls 50 Arms says something that is no
   longer true ("no call for 106 minutes"), and the dashboard decides a new one by itself
@@ -270,7 +275,7 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
 - A record with no `idleOnly` comes from a server older than the plugin: the relay stops
   with the update step and delivers nothing (CP-301). A value that is no boolean is a
   malformed answer.
-- Tests: `plan-relay-idle-only.test.tsx`.
+- Tests: `plan-relay-idle-only.test.tsx`; a record with no `idleOnly`: `plan-relay-failure.test.tsx`.
 
 ## The dispatch queue's ask is held until the session is idle (CP-370)
 
