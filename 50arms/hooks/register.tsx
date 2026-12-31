@@ -42,7 +42,7 @@ import type { ComputerConnect, ComputerMachine, ComputerProblem } from '../types
 import { renderBand } from './plan/band'
 import { COMPUTER_CLAIM_PATH, COMPUTER_DONE_SHOWN_MS, COMPUTER_FAILURE_PATH, COMPUTER_REQUEST_WORKS_MS, COMPUTER_REQUESTS_PATH, COMPUTER_SECRET_BYTES, COMPUTER_USAGE, CONNECT_ARGUMENT, CONNECT_COMMAND, DOCKER_REPLY, DOCKER_VERSION_ARGS, DOCKER_VERSION_TIMEOUT_MS, MAX_COMPUTER_TEXT, NO_FEATURE, NO_TEAM_AGENT, NOT_ANSWERED, NOT_SIGNED_IN, OPEN_REPLY, alreadyReply, askedOf, askedReply, claimOf, computerPart, dockerCandidates, dockerFailureOf, isMissingProgram, isNameInUse, isPassing, secretFileFault, AskFault, SEE_WHY_WORDS, isWatched, machineSecretOf, secretOf, signedInOn, startArgvOf, systemWords } from './plan/computer'
 import type { CannotAsk, DockerProblem } from './plan/computer'
-import { AGENTS_HOLD_TOLD_MS, CLEARED_PATH, CLEAR_SPENT_PREFIX, FOUND_ENDED_FOR_MS, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyAgentsHoldClear, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stoppedByPerson } from './ready/loop'
+import { AGENTS_HOLD_TOLD_MS, CLEARED_PATH, CLEAR_SPENT_PREFIX, FOUND_ENDED_FOR_MS, READY_NO_AGENT_AGAIN, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, joiningLoop, parseGithubOrigin, readyAgentRefusalNote, readyAgentsHoldClear, readyFailed, readyJoined, readyRejoined, readyRevoked, readyTasksHoldClear, readyTitle, runningTask, serverLoopOf, sessionIdOf, stillUnderStarter, stoppedByPerson } from './ready/loop'
 import type { ClearedAnswer, ServerLoop } from './ready/loop'
 import { sessionFilePath } from './relay/session-file'
 import { asApproval, claimPath, permissionRequestOf, publicIdOf, refusalPermissionRequestOf, settle } from './plan/permission'
@@ -216,6 +216,8 @@ const endedSession = atom({ plugin: '50arms', key: 'endedSession' } as const, nu
 // the desktop app hosts this session (see the keepalive); sticky for the session, raised by CLAUDE_CODE_ENTRYPOINT=claude-desktop or
 // surfaces() at session.start, or by session.attach.
 const desktopHosted = atom({ plugin: '50arms', key: 'desktopHosted' } as const, false)
+// the desktop app refused to move this session to the top level (`moveToTopLevel`): told once and never asked again. Carried across a /clear, since every later rejoin would meet the same refusal.
+const topLevelMoveRefused = atom({ plugin: '50arms', key: 'topLevelMoveRefused' } as const, false)
 // when the current keepalive idle period began (epoch ms): the last main-loop turn end, or the start of the plan connection. A reload
 // of the module arms from it, so the period is not restarted by the reload; null while no plan is followed.
 const idleSince = atom({ plugin: '50arms', key: 'idleSince' } as const, null as number | null)
@@ -364,6 +366,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     lastModelCallAt: read($, lastModelCallAt),
     ackInFlight: read($, ackInFlight),
     jobFailuresTold: read($, jobFailuresTold),
+    topLevelMoveRefused: read($, topLevelMoveRefused),
     sessionUpdate: read($, sessionUpdate),
     outdatedStop: read($, outdatedStop),
     heldRelease: read($, heldRelease),
@@ -443,6 +446,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, lastModelCallAt, () => carried.lastModelCallAt),
     update($, ackInFlight, () => carried.ackInFlight),
     update($, jobFailuresTold, () => carried.jobFailuresTold),
+    update($, topLevelMoveRefused, () => carried.topLevelMoveRefused),
     update($, sessionUpdate, () => carried.sessionUpdate),
     update($, outdatedStop, () => carried.outdatedStop),
     update($, heldRelease, () => carried.heldRelease),
@@ -856,10 +860,14 @@ function underTitleLock<T>($: any, step: () => Promise<T>): Promise<T> {
   })
 }
 
+// the desktop app's record of this session
+async function readAppRecord($: any): Promise<any> {
+  return JSON.parse(mcpText(await desktopCall($, 'get_session', { session_id: 'self' })))
+}
+
 // the desktop app's title of this session, trimmed; null when it is empty or unreadable as a title
 async function readAppTitle($: any): Promise<string | null> {
-  const got = await desktopCall($, 'get_session', { session_id: 'self' })
-  const held = JSON.parse(mcpText(got))?.title
+  const held = (await readAppRecord($))?.title
   return typeof held === 'string' && held.trim() !== '' ? held.trim() : null
 }
 
@@ -4592,6 +4600,8 @@ async function becameWaiting($: any, repo: string, agentName: string, rejoined: 
     return cur === null ? null : { ...cur, phase: 'waiting', rejoining: false, told: null, agentBlockTold: null, agentName }
   })
   if (before === null || (before as ReadyLoop).phase === 'waiting') return
+  // `rejoining`: the clear ran, but its report answered no mark, so a later look found the session on the list
+  if (rejoined || (before as ReadyLoop).rejoining) detach($, 'Moving this session to the top level', moveToTopLevel($))
   $.ui.toast(rejoined ? readyRejoined(repo) : readyJoined(repo))
   detach($, 'The session title mark', setReadyTitle($, agentName))
   // a rejoin may have left the plan the band shows
@@ -4604,6 +4614,21 @@ async function setReadyTitle($: any, agentName: string): Promise<void> {
   await underTitleLock($, async () => {
     await setAppTitle($, sessionTitle(readyTitle(agentName), await read($, view), await read($, relay), await titleActivity($)))
   })
+}
+
+// A session another session started stays linked to it: the desktop app wakes the starter at the end of every turn. The job it was started for ended with the clear, so at the rejoin the session
+// moves itself to the top level, and its later work wakes nobody. Never at the first join: the starter still waits for that job.
+async function moveToTopLevel($: any): Promise<void> {
+  if (!(await read($, desktopHosted)) || (await read($, topLevelMoveRefused))) return
+  const record = await readAppRecord($)
+  if (typeof record?.parentSessionId !== 'string' || record.detached === true) return
+  try {
+    await desktopCall($, 'detach_session', { session_id: 'self' })
+  } catch (err) {
+    await update($, topLevelMoveRefused, () => true)
+    // the event is the app's refusal (a person placed the session under its starter, or it shares the starter's checkout); nothing else on screen says that the starter goes on being woken
+    $.ui.toast(stillUnderStarter(errMessage(err).slice(0, FAILURE_TOAST_MAX)))
+  }
 }
 
 // The report that the clear of release `releaseId` ran (DEC-4961): the dashboard leaves the ended job the session still holds and puts it at the back of the list in one transaction, and answers the mark the session holds now. A report after a

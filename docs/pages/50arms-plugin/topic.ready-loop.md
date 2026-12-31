@@ -279,6 +279,22 @@ or plan title.
 - A terminal session has no title tool and keeps its title.
 - DX-7812 covers naming a session in every other state.
 
+### A session another session started moves to the top level when its job is over (CP-331, DEC-6013)
+
+The desktop app keeps a session linked to the session that started it and wakes that
+starter at the end of each of its turns. The link is right while the started session is
+on the job it was started for, and wrong afterwards, when it works cards from the queue.
+
+- `becameWaiting` runs `moveToTopLevel` at a rejoin after a job's clear: when the
+  clear's report answered the mark, or when a later look finds the session on the list
+  with the loop still `rejoining`. The first join, at the sign-in, moves nothing.
+- It calls the app's `detach_session` with `self` only when the app's own record names a
+  `parentSessionId` and is not `detached` yet.
+- The app refuses to move a session a person placed under its starter, and one that
+  shares its starter's checkout (EV-3582). The refusal is one toast; it is kept in
+  `topLevelMoveRefused`, carried across a /clear, so the move is not tried again, and the
+  session takes queued work as before.
+
 ### A restarted process
 
 A restarted process starts the loop at its first load that finds the session signed

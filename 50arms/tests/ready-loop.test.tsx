@@ -368,6 +368,82 @@ describe('the ready-agent loop', () => {
       expect(d.toasts).toContain(readyRejoined(REPO))
     })
 
+    describe('a session another session started moves itself to the top level when its job is over (CP-331)', () => {
+      const STARTER = 'local_starter'
+      const startedByAnother = async ($: any, on: any) => {
+        const d = await started($, on)
+        d.world.appRecord.parentSessionId = STARTER
+        return d
+      }
+      const finishJob = async (d: any, releaseId = 'r1') => {
+        handCard(d, 'Done')
+        released(d, releaseId)
+        await tick(d)
+      }
+
+      test('it moves itself at the rejoin after the clear, and not before', async ($, on) => {
+        const d = await startedByAnother($, on)
+        handCard(d, 'In Progress')
+        await tick(d)
+        await turnEnds($, d)
+        expect(d.world.appRecord.moves).toEqual([])
+        await finishJob(d)
+        expect(d.toasts).toContain(readyRejoined(REPO))
+        expect(d.world.appRecord.moves).toEqual(['detach_session self'])
+      })
+
+      test('its first join of the list, at the sign-in, moves nothing: its starter still waits for the job', async ($, on) => {
+        on('turn.complete', () => ({ text: 'done' }) as any)
+        const d = dashboard(on, { connected: false })
+        d.world.agent = AGENT
+        d.world.readyMark = REPO
+        d.world.appRecord.parentSessionId = STARTER
+        await startSession($, d, 'desktop')
+        expect(d.toasts).toContain(readyJoined(REPO))
+        expect(d.world.appRecord.moves).toEqual([])
+      })
+
+      test('it moves itself too when the report of the clear answered no mark and a later look finds it on the list', async ($, on) => {
+        const d = await startedByAnother($, on)
+        handCard(d, 'Done')
+        released(d)
+        d.world.clearedRefusal = { status: 409, body: { error: 'clear_not_asked' } }
+        await tick(d)
+        expect(d.world.appRecord.moves).toEqual([])
+        d.world.card = null
+        d.world.readyLoop = { repo: REPO, job: null, ended: false }
+        d.world.releaseId = null
+        d.world.readyMark = REPO
+        await tick(d)
+        expect(d.world.appRecord.moves).toEqual(['detach_session self'])
+      })
+
+      test('a session no other started, or one already at the top level, is not moved', async ($, on) => {
+        const d = await started($, on)
+        await finishJob(d)
+        d.world.appRecord.parentSessionId = STARTER
+        d.world.appRecord.detached = true
+        await finishJob(d, 'r2')
+        expect(d.clearRuns).toHaveLength(2)
+        expect(d.world.appRecord.moves).toEqual([])
+      })
+
+      test("the app's refusal is told once and never asked again, and the session is back on the list each time", async ($, on) => {
+        const d = await startedByAnother($, on)
+        d.world.appRecord.refuse.detach_session = 'the user placed it'
+        await finishJob(d)
+        const told = () => d.toasts.filter((t: string) => t.includes('the user placed it'))
+        expect(told()).toHaveLength(1)
+        expect(d.world.readyMark).toBe(REPO)
+        delete d.world.appRecord.refuse.detach_session
+        await finishJob(d, 'r2')
+        expect(d.clearRuns).toHaveLength(2)
+        expect(told()).toHaveLength(1)
+        expect(d.world.appRecord.moves).toEqual([])
+        expect(d.world.readyMark).toBe(REPO)
+      })
+    })
+
     test("a report that meets a release that no longer stands (the job reopened) is no failure: nothing is told, and the session's loop is read by the next look", async ($, on) => {
       const d = await started($, on)
       handCard(d, 'Done')

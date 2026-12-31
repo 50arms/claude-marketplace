@@ -37,6 +37,7 @@ export const READY_NO_AGENT_AGAIN = 'No team agent is free for this session, so 
 export const readyRevoked = (by: string) => `This session left the ready list: ${by} revoked its access.`
 export const readyJoined = (repo: string) => `Waiting on the ready list for ${repo}.`
 export const readyRejoined = (repo: string) => `Job finished: this session cleared and is back on the ready list for ${repo}.`
+export const stillUnderStarter = (why: string) => `The session that started this one is still told of each of its turns: this session could not move to the top level (${why}).`
 export const readyFailed = (what: string, why: string) => `Ready list: ${what} failed (${why}). It tries again in a minute.`
 // the desktop app's session title while the session waits on the ready list: the ready icon and the agent's name, so no session waiting for work keeps an old card or plan title (dan, 2026-12-04). The icon is part of the title's text (the
 // title marks are `sessionTitle`'s and only ever lead it), so it stays until the session is named again, by its next connect.
