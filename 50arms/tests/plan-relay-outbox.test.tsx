@@ -99,7 +99,8 @@ for (const surface of SURFACES) {
       expect(d.stored.get(KEY)).toMatchObject({ planId: 23, cursor: 'c2' })
       await d.clock.advance(60_000)
       expect(d.relay.delivered).toHaveLength(2)
-      expect(d.relay.calls.map(c => c.cursor)).toEqual([null, 'c1', 'c2'])
+      // CP-290: the last is the short wait that replaces the open one as the turn ends, with the same cursor
+      expect(d.relay.calls.map(c => c.cursor)).toEqual([null, 'c1', 'c2', 'c2'])
     })
 
     // DX-5602: the second submit's promise never settles (a prompt merged into a queued turn, or one whose module reloaded), yet the event is delivered:
