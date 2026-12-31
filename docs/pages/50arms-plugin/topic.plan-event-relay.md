@@ -275,7 +275,7 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
 - A record with no `idleOnly` comes from a server older than the plugin: the relay stops
   with the update step and delivers nothing (CP-301). A value that is no boolean is a
   malformed answer.
-- Tests: `plan-relay-idle-only.test.tsx`.
+- Tests: `plan-relay-idle-only.test.tsx`; a record with no `idleOnly`: `plan-relay-failure.test.tsx`.
 
 ## The dispatch queue's ask is held until the session is idle (CP-370)
 
