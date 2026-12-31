@@ -16,7 +16,7 @@ import { OWED_ARRIVED, dropRetell, failureOf as fetchFailureOf, holdOn, holdRepo
 import type { Failure, Hold, Notice, Retell } from './bundle/hold'
 import { dueRequests, deliveryItem, enqueueDelivery, enqueueFloor, enqueueHold, enqueueTextSizes, failureLine, bandLine, hasFloorPending, settleFailure, settleOk, toTell } from './bundle/reports'
 import type { Loud } from './bundle/reports'
-import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, holdEndsDelivered, hookTold, isHeard, isRoleTold, keepItems, lacksMoments, momentTold, owe, owedOfEarlierRelease, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, textsWait, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
+import { HELD_AS_UNREADABLE, NO_BEHAVIOR, OLD_STATE_FIX, UNREADABLE_START, hasMomentId, heldNow, holdEndsDelivered, hookTold, isHeard, isRoleTold, keepItems, lacksMoments, momentTold, owe, promptRefused, roleRead, settleOwed, startArrived, startWaits, takeOwedMoment, takeRole, takeStart, textsWait, triesPutBack, tryForSignIn, tryOwed } from './bundle/state'
 import type { Behavior, Delivered, MomentTry, OwedTaking, RoleClaim, Teller } from './bundle/state'
 import { NO_PROMPTS, PERMISSION_PROMPT_PATH, REFUSED_EVENT, agentEnded, allEnded, bodyOf, decided, delivered, dueIn, failedSend, isFinalRefusal, opened, retryDelay, settled } from './permission/prompts'
 import type { PromptReport, PromptState } from './permission/prompts'
@@ -5457,8 +5457,6 @@ async function settleMoments($: any): Promise<Behavior> {
   let cur: Behavior = await read($, behavior)
   // a value this release did not write is replaced, unread, by one that holds the main conversation (state.ts `HELD_AS_UNREADABLE`)
   if (lacksMoments(cur)) cur = await update($, behavior, now => (lacksMoments(now) ? HELD_AS_UNREADABLE : now))
-  // owed entries an earlier release kept as bare event names are read as those events with no matcher field or slot (state.ts `owedOfEarlierRelease`)
-  if (owedOfEarlierRelease(cur) !== cur) cur = await update($, behavior, owedOfEarlierRelease)
   if (!cur.telling.some(hookEnded)) return cur
   const settled: Behavior = await update($, behavior, now => triesPutBack(now, hookEnded))
   return { ...settled, conversation: cur.conversation }
