@@ -9257,10 +9257,10 @@ export const register: Register = (on, options) => {
       if (!verdict.go) return { deny: verdict.deny }
       passedStarts.add(e.tool_use_id)
     }
-    // usage pacing denies or downgrades a sub-agent spawn (never a tool call: saving work stays possible)
+    // usage pacing denies a sub-agent spawn or lets it through as asked (never a tool call: saving work stays possible)
     const env = pacingEnv($, next.signal)
     // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
-    const started = await spawnGuard(env, (moved, move) => cardTypes.noteMove(moved, move))(e, x => cardTypes.onSpawn(x, next))
+    const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
     if (started.deny === undefined) {
       // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
       // Whether the start has already reported is asked inside the write, the same step the report's own write takes, so a report that lands first (and may already be told) is never followed by a fresh entry.
