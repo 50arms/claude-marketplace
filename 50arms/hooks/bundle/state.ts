@@ -200,14 +200,7 @@ export const lacksMoments = (v: Behavior): boolean => MOMENT_FIELDS.some(f => (v
 export const OLD_STATE_FIX = 'start a new session'
 export const HELD_AS_UNREADABLE: Behavior = { ...NO_BEHAVIOR, owed: { [mainContext]: [owedAt(UNREADABLE_START)] } }
 
-// An owed event with no matcher field and no slot: what a release that kept only the owed event's name knew of it.
+// An owed event with no matcher field and no slot.
 export function owedAt(event: string): OwedEvent {
   return { event, matchers: {}, extra: {} }
-}
-
-// A value whose owed entries are bare event names was written by a release that kept no matcher field or slot of an owed start. Each is read as that event with none, as that release would have told it; any other value comes back as given.
-export function owedOfEarlierRelease(v: Behavior): Behavior {
-  const lists = Object.entries(v.owed as Record<string, (OwedEvent | string)[]>)
-  if (!lists.some(([, list]) => list.some(o => typeof o === 'string'))) return v
-  return { ...v, owed: Object.fromEntries(lists.map(([key, list]) => [key, list.map(o => (typeof o === 'string' ? owedAt(o) : o))])) }
 }

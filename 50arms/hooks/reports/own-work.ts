@@ -5,7 +5,7 @@
 //   - a background BASH run (`run_in_background: true`, or a foreground call the harness moved to the background after its timeout);
 //   - a sub-agent the harness launched in the background.
 // Each is closed by a completion notice the agent was asked for a message after, or by a TaskStop of its id. A read of its output, or a mention of its id, closes nothing: work that was looked at still runs.
-// The plugin's own start of a sub-agent has no such notice: its end is known from the plugin's record (`endedAgents`).
+// A sub-agent resumed since is no longer this agent's to wait for (`endedAgents`). One this agent resumed with a message is not read here: the plugin's record says who waits for that run.
 
 import { isInterimNotice } from '../context/task-notice'
 
@@ -104,7 +104,7 @@ function parseLaunch(text: string, explicit: boolean, line: Line, call: BashCall
   return vouched ? { id } : null
 }
 
-/** The background work started in `lines` (the agent's turns so far, in order) that is still open, by the id of the tool call that started it. `endedAgents`: the sub-agents the plugin knows to have ended. */
+/** The background work started in `lines` (the agent's turns so far, in order) that is still open, by the id of the tool call that started it. `endedAgents`: the sub-agents whose first run the plugin knows to be over. */
 export function openWork(lines: Line[], agentId: string, existing: OutputFiles, endedAgents: ReadonlySet<string>): string[] {
   type Work = { id?: string; launched: boolean; stopped: boolean }
   const started = new Map<string, Work>()

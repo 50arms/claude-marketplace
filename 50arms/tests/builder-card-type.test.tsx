@@ -8,7 +8,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
 import { CARD_TYPE_BASE } from '../hooks/bundle/floor'
-import { CardTypes, START_MESSAGE, endedCallerNotice, briefOf, briefRefusedReason, cardTypeName, gradeUnsetReason, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started, waitingNotice } from '../hooks/builder/card-type'
+import { CardTypes, START_MESSAGE, SUB_AGENT_START_REASON, briefOf, briefRefusedReason, cardTypeName, gradeUnsetReason, cardTypeSpec, completedAnswer, instructionFailedReason, instructionQuery, isolationRefusedReason, launchedAnswer, modelAndEffortReason, ownHandbackEnded, ownHandbackStarted, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, registerFailedReason, reportNotice, resumedRun, retiredBriefReason, startFailedReason, subAgentFailedReason, toolsFailedReason, toolsOf, typeCallFailedReason, typeFailedReason, type Brief, type CardTypeEnv, type CardTypeSpec, type Report, type Started, waitingNotice } from '../hooks/builder/card-type'
 import { test, SURFACES, dashboard, finishes, makeTest, startSession } from './plan-kit'
 
 // the type of a fresh session's first start (the load tag is `l`), and its n-th
@@ -35,7 +35,7 @@ type World = {
   statusReads: string[]
   warned: string[]
   // each start the engine ran, as its spawn hooks left it: the model's own call that went on (`call`), or the plugin's own start (`own`)
-  started: { how: 'call' | 'own'; subagentType: string; prompt: string; model: string | undefined; parentAgentId?: string; name?: string; agentId: string }[]
+  started: { how: 'call' | 'own'; subagentType: string; prompt: string; model: string | undefined; name?: string; agentId: string }[]
   // the spawns' prompts as the spawn hooks above the type's own hook saw them
   seenPrompts: string[]
   known: Set<string>
@@ -72,7 +72,7 @@ function worldOf(types: CardTypes, over: Partial<CardTypeEnv> = {}, status: Reco
       const out: any = await types.onSpawn(spawn, async s => {
         if (!w.known.has(s.subagentType)) return { deny: 'the engine knows no such type' } as any
         w.seenPrompts.push(input.prompt)
-        w.started.push({ how: 'own', subagentType: s.subagentType, prompt: s.prompt, model: s.model, ...(s.parentAgentId === undefined ? {} : { parentAgentId: s.parentAgentId }), ...(s.name === undefined ? {} : { name: s.name }), agentId: `a${n}` })
+        w.started.push({ how: 'own', subagentType: s.subagentType, prompt: s.prompt, model: s.model, ...(s.name === undefined ? {} : { name: s.name }), agentId: `a${n}` })
         return { model: String(s.model), agentId: `a${n}` }
       })
       return out.deny !== undefined ? { deny: out.deny } : {}
@@ -346,7 +346,7 @@ describe('a start with a structured brief', () => {
     }
   })
 
-  test("in the background answers at once with the sub-agent's id, and the plugin owes its final text to the loop that made the call", async () => {
+  test("in the background answers at once with the sub-agent's id, and the plugin owes its final text to the main conversation", async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
     const { out } = await agentCall(types, env, w, call())
@@ -371,12 +371,22 @@ describe('a start with a structured brief', () => {
     expect(w.started).toHaveLength(2)
   })
 
-  test("a start made from a sub-agent starts as its child", async () => {
+  test('CP-453: made by a sub-agent is refused, whether or not its brief can be read, saying who can make it: nothing is read, registered or started', async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
-    await agentCall(types, env, w, call({ agentId: 'a77' }))
-    expect(w.started[0].parentAgentId).toBe('a77')
-    expect(reportNotice('build', 'a1', 'stopped', 'x')).toContain('was stopped')
+    const unreadable = JSON.stringify({ profile: 'work' })
+    for (const over of [{}, { prompt: unreadable }, { prompt: 'work CP-200' }, { model: undefined }]) {
+      expect(await agentCall(types, env, w, call({ agentId: 'a77', ...over }))).toEqual({ out: { deny: SUB_AGENT_START_REASON }, wentOn: 0 })
+    }
+    expect([w.reads, w.registered, w.started]).toEqual([[], [], []])
+  })
+
+  test("CP-453: a sub-agent's ordinary start goes on untouched", async () => {
+    const types = fresh()
+    const { env, w } = worldOf(types)
+    const { wentOn } = await agentCall(types, env, w, call({ agentId: 'a77', prompt: 'Find the callers of the search box.', subagent_type: 'Explore' }))
+    expect(wentOn).toBe(1)
+    expect(w.started).toMatchObject([{ how: 'call', subagentType: 'Explore' }])
   })
 
   test("is hidden: the orchestrator's list never holds its type and no ordinary type is dropped, yet a resume of its sub-agent is offered and runs under its own type, with its own prompt", async () => {
@@ -684,7 +694,7 @@ describe('a start with an ordinary brief', () => {
   })
 })
 
-describe("what the plugin owes the loop that made a start of its own (kept in `$.state`)", () => {
+describe("what the plugin owes for a start of its own or a resumed run (kept in `$.state`)", () => {
   const report = (over: Partial<Report> = {}): Report => ({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'All done.', ...over })
 
   test("a background start's first report becomes its notice, owed until it is settled; a later report changes nothing", () => {
@@ -693,7 +703,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     const first = ownReportReceived(cur, report(), false)
     expect(first.first).toBe(true)
     cur = first.next
-    expect(ownReportsOwed(cur)).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'completed', 'All done.') }, notice: reportNotice('build', 'a1', 'completed', 'All done.') }])
+    expect(ownReportsOwed(cur)).toEqual([{ run: 'a1', entry: { to: null, description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'completed', 'All done.') }, notice: reportNotice('build', 'a1', 'completed', 'All done.') }])
     // a resume's report is the engine's to tell
     expect(ownReportReceived(cur, report({ text: 'Resumed.' }), false)).toEqual({ next: cur, first: false })
     expect(ownReportsOwed(ownReportSettled(cur, 'a1'))).toEqual([])
@@ -702,13 +712,13 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
   })
 
   test("a foreground start's first report is its finish and owes nothing: the call is answered with it", () => {
-    const cur = ownStartRecorded({}, 'a1', { to: 'a77', description: 'build', deliver: false })
+    const cur = ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: false })
     expect(ownReportReceived(cur, report(), false)).toEqual({ next: {}, first: true })
   })
 
-  test('a failed or stopped sub-agent is told as such, to the sub-agent that made the call', () => {
-    const cur = ownStartRecorded({}, 'a1', { to: 'a77', description: 'build', deliver: true })
-    expect(ownReportsOwed(ownReportReceived(cur, report({ status: 'failed', text: '' }), false).next)).toEqual([{ agentId: 'a1', entry: { to: 'a77', description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'failed', '') }, notice: reportNotice('build', 'a1', 'failed', '') }])
+  test('a failed or stopped sub-agent is told as such', () => {
+    const cur = ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true })
+    expect(ownReportsOwed(ownReportReceived(cur, report({ status: 'failed', text: '' }), false).next)).toEqual([{ run: 'a1', entry: { to: null, description: 'build', deliver: true, notice: reportNotice('build', 'a1', 'failed', '') }, notice: reportNotice('build', 'a1', 'failed', '') }])
   })
 
   test('CP-415: the first report of a sub-agent that waits for its own command is told as that, once; the report of the run that command wakes it for is the engine\'s to tell', () => {
@@ -720,7 +730,7 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
   test("the spawn's record never overwrites an entry an early report already wrote", () => {
     const early = ownReportReceived(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), report(), false).next
     expect(ownStartRecorded(early, 'a1', { to: null, description: 'build', deliver: true })).toBe(early)
-    expect(ownReportsOwed(ownStartRecorded(early, 'a1', { to: 'a77', description: 'other', deliver: false }))).toHaveLength(1)
+    expect(ownReportsOwed(ownStartRecorded(early, 'a1', { to: null, description: 'other', deliver: false }))).toHaveLength(1)
   })
 
   test('the record evicts nothing: every start is owed until its report is told', () => {
@@ -738,12 +748,24 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
     expect(received.first).toBe(true)
     expect(ownReportsOwed(received.next)).toEqual([])
     expect(ownHandbackEnded(received.next, 'a1', true)).toEqual({})
-    expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ agentId: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
+    expect(ownReportsOwed(ownHandbackEnded(received.next, 'a1', false))).toEqual([{ run: 'a1', entry: { to: null, description: 'build', deliver: true, notice }, notice }])
   })
 
   test('a hand-back the engine answered before the report arrived leaves that report owing nothing but its finish', () => {
     const delivered = ownHandbackEnded(ownHandbackStarted(ownStartRecorded({}, 'a1', { to: null, description: 'build', deliver: true }), 'a1'), 'a1', true)
     expect(ownReportReceived(delivered, report(), false)).toEqual({ next: {}, first: true })
+  })
+
+  test('CP-448: the caller of a resumed run whose report was handed back through the engine is told that the run ended, without the report', () => {
+    const owed = ownStartRecorded({}, resumedRun('a1', 't2'), { to: 'a77', description: 'build', deliver: true, resumedBy: 'caller' })
+    const handed = ownHandbackEnded(ownReportReceived(ownHandbackStarted(owed, 'a1'), report(), false).next, 'a1', true)
+    expect(ownReportsOwed(handed).map(o => o.notice)).toEqual([reportNotice('build', 'a1', 'completed', '')])
+  })
+
+  test('CP-448: a caller that resumed a waiting sub-agent twice is owed its end once', () => {
+    const entry = { to: 'a77', description: 'build', deliver: true, resumedBy: 'caller' } as const
+    const twice = ownStartRecorded(ownStartRecorded({}, resumedRun('a1', 't2'), entry), resumedRun('a1', 't3'), entry)
+    expect(ownReportsOwed(ownReportReceived(twice, report(), false).next).map(o => o.run)).toEqual([resumedRun('a1', 't3')])
   })
 
   test('a hand-back of an agent the plugin did not start, or of a start whose report is already owed, changes nothing', () => {
@@ -756,17 +778,17 @@ describe("what the plugin owes the loop that made a start of its own (kept in `$
   test("the first report of a start the plugin made returns its record once, for a report that comes before the owed record is written; the report of an agent that is not the start's returns none", async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
-    await agentCall(types, env, w, call({ agentId: 'a77' }))
+    await agentCall(types, env, w, call())
     // a type belongs to one start, so the report is matched by its type alone
     expect(types.onReport({ agentId: 'a9', subagentType: 'Explore', status: 'completed', text: 'x' })).toBeNull()
-    expect(types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })).toEqual({ to: 'a77', description: 'build', deliver: true })
+    expect(types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })).toEqual({ to: null, description: 'build', deliver: true })
     expect(types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })).toBeNull()
   })
 
   test('a start that has already reported owes nothing more from its spawn, so the spawn writes no entry after an early report', async () => {
     const types = fresh()
     const { env, w } = worldOf(types)
-    await agentCall(types, env, w, call({ agentId: 'a77' }))
+    await agentCall(types, env, w, call())
     types.onReport({ agentId: 'a1', subagentType: TYPE, status: 'completed', text: 'x' })
     expect(types.ownStart({ subagentType: TYPE, fork: false } as any)).toBeNull()
   })
@@ -852,7 +874,7 @@ describe('the types a session holds', () => {
 })
 
 // CP-269 (CHK-94273): the end of a start the plugin made itself, through the whole plugin and the kit's stand-in dashboard. The engine gives such a start no task notice, so its first report is its end: the brief and the
-// agent's context end, the finish is recorded where every sub-agent's is (naming the description and the cards its brief named), and the report is told to the loop that made the call from `$.state` until it is delivered.
+// agent's context end, the finish is recorded where every sub-agent's is (naming the description and the cards its brief named), and the report is told to the main conversation from `$.state` until it is delivered.
 // The test engine answers a plugin's own `$.agent.spawn` with no agent id (the live engine's core sets it), so the start itself cannot run here: each case seeds what the spawn hook records at the start (the owed record, the
 // spawn record, the brief's cards) and raises the engine's report. The start's own steps are the cases above.
 // The engine's answer to a start the plugin makes itself, held: a plugin's own `$.agent.spawn` runs beneath the plugin, so a plugin of a tier beneath it stands in for the engine, and it answers only after a minute of the harness clock.
@@ -879,7 +901,10 @@ for (const surface of SURFACES) {
     // told to the main conversation, a report is a sub-agent's report, not a plan event
     const NOTICE = REPORT
     const owedRecord = (over: Record<string, unknown> = {}) => ({ a1: { to: null, description: 'build', deliver: true, notice: null, ...over } })
-    const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false, ...over } })
+    // the same for a run of a1 that the sub-agent a77 resumed with a message
+    const RESUMED = resumedRun('a1', 'toolu_r')
+    const resumedRecord = (over: Record<string, unknown> = {}) => ({ [RESUMED]: { to: 'a77', description: 'build', deliver: true, notice: null, resumedBy: 'caller', ...over } })
+    const spawned = (over: Record<string, unknown> = {}) => ({ a1: { description: 'build', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ownWorkLeft: false, ...over } })
 
     // `agents` and `drop` are set before the session starts: a report owed at the load is told by the load's own pass
     async function started($: any, on: any, seed: { owed?: Record<string, unknown>; spawned?: Record<string, unknown>; agents?: any[]; drop?: boolean; send?: 'refused' } = {}) {
@@ -1025,17 +1050,6 @@ for (const surface of SURFACES) {
       await running
     })
 
-    test("a start made from a sub-agent ends at its report and names no finish: the main session did not start it", async ($, on) => {
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: spawned({ direct: false, parent: 'a77' }) })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
-      await reportOf($)
-      await d.clock.settle()
-      expect(d.sends).toContainEqual({ to: 'a77', text: REPORT })
-      expect(finishRecords(d)).toEqual([])
-      expect(briefsOf(d)['a1']).toEqual(['CP-200'])
-      expect(owed(d)).toEqual({})
-    })
-
     test("a foreground start's report answers its call: it owes nothing and is told to no one, but its end is recorded", async ($, on) => {
       const d = await started($, on, { owed: owedRecord({ deliver: false }) })
       await reportOf($)
@@ -1094,46 +1108,21 @@ for (const surface of SURFACES) {
       expect(owed(d)).toEqual({})
     })
 
-    test('a report for a sub-agent that made the call goes to it', async ($, on) => {
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }) })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
-      await reportOf($)
-      await d.clock.settle()
-      expect(d.sends).toContainEqual({ to: 'a77', text: REPORT })
-      expect(toldReports(d)).toEqual([])
-      expect(owed(d)).toEqual({})
-    })
-
-    test('a report for a sub-agent that has ended is never sent to it, since a message would resume it: it comes whole to the main conversation', async ($, on) => {
-      const caller = { description: 'caller', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false }
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: { ...spawned(), a77: caller } })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'completed' }]
-      await reportOf($)
-      await d.clock.settle()
-      expect(d.sends).toEqual([])
-      expect(toldReports(d)).toEqual([endedCallerNotice('a77', REPORT)])
-      expect(owed(d)).toEqual({})
-    })
-
-    test('CP-444: a report for a foreground sub-agent that ended with work of its own left is not sent to it: its stop was its end, so the report comes to the main conversation', async ($, on) => {
-      const caller = { description: 'caller', background: false, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: true }
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: { ...spawned(), a77: caller } })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'completed' }]
-      await reportOf($)
-      await d.clock.settle()
-      expect(d.sends).toEqual([])
-      expect(toldReports(d)).toEqual([endedCallerNotice('a77', REPORT)])
-    })
-
-    test('CP-444: a report for a sub-agent that ended its turn to wait for it goes to it, though the engine lists that sub-agent as completed', async ($, on) => {
-      const caller = { description: 'caller', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: true }
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: { ...spawned(), a77: caller } })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'completed' }]
-      await reportOf($)
-      await d.clock.settle()
-      expect(d.sends).toContainEqual({ to: 'a77', text: REPORT })
-      expect(toldReports(d)).toEqual([])
-    })
+    for (const [what, caller] of [
+      ['that has ended', { background: true, ownWorkLeft: false }],
+      ['in the foreground that ended with work of its own left', { background: false, ownWorkLeft: true }],
+    ] as const) {
+      test(`the report of a run resumed by a sub-agent ${what} is never sent to it, since a message would resume it, and Claude Code told the main conversation`, async ($, on) => {
+        const a77 = { description: 'caller', direct: true, parent: null, messageWaiting: false, runEnded: false, ...caller }
+        const d = await started($, on, { owed: resumedRecord(), spawned: { ...spawned({ direct: false, parent: 'a77' }), a77 } })
+        d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'completed' }]
+        await reportOf($)
+        await d.clock.settle()
+        expect(d.sends).toEqual([])
+        expect(toldReports(d)).toEqual([])
+        expect(owed(d)).toEqual({})
+      })
+    }
 
     test("a report that arrives while another is being told is told too, though the first prompt settles only at the turn's end", async ($, on) => {
       const d = await started($, on, { owed: { ...owedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: null } } })
@@ -1149,10 +1138,10 @@ for (const surface of SURFACES) {
     })
 
     test("a refused send to one calling sub-agent holds back no report owed to the main conversation", async ($, on) => {
-      const d = await started($, on, { owed: { ...owedRecord({ to: 'a77', notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } }, agents: [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }], send: 'refused' })
+      const d = await started($, on, { owed: { ...resumedRecord({ notice: REPORT }), a2: { to: null, description: 'second', deliver: true, notice: reportNotice('second', 'a2', 'completed', 'Second.') } }, agents: [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }], send: 'refused' })
       await d.clock.settle()
       expect(toldReports(d)).toEqual([reportNotice('second', 'a2', 'completed', 'Second.')])
-      expect(owed(d)['a1']).toMatchObject({ to: 'a77', notice: REPORT })
+      expect(owed(d)[RESUMED]).toMatchObject({ to: 'a77', notice: REPORT })
       expect(owed(d)['a2']).toBeUndefined()
     })
 
@@ -1187,16 +1176,6 @@ for (const surface of SURFACES) {
       expect(briefsOf(d)['a1']).toEqual(['CP-200'])
     })
 
-    test('a report the engine hands back to the sub-agent that made the call is not sent to it again', async ($, on) => {
-      handsBack(on, $, DELIVERED)
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }), spawned: spawned({ direct: false, parent: 'a77' }) })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
-      await handBack($)
-      await d.clock.settle()
-      expect(d.sends).toEqual([])
-      expect(owed(d)).toEqual({})
-    })
-
     test("a hand-back the engine answered without delivering it (its review withheld the report) is the engine's verdict: the plugin does not tell the report around it", async ($, on) => {
       handsBack(on, $, { result: { success: false, message: 'The report was withheld.' }, text: '{"success":false}' })
       const d = await started($, on)
@@ -1219,13 +1198,10 @@ for (const surface of SURFACES) {
     })
 
     test('a send the engine refuses to a running caller is a toast and is tried again', async ($, on) => {
-      const d = await started($, on, { owed: owedRecord({ to: 'a77' }) })
-      d.world.agents = [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }]
-      d.setSendMode('refused')
-      await reportOf($)
+      const d = await started($, on, { owed: resumedRecord({ notice: REPORT }), agents: [{ id: 'a77', type: 'general-purpose', description: 'caller', status: 'running' }], send: 'refused' })
       await d.clock.settle()
       expect(d.toasts.some((t: string) => /was not delivered/.test(t))).toBe(true)
-      expect(owed(d)['a1']).toMatchObject({ to: 'a77', notice: REPORT })
+      expect(owed(d)[RESUMED]).toMatchObject({ to: 'a77', notice: REPORT })
       d.setSendMode('delivered')
       await d.clock.advance(60_000)
       expect(d.sends).toContainEqual({ to: 'a77', text: REPORT })

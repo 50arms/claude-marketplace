@@ -80,10 +80,11 @@ export const commandNotRun = (argv: readonly string[], message: string): Worktre
 const jobOf = (card: string) => `the queued job for ${card}`
 
 // The line the connect's answer gains when the worktree is ready. A session that holds the card is moved into the worktree by the plugin before it edits a file or starts a sub-agent; a session that
-// accepts the job beside its plan or card is not moved (`moved` false) and works there by the path.
-export function worktreeReadyLine(card: string, path: string, worktree: Worktree, moved: boolean): string {
+// accepts the job beside its card (`beside-card`) stays where it is, and a sub-agent whose brief names the job begins in the job's worktree; one that accepts it beside its plan (`beside-plan`) works there by the path.
+export function worktreeReadyLine(card: string, path: string, worktree: Worktree, held: 'job' | 'beside-card' | 'beside-plan'): string {
   const ready = `The plugin prepared ${jobOf(card)}'s worktree: it is ready at ${path}, on ${worktree.branch} at ${worktree.commit}.`
-  if (moved) return `${ready} The plugin moves this session there before its first edit or sub-agent start, so edit and start sub-agents as you would in the session's own folder; the move leaves with the card.`
+  if (held === 'job') return `${ready} The plugin moves this session there before its first edit or sub-agent start, so edit and start sub-agents as you would in the session's own folder; the move leaves with the card.`
+  if (held === 'beside-card') return `${ready} Start the job's sub-agent with a JSON brief whose "card" is "${card}": the plugin starts it in that worktree, where it can run git, write and commit. This session stays in its own card's folder, and the app refuses its git commands in the job's worktree.`
   return `${ready} Work there by its absolute path and \`git -C\`, and never cd into it.`
 }
 

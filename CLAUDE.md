@@ -60,11 +60,13 @@ Read `topic.team-agent-and-band`.
 - Keep the worktree check the FIRST step of the one `agent.spawn` hook, before `spawnGuard`; never add a second `agent.spawn` registration without a matcher.
 - Make a hook wait on another hook through `waitForHook`, never a bare promise or `$.clock.sleep`.
 - Never refuse Bash or read a path a call names in this check.
+- Start a sub-agent for a card the session claimed, or a fix job it accepted, only through `startInPlace`: a brief naming any other card never moves the session (CP-419).
 - Never take a session out of a worktree without telling it both folders before its next command, and never in the middle of a turn except within the model's own call (`leaveOwed`, CP-368).
 Read `topic.card-worktree-and-subagents`.
 
 ## A sub-agent starts as its own agent type
 - A sub-agent brief is JSON naming `profile` and exactly one target; infer nothing from the held card, the agent type or the brief's wording.
+- Refuse a sub-agent's Agent call whose brief names a profile before anything is read or registered: Claude Code lets only the main session's start run (CP-453).
 - Register one agent type per start and start it with `$.agent.spawn` from the Agent call's own hook; never leave the start to the engine (a type registered in that hook is not in its list) and never reuse a type for a later start.
 - Answer an Agent call's hook only in the Agent tool's own output shape (an object, never a string).
 - Refuse an Agent call that names no `model` or no `effort`; refuse a start whose instruction answer has no `tools`.

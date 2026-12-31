@@ -145,7 +145,7 @@ describe('background sub-agents', () => {
     expect(open([...spawned, ended(`<note>The agent ${INTERIM_NOTE}.</note>`), say('ok')])).toEqual(['s1'])
   })
 
-  test('one the plugin knows to have ended is closed with no notice', () => {
+  test('one whose first run the plugin knows to be over is closed with no notice', () => {
     expect(open(spawned, { ended: new Set(['ag9']) })).toEqual([])
     expect(open(spawned, { ended: new Set(['other']) })).toEqual(['s1'])
   })
@@ -175,13 +175,13 @@ for (const surface of SURFACES) {
     const running = JSONL([call('t1', 'Bash', { command: 'make test', run_in_background: true }), result('t1', LAUNCH('b1'))])
     const clean = JSONL([call('t1', 'Bash', { command: 'ls' }), result('t1', 'x')])
     const ENVELOPE = { agent_id: 'a1', session_id: 's1', agent_type: 'x', stop_hook_active: false, background_tasks: [] }
-    const RECORDS = { a1: { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false } }
+    const RECORDS = { a1: { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ownWorkLeft: false } }
     // what the sub-agent's last stop recorded: whether it left work of its own running
     const leftWork = (d: any) => d.stateWrites.filter((w: any) => w.key === 'spawnedAgents').at(-1)?.value.a1.ownWorkLeft
-    async function started($: any, on: any, children: Record<string, unknown> = {}) {
+    async function started($: any, on: any) {
       on('classic.SubagentStop', () => ({}) as any)
       const d = dashboard(on, {})
-      d.seedState('spawnedAgents', { ...RECORDS, ...children })
+      d.seedState('spawnedAgents', RECORDS)
       await startSession($, d, surface)
       return d
     }
@@ -196,15 +196,6 @@ for (const surface of SURFACES) {
           expect(leftWork(d)).toBe(true)
         }
         expect(d.toasts).toEqual([])
-      })
-    }
-
-    for (const [what, childEnded] of [['that ended leaves nothing running, though no notice of its end is in the transcript', true], ['that still runs is left running', false]] as const) {
-      test(`CP-444: a sub-agent's start of the plugin's own ${what}`, async ($, on) => {
-        const d = await started($, on, { ag9: { ...RECORDS.a1, direct: false, parent: 'a1', runEnded: childEnded } })
-        d.world.files['/work/agent.jsonl'] = CHILD
-        await $.classic.SubagentStop({ ...ENVELOPE, agent_transcript_path: '/work/agent.jsonl' })
-        expect(leftWork(d)).toBe(!childEnded)
       })
     }
 

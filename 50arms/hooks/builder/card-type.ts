@@ -12,6 +12,7 @@ import { BROWSER_SERVER } from '../relay/browser'
 // the tools the role may use, registers one agent type for that start in the engine's memory (no file on disk) whose system prompt is the plugin's base text, that instruction and
 // `system_message`, whose tools are the role's and whose effort is the call's, and starts the sub-agent as that type with `message` as its first message. A brief that is no such object
 // starts an ordinary sub-agent untouched when the call names its model and its effort (in a session signed in to 50 Arms an ordinary call naming fewer is refused, a fork excepted), but for the retired plain-text brief (`<profile> <target> [<gate>]` on its first line), which is refused with the JSON form to write.
+// Only the main conversation starts a sub-agent from such a brief: the engine refuses the plugin's own start made for a sub-agent, as naming a type it does not have, so a sub-agent's call is refused here before anything is read or registered.
 //
 // The Agent call's own hook starts the sub-agent itself. The engine fixes the list of types an Agent call may start before that call's hook runs, and a type registered inside the hook is
 // never in it, so a start left to the engine is denied as naming no agent it can dispatch (a type registered in an earlier turn is in the list). The plugin's own start of a type is checked against
@@ -62,7 +63,7 @@ export type CardTypeEnv = {
 }
 
 // `background` says how the engine runs it, as an ordinary start of this session runs (`isBackground`): the spawn hooks read it, so a start that left it out was recorded as a foreground one
-export type StartInput = { subagentType: string; prompt: string; description: string; model: string; background: boolean; parentAgentId?: string; name?: string }
+export type StartInput = { subagentType: string; prompt: string; description: string; model: string; background: boolean; name?: string }
 // the start's answer: nothing, or the refusal. The new sub-agent's id is read where the spawn hooks see the engine's answer (`CardTypes.onSpawn`), the one place it is known.
 export type Started = { deny?: string }
 
@@ -207,6 +208,9 @@ export const briefRefusedReason = (why: string) =>
 // Refusal (section 565 "Refusals" of the event-system plan): the retired plain-text brief, whose sub-agent fetched its own instruction; the JSON form that says the same is given; stays code.
 export const retiredBriefReason = (line: string, form: string) =>
   `This sub-agent start is refused: its brief opens with "${line}", the retired form whose sub-agent fetched its own instruction. A sub-agent never fetches its instruction any more: the plugin reads it into the sub-agent's system prompt. Write the brief as one JSON object, ${form} ("system_message" optional), and start it again; for an ordinary sub-agent, write plain text that does not open with a profile and a target.`
+// Refusal: a sub-agent's call that names a 50 Arms role. The engine would refuse the start naming a type the sub-agent never asked for; stays code.
+export const SUB_AGENT_START_REASON =
+  'This sub-agent start is refused: only the main session can start a sub-agent from a brief that names an agent profile, and you are a sub-agent, so starting it again fails the same way. Do that work yourself, or start an ordinary sub-agent for it: a plain-text prompt that opens with a sentence, not with a profile and a target, and that says everything the sub-agent must know. When the work needs the profile\'s own role, such as a gate review, end your turn with a report that asks the main session to start it and gives the brief.'
 // Refusal (section 565 "Refusals" of the event-system plan): a start names its model and its effort in its own call, since its own agent type takes them from the call; stays code.
 export const modelAndEffortReason = (brief: Brief, missing: string[]) =>
   `This ${what(brief)} is refused: it names no ${missing.join(' and no ')} in its own call. A sub-agent of a brief's profile runs as its start's own agent type, which takes its model and effort from the call, so pass both in the Agent call and start it again.`
@@ -242,12 +246,12 @@ export const startFailedReason = (brief: Brief, failure: string) =>
 export const subAgentFailedReason = (agentId: string, status: Report['status'], text: string) =>
   `The sub-agent ${agentId} ${status === 'stopped' ? 'was stopped' : 'failed'}${text.trim() === '' ? '.' : `; what it had written: ${text}`}`
 
-// What the plugin tells the loop that started a background sub-agent when it ends and the engine did not hand its report back (the engine gives such a start no task, so without a hand-back it tells nothing): the report as
+// What the plugin tells the main conversation, which started a background sub-agent, or the sub-agent that resumed it, when it ends and the engine did not hand its report back (the engine gives such a start no task, so without a hand-back it tells nothing): the report as
 // the sub-agent wrote it, under a line naming it.
 export const reportNotice = (description: string, agentId: string, status: Report['status'], text: string) =>
   `[50 Arms sub-agent report] "${description}" (agent ${agentId}) ${status === 'completed' ? 'finished' : status === 'stopped' ? 'was stopped' : 'failed'}.${text.trim() === '' ? '' : `\n\n${text}`}`
 
-// What the plugin tells that loop instead when the sub-agent ended its turn with background work of its own still running: what it wrote, at once and as no end, since that work wakes it. Its first line never reads as `reportNotice`'s.
+// What the plugin tells the main conversation instead when the sub-agent ended its turn with background work of its own still running: what it wrote, at once and as no end, since that work wakes it. Its first line never reads as `reportNotice`'s.
 export const waitingNotice = (description: string, agentId: string, text: string) =>
   `[50 Arms sub-agent waiting] "${description}" (agent ${agentId}) ended its turn while background work of its own still runs. It is not done: that work wakes it when it ends, and its end is told then.${text.trim() === '' ? '' : ` What it wrote:\n\n${text}`}`
 
@@ -267,75 +271,109 @@ export const completedAnswer = (agentId: string, text: string, prompt: string, d
   prompt,
 })
 
-// What the plugin owes the loop that made a start of its own, kept in `$.state` (`ownStartReports`) so a reload of the plugin loses none of it: written when the engine starts the sub-agent, given its notice
+// What the plugin owes the main conversation for a start of its own, and a sub-agent for a run it resumed, kept in `$.state` (`ownStartReports`) so a reload of the plugin loses none of it: written when the engine starts the run, given its notice
 // when the sub-agent's first report arrives, and removed only by the one step that delivers it (or finds its caller gone), never by anything else.
-// `to`: the sub-agent that made the call (null: the main conversation). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
+// `to`: the sub-agent that resumed the run (null: the main conversation, which made the start). `deliver`: false for a start whose call is answered with the report (the foreground), or whose report the engine handed back, so nothing is told.
 // `handback`: the sub-agent's hand-back call runs now, so the engine is delivering its report itself and the plugin tells nothing unless that call fails.
-export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true }
+// `resumedBy`: set on the report of a resumed run, owed to the sub-agent that waits for it. Claude Code tells the end of such a run to the sub-agent that resumed it (`caller`) only with a later model request of the turn it is
+// in, and to the main conversation otherwise, so a sub-agent that stopped to wait would never wake. `inTurn`: the run ended during that turn, so the report is held until a request carries the end or the turn stops without one. `plugin`: the plugin's own delivery of a report resumed it, and its end is still owed to the sub-agent its run belongs to.
+export type OwnStartReport = { to: string | null; description: string; deliver: boolean; notice: string | null; handback?: true; resumedBy?: 'caller' | 'plugin'; inTurn?: true }
+// by the run it is owed for: a start's is its agent id, a resumed run's is `resumedRun`
 export type OwnStartReports = Record<string, OwnStartReport>
 
+/** The run of `agentId` that the call `callId` resumed. */
+export const resumedRun = (agentId: string, callId: string): string => `${agentId} ${callId}`
+
+const runsOf = (cur: OwnStartReports, agentId: string): string[] => Object.keys(cur).filter(run => run === agentId || run.startsWith(`${agentId} `))
+
 // the record after the engine started a sub-agent of the plugin's own start. Every entry is owed something until its report is told, so none is ever evicted: the engine reports a run that ends or is stopped, which ends the entry.
-export function ownStartRecorded(cur: OwnStartReports, agentId: string, entry: Omit<OwnStartReport, 'notice'>): OwnStartReports {
+export function ownStartRecorded(cur: OwnStartReports, run: string, entry: Omit<OwnStartReport, 'notice'>): OwnStartReports {
   // a sub-agent that ended at once can have reported before this: its entry, notice and all, is left as it is
-  return cur[agentId] !== undefined ? cur : { ...cur, [agentId]: { ...entry, notice: null } }
+  return cur[run] !== undefined ? cur : { ...cur, [run]: { ...entry, notice: null } }
 }
 
 // the record after a refused delivery: the notice is owed again, after the ones now owed (a record keeps no place for what left it)
-export function ownReportPutBack(cur: OwnStartReports, agentId: string, entry: OwnStartReport): OwnStartReports {
-  return { ...cur, [agentId]: entry }
+export function ownReportPutBack(cur: OwnStartReports, run: string, entry: OwnStartReport): OwnStartReports {
+  return { ...cur, [run]: entry }
 }
-
-// What the main conversation is told of a report whose caller, a sub-agent, has ended: a message to that sub-agent would resume it, so the report comes whole to the conversation that can read it.
-export const endedCallerNotice = (caller: string, notice: string) => `The sub-agent ${caller} that started this one has ended, so its report comes to you.\n\n${notice}`
 
 // the record after a sub-agent's report: the first report of a start the record holds (`first`) is its finish, unless it `waits`; a start that is told gets its notice (`owed`), any other is no longer owed anything. `waits`: the sub-agent stopped with work of
 // its own running, so its report is told as that. A later report (a resume's, or that of the run its own work woke it for) changes nothing: that run has a task, and the engine tells its end.
-export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean): { next: OwnStartReports; first: boolean } {
-  const entry = cur[r.agentId]
-  if (entry === undefined || entry.notice !== null) return { next: cur, first: false }
-  if (!entry.deliver) {
-    const { [r.agentId]: _answered, ...rest } = cur
-    return { next: rest, first: true }
+// Every run of the sub-agent whose report is owed ends with this one: an agent resumed while it only waited has one for each caller. `isInTurn`: whether that caller's turn runs as the report comes, so Claude Code may tell it.
+export function ownReportReceived(cur: OwnStartReports, r: Report, waits: boolean, isInTurn: (caller: string) => boolean = () => false): { next: OwnStartReports; first: boolean } {
+  const unreported = runsOf(cur, r.agentId).filter(run => cur[run]!.notice === null)
+  // Claude Code tells a resumed run's end to the last one that resumed it alone
+  const newest = unreported.at(-1)
+  let next = cur
+  let first = false
+  for (const run of unreported) {
+    const entry = cur[run]!
+    // a resumed run that only waits stays owed: its caller goes on waiting and is told the end
+    if (waits && entry.resumedBy !== undefined) continue
+    first = true
+    // a caller that resumed it twice is told by the later run's record
+    const isRepeat = unreported.findLast(later => cur[later]!.to === entry.to) !== run
+    const inTurn = entry.resumedBy === 'caller' && run === newest && entry.to !== null && isInTurn(entry.to)
+    const notice = waits ? waitingNotice(entry.description, r.agentId, r.text) : reportNotice(entry.description, r.agentId, r.status, r.text)
+    next = isRepeat || !entry.deliver ? ownReportSettled(next, run) : { ...next, [run]: { ...entry, notice, ...(inTurn ? { inTurn } : {}) } }
   }
-  return { next: { ...cur, [r.agentId]: { ...entry, notice: waits ? waitingNotice(entry.description, r.agentId, r.text) : reportNotice(entry.description, r.agentId, r.status, r.text) } }, first: true }
+  return { next, first }
 }
 
-// Whether the plugin still owes the sub-agent `caller` the report of a start it made: the engine keeps no task for that start, so it does not know that the sub-agent waits for it.
+const heldInTurnOf = (cur: OwnStartReports, caller: string): string[] => Object.keys(cur).filter(run => cur[run]!.to === caller && cur[run]!.inTurn === true)
+
+/** The record as a model request of `caller` starts: it carries Claude Code's own word of every run that ended during the turn. */
+export const inTurnTold = (cur: OwnStartReports, caller: string): OwnStartReports => heldInTurnOf(cur, caller).reduce(ownReportSettled, cur)
+
+/** The record as the turn of `caller` stops: no request came after the runs that are still held, so the plugin tells them. */
+export const inTurnUntold = (cur: OwnStartReports, caller: string): OwnStartReports =>
+  heldInTurnOf(cur, caller).reduce((next, run) => {
+    const { inTurn: _held, ...entry } = cur[run]!
+    return { ...next, [run]: entry }
+  }, cur)
+
+/** Whether the run's report has not come yet. */
+export const isUnreported = (cur: OwnStartReports, run: string): boolean => cur[run]?.notice === null
+
+// Whether the plugin still owes the sub-agent `caller` the report of a run it resumed: the engine wakes nobody for such a run, so it does not know that the sub-agent waits for it.
 export const owesReportTo = (cur: OwnStartReports, caller: string): boolean => Object.values(cur).some(entry => entry.to === caller && entry.deliver)
 
-// The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to the loop that made the call, and raises the report's `agent.report` inside the call, before
+// The engine's hand-back tool: an engine that gives the sub-agent this tool delivers the report the sub-agent passes it to its caller, and raises the report's `agent.report` inside the call, before
 // the call answers.
 export const HANDBACK_TOOL = /^SubagentHandback$/
 
 // the record as a start's sub-agent begins to hand its report back: its notice waits for the call's answer. A start the plugin did not make, or whose report has already arrived outside a hand-back, is left as it is.
 export function ownHandbackStarted(cur: OwnStartReports, agentId: string): OwnStartReports {
-  const entry = cur[agentId]
-  return entry === undefined || entry.notice !== null || entry.handback === true ? cur : { ...cur, [agentId]: { ...entry, handback: true } }
+  const handing = runsOf(cur, agentId).filter(run => cur[run]!.notice === null && cur[run]!.handback !== true)
+  return handing.reduce((next, run) => ({ ...next, [run]: { ...cur[run]!, handback: true as const } }), cur)
 }
 
 // the record once the hand-back call ended. A call that answered leaves the report to the engine, whatever it answered: a report its review withheld is never told around that verdict, so it owes nothing more (a report
 // still to come owes only its finish, as a foreground start's does). A call that failed delivered nothing, so its report is owed to the plugin's telling.
+// A resumed run's caller may have stopped to wait, and whether the engine's delivery wakes it is not known: it is told that the run ended, without the report.
 export function ownHandbackEnded(cur: OwnStartReports, agentId: string, answered: boolean): OwnStartReports {
-  const entry = cur[agentId]
-  if (entry === undefined || entry.handback !== true) return cur
-  const { handback: _ended, ...rest } = entry
-  if (!answered) return { ...cur, [agentId]: rest }
-  return entry.notice !== null ? ownReportSettled(cur, agentId) : { ...cur, [agentId]: { ...rest, deliver: false } }
+  return runsOf(cur, agentId).reduce((next, run) => {
+    const { handback, ...entry } = cur[run]!
+    if (handback !== true) return next
+    if (!answered) return { ...next, [run]: entry }
+    if (entry.resumedBy !== undefined) return { ...next, [run]: { ...entry, notice: reportNotice(entry.description, agentId, 'completed', '') } }
+    return entry.notice !== null ? ownReportSettled(next, run) : { ...next, [run]: { ...entry, deliver: false } }
+  }, cur)
 }
 
 // the record after a notice was delivered (or its caller was found gone): the one place an owed notice is removed
-export function ownReportSettled(cur: OwnStartReports, agentId: string): OwnStartReports {
-  const { [agentId]: _settled, ...rest } = cur
+export function ownReportSettled(cur: OwnStartReports, run: string): OwnStartReports {
+  const { [run]: _settled, ...rest } = cur
   return rest
 }
 
-// the notices owed now, oldest first: a notice whose hand-back call still runs is the engine's to deliver until that call answers
-export type OwedReport = { agentId: string; entry: OwnStartReport; notice: string }
+// the notices owed now, oldest first: a notice whose hand-back call still runs is the engine's to deliver until that call answers, and one held in its caller's turn waits for that turn
+export type OwedReport = { run: string; entry: OwnStartReport; notice: string }
 export const ownReportsOwed = (cur: OwnStartReports): OwedReport[] =>
-  Object.entries(cur).flatMap(([agentId, entry]) => (entry.notice === null || entry.handback === true ? [] : [{ agentId, entry, notice: entry.notice }]))
+  Object.entries(cur).flatMap(([run, entry]) => (entry.notice === null || entry.handback === true || entry.inTurn === true ? [] : [{ run, entry, notice: entry.notice }]))
 
 // one start's own record in memory: what its spawn and its foreground answer need. A reload of the plugin drops it with the hook that waits on it; whether the engine then ends that waiting call is not measured, and what the plugin owes is in `$.state`.
-type Start = { callId: unknown; brief: Brief; message: string; description: string; parent: string | null; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
+type Start = { callId: unknown; brief: Brief; message: string; description: string; background: boolean; agentId: string | null; reported: boolean; ended: (r: Report) => void; end: Promise<Report> }
 
 export class CardTypes {
   // the type registered for each start, by its short name, with the card it works on (null: a start of another target)
@@ -370,6 +408,7 @@ export class CardTypes {
       if (missing.length === 0 || !(await env.inFiftyArmsSession())) return next(e)
       return { deny: gradeUnsetReason(missing) }
     }
+    if (isText(e.agentId)) return { deny: SUB_AGENT_START_REASON }
     if (!('brief' in read)) return { deny: refusalOf(read) }
     const { brief } = read
     if (missing.length > 0) return { deny: modelAndEffortReason(brief, missing) }
@@ -378,15 +417,14 @@ export class CardTypes {
     if ('deny' in made) return made
     const type = made.agent
     const description = typeof e.description === 'string' ? e.description : ''
-    const parent = isText(e.agentId) ? e.agentId : undefined
     let ended!: (r: Report) => void
     const end = new Promise<Report>(resolve => (ended = resolve))
-    const start: Start = { callId: e.tool_use_id, brief, message: isText(brief.message) ? brief.message : START_MESSAGE, description, parent: parent ?? null, background: await env.isBackground(), agentId: null, reported: false, ended, end }
+    const start: Start = { callId: e.tool_use_id, brief, message: isText(brief.message) ? brief.message : START_MESSAGE, description, background: await env.isBackground(), agentId: null, reported: false, ended, end }
     this.starts.set(type, start)
     const began = await env.now()
     let started: Started
     try {
-      started = await env.start({ subagentType: type, prompt: e.prompt as string, description, model: e.model as string, background: start.background, ...(parent === undefined ? {} : { parentAgentId: parent }), ...(isText(e.name) ? { name: e.name } : {}) })
+      started = await env.start({ subagentType: type, prompt: e.prompt as string, description, model: e.model as string, background: start.background, ...(isText(e.name) ? { name: e.name } : {}) })
     } catch (err) {
       this.starts.delete(type)
       return { deny: startFailedReason(brief, messageOf(err)) }
@@ -432,7 +470,7 @@ export class CardTypes {
   // A start that has already reported owes nothing more from its spawn: its report wrote (and may have settled) the owed record, so a record written now would turn a resume's report into a first one.
   ownStart(e: AgentSpawnInput): Omit<OwnStartReport, 'notice'> | null {
     const start = e.fork || e.resume !== undefined ? undefined : this.starts.get(e.subagentType)
-    return start === undefined || start.reported ? null : { to: start.parent, description: start.description, deliver: start.background }
+    return start === undefined || start.reported ? null : { to: null, description: start.description, deliver: start.background }
   }
 
   // `agent.report`: the report of a start the plugin made answers the call of a foreground start, which waits for it. A background start's is told by the plugin from `$.state`. A report is matched by its type alone, which belongs to one start,
@@ -443,7 +481,7 @@ export class CardTypes {
     if (!start.background) start.ended(r)
     if (start.reported) return null
     start.reported = true
-    return { to: start.parent, description: start.description, deliver: start.background }
+    return { to: null, description: start.description, deliver: start.background }
   }
 
   // every type ends with the session. A type the engine fails to drop is gone with the session anyway, so a failed drop is no fault of the session's end.
