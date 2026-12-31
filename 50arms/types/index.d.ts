@@ -100,6 +100,8 @@ export type PacingVerdict = { level: PacingLevel; budget: number | null; resetsA
 
 // a `request_permission` request the band counts until it is decided. No expiry clock (the claim decides it).
 export type PermissionRequest = { url: string; code: string; publicId: string; permissions: string[] }
+// a request in the plugin's list, with the engine's session id of the conversation that opened it (a /clear starts another one): only that conversation is told the decision.
+export type WatchedPermissionRequest = PermissionRequest & { conversation: string }
 
 // the main loop's turn as the delivery of an urgent event or a sub-agent's report needs it: whether a turn is running now, and the uuids the engine answered the appends of the notes
 // with, for the notes appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts).
@@ -421,7 +423,7 @@ declare module 'claude-code' {
       // the plan the model's own successful session_connect named, for the blocked view
       modelPlan: { id: number; name: string } | null
       // the model's undecided permission requests, oldest first.
-      permissionRequests: PermissionRequest[]
+      permissionRequests: WatchedPermissionRequest[]
       // the MAIN session's transcript path, as the classic events last carried it (`transcript_path`): the plan event wait carries it.
       transcript: string | null
       // the failure text of the last usage report to 50 Arms, null while reports are accepted (a repeat is toasted once).
