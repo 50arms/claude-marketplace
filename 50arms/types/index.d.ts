@@ -467,6 +467,8 @@ declare module 'claude-code' {
       // the desktop app hosts this session (the keepalive's gate): raised at a session start that lists the desktop or whose CLAUDE_CODE_ENTRYPOINT is claude-desktop, and at any desktop
       // attach, never cleared, and kept by a reload of the hooks module, whose own variables start over.
       desktopHosted: boolean
+      // the desktop app refused to move this session to the top level: told once and never asked again. Carried across a /clear.
+      topLevelMoveRefused: boolean
       // when the keepalive's current idle period began (epoch ms); null while no plan is followed. A reload of the hooks module resumes from it.
       idleSince: number | null
       // the person was told, once, that the desktop's Browser pane is not reachable from the plugin (the plan tab is not kept open).
