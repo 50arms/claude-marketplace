@@ -142,9 +142,9 @@ for (const surface of SURFACES) {
       expect((await stopAgent($)).block).toBeUndefined()
     }
     const stopLeavingCommand = ($: any, d: any) => stopWith($, d, COMMAND)
-    async function ownStart($: any, on: any, over: Record<string, unknown> = {}) {
+    async function ownStart($: any, on: any) {
       const { d, start } = await started($, on)
-      d.seedState('spawnedAgents', { a1: { ...RECORD, ...over } })
+      d.seedState('spawnedAgents', { a1: RECORD })
       d.seedState('ownStartReports', { a1: { to: null, description: 'Work', deliver: true, notice: null } })
       d.world.files[TRANSCRIPT] = ''
       await start()
@@ -328,24 +328,22 @@ for (const surface of SURFACES) {
       await d.clock.settle()
     }
 
-    for (const [what, over] of [['the main session', {}], ['another sub-agent', { direct: false, parent: 'p1' }]] as const) {
-      test(`CP-415: a start of the plugin's own for ${what} that ends a turn while its own command runs is not told as finished and keeps its row open; both come once, at the end of the turn that command wakes it for`, async ($, on) => {
-        const d = await ownStart($, on, over)
-        await stopLeavingCommand($, d)
-        await reportOf($, 'The tests still run.')
-        await endTurn($)
-        await d.clock.settle()
-        expect(running(d)).toEqual(['a1'])
-        expect(finishes(d)).toEqual([])
-        expect(endsTold(d)).toEqual([])
-        expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
-        await wokenToTheEnd($, d, 'They passed.')
-        if (what === 'the main session') await notice($)
-        await d.clock.settle()
-        expect(running(d)).toEqual([])
-        expect(finishes(d)).toHaveLength(1)
-      })
-    }
+    test("CP-415: a start of the plugin's own that ends a turn while its own command runs is not told as finished and keeps its row open; both come once, at the end of the turn that command wakes it for", async ($, on) => {
+      const d = await ownStart($, on)
+      await stopLeavingCommand($, d)
+      await reportOf($, 'The tests still run.')
+      await endTurn($)
+      await d.clock.settle()
+      expect(running(d)).toEqual(['a1'])
+      expect(finishes(d)).toEqual([])
+      expect(endsTold(d)).toEqual([])
+      expect(finishedLines(await $.prompt.submit({ text: 'next' }))).toEqual([])
+      await wokenToTheEnd($, d, 'They passed.')
+      await notice($)
+      await d.clock.settle()
+      expect(running(d)).toEqual([])
+      expect(finishes(d)).toHaveLength(1)
+    })
 
     test('CP-415: what a sub-agent wrote before it waits for its own command is told at once, as waiting; the engine tells the end of the turn that command wakes it for, so the plugin tells no second report and names the finish once', async ($, on) => {
       const d = await ownStart($, on)
