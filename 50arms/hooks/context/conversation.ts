@@ -55,11 +55,13 @@ export const toolUseFilePath = (home: string, toolUseId: unknown): string | null
 
 // What the plugin states about a model's call, which the server takes in place of the same-named arguments: the conversation it is made in (null: one the server
 // would not keep, so it names none), and on a call after which the plugin names the thread (a connect, or a pickup that can connect) the thread's real title (null: none could be read, so a connect sends none).
-export type CallStatement = { v: 1; conversation: string | null; title?: string | null }
+// `session_root` is the absolute folder that conversation works in as the call is made: the server's file tools act there, since the server itself keeps the folder it started in. It is
+// left out when the folder could not be read, and the server then uses the folder the relay last named.
+export type CallStatement = { v: 1; conversation: string | null; session_root?: string; title?: string | null }
 
-// The statement of a model's call made in the loop `agentId`; `title` is present only for a call after which the plugin names the thread, and its presence tells the server so.
-export function modelCallStatement(agentId: unknown, title?: { title: string | null }): CallStatement {
-  return { v: 1, conversation: callConversation(false, agentId, undefined), ...(title === undefined ? {} : { title: title.title }) }
+// The statement of a model's call made in the loop `agentId`, in the folder `sessionRoot` (null: not known); `title` is present only for a call after which the plugin names the thread, and its presence tells the server so.
+export function modelCallStatement(agentId: unknown, sessionRoot: string | null, title?: { title: string | null }): CallStatement {
+  return { v: 1, conversation: callConversation(false, agentId, undefined), ...(sessionRoot === null ? {} : { session_root: sessionRoot }), ...(title === undefined ? {} : { title: title.title }) }
 }
 
 // A file left by a call whose hook never removed it (the process ended mid-call) is pruned once it is older than any call runs.

@@ -97,7 +97,7 @@ import { revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, si
 import { AGENT_LIMIT_TOAST, NO_AGENT_STATES, noAgentInstruction, signInStep } from './plan/sign-in'
 import { classifyText, readWaitAnswer, waitArgs } from './relay/answer'
 import type { RelayEvent, WaitAnswer } from './relay/answer'
-import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
+import { commandNotRun, failureWasTold, folderIsOtherRepo, folderIsRepoError, gaveBackLine, giveBackFailedLine, isAbsolute, jobPlanOf, jobRepoOf, type FolderRepo, withFailureTold, withoutFailuresOf, worktreeFailedLine, worktreePathOf, worktreeReadyLine, type JobFailureTold, type WorktreeFailure } from './ready/connect-job'
 import { isCountedCall } from './relay/counted-call'
 import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES, TOOL_GONE_AFTER_MS, OUTBOX_DELAY_MS, OUTBOX_HELD_MAX_MS, RELAY_CALL_MS, RELAY_OFF, RELAY_READ_DEADLINE_MS, RELAY_STALL_CHECK_MS, RELAY_STALL_MS, RELAY_START_RETRY_MS, RELAY_TOOL, backoffMs } from './relay/config'
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
@@ -534,7 +534,7 @@ async function api($: any, method: string, path: string, extra: ApiExtra = {}, s
 
 // Every call to the plugin's platform server names the conversation it is made in (hooks/context/conversation.ts). A call the plugin made names it in its arguments: the conversation it named,
 // else the main conversation. The model's own call (a sub-agent the plugin started included: its calls are its model's) goes out exactly as the model sent it, since auto permission mode reviewed
-// it so and a change voids its verdict for every other call of the response: its conversation, and on a call after which the plugin names the thread the thread's real title, are written beside it, to the file
+// it so and a change voids its verdict for every other call of the response: its conversation, the folder that conversation works in, and on a call after which the plugin names the thread the thread's real title, are written beside it, to the file
 // the server reads for that call by its tool use id, and the file is removed once the call has answered. Registered after every other tool.call hook, so it runs innermost, just before the call goes out.
 async function onConversationStamp($: any, e: any, next: any) {
   if (!namedBeside(next.origin, e)) return next(ownCallStamped(e))
@@ -561,14 +561,30 @@ async function writeCallStatement($: any, e: any, origin: { plugin: string }): P
     if (path === null) throw new Error(`the call's tool use id ${JSON.stringify(e.tool_use_id)} names no file`)
     // a connect, or a pickup, which connects a session that holds nothing: the server reads the title's presence as "the plugin names this thread", and orders the model no rename
     const title = e.tool === toolName('session_connect') || isPickup(e) ? await realTitleOf($, e, origin) : null
-    await $.fs.write(path, JSON.stringify(modelCallStatement(e.agentId, title ?? undefined)))
+    await $.fs.write(path, JSON.stringify(modelCallStatement(e.agentId, await callFolder($), title ?? undefined)))
     return path
   } catch (err) {
-    const text = `A 50 Arms call could not name its conversation, so 50 Arms counts it as the whole session's: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX)
-    if (!callNamingFaultsTold.has(text)) {
-      callNamingFaultsTold.add(text)
-      $.ui.toast(text)
-    }
+    tellCallNamingFault($, `A 50 Arms call could not name its conversation, so 50 Arms counts it as the whole session's: ${errMessage(err)}`)
+    return null
+  }
+}
+
+function tellCallNamingFault($: any, fault: string): void {
+  const text = fault.slice(0, TOAST_ERROR_MAX)
+  if (callNamingFaultsTold.has(text)) return
+  callNamingFaultsTold.add(text)
+  $.ui.toast(text)
+}
+
+// The absolute folder the conversation making the call works in now: inside a hook `$.session.cwd()` is the calling loop's own, a sub-agent's included, where `$.session.root()` is the session's.
+// Null when it cannot be read: the call then names no folder, never a guessed one.
+async function callFolder($: any): Promise<string | null> {
+  try {
+    const folder: unknown = await $.session.cwd()
+    if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error(`the working folder read as ${JSON.stringify(folder)}, which is no absolute path`)
+    return folder
+  } catch (err) {
+    tellCallNamingFault($, `A 50 Arms call could not name its folder, so 50 Arms' file tools act in the folder last named: ${errMessage(err)}`)
     return null
   }
 }
