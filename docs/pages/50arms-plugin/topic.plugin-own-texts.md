@@ -44,6 +44,11 @@ The main session's next prompt or `tool.call` result takes the labels once. It
 carries one text: `Finished: <labels>.`, then the bundle's `subagent.stop` texts.
 A background agent's final task notice is that very prompt.
 
+Claude Code also sends such a notice when a sub-agent stops while a command of its own
+still runs. The plugin lets it through as it is, at once, since the sub-agent's real
+report can be in it (CP-108, DEC-837). It names no finish: the plugin reads the notice's
+note (`taskNoticeOf`, in `context/task-notice.ts`), and only the final one does.
+
 A run is finished once (`endsRun`, in `context/record.ts`). A SendMessage to an
 agent waits until the agent's next model request (`turn.step`) or its resume takes
 it, and an end signal while it waits ends nothing: the engine resumes the agent with
@@ -80,15 +85,6 @@ resume or its clear.
 
 `classic.SubagentStart` runs bound. It adds the bundle's `subagent.start` texts to
 `additionalContext`.
-
-## Interim sub-agent notice
-
-When a sub-agent stops while a command of its own still runs, Claude Code sends the
-main session a `task-notification` prompt whose note says it "stopped with background
-work of its own still running". The plugin lets it through as it is, at once: the
-sub-agent may already have written its real report there (CP-108, DEC-837). It only
-reads the note (`taskNoticeOf`, in `context/task-notice.ts`), so that an interim
-notice is not told as the sub-agent's finish. The final notice for the same task is.
 
 ## The dashboard server has two names
 
