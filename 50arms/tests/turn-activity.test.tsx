@@ -384,6 +384,34 @@ for (const surface of SURFACES) {
       })
     })
 
+    // CP-370: a sign-in alone gives the session its row and its place on the ready list, so the queue must know that a turn runs
+    describe('a sign-in on no plan and no card reports the current activity', () => {
+      const SIGN_IN = { tool: toolName('session_connect') } as any
+
+      test('signing in mid-turn sends in_turn, though the word of the turn start had no row to land on', async ($, on) => {
+        const d = await started($, on, () => COMPACTED, false)
+        await $.turn.start(START)
+        await d.clock.settle()
+        expect(sent(d)).toEqual([])
+        d.world.holdsQueuedJob = true
+        await $.tool.call(SIGN_IN)
+        await d.clock.settle()
+        expect(sent(d)).toEqual(['in_turn'])
+      })
+
+      test('a signed-out session that signs in mid-turn sends in_turn once', async ($, on) => {
+        const d = await started($, on, () => COMPACTED, false, false, { signedOut: 'lapsed' })
+        await $.turn.start(START)
+        await d.clock.settle()
+        expect(sent(d)).toEqual([])
+        d.world.signedOut = null
+        d.world.holdsQueuedJob = true
+        await $.tool.call(SIGN_IN)
+        await d.clock.advance(60_000)
+        expect(sent(d)).toEqual(['in_turn'])
+      })
+    })
+
     describe('a card connect reports the current activity', () => {
       test('holding a stand-alone card mid-turn sends in_turn at once', async ($, on) => {
         const d = await started($, on, () => COMPACTED, false)
