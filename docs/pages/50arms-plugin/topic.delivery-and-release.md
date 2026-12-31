@@ -131,8 +131,10 @@ the batch's head, before the merge.
 - For each plugin of `.claude-plugin/marketplace.json` whose directory the batch changed (its
   files between the merge base with `origin/main` and `HEAD`) it raises `version` in that
   plugin's manifest by the size, from the highest version `origin/main` ever carried for it.
-  It changes nothing else: only the version value's bytes, so formatting, key order and line
-  endings stay. A batch that changed no plugin's directory changes nothing.
+  Of the manifest it changes only the version value's bytes, so formatting, key order and
+  line endings stay. It also writes when each file that holds a text of the plugin's own
+  was last committed into `hooks/reports/own-text-dates.ts` (`topic.behavior-bundle`, "The
+  text sizes"; CP-440). A batch that changed no plugin's directory changes nothing.
 - A plugin whose manifest version at `HEAD` is already above that highest version was raised
   by this batch and is left, so running it twice changes nothing.
 - One at or below the highest version (a batch that put an old version back, or a `main`
