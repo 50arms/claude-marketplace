@@ -41,11 +41,16 @@ const NO_AGENT_FALLBACK: Record<string, string> = {
   agent_limit_reached: 'This session is signed in to 50 Arms, but the agent session limit is reached, so it holds no team agent. Tell the person: they end another 50 Arms session or have the limit raised.',
 }
 
+// The texts of a refusal's `policies[]` (`{key, text}`), 50 Arms' own words on what to do, as one text; null when it carries none.
+export function policyWords(refusal: Record<string, unknown>): string | null {
+  const texts = Array.isArray(refusal.policies) ? refusal.policies.map((p: any) => (typeof p?.text === 'string' ? p.text.trim() : '')).filter((t: string) => t !== '') : []
+  return texts.length > 0 ? texts.join('\n\n') : null
+}
+
 // What the model is told for a no-agent answer: the texts of its `policies[]` (50 Arms' own words), else the plugin's for its state. `instruction` is never read.
 export function noAgentInstruction(refusal: Record<string, unknown>): string {
-  const texts = Array.isArray(refusal.policies) ? refusal.policies.map((p: any) => (typeof p?.text === 'string' ? p.text.trim() : '')).filter((t: string) => t !== '') : []
   const state = String(refusal.state)
-  return texts.length > 0 ? texts.join('\n\n') : NO_AGENT_FALLBACK[state] ?? state
+  return policyWords(refusal) ?? NO_AGENT_FALLBACK[state] ?? state
 }
 
 const STOPPED: Record<string, string> = {

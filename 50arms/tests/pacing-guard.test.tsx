@@ -614,6 +614,17 @@ describe('the agent.spawn hook', () => {
       expect((await spawn($)).deny).toBeUndefined()
     })
 
+    // CP-319
+    test("a session that holds no team agent is refused with 50 Arms' error and its instruction to call session_connect", async ($, on) => {
+      const d = await session($, on, { pacingLine: { body: wire({ budget: 12, sub_agents: 5 }) } })
+      d.world.agentGate = 'agent_not_held'
+      const { deny } = await spawn($)
+      expect(deny).toContain('answered 403 agent_not_held')
+      expect(deny).toContain('You hold no team agent: call session_connect to claim one.')
+      expect(deny).not.toContain('once the dashboard answers')
+      expect(claimToasts(d)).toEqual(['Usage pacing could not claim a slot, so the spawn was refused (the budget is a strict cap): the spawn claim answered 403 agent_not_held'])
+    })
+
     test('a malformed answer is a failed claim, never an allow', async ($, on) => {
       const d = await session($, on, { pacingLine: { body: { nonsense: true } } })
       expect((await spawn($)).deny).toMatch(/could not claim its slot/)
@@ -972,6 +983,30 @@ describe('failures of the guard itself', () => {
     expect(started).toBe(false)
     expect(r.deny).toMatch(floorRe('subagent.refused.pacing_queue'))
     expect(r.deny).not.toMatch(NO_SLOT)
+  })
+
+  // CP-319
+  describe('a claim 50 Arms answers with an error status', () => {
+    const denyFor = async (status: number, body: unknown) => {
+      resetPacing()
+      const env: PacingEnv = { now: () => Promise.resolve(0), within: (_ms, work) => work, call: () => Promise.resolve({ ok: false, status, body } as any), reading: () => Promise.resolve(null), signedIn: () => Promise.resolve(true), sleep: () => Promise.resolve(), toast: () => {}, refusalWords }
+      const e = { prompt: 'p', subagentType: 'general-purpose', background: false, fork: false, parentModel: 'opus' } as any
+      return (await spawnGuard(env, () => {})(e, async () => ({ model: 'm', agentId: 'a' }) as any)).deny
+    }
+
+    test('is refused with the message and every policy text the answer carries', async () => {
+      const deny = await denyFor(403, { error: 'agent_needed', state: 'agent_needed', message: 'No team agent is free.', policies: [{ key: 'BP-1', text: 'Propose a team agent.' }, { key: 'BP-2', text: 'Give the person its link.' }] })
+      expect(deny).toContain('answered 403 agent_needed: No team agent is free.')
+      expect(deny).toContain('Propose a team agent.\n\nGive the person its link.')
+    })
+
+    test('is refused with the next step the answer names when it carries no policy text or instruction', async () => {
+      expect(await denyFor(400, { error: 'bad_request', next_step: 'Read the spec again.' })).toContain('Read the spec again.')
+    })
+
+    test('is refused with its status alone when the answer has no body', async () => {
+      expect(await denyFor(502, null)).toContain('(the spawn claim answered 502)')
+    })
   })
 
   // DX-8451 (DEC-3533 v4, DEC-3538 v2): the refusal of a queued session carries its ticket into the words; an answer that queued nothing names the cause alone
