@@ -336,6 +336,9 @@ job and none for any other kind, which needs nothing prepared.
   repo's gives the job back itself through the job's give-back
   (`/api/dispatch-queue/jobs/<card>/give-back`), and any other failure leaves
   the job with the session, whose line names that give-back.
+- In a session holding a card, the job's sub-agent is started with a brief naming the job
+  and begins in the job's worktree (`topic.card-worktree-and-subagents`, CP-419). A session
+  holding a plan works there by its path.
 
 Other facts of the job take:
 
