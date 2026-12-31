@@ -134,17 +134,13 @@ computed texts for one mechanism into one entry.
 An entry over the mechanism's served `cap` is told as consecutive entries, each
 within the cap, in order and whole. Each cut falls at a line break where one is
 in reach (`splitText`, counted in characters, not bytes). No file is written and
-no pointer is told for it. A bundle that still names a pointer for this
-mechanism (cap 10,000 today) is read the same way, and the pointer is ignored.
+no pointer is told for it. A pointer a bundle names for this
+mechanism is ignored.
 This is the CP-197 rule.
 
-A sub-agent's first context (its `classic.SubagentStart` hook, `subAgentStart`)
-takes the mechanism's `sub_agent` cap and pointer when the bundle names them.
-DX-8589 serves the plugin context at 99,000 characters with no pointer, and at
-10,000 with a pointer there. EV-455 never measured past that 10,000 limit. So an
-entry over the sub-agent cap is written to a file and pointed at, as described
-below. A mechanism whose `sub_agent` is null serves that context as the rest
-does. A mechanism with no `sub_agent` key is a bundle shape error.
+A sub-agent's first context (its `classic.SubagentStart` hook) is split the same
+way, within the same cap: EV-2207 measured it taking one 99,000-character entry,
+and 132,000 characters together, whole.
 
 Another mechanism over its cap (`plugin.subagent_start`) still gets its whole
 entry written once to `~/.config/danxbot/behavior-text/`. The bundle's pointer

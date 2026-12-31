@@ -172,20 +172,16 @@ for (const surface of SURFACES) {
       expect(typeof holdReports(d)[0].ended_at).toBe('string')
     })
 
-    // DX-8589: the bundle serves the plugin context at 99,000 with no pointer, and a sub-agent's first context (its SubagentStart hook) at 10,000 with a pointer (`sub_agent`), a limit EV-455 never measured past
-    test("a sub-agent's first context uses the bundle's sub_agent cap and pointer: a start text over 10,000 is written to a file and pointed at", async ($, on) => {
+    // CP-405: a sub-agent's first context is split like every other context entry
+    test("a sub-agent's start text over the plugin context's cap is told whole in consecutive entries, never saved to a file", async ($, on) => {
       const d = await started($, on)
-      const big = 'w'.repeat(30_000)
-      const start: any = bundleEvent('subagent.start', [big], { id: 300, cap: 99_000 })
-      start.mechanisms[0] = { mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' } }
-      d.world.bundle.events['subagent.start'] = start
+      const big = 'w'.repeat(120_000)
+      d.world.bundle.events['subagent.start'] = bundleEvent('subagent.start', [big], { id: 300, cap: 99_000 })
       await spawn($, 'a1')
-      const r: any = await startAgent($)
-      const told = (r.additionalContext ?? []).join('\n')
-      const file = /read (\/home\/u\/\.config\/danxbot\/behavior-text\/\S+\.txt)\./.exec(told)?.[1]
-      expect(file).toBeDefined()
-      expect(d.world.files[file as string]).toBe(big)
-      expect(told).not.toContain(big)
+      const told: string[] = ((await startAgent($)) as any).additionalContext ?? []
+      expect(told.map(t => t.length)).toEqual([99_000, 21_000])
+      expect(told.join('')).toBe(big)
+      expect(Object.keys(d.world.files).filter(f => f.includes('/behavior-text/'))).toEqual([])
     })
 
     // CP-197: entries a sub-agent's hook could not fit within one delivery are kept for its next hook; its end leaves nothing to tell them to
