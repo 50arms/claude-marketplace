@@ -104,8 +104,9 @@ export type PermissionRequest = { url: string; code: string; publicId: string; p
 export type WatchedPermissionRequest = PermissionRequest & { conversation: string }
 
 // the main loop's turn as the delivery of an urgent event or a sub-agent's report needs it: whether a turn is running now, and the uuids the engine answered the appends of the notes
-// with, for the notes appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts).
-export type TurnState = { isRunning: boolean; pending: string[] }
+// with, for the notes appended into it that no main-loop tool result has carried yet (hooks/relay/delivery.ts). `asks`: for each of those notes that is an ask of the dispatch queue, by its
+// uuid, the card it asks about (absent: none is).
+export type TurnState = { isRunning: boolean; pending: string[]; asks?: Record<string, string> }
 
 // the event relay's state, as the events warning (a toast on the change into it) is built from it. `streaming`: waiting on the server for events (or just
 // delivered some); `retrying`: the last wait or delivery failed and the relay tries again on its own (`detail` is the cause);
@@ -188,7 +189,7 @@ export type ReportState = { agents: Record<string, number>; shells: string[]; pl
 // session refused it. `again`: it was delivered once at its call (its cursor is stored, maybe behind later ones), so issuing it again stores no cursor.
 // `acks`: the events the record asks the session to acknowledge (empty for most records); required, so an entry without it is not in the stored shape and is a fault when it is read back (fromPending).
 // `idleOnly`: the record is meant only for an idle session (written only when it is, like `again`).
-export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; again?: true }
+export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; askCard?: string; again?: true }
 
 // one event the dashboard needs the session to acknowledge; `attempt` is how many times it has been sent (1 = the first send).
 export type AckRef = { eventId: number; attempt: number }

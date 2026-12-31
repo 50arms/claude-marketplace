@@ -7,7 +7,7 @@ import { MCP_OUTDATED_REASON } from '../update/session-update'
 import type { AckRef } from '../../types'
 
 // What one `plan_events_wait` call came to. The tool answers:
-//   {events: [{cursor: string, text: string, urgent: boolean, idleOnly: boolean, acks: {eventId, attempt}[]}]}   (events empty when the wait timed out)
+//   {events: [{cursor: string, text: string, urgent: boolean, idleOnly: boolean, acks: {eventId, attempt}[], askCard?: string}]}   (events empty when the wait timed out)
 //   {stopped: {reason, detail, fix}}             (the relay cannot go on: the server's own detail and fix; the reason is its key, `mcp_outdated` for a server below the event stream's floor)
 // as JSON text. Anything else is a failure shown as one, never an empty list (Core Principle 1).
 // A record's `cursor` is an opaque string the server minted: what to send back, and store, once that record is delivered. The plugin
@@ -17,7 +17,8 @@ import type { AckRef } from '../../types'
 // required on every record. A record that lacks one comes from a server older than this plugin, which stops the relay with the update step (never a default); one whose
 // value is there and of the wrong type is malformed. An `idleOnly` record (a nudge to go on with held work) is meant only for a session with nothing running, so it is
 // held and judged (the shared core's `idleOnlyStep` in hooks/worker-core.ts; register.tsx `lookAtHeldNudge` says why).
-export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[] }
+// `askCard` is on an ask of the dispatch queue alone: the card it asks the session to hold or take. Such an ask is soon over, so an unread one wakes the session only while it stands (relay/delivery.ts).
+export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[]; askCard?: string }
 export type WaitAnswer =
   | { kind: 'events'; events: RelayEvent[] }
   // `reason` is the server's own key for why it stopped (the one its logs use): `mcp_outdated` too when the plugin itself judged the server too old; null when the answer names none
@@ -44,7 +45,8 @@ const isRecord = (x: any): boolean =>
   x !== null && typeof x === 'object' && typeof x.text === 'string' && x.text !== '' && typeof x.cursor === 'string' && x.cursor !== ''
 export const isAckList = (x: any): x is AckRef[] =>
   Array.isArray(x) && x.every(a => a !== null && typeof a === 'object' && Number.isSafeInteger(a.eventId) && a.eventId > 0 && Number.isSafeInteger(a.attempt) && a.attempt >= 1)
-const isEvent = (x: any): x is RelayEvent => isRecord(x) && typeof x.urgent === 'boolean' && typeof x.idleOnly === 'boolean' && isAckList(x.acks)
+export const isAskCard = (x: any): x is string | undefined => x === undefined || (typeof x === 'string' && x !== '')
+const isEvent = (x: any): x is RelayEvent => isRecord(x) && typeof x.urgent === 'boolean' && typeof x.idleOnly === 'boolean' && isAckList(x.acks) && isAskCard(x.askCard)
 // the fields every record must carry
 const REQUIRED_FIELDS = ['urgent', 'idleOnly', 'acks'] as const
 
@@ -67,11 +69,11 @@ export function readWaitAnswer(r: any): WaitAnswer {
     return { kind: 'stopped', detail: s.detail, fix: s.fix, reason: typeof s.reason === 'string' ? s.reason : null }
   }
   const list: any[] | null = parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.events) ? parsed.events : null
-  if (list !== null && list.every(isEvent)) return { kind: 'events', events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, idleOnly: x.idleOnly, acks: x.acks })) }
+  if (list !== null && list.every(isEvent)) return { kind: 'events', events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, idleOnly: x.idleOnly, acks: x.acks, ...(x.askCard === undefined ? {} : { askCard: x.askCard }) })) }
   if (list !== null && list.every(isRecord)) {
     const missing = REQUIRED_FIELDS.filter(field => list.some(x => x[field] === undefined))
     if (missing.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`its events carry no ${missing.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: MCP_OUTDATED_REASON }
-    return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent or idleOnly is not a boolean or whose acks is not a list of {eventId, attempt}: ${cut(text, SNIPPET_MAX)}` }
+    return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent or idleOnly is not a boolean, whose acks is not a list of {eventId, attempt} or whose askCard is not a card id: ${cut(text, SNIPPET_MAX)}` }
   }
   return { kind: 'failed', message: `${RELAY_TOOL} answered neither {events} nor {stopped}: ${cut(text, SNIPPET_MAX)}` }
 }

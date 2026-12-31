@@ -23,7 +23,7 @@ watch_out_for:
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377, CP-425, CP-290]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-377, CP-425, CP-290]
   plans: [PLAN-151]
 ---
 
@@ -311,6 +311,21 @@ request carried it and the answer was stored; none mean it still waits. One shor
 points at the notes nothing carried, never repeating their text. A turn the person aborted sends
 no prompt and makes no read. A read that fails counts its note unread (the session is woken) and
 is toasted once.
+
+### An unread ask of the dispatch queue (CP-363)
+
+The dispatch queue asks a working session to hold a Job card, and the ask is over within a
+minute: its time passed, another agent took the card, or it was withdrawn. A turn started for
+an ask that is over is wasted, since its accept is refused. So the record of an ask carries
+`askCard`, the card's id. The outbox entry keeps it, and the turn state keeps it by the note's
+uuid (`asks`).
+
+- When every unread note is such an ask, `pointAtNotes` reads `queue_ask` of
+  `GET /api/plan-sessions/me`, the ask that still stands. It wakes the session only when that
+  names one of their cards, and not when another turn began during the read (that turn carries
+  the notes).
+- Any other unread note wakes the session at once, with no read, whatever lies beside it.
+- A read that fails counts the ask as standing: the session is woken and the failure toasted.
 
 ## The shared worker core (CP-407)
 

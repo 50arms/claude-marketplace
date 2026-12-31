@@ -103,7 +103,7 @@ import { COUNTED_AGAIN_MS, CURSOR_PREFIX, MIN_ROUND_MS, TOOL_GONE_AFTER_FAILURES
 import { NO_BROWSER_TABS, PANE_TOOLS, guardFailedRefusal, guardPaneCall, type BrowserTabs, type PaneGuardEnv } from './relay/browser-guard'
 import { BROWSER_MISSING_LINE, BROWSER_SERVER, createdTab, failureOf, holdsPlanTab, paneState, type BrowserResult, type BrowserTool } from './relay/browser'
 import { KEEPALIVE_GIVE_UP_MS, KEEPALIVE_IDLE_MS, KEEPALIVE_RETRY_MS, KEEPALIVE_RETRY_WINDOW_MS, KEEPALIVE_WAKE_CHECK_MS } from './relay/keepalive'
-import { IDLE, noteAppended, notesCarried, relayLine, toolResultSent, turnEnded, turnStarted } from './relay/delivery'
+import { IDLE, noteAppended, notesCarried, relayLine, toolResultSent, turnEnded, turnStarted, unreadNotesLine, type UnreadNotes } from './relay/delivery'
 import { NO_TURN_REPORT, TURN_ACTIVITY_PATH, USAGE_PATH, USAGE_TICK_MS, afterCompaction, candidateReleaseIds, idleOnlyStep, releaseOfReadyAnswer, turnActivityBody, turnWord, turnWordRefused, turnWordTaken, usageBody, useActiveTurn, waitingRelease } from './worker-core'
 import type { ReadyRelease, TurnActivity, TurnReport, UsageAccount, UsageBody } from './worker-core'
 import { cursorFor, cursorKey, staleCursorKeys } from './relay/cursor'
@@ -3633,30 +3633,30 @@ async function appendNote($: any, line: string): Promise<{ failure: string } | {
 // resolves as soon as the engine call has been MADE; `done` settles with the outcome, null when delivered, else the cause. A plugin's
 // `$.prompt.submit` settles only when the queued prompt enters the session (after the running turn), so a caller that must not wait for that (the
 // relay's pump, relay/outbox.ts) issues the next event while `done` is still out.
-async function issueEvent($: any, text: string, urgent: boolean): Promise<SubmitCall> {
-  return issueLine($, relayLine(text), useActiveTurn(urgent, (await read($, turn)).isRunning))
+async function issueEvent($: any, event: RelayEvent): Promise<SubmitCall> {
+  return issueLine($, relayLine(event.text), useActiveTurn(event.urgent, (await read($, turn)).isRunning), event.askCard)
 }
 
 // One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown goes through this one note-or-prompt choice, so a report that a line was shown belongs here, on both paths. Resolves as soon as the engine call has been made, as `issueEvent` does.
-async function issueLine($: any, line: string, asNote: boolean): Promise<SubmitCall> {
-  return asNote ? { done: appendTrackedNote($, line) } : handToCourier(line)
+async function issueLine($: any, line: string, asNote: boolean, askCard?: string): Promise<SubmitCall> {
+  return asNote ? { done: appendTrackedNote($, line, askCard) } : handToCourier(line)
 }
 
 // A note into the running turn, and the turn atom told of its uuid (noteAppended): a turn that ends with the note still unread (no request after it carried it)
 // sends one prompt that points at it (pointAtNotes), so no note is stranded. The one place a note the turn must read is appended (issueLine, and the resume briefing of a turn that began during its reads).
-async function appendTrackedNote($: any, line: string): Promise<string | null> {
+async function appendTrackedNote($: any, line: string, askCard?: string): Promise<string | null> {
   const appended = await appendNote($, line)
   if ('failure' in appended) return appended.failure
   // the note is in the turn from here: a bookkeeping failure after it is a toast, never a failed delivery (a retry would append the note again)
   try {
-    // `prompt` is set inside the updater, which sees the turn as it is when the write happens
-    let prompt = null as string | null
+    // `unread` is set inside the updater, which sees the turn as it is when the write happens
+    let unread = null as UnreadNotes | null
     await update($, turn, cur => {
-      const noted = noteAppended(cur, appended.uuid)
-      prompt = noted.prompt
+      const noted = noteAppended(cur, appended.uuid, askCard)
+      unread = noted.unread
       return noted.turn
     })
-    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
+    if (unread !== null) detach($, 'Telling the session', pointAtNotes($, unread))
   } catch (err: any) {
     $.ui.toast(`A note was delivered, but the turn's record failed: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
   }
@@ -3664,11 +3664,29 @@ async function appendTrackedNote($: any, line: string): Promise<string | null> {
 }
 
 // notes no request of the turn carried (the turn ended before one did): Claude Code keeps them and adds them beside the next prompt, so
-// one prompt (`line`, unreadNotesLine) wakes the session and points at them, never repeating their text. Detached from the hook or delivery that
+// one prompt (unreadNotesLine) wakes the session and points at them, never repeating their text; none goes when they are only asks of the dispatch queue that are over. Detached from the hook or delivery that
 // found them: a prompt the session did not take is a toast (the notes are still in the conversation, read with the next prompt).
-async function pointAtNotes($: any, line: string): Promise<void> {
-  const failure = await submitEvent(line)
+async function pointAtNotes($: any, unread: UnreadNotes): Promise<void> {
+  if (unread.askCards.length > 0) {
+    const endsBefore = mainTurnEnds
+    if (!(await isAskStanding($, unread.askCards))) return
+    // a turn that began during the read carries the notes beside its own prompt
+    if ((await read($, turn)).isRunning || mainTurnEnds !== endsBefore) return
+  }
+  const failure = await submitEvent(unreadNotesLine(unread.count))
   if (failure !== null) $.ui.toast(`Unread notes: the session was not woken to read them: ${failure}`.slice(0, TOAST_ERROR_MAX))
+}
+
+// Whether the ask of the dispatch queue that still stands for the session, as its own row names it (`queue_ask`), is for one of `cards`. A read that fails counts as standing (the session
+// is woken for the ask) and is toasted, since nothing else shows it.
+async function isAskStanding($: any, cards: string[]): Promise<boolean> {
+  const me = await api($, 'GET', '/api/plan-sessions/me')
+  const ask = me.ok ? me.body?.queue_ask : undefined
+  if (ask === null) return false
+  if (typeof ask?.card_id === 'string') return cards.includes(ask.card_id)
+  const why = me.ok ? 'bad_response: GET /api/plan-sessions/me answered no queue_ask' : errText(me)
+  $.ui.toast(`An ask of the dispatch queue could not be checked, so the session is woken for it: ${why}`.slice(0, TOAST_ERROR_MAX))
+  return true
 }
 
 // the outbox (relay/outbox.ts says why the poll loop does not deliver). The records of one answer are queued in the order the server sent them
@@ -3806,7 +3824,7 @@ async function issueOutbox($: any): Promise<void> {
           if (outbox.includes(next)) await hostCall($, 'storing the delivered event', markDelivered($, next))
           continue
         }
-        const issued = await hostCall($, 'reading the turn', issueEvent($, next.event.text, next.event.urgent))
+        const issued = await hostCall($, 'reading the turn', issueEvent($, next.event))
         called = true
         // the outcome gets its rejection handler at once, before anything awaits (the in-flight record and the cursor store below), so a rejection is never unhandled
         outcome = issued.done.catch((err: any) => notTakenLine(errMessage(err)))
@@ -6893,15 +6911,15 @@ async function onTurnComplete($: any, e: any, next: any) {
     if (clearAtBreak) await noteBreak($, 'turn-complete', { isAborted: e.isAborted === true, reason: e.reason })
     // the notes appended after the last tool result: a model request of the turn that followed carried each one the engine stored a row after
     const carried = e.isAborted === true ? [] : await carriedNotes($, (await read($, turn)).pending)
-    // `prompt` is set inside the updater, which sees the turn as it is when the write happens (a note appended during the reads is still pending in it)
-    let prompt = null as string | null
+    // `unread` is set inside the updater, which sees the turn as it is when the write happens (a note appended during the reads is still pending in it)
+    let unread = null as UnreadNotes | null
     await update($, turn, cur => {
       const ended = turnEnded(notesCarried(cur, carried), e.isAborted === true)
-      prompt = ended.prompt
+      unread = ended.unread
       return ended.turn
     })
     // detached: the turn.complete hook does not wait on the session taking a prompt
-    if (prompt !== null) detach($, 'Telling the session', pointAtNotes($, prompt))
+    if (unread !== null) detach($, 'Telling the session', pointAtNotes($, unread))
     // a card let go of during the turn: the engine holds a queued prompt's turn until this hook has answered, so the next turn begins in the place this one tells
     await leaveOwed($, true)
     await reportTurnActivity($, 'idle')
