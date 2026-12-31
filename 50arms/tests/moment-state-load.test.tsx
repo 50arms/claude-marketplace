@@ -38,7 +38,7 @@ for (const surface of SURFACES) {
 
     for (const event of LEFT_EVENTS) {
       test(`an owed ${event}, which the bundle does not list, holds the main conversation with the reason, then the hold line, and stays owed`, async ($, on) => {
-        const d = await loaded($, on, { owed: { main: [event] } })
+        const d = await loaded($, on, { owed: { main: [owedAt(event)] } })
         toldHeld(d, await tool($), 'loading')
         await d.clock.advance(RETRY_WINDOW_MS + 1_000)
         toldHeld(d, await tool($), 'held')
@@ -59,7 +59,7 @@ for (const surface of SURFACES) {
 
     // CP-378: while an update waits the hold names the next compaction as the fix, so a compaction must end it
     for (const [left, seeded] of [
-      ['an owed event the bundle does not list', { owed: { main: ['session.start'] } }],
+      ['an owed event the bundle does not list', { owed: { main: [owedAt('session.start')] } }],
       ['an owed moment with no id', { owedMoments: [{ moment: 'compaction' }] }],
     ] as const) {
       test(`${left} goes with the conversation a compaction replaces: the new one is told its own texts`, async ($, on) => {
