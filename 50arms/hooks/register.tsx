@@ -6780,7 +6780,7 @@ async function onSubagentStop($: any, e: any, next: any) {
   detach($, '50 Arms shell-end report', reportShellEnds($, 'SubagentStop', e))
   // the finish is for the MAIN session that started the sub-agent: context a SubagentStop hook returns goes back to the stopping sub-agent and wakes it for a turn, and a message of
   // its own to the main session costs a turn per sub-agent. It is owed here and handed with the main session's next tool result or prompt (subagentStopEntries), one text for all that finished.
-  // Only a foreground sub-agent's stop is its finish (announcedBy): a background one's is its task notice (finishNoticeLabel), which the engine sends only when no work of its own is left.
+  // Only a foreground sub-agent's stop is its finish (announcedBy): a background one's is its task notice (finishNoticeLabel), which the engine sends only when no work it knows of is left (a start of the plugin's own it does not know, waitsForOwnStart).
   if (by === 'stop' && agent !== undefined && id !== null && (await signedInWithAgent($))) {
     const finished = await finishRecord($, id, agent, refs)
     await update($, finishedAgents, cur => [...cur, finished])
@@ -9207,7 +9207,7 @@ async function takeRetell($: any, key: string): Promise<Retell | null> {
 }
 
 // A sub-agent whose end the engine signalled is no context any more: its holds, kept or not, and its owed and retell texts end with it, and a hold that had passed the hold line is reported with its end.
-// The signals are a foreground agent's own stop, a direct background agent's final notice (which also ends the idle agents under it: the engine sends it only when it has no live background child), and the agent's eviction from `spawnedAgents`.
+// The signals are a foreground agent's own stop, a direct background agent's final notice (which also ends the idle agents under it: the engine sends it only when it has no live background child it knows of, and one sent while the agent waits for a start of the plugin's own ends nothing), and the agent's eviction from `spawnedAgents`.
 // An end only inferred (a nested agent whose parent stopped, a parent with no record) ends nothing: an agent still alive stays held and told, and a dead one leaves a small entry that its eviction ends.
 async function endAgentContext($: any, agentId: string, withChildren: boolean): Promise<void> {
   const ending = [agentId, ...(withChildren ? endedWithParent(await read($, spawnedAgents), agentId, await read($, runningAgents)) : [])]

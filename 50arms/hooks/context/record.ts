@@ -104,8 +104,8 @@ export function endedWithParent(agents: SpawnedAgents, id: string, running: read
 
 /**
  * What tells the main session that one of its own sub-agents finished. A background agent is announced by the engine's own final task notice
- * (`notice`): the engine sends one each time the agent stops with no live background children of its own, so it is the one signal that is
- * never an interim pause, and the stop hook (which fires at every turn's end, interim or not) must say nothing for it. A foreground agent has no
+ * (`notice`): the engine sends one each time the agent stops with no live background children it knows of, so it is an interim pause only
+ * while the agent waits for a start of the plugin's own, for which the engine keeps no task (`waitsForOwnStart`), and the stop hook (which fires at every turn's end, interim or not) must say nothing for it. A foreground agent has no
  * task notice (its result is the Agent call's answer), so its stop tells (`stop`). A nested agent's result goes to its parent, and an agent this
  * session never saw spawn cannot be placed: nobody (`null`).
  */
