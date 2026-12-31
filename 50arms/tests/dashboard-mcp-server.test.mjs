@@ -10,7 +10,7 @@ import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -656,9 +656,10 @@ describe("runRefresh: the detached refresh (DX-4235, DX-5314)", () => {
 });
 
 describe("the launcher process", () => {
-  /** Runs the real launcher. The registry seam points at a closed port so a background refresh never reaches the network. */
-  function run(extraEnv = {}) {
+  /** Runs the real launcher, in `cwd` when given. The registry seam points at a closed port so a background refresh never reaches the network. */
+  function run(extraEnv = {}, cwd = undefined) {
     return spawnSync(process.execPath, [LAUNCHER], {
+      cwd,
       input: "",
       encoding: "utf8",
       env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: dataDir, CLAUDE_PROJECT_DIR: env.CLAUDE_PROJECT_DIR, [REGISTRY_BASE_URL_ENV]: "http://127.0.0.1:9", ...extraEnv },
@@ -673,6 +674,33 @@ describe("the launcher process", () => {
     const result = run({ CLAUDE_PROJECT_DIR: sessionFolder(), DANXBOT_PLUGIN_DASHBOARD_URL: "https://50arms.sageus.ai", DANX_DASHBOARD_CREDENTIAL: "dispatch-secret" });
     assert.equal(result.status, 4, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), { url: "https://50arms.sageus.ai", cred: null, repo: null });
+  });
+
+  test("CP-396: a launcher started while its session stands in a card's worktree moves itself and its server to the session's project folder, so the worktree can be removed", () => {
+    recordAt("0.1.50");
+    const bin = installedBin(dataDir, "0.1.50");
+    mkdirSync(path.dirname(bin), { recursive: true });
+    // On Linux (the one test environment) a process's working directory is the link /proc/<pid>/cwd: the stub server reads its own and its launcher's.
+    writeFileSync(bin, `import("node:fs").then((fs) => { process.stdout.write(JSON.stringify({ server: fs.readlinkSync("/proc/self/cwd"), launcher: fs.readlinkSync("/proc/" + process.ppid + "/cwd") })); process.exit(4); });`);
+    const project = sessionFolder({ env: { DANXBOT_DASHBOARD_URL: "https://dash.example" } });
+    const worktree = path.join(project, ".claude", "worktrees", "CARD-1");
+    mkdirSync(worktree, { recursive: true });
+    const result = run({ CLAUDE_PROJECT_DIR: project }, worktree);
+    assert.equal(result.status, 4, result.stderr);
+    const projectReal = realpathSync(project);
+    assert.deepEqual(JSON.parse(result.stdout), { server: projectReal, launcher: projectReal });
+  });
+
+  test("CP-396: a session project folder that cannot be entered fails the start with ONE stderr line naming it, and starts no server", () => {
+    recordAt("0.1.50");
+    const bin = installedBin(dataDir, "0.1.50");
+    mkdirSync(path.dirname(bin), { recursive: true });
+    writeFileSync(bin, `process.stdout.write("server ran"); process.exit(4);`);
+    const missing = path.join(sessionFolder(), "gone");
+    const result = run({ CLAUDE_PROJECT_DIR: missing });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, `[50 Arms dashboard MCP] cannot move to the session's project folder ${missing} (ENOENT)\n`);
+    assert.equal(result.stdout, "");
   });
 
   test("a folder whose .mcp.json declares platform still gets the real server: the launcher has no standby mode", () => {
