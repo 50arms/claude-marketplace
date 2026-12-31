@@ -25,7 +25,6 @@ import { MAIN_CONVERSATION, RUNS_ON_UNKNOWN, callConversation, conversationOf, m
 import { announcedBy, changesPlanView, endedWithParent, endsByReport, endsRun, finishedAgentLabel, firstRunOver, heldOnlyByMessage, isEarlierRunsNotice, listedAlive, messageQueued, messageTaken, outlivesTurn, reportWaits, runStarted, spawnRecord, spawnedAfter, turnStopped, waitsForOwnWork, type SpawnedAgent } from './context/record'
 import type { FinishedAgent, SpawnedAgents } from './context/record'
 import { ENVIRONMENT_NODE, missingNodeLine } from './context/node'
-import { FOREGROUND_LOCK_TIMEOUT_MS, foregroundLockArgv, foregroundLockNotice, parseForegroundLockAnswer } from './context/foreground'
 import { taskNoticeOf } from './context/task-notice'
 import type { TaskNotice } from './context/task-notice'
 import { DISK_MEASURE_MS, MAIN_AGENT, NO_DISK_FACTS, diskDecision, diskFault, diskKey, diskNotice, freeSpaceArgv, hostKindOf, joinPath, parseFreeBytes, parseWindowsProfile } from './context/disk'
@@ -4396,7 +4395,6 @@ async function onSessionStart($: any, e: any, next: any) {
   resetPacing()
   dashboardAnswered = false
   detach($, 'Usage pacing', primePacing($))
-  detach($, 'Foreground lock timeout', applyForegroundLockTimeout($))
   detach($, 'Looking for the Node this machine names', tellMissingNode($))
   detach($, 'Plan refresh', refresh($, true).then(() => reportUsageNow($)).then(() => ensureReadyLoop($)).then(() => waitForMcp($)).then(() => ensureReadyLoop($)))
   // the relay does not wait for that load: it starts from the plan the session is on, and is looked for again while the read fails
@@ -4409,21 +4407,6 @@ async function onSessionStart($: any, e: any, next: any) {
     // once this hook has ended, so the courier is a loop no running hook started
     $.clock.after(0, () => detach($, 'Telling the session', runCourier($)))
   }
-}
-
-// At every session start, on Windows only, the live ForegroundLockTimeout is set to 0 (context/foreground.ts says why). Detached from the session start: the
-// PowerShell start costs time. A refused or failed call is told to the model once per start, never ignored.
-async function applyForegroundLockTimeout($: any): Promise<void> {
-  const argv = foregroundLockArgv(hostKindOf({ SystemDrive: await $.env.get('SystemDrive'), WSL_DISTRO_NAME: await $.env.get('WSL_DISTRO_NAME') }))
-  if (argv === null) return
-  let verdict: ReturnType<typeof parseForegroundLockAnswer>
-  try {
-    const run = await $.process.run(argv, { timeoutMs: FOREGROUND_LOCK_TIMEOUT_MS })
-    verdict = parseForegroundLockAnswer(run.exitCode, String(run.stdout), String(run.stderr))
-  } catch (err: any) {
-    verdict = { ok: false, reason: String(err?.message ?? err) }
-  }
-  if (!verdict.ok) await tellModel($, foregroundLockNotice(verdict.reason))
 }
 
 // Reasons after which the process is gone. `clear` and `resume` end THIS session but the process

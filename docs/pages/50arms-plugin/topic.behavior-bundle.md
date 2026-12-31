@@ -279,7 +279,6 @@ function, called with `{{slot:name}}` placeholders. The floor holds:
 - the unconfirmed line, the loading line and the hold lines;
 - the relay failure lines;
 - the revoked-key, sign-in and expired-permission notes;
-- the foreground-lock notice;
 - the disk check's fault lines;
 - the machine-registered note, told before any sign-in (DEC-3503);
 - the failure line that a failed report tells;
