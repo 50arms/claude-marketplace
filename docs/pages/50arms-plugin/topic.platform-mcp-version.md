@@ -155,6 +155,8 @@ PLAN-151 comment 31877: a path for an older platform server lives at most 24 hou
     the one set for it, and is absent for a sub-agent that takes a default.
   - The main conversation's are those of its latest `turn.step`, noted as the request starts
     (`noteStep`, `mainRunsOn`): nothing else gives a hook its effort before a call goes out.
+    This effort is the one the request asked for, so a limit that lowers it on the way out
+    is not seen. A gate reviewer is a sub-agent, so its round is not affected.
   - A value that cannot be read is left out, never guessed: before a conversation's first
     request, right after a hot reload of the plugin, for a workflow's agent (the list has
     none), or on a model that takes no effort.

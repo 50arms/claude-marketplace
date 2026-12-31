@@ -515,10 +515,9 @@ let eventsToastHeld = false
 async function api($: any, method: string, path: string, extra: ApiExtra = {}, server: string = SERVER): Promise<Api> {
   const { conversation: given, ...rest } = extra
   const conversation = server === SERVER ? callConversation(true, undefined, given) : null
-  const named = conversation === null ? {} : { conversation, ...runsOnKeys(await conversationRunsOn($, conversation)) }
   let res
   try {
-    res = await $.mcp.call(server, '50arms_api', { method, path, ...rest, background: true, ...named })
+    res = await $.mcp.call(server, '50arms_api', { method, path, ...rest, background: true, ...(conversation === null ? {} : { conversation }) })
   } catch (err: any) {
     const failed = await failedCall($, err)
     // the engine's "no connected MCP tool" is the server absent, a session with no key, or a sign-in whose tool list is still due: serverStanding tells them apart, and only the second is signed out
@@ -581,7 +580,8 @@ function tellCallNamingFault($: any, fault: string): void {
   $.ui.toast(text)
 }
 
-// What the main conversation's last model request ran on, noted as the request starts (`noteStep`), so before any call its response makes. Module state: a reload knows nothing until the next request,
+// What the main conversation's last model request ran on, noted as the request starts (`noteStep`), so before any call its response makes. The effort is the one the request asked for: a limit
+// that lowers it on the way out is not seen here, as it is in a sub-agent's `lastRequest`. Module state: a reload knows nothing until the next request,
 // and a call made in between names neither.
 let mainRunsOn: RunsOn = RUNS_ON_UNKNOWN
 
