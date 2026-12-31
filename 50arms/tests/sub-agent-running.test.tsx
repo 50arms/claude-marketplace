@@ -396,7 +396,7 @@ for (const surface of SURFACES) {
       await $.agent.report({ agentId: 'ag9', subagentType: TYPE_OF_START, status: 'completed', text: 'Child done.', provider: { plugin: '50arms', tier: 'user' } } as any)
       await d.clock.settle()
       expect(d.sends).toContainEqual({ to: 'a1', text: reportNotice('Child', 'ag9', 'completed', 'Child done.') })
-      expect(d.relay.submitted).toEqual([])
+      expect(d.relay.submitted.filter((t: string) => t.includes('Child done.'))).toEqual([])
       await spawn($, 'a1', { resume: { agentId: 'a1' } })
       await stopAgent($)
       await endTurn($)

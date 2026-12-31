@@ -174,7 +174,7 @@ for (const surface of SURFACES) {
   describe(`the sub-agent stop hook on ${surface}`, () => {
     const running = JSONL([call('t1', 'Bash', { command: 'make test', run_in_background: true }), result('t1', LAUNCH('b1'))])
     const clean = JSONL([call('t1', 'Bash', { command: 'ls' }), result('t1', 'x')])
-    const ENVELOPE = { agent_id: 'a1', session_id: 's1', agent_type: 'x', stop_hook_active: false }
+    const ENVELOPE = { agent_id: 'a1', session_id: 's1', agent_type: 'x', stop_hook_active: false, background_tasks: [] }
     const RECORDS = { a1: { description: 'Work', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: true, ownWorkLeft: false } }
     // what the sub-agent's last stop recorded: whether it left work of its own running
     const leftWork = (d: any) => d.stateWrites.filter((w: any) => w.key === 'spawnedAgents').at(-1)?.value.a1.ownWorkLeft
