@@ -6,7 +6,7 @@ summary: "How a plugin change is checked in a real session (live-check), how a c
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
-look_in: ["scripts", "50arms", ".danxbot/config"]
+look_in: ["scripts", "50arms", ".50arms"]
 why_it_matters: "A merged change ships to no consumer unless its plugin's version rose, and everything under 50arms/ except tests/ is installed on third-party machines. A hand-run publish, a merge or push to main by hand, a release size left at patch for a change running sessions cannot work with, or a card id in a shipped file each breaks a consumer or the landing process."
 rules:
   - "A card reaches main only through npm run deliver. Never merge a card branch into main, never run the finalize script's push and never push to main by hand."
@@ -74,7 +74,7 @@ never push to `main` by hand.
 
 `npm run batch-fix-done -- CARD=<fix job card id>` and `npm run add-worktree -- ID=<id>` are the
 same install commands for a red batch's fix job and a new worktree. All three run
-`scripts/50arms-command.sh` (a verbatim copy of the install's thin script), which finds the
+`.50arms/50arms-command.sh` (a verbatim copy of the install's thin script), which finds the
 install in the machine's record and fails naming `make record-install-location` when there
 is none.
 

@@ -90,8 +90,8 @@ test("the test check runs the scope's files, the whole suite for all, and nothin
 
 test("package.json: deliver, batch-fix-done and add-worktree run the one thin script", () => {
   const { scripts } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
-  for (const command of ["deliver", "batch-fix-done", "add-worktree"]) assert.equal(scripts[command], `bash scripts/50arms-command.sh ${command}`);
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, "scripts", "50arms-command.sh")));
+  for (const command of ["deliver", "batch-fix-done", "add-worktree"]) assert.equal(scripts[command], `bash .50arms/50arms-command.sh ${command}`);
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, ".50arms", "50arms-command.sh")));
 });
 
 test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anything else is rethrown", () => {

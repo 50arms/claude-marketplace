@@ -129,7 +129,7 @@ for (const surface of SURFACES) {
     describe('the repo command runs under the right bash with the session environment', () => {
       const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
       const bashJob = (d: any) => {
-        d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, worktree_command: ['bash', 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH={branch}'] } }
+        d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, worktree_command: ['bash', '.50arms/50arms-command.sh', 'add-worktree', 'BRANCH={branch}'] } }
         d.world.processes[GIT_BASH] = { stdout: `${WORKTREE_PATH}\n` }
         d.world.processes['bash'] = { stdout: `${WORKTREE_PATH}\n` }
       }
@@ -147,7 +147,7 @@ for (const surface of SURFACES) {
         await startSession($, d, surface)
         const r = await connect($, d)
         const at = d.runCalls.findIndex((argv: string[]) => argv[0] === GIT_BASH)
-        expect(d.runCalls[at]).toEqual([GIT_BASH, 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH=batch-fix'])
+        expect(d.runCalls[at]).toEqual([GIT_BASH, '.50arms/50arms-command.sh', 'add-worktree', 'BRANCH=batch-fix'])
         expect(d.runEnvs[at].CLAUDE_CODE_SESSION_ID).toBe(d.world.sessionId)
         expect(said(r)).toContain(WORKTREE_PATH)
       })
