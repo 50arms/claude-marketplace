@@ -1,7 +1,7 @@
 {
   "name": "50arms",
   "private": true,
-  "description": "Claude Code plugin set from 50 Arms. Distributed via GitHub marketplace (not npm). Releases ride the delivery runner: `make bump` raises the per-plugin .claude-plugin/plugin.json versions in the checked batch and `make deliver` brings this machine onto the merged commit; a version change is what triggers marketplace auto-update on every consumer.",
+  "description": "Claude Code plugin set from 50 Arms. Distributed via GitHub marketplace (not npm). Releases ride the delivery runner: `make bump` raises the per-plugin .claude-plugin/plugin.json versions in the checked batch and `make install-release` brings this machine onto the merged commit; a version change is what triggers marketplace auto-update on every consumer.",
   "scripts": {
     "test": "node scripts/test-in-container.mjs",
     "deliver": "bash scripts/50arms-command.sh deliver",
