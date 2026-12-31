@@ -1,4 +1,3 @@
-import { foregroundLockNotice } from '../context/foreground'
 import { diskFaultLine, floorsUnavailableLine } from '../context/disk'
 import { missingNodeLine } from '../context/node'
 import { STALE_MCP_FIX, delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
@@ -76,7 +75,7 @@ export const isLateLine = (text: string): boolean => LATE_OPENINGS.some(opening 
 
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
-// (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the foreground-lock notice, the disk
+// (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the disk
 // check's fault lines). Each is reported under `session.bind` (set once in `floorLines`).
 const slot = (name: string): string => `{{slot:${name}}}`
 
@@ -85,7 +84,7 @@ export type NoticeReason =
   | 'revoke_note' | 'revoke_note_failed'
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
   | 'permission_expired' | 'machine_registered'
-  | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable' | 'node_missing'
+  | 'report_failed' | 'disk_check_failed' | 'disk_floors_unavailable' | 'node_missing'
   | 'card_type_base'
 
 const NOTICES: { reason: NoticeReason; text: string }[] = [
@@ -106,7 +105,6 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   // told before any sign-in, when no bundle can be read, so it is plugin text and never a policy
   { reason: 'machine_registered', text: machineRegisteredNote(slot('code')) },
   { reason: 'report_failed', text: failureLine(slot('reason')) },
-  { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
   { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
   { reason: 'node_missing', text: missingNodeLine(slot('node_path')) },
