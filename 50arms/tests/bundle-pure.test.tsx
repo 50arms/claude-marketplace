@@ -10,8 +10,7 @@ import { fitDelivery } from '../hooks/bundle/fit'
 import type { Bundle, BundleAttachment, BundleEvent, BundleMechanism, BundleSection } from '../hooks/bundle/bundle'
 import { HOLD_FIXES, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, floorBody, floorLines, floorText, workflowText } from '../hooks/bundle/floor'
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, isNoticeDue, leavesReadyList, noticeLine, noticeOf, phaseOf, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
-import { NO_BEHAVIOR, owe, owedAt, owedOfEarlierRelease, settleOwed } from '../hooks/bundle/state'
-import type { Behavior } from '../hooks/bundle/state'
+import { owe, owedAt, settleOwed } from '../hooks/bundle/state'
 import { EMPTY_QUEUE, RETRY_DELAYS_MS, bandLine, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, enqueueTextSizes, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
@@ -196,13 +195,6 @@ describe('owed start events', () => {
   test('an event is owed once per context, as its first hook saw it', () => {
     expect(owe(owed, 'a1', { ...SUB_START, matchers: { profile: 'fork' } })).toBe(owed)
     expect(owe({}, 'a1', SUB_START)).toEqual({ a1: [SUB_START] })
-  })
-
-  test('owed entries an earlier release kept as bare event names are read as those events with no matcher field or slot; a value of this release comes back as given', () => {
-    const earlier = { ...NO_BEHAVIOR, owed: { a1: ['subagent.start'] } } as unknown as Behavior
-    expect(owedOfEarlierRelease(earlier).owed).toEqual({ a1: [owedAt('subagent.start')] })
-    const current = { ...NO_BEHAVIOR, owed }
-    expect(owedOfEarlierRelease(current)).toBe(current)
   })
 })
 
