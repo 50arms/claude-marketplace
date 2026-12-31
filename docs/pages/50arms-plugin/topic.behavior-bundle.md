@@ -134,9 +134,8 @@ computed texts for one mechanism into one entry.
 An entry over the mechanism's served `cap` is told as consecutive entries, each
 within the cap, in order and whole. Each cut falls at a line break where one is
 in reach (`splitText`, counted in characters, not bytes). No file is written and
-no pointer is told for it. A pointer a bundle names for this
-mechanism is ignored.
-This is the CP-197 rule.
+no pointer is told for it. A pointer a bundle names for this mechanism is
+ignored. This is the CP-197 rule.
 
 A sub-agent's first context (its `classic.SubagentStart` hook) is split the same
 way, within the same cap: EV-2207 measured it taking one 99,000-character entry,
