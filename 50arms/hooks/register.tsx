@@ -116,7 +116,7 @@ import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PEND
 import { DESIGNER_PROFILE, designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
 import { editInPlace, faultVerdict, isCheckedStart, isPlaceTaken, noteOwnMove, noteRefusedEntry, startFault, startInPlace, type CheckEnv } from './builder/guard'
 import { besideWith, besideWithout, cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
-import { CardTypes, HANDBACK_TOOL, endedCallerNotice, inTurnTold, inTurnUntold, isUnreported, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, owesReportTo, resumedRun, waitingNotice, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReport, type OwnStartReports } from './builder/card-type'
+import { CardTypes, HANDBACK_TOOL, inTurnTold, inTurnUntold, isUnreported, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, owesReportTo, resumedRun, waitingNotice, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
 import { TIP_QUESTION, changeQuestion, filesOf, filesQuestion, instructionFile, isConnected, textQuestion, textSizesItem, tipOf, type InstructionFile } from './reports/text-sizes'
@@ -191,7 +191,7 @@ const bootEngineId = atom({ plugin: '50arms', key: 'bootEngineId' } as const, nu
 const turn = atom({ plugin: '50arms', key: 'turn' } as const, IDLE as TurnState)
 // the sub-agents (named by description, id and brief cards) that finished and whose finish the main session has not been told yet: it rides the main loop's next tool result or prompt, one text however many finished.
 const finishedAgents = atom({ plugin: '50arms', key: 'finishedAgentRecords' } as const, [] as FinishedAgent[])
-// what the plugin owes the loops that made a start of its own (builder/card-type.ts): from the start until its report is told (or its caller is found gone). Kept here so a reload of the module loses none of it; the one step that removes an entry is `deliverOwnReports`.
+// what the plugin owes the main conversation for a start of its own, and a sub-agent for a run it resumed (builder/card-type.ts): from the start until its report is told (or its caller is found gone). Kept here so a reload of the module loses none of it; the one step that removes an entry is `deliverOwnReports`.
 const ownStartReports = atom({ plugin: '50arms', key: 'ownStartReports' } as const, {} as OwnStartReports)
 // the last time stamp handed to the model (a prompt's), which the next one counts its +delta and its date from.
 const lastStamp = atom({ plugin: '50arms', key: 'lastStamp' } as const, null as StampState)
@@ -4356,7 +4356,7 @@ async function onSessionStart($: any, e: any, next: any) {
   await update($, busy, () => [])
   await update($, modelPlan, () => null)
   await update($, connectHeld, () => null)
-  // the reports owed to the loops that made a start of the plugin's own survive a reload (their state does); a timer does not, so they are told again from here (after this hook: the session is not bound inside it)
+  // the reports the plugin owes (of its own starts and of resumed runs) survive a reload (their state does); a timer does not, so they are told again from here (after this hook: the session is not bound inside it)
   $.clock.after(0, () => detach($, 'Telling a sub-agent report', deliverOwnReports($)))
   // nor does the timer of a list of live sub-agents 50 Arms has not taken yet
   $.clock.after(0, () => detach($, LIVE_AGENTS_TASK, sendLiveAgents($)))
@@ -6552,7 +6552,7 @@ async function readWholeFile($: any, path: string): Promise<string> {
 // session's and holds none of its lines, so there is never a fallback to it). A missing path or an unreadable file is one toast and counts as nothing left. A file that does not exist is no fault: an agent that
 // wrote no transcript started nothing. A moved run's output file counts only when it exists.
 async function leavesOwnWork($: any, e: any): Promise<boolean> {
-  // asked inside an `update`: a `read` answers what stood as the stop's hook began. The report of a sub-agent it started or resumed that the plugin still owes it wakes it
+  // asked inside an `update`: a `read` answers what stood as the stop's hook began. The report of a sub-agent it resumed that the plugin still owes it wakes it
   if (typeof e.agent_id === 'string' && owesReportTo(await update($, ownStartReports, cur => cur), e.agent_id)) return true
   const path = e.agent_transcript_path
   if (typeof path !== 'string' || path === '') return ownWorkFault($, 'the SubagentStop event has no agent_transcript_path'), false
@@ -6564,7 +6564,7 @@ async function leavesOwnWork($: any, e: any): Promise<boolean> {
       // a path that cannot be looked up (a quote naming a path this host never had) is a file this host does not have
       if (await $.fs.exists(out).catch(() => false)) existing.add(out)
     }
-    // a start of the plugin's own sends the agent that made it no task notice, and a run that another agent resumed may send it none: both ends are in the record
+    // a run that another agent resumed since may send this one no task notice: that it is no longer this agent's is in the record
     const ended = Object.entries(await read($, spawnedAgents)).flatMap(([id, agent]) => (firstRunOver(agent) ? [id] : []))
     return openWork(lines, e.agent_id, existing, new Set(ended)).length > 0
   } catch (err: any) {
@@ -6781,7 +6781,7 @@ async function onSubagentStop($: any, e: any, next: any) {
   detach($, '50 Arms shell-end report', reportShellEnds($, 'SubagentStop', e))
   // the finish is for the MAIN session that started the sub-agent: context a SubagentStop hook returns goes back to the stopping sub-agent and wakes it for a turn, and a message of
   // its own to the main session costs a turn per sub-agent. It is owed here and handed with the main session's next tool result or prompt (subagentStopEntries), one text for all that finished.
-  // Only a foreground sub-agent's stop is its finish (announcedBy): a background one's is its task notice (finishNoticeLabel), which the engine sends only when no work it knows of is left (a start of the plugin's own it does not know, waitsForOwnStart).
+  // Only a foreground sub-agent's stop is its finish (announcedBy): a background one's is its task notice (finishNoticeLabel), which the engine sends only when no work it knows of is left (it does not know of a run the sub-agent resumed, waitsForResumedRun).
   if (by === 'stop' && agent !== undefined && id !== null && (await signedInWithAgent($))) {
     const finished = await finishRecord($, id, agent, refs)
     await update($, finishedAgents, cur => [...cur, finished])
@@ -6820,18 +6820,18 @@ async function noteResume($: any, to: string, text: unknown): Promise<void> {
 async function finishNoticeLabel($: any, notice: TaskNotice | null): Promise<FinishedAgent[]> {
   if (notice === null || notice.interim) return []
   const agent = (await read($, spawnedAgents))[notice.taskId]
-  if (announcedBy(agent) !== 'notice' || agent === undefined || isEarlierRunsNotice(agent, notice.toolUseId) || (await waitsForOwnStart($, notice.taskId))) return []
+  if (announcedBy(agent) !== 'notice' || agent === undefined || isEarlierRunsNotice(agent, notice.toolUseId) || (await waitsForResumedRun($, notice.taskId))) return []
   return endBackgroundAgent($, notice.taskId, agent)
 }
 
-// Whether a sub-agent ended its turn to wait for a start of the plugin's own. The engine keeps no task for that start, so its notice for the waiting sub-agent reads as final; the run goes on, since the awaited report resumes it.
-async function waitsForOwnStart($: any, id: string): Promise<boolean> {
+// Whether a sub-agent ended its turn to wait for a run it resumed. The engine does not know that it waits, so its notice for the waiting sub-agent reads as final; the run goes on, since the awaited report resumes it.
+async function waitsForResumedRun($: any, id: string): Promise<boolean> {
   return waitsForOwnWork((await read($, spawnedAgents))[id]) && owesReportTo(await read($, ownStartReports), id)
 }
 
 // What the main session is told beside such a notice, which says only that the sub-agent completed
 async function waitLines($: any, notice: TaskNotice | null): Promise<string[]> {
-  if (notice === null || notice.interim || !(await waitsForOwnStart($, notice.taskId))) return []
+  if (notice === null || notice.interim || !(await waitsForResumedRun($, notice.taskId))) return []
   return [waitingNotice((await read($, spawnedAgents))[notice.taskId]?.description ?? '', notice.taskId, '')]
 }
 
@@ -6914,7 +6914,7 @@ async function startOwing($: any, resumed: { run: string; owed: Omit<OwnStartRep
 // Tells each owed report of a start of the plugin's own, or of a run a sub-agent resumed, oldest first, one pump at a time. A report is DELIVERED when the engine call that carries it is made (as the relay's events are): it leaves `$.state` then, so a reload
 // of the plugin neither strands it nor tells it twice, and the pump does not wait for a prompt that settles only when the turn ends. A report to the main conversation that the session then refuses is put back (after the ones now owed)
 // and tried again. A send to a calling sub-agent that fails, or a caller list that cannot be read, leaves that report where it is for the next try and holds no other report back. A failure is shown once however often it is tried again.
-// A calling sub-agent that has ended is sent nothing, since a message would resume it: its report comes whole to the main conversation instead. One that ended its turn to wait for this report is sent it: the resume is what it waits for.
+// A calling sub-agent that has ended is sent nothing, since a message would resume it. One that ended its turn to wait for this report is sent it: the resume is what it waits for.
 function deliverOwnReports($: any): Promise<void> {
   if (ownReportPump !== null) return ownReportPump
   ownReportPump = (async () => {
@@ -6923,17 +6923,14 @@ function deliverOwnReports($: any): Promise<void> {
       for (let owed = await nextOwedReport($, failed); owed !== null; owed = await nextOwedReport($, failed)) {
         const { run } = owed
         try {
-          const { to, resumedBy } = owed.entry
-          // nobody waits for this resumed run any more, and Claude Code told its end to the main conversation
-          const isCallerRunning = to !== null && (await callerRuns($, to))
-          if (to !== null && resumedBy !== undefined && !isCallerRunning) {
-            await update($, ownStartReports, cur => ownReportSettled(cur, run))
-            continue
-          }
-          if (to !== null && isCallerRunning) {
-            reportSends.add(to)
-            const sent = await $.session.send({ to: { agentId: to }, text: owed.notice }).finally(() => reportSends.delete(to))
-            if (sent?.isDelivered !== true) throw new Error(`the report of ${run} to ${to} was not delivered (${sent?.reason ?? 'no reason given'})`)
+          const { to } = owed.entry
+          if (to !== null) {
+            // with its caller ended, nobody waits for this resumed run any more, and Claude Code told its end to the main conversation
+            if (await callerRuns($, to)) {
+              reportSends.add(to)
+              const sent = await $.session.send({ to: { agentId: to }, text: owed.notice }).finally(() => reportSends.delete(to))
+              if (sent?.isDelivered !== true) throw new Error(`the report of ${run} to ${to} was not delivered (${sent?.reason ?? 'no reason given'})`)
+            }
             await update($, ownStartReports, cur => ownReportSettled(cur, run))
             continue
           }
@@ -6942,7 +6939,7 @@ function deliverOwnReports($: any): Promise<void> {
           const asNote = useActiveTurn(true, (await update($, turn, cur => cur)).isRunning)
           // the call is made here (a prompt's own promise settles when the turn ends): the report is delivered, and watched for a refusal. A settling write that fails after the call leaves the report owed, so the next try
           // tells it again and its refusal goes unwatched: the one repeat, as the relay's after a reload between its call and its cursor write.
-          const { done } = await issueLine($, to === null ? owed.notice : endedCallerNotice(to, owed.notice), asNote)
+          const { done } = await issueLine($, owed.notice, asNote)
           await update($, ownStartReports, cur => ownReportSettled(cur, run))
           void done.then(failure => (failure === null ? void toldFailures.delete(REFUSED_REPORT) : refusedOwnReport($, owed, failure))).catch(err => lostOwnReport($, owed, err))
         } catch (err: any) {
@@ -6973,7 +6970,7 @@ function lostOwnReport($: any, owed: OwedReport, err: unknown): void {
   detach($, `A sub-agent report was lost (${owed.run})`, Promise.reject(new Error(`the report of sub-agent ${owed.run} ("${owed.entry.description}") was refused by the session and could not be put back (${errMessage(err)}), so it is lost: ${owed.notice.slice(0, FAILURE_TOAST_MAX)}`)))
 }
 
-// whether the sub-agent that made a call still runs (a message to one that ended would resume it), or waits for work of its own; a list that cannot be read is a failure, tried again
+// whether the sub-agent that resumed a run still runs (a message to one that ended would resume it), or waits for work of its own; a list that cannot be read is a failure, tried again
 async function callerRuns($: any, agentId: string): Promise<boolean> {
   let waits = false
   // read inside an `update`, so it is the state as it stands now
@@ -7448,7 +7445,7 @@ function cardTypeEnv($: any): CardTypeEnv {
     },
     warn: (text: string) => void $.ui.toast(`${CARD_TYPE_FAULT}: ${text}`),
     designerCheck: async (call, hints) => {
-      const refused = await designerCallCheck(pacingEnv($, null), call, async () => hints, typeof call.agentId === 'string' ? call.agentId : undefined)
+      const refused = await designerCallCheck(pacingEnv($, null), call, async () => hints)
       return refused === null ? null : { deny: refused.reason }
     },
     // signed in: the session's dashboard server lists the tools of a session with a key (or its list cannot be read, which the call itself would say)
@@ -9323,7 +9320,7 @@ async function takeRetell($: any, key: string): Promise<Retell | null> {
 }
 
 // A sub-agent whose end the engine signalled is no context any more: its holds, kept or not, and its owed and retell texts end with it, and a hold that had passed the hold line is reported with its end.
-// The signals are a foreground agent's own stop, a direct background agent's final notice (which also ends the idle agents under it: the engine sends it only when it has no live background child it knows of, and one sent while the agent waits for a start of the plugin's own ends nothing), and the agent's eviction from `spawnedAgents`.
+// The signals are a foreground agent's own stop, a direct background agent's final notice (which also ends the idle agents under it: the engine sends it only when it has no live background child it knows of, and one sent while the agent waits for a run it resumed ends nothing), and the agent's eviction from `spawnedAgents`.
 // An end only inferred (a nested agent whose parent stopped, a parent with no record) ends nothing: an agent still alive stays held and told, and a dead one leaves a small entry that its eviction ends.
 async function endAgentContext($: any, agentId: string, withChildren: boolean): Promise<void> {
   const ending = [agentId, ...(withChildren ? endedWithParent(await read($, spawnedAgents), agentId, await read($, runningAgents)) : [])]
@@ -9421,7 +9418,7 @@ async function startAgent($: any, e: any, next: any): Promise<any> {
   // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
   const started = await spawnGuard(env)(e, x => startOwing($, resumed, () => cardTypes.onSpawn(x, next)))
   if (started.deny === undefined) {
-    // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
+    // a start of the plugin's own: its first report is owed to the main conversation (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
     // Whether the start has already reported is asked inside the write, the same step the report's own write takes, so a report that lands first (and may already be told) is never followed by a fresh entry.
     if (typeof started.agentId === 'string' && started.agentId !== '') {
       const agentId = started.agentId
@@ -9436,7 +9433,7 @@ async function startAgent($: any, e: any, next: any): Promise<any> {
       await update($, agentBriefs, cur => briefSpawned(cur, agentId, e.prompt))
       let evicted: string[] = []
       await update($, spawnedAgents, cur => {
-        const spawned = spawnRecord({ description, background: e.background === true, direct: parent === null, parent, isOwnStart: cardTypes.ownStart(e) !== null, callId: e.tool_use_id }, e.resume !== undefined, cur[agentId])
+        const spawned = spawnRecord({ description, background: e.background === true, direct: parent === null, parent, callId: e.tool_use_id }, e.resume !== undefined, cur[agentId])
         const after = spawnedAfter(cur, agentId, spawned)
         evicted = after.evicted
         return after.agents
@@ -9560,7 +9557,7 @@ export const register: Register = (on, options) => {
       first = received.first
       return received.next
     })
-    // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and one made from a sub-agent, whose notice goes to that sub-agent, by its report
+    // the end of a later run is the engine's to tell, with a task notice: the main session's own start is finished by it (finishNoticeLabel), and a run another sub-agent resumed, whose notice goes to that sub-agent, by its report
     if (!waits && (first || (agent !== undefined && endsByReport(agent)))) {
       // the finish is recorded before the report is told, so the `Finished:` line rides with it: beside the same tool result in a running turn, on the report's own prompt in an idle session
       try {

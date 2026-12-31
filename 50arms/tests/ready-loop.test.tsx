@@ -516,7 +516,7 @@ describe('the ready-agent loop', () => {
     })
 
     describe('CP-426: sub-agents that hold an agreed clear', () => {
-      const RECORD = { description: 'Review the search box', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: false }
+      const RECORD = { description: 'Review the search box', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ownWorkLeft: false }
       const WAITING = { ...RECORD, messageWaiting: true }
       const listed = (status: string, ids = ['a1']) => ids.map(id => ({ id, type: 'general-purpose', description: RECORD.description, status }))
       const running = (d: any): string[] => d.stateWrites.filter((w: any) => w.key === 'runningAgents').at(-1)?.value ?? ['a1']
