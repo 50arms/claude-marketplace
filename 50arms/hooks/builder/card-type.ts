@@ -401,9 +401,6 @@ export class CardTypes {
 
   // `agent.offer`: the model is never offered a registered type; a resume of an agent of it is (the engine gives that resume a task of its own). Null for a type that is no one's.
   offered(agent: string, resuming: boolean): boolean | null {
-    // a start of the plugin's own from a sub-agent is checked against the offers, unlike one from the main conversation
-    const start = this.starts.get(agent)
-    if (start !== undefined && start.parent !== null && start.agentId === null) return true
     return [...this.types.values()].some(t => t.agent === agent) ? resuming : null
   }
 
