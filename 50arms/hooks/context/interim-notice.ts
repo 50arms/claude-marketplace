@@ -17,12 +17,15 @@ export type HeldNotice = { taskId: string; text: string; heldAt: number }
 
 export type TaskNotice = { taskId: string; interim: boolean }
 
+// Whether a task notification's text says the sub-agent only waits for work of its own.
+export const isInterimNotice = (text: string): boolean => new RegExp(`<note>[^<]*${INTERIM_NOTE}[^<]*</note>`).test(text)
+
 // The notice a `prompt.submit` carries, or null when it is not a task notification or names no task (it then reaches the model as it is).
 export function taskNoticeOf(origin: { kind?: unknown } | undefined, text: string): TaskNotice | null {
   if (origin?.kind !== 'task-notification') return null
   const taskId = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(text)?.[1]
   if (taskId === undefined) return null
-  return { taskId, interim: new RegExp(`<note>[^<]*${INTERIM_NOTE}[^<]*</note>`).test(text) }
+  return { taskId, interim: isInterimNotice(text) }
 }
 
 // What a notice does to the held ones. An interim notice is held (a second one for the same task replaces the text and keeps the first's clock, so the

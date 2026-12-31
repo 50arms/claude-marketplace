@@ -77,8 +77,9 @@ once it sees that an agent stopped while it holds work it can do. The checks tha
 here could not see a card a sub-agent worked, so they told a session in turn to release a
 card and to dispatch it again.
 
-A sub-agent's stop is another matter: `hooks/reports/bg-wait-guard.ts` still refuses one
-that would lose the result of a background command the sub-agent started.
+A sub-agent's stop is never refused either (CP-444). One that ends its turn while background
+work of its own still runs simply waits: the end of that work wakes it. The plugin only
+records that it waits ("When a sub-agent's run ends" below).
 
 ## The reports themselves
 
@@ -170,34 +171,44 @@ an agent that stays idle; a lost turn end keeps an idle agent's place taken. So 
 
 50 Arms counts a sub-agent as working while its row is open (DEC-4357), and the plugin
 counts it in `runningAgents` for the same time. The turn's end is not always the run's
-end: a background sub-agent may end a turn while a command of its own still runs, whose
-end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEnded` in
+end: a background sub-agent may end a turn while a command or a sub-agent of its own still
+runs, whose end wakes it. `outlivesTurn` (`hooks/context/record.ts`) decides, and `noteRunEnded` in
 `register.tsx` closes both.
 
 | Sub-agent | Its run ends |
 | --- | --- |
 | foreground, another agent's background one the engine started, or one this session never saw spawn | at each turn's end |
 | background, started by the engine for the main session, or resumed | at its final task notice |
-| background, started by the plugin itself (a structured brief) | at its first report; when its stop left a command of its own running, at the end of a later turn: at its final task notice, or at that turn's report when another sub-agent started it |
+| background, started by the plugin itself (a structured brief) | at its first report; when its stop left work of its own running, at the end of a later turn: at its final task notice, or at that turn's report when another sub-agent started it |
 | any, whose turn failed or was interrupted | at that turn's end |
 
 - The engine gives the first run of a start of the plugin's own no task, so no notice
-  comes for its first stop, and its report comes there even while its own command runs
-  (EV-2649). So the stop records what it left (`ownWorkLeft`, the guard's `left_behind`
-  verdict), and a report that follows such a stop is no end (`reportWaits`): the row stays
+  comes for its first stop, and its report comes there even while its own work runs
+  (EV-2649). So the stop records what it left (`ownWorkLeft`), and a report that follows such a stop is no end (`reportWaits`): the row stays
   open and the session is told of a wait, not a finish (CP-415; see "What the plugin owes such a start"
   on `topic.card-worktree-and-subagents`).
-- That verdict is only as good as the guard's read of the sub-agent's transcript. One
-  `$.fs.read` answers at most 4 MiB and refuses a larger file whole, and the transcript of
-  a long-running sub-agent is larger, so the guard reads it in ranges (`readWholeFile`).
-  Before that it skipped its check on each of the six real cases (CP-415).
+- `hooks/reports/own-work.ts` decides it from the sub-agent's own transcript: a background
+  command or a sub-agent it started is open until its completion notice is there and the
+  model was asked for a message after it, or until a `TaskStop` of its id. Reading its output
+  or naming its id closes nothing. A sub-agent the plugin itself started sends its caller no
+  such notice, so its end is read from the plugin's record (`runEnded`).
+- Claude Code keeps no task for a start of the plugin's own, so its notice for a sub-agent
+  that waits for one reads as final. While the plugin still owes that sub-agent the report
+  (`owesReportTo`), such a notice ends nothing: the session is told of a wait, and the
+  report resumes the sub-agent (`waitsForOwnStart`, CP-444).
+- The answer is only as good as that read. One `$.fs.read` answers at most 4 MiB and refuses
+  a larger file whole, and the transcript of a long-running sub-agent is larger, so it is read
+  in ranges (`readWholeFile`). Before that the check was skipped on each of the six real cases
+  (CP-415). A transcript that cannot be read counts as nothing left, with one toast.
+- Nearly every stopped sub-agent is woken by its command: 62 of 65 commands did (EV-3625). For
+  the rest, the session was told at that stop that the sub-agent waits, with what it wrote.
 - No end counts while a message waits for the sub-agent, since the engine resumes it with
   that message (`topic.plugin-own-texts`). A message that never reaches it would keep the
   run open for good, so a look of the ready loop ends such a run from the engine's own list
   of sub-agents (CP-426; "A sub-agent held only by a message" on `topic.ready-loop`).
 - An agent pushed out of the spawn record (the newest 200 are kept) ends there.
 
-Tests: `50arms/tests/sub-agent-running.test.tsx`.
+Tests: `50arms/tests/sub-agent-running.test.tsx`, `50arms/tests/own-work.test.tsx`.
 
 ### What the person typed (CP-366, CP-410)
 

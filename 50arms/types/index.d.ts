@@ -444,8 +444,6 @@ declare module 'claude-code' {
       readyShells: string[]
       // how each of those shells started, by its task id, for the text that names the ones holding the clear
       shellStarts: Record<string, ShellStart>
-      // Each stopping sub-agent's refusals in a row by the background-wait guard (see Counts in hooks/reports/bg-wait-guard.ts), per `<session>-<agent>`.
-      bgWaitCounts: Record<string, { n: number; calls: number }>
       // the last time stamp handed to the model (see StampState): the next one counts its +delta and its date from it.
       lastStamp: StampState
       // the sub-agents that finished and whose finish the main session has not been told yet: it rides the main loop's next tool result or prompt, one text however many finished.
