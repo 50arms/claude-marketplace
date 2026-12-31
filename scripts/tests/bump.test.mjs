@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { bump, changedPlugins, withVersion } from "../bump.mjs";
+import { TEXT_DATES_FILE, bump, changedPlugins, withVersion } from "../bump.mjs";
 import { raise } from "../lib/marketplace.mjs";
 
 const BUMP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bump.mjs");
@@ -184,4 +184,18 @@ test("a manifest with its own formatting is raised byte for byte except the vers
   git(dir, "commit", "-qam", "change a");
   bump(dir, "patch");
   assert.equal(fs.readFileSync(file, "utf8"), odd.replace("1.2.3", "1.2.4"));
+});
+
+test("a changed plugin's text dates become the time of each listed file's last commit", () => {
+  const dir = scratch();
+  const record = path.join(dir, "a", TEXT_DATES_FILE);
+  fs.mkdirSync(path.dirname(record), { recursive: true });
+  fs.writeFileSync(record, "export const D = {\n  'file.txt': '2020-01-01T00:00:00.000Z',\n} as const\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "record");
+  fs.writeFileSync(path.join(dir, "a", "file.txt"), "two\n");
+  git(dir, "commit", "-qam", "change a");
+  const changed = new Date(git(dir, "log", "-1", "--format=%cI", "--", "a/file.txt")).toISOString();
+  bump(dir, "patch");
+  assert.equal(fs.readFileSync(record, "utf8"), `export const D = {\n  'file.txt': '${changed}',\n} as const\n`);
 });

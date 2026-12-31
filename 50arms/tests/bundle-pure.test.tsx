@@ -12,7 +12,7 @@ import { HOLD_FIXES, REPORTED_ON, SIGN_IN_INVITATION, TOLD_ON, WORKFLOW_FLOORS, 
 import { RETRY_WINDOW_MS, failureOf, holdOn, holdReport, isNoticeDue, leavesReadyList, noticeLine, noticeOf, phaseOf, release, reportStepOf, timeoutFailure } from '../hooks/bundle/hold'
 import { NO_BEHAVIOR, owe, owedAt, owedOfEarlierRelease, settleOwed } from '../hooks/bundle/state'
 import type { Behavior } from '../hooks/bundle/state'
-import { EMPTY_QUEUE, RETRY_DELAYS_MS, bandLine, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, hasFloorPending, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
+import { EMPTY_QUEUE, RETRY_DELAYS_MS, bandLine, dueRequests, enqueueDelivery, enqueueFloor, enqueueHold, enqueueTextSizes, hasFloorPending, isUnknownKind, settleFailure, settleOk, toTell, deliveryItem } from '../hooks/bundle/reports'
 
 const V1 = 'a'.repeat(64)
 const V2 = 'b'.repeat(64)
@@ -626,6 +626,29 @@ describe('the report queue', () => {
     const again = settleFailure(failed.queue, [2], 400, 'no', 0, '0.17.167')
     expect(again.loud).toHaveLength(1)
     expect(again.queue.entries).toEqual([])
+  })
+
+  test('the text sizes go in a request of their own, and only the newest are kept pending', () => {
+    let q = enqueueDelivery(EMPTY_QUEUE, delivery(1), 'main', 0)
+    q = enqueueTextSizes(enqueueTextSizes(q, { kind: 'text_sizes', n: 1 }, 0), { kind: 'text_sizes', n: 2 }, 0)
+    expect(dueRequests(q, 0).map(r => r.body)).toEqual([{ reports: [delivery(1)] }, { reports: [{ kind: 'text_sizes', n: 2 }] }])
+  })
+
+  // the words 50 Arms refused the kind with before it listed text sizes
+  const UNKNOWN_KIND = { error: 'plugin_report_invalid', message_values: { index: 0, why: 'kind is not delivery, hold or report_failed' } }
+
+  test('text sizes refused by a 50 Arms that does not know the kind are dropped with nothing told, shown or reported', () => {
+    const s = settleFailure(enqueueTextSizes(EMPTY_QUEUE, { kind: 'text_sizes' }, 0), [1], 400, 'refused', 5, '0.17.167', isUnknownKind(UNKNOWN_KIND))
+    expect(s.loud).toEqual([])
+    expect(s.queue.entries).toEqual([])
+    expect(bandLine(s.queue)).toBeNull()
+  })
+
+  test('text sizes refused for any other cause fail loudly', () => {
+    const malformed = { ...UNKNOWN_KIND, message_values: { index: 0, why: 'chars is not a character count' } }
+    const s = settleFailure(enqueueTextSizes(EMPTY_QUEUE, { kind: 'text_sizes' }, 0), [1], 400, 'refused', 5, '0.17.167', isUnknownKind(malformed))
+    expect(bandLine(s.queue)).toContain('text_sizes report failed')
+    expect(s.queue.entries.map(e => e.what)).toEqual(['report_failed report'])
   })
 
   test('a failed floor send follows the same bound', () => {

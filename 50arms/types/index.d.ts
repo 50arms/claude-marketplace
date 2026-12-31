@@ -252,7 +252,7 @@ export type Hold = {
 
 export type Holds = Record<string, Hold>
 
-export type ReportWhat = 'delivery report' | 'hold report' | 'report_failed report' | 'floor send'
+export type ReportWhat = 'delivery report' | 'hold report' | 'report_failed report' | 'text_sizes report' | 'floor send'
 
 export type Item = Record<string, unknown>
 

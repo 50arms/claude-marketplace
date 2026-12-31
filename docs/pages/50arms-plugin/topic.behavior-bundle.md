@@ -337,7 +337,7 @@ context's next prompt or tool result tells the rest.
 ## Reports to the dashboard
 
 Reports are sent in the background by `flushReports` (`reports.ts`). A hook
-never awaits them. There are three kinds:
+never awaits them. There are four kinds:
 
 - `kind: "delivery"`: each delivery of a text.
 - `kind: "hold"`: each hold. An open report is sent only for a hold that 50 Arms
@@ -347,6 +347,9 @@ never awaits them. There are three kinds:
   refusal (400, 428) quoted as the reason. Any other failure says only its status, or `no
   answer`: its words can be the machine's, and stay in the session (CP-413).
 
+- `kind: "text_sizes"`: the sizes of the repo's instruction files and of the
+  plugin's own texts (see "The text sizes" below).
+
 They go to `POST /api/plan-sessions/me/behavior-events`. A failed report is kept
 in `$.state`, so a hot reload keeps it. It is retried at 1, 2 and 4 minutes. It is
 never retried after a 400 or 428. Then it fails loudly: the context is told once,
@@ -354,6 +357,33 @@ and the band shows the failure until a later report is sent. That later report a
 lets a new failure be told again. The `report_failed` itself does neither, since it
 only records the failure (CP-212). No report delays a hook. The plugin's own writes
 sign nothing (DX-7947, acceptance criterion 76319).
+
+## The text sizes
+
+50 Arms lists the size of every text agents are sent (PLAN-202 GOAL-2). Two kinds
+it cannot see: the instruction files of a connected repo, which Claude Code loads
+from the checkout, and the plugin's own texts. `reportTextSizes` sends their sizes,
+never a text, once in a session, from the first load that finds it signed in with
+its agent (CP-440).
+
+- The item is `{kind: "text_sizes", repo, plugin_version, measured_at, texts}`, each
+  text `{kind, name, chars, changed_at}`. `kind` is `instruction_file` (the root
+  `CLAUDE.md` and every file under `.claude/rules`, named by its path in the repo) or
+  `plugin_text`. `chars` counts Unicode characters.
+- The repo is the connected one whose GitHub address is the checkout's `origin`. A
+  checkout of any other repo reports nothing.
+- An instruction file's `changed_at` is its last commit, or the time it was written
+  when it is not committed as it stands.
+- The plugin's own texts are the floor set and those listed in
+  `hooks/reports/own-texts.ts`: every line, note and refusal the plugin words for an
+  agent, sized with a placeholder where a session's value goes. Add a new one there.
+- An installed plugin has no git history, so a plugin text's `changed_at` is the last
+  commit of the file that holds it, which `make bump` writes into
+  `hooks/reports/own-text-dates.ts` at each release.
+- A 50 Arms that does not know the kind refuses it (`isUnknownKind`). That refusal
+  alone is dropped with nothing shown; any other fails loudly like every report.
+
+The tests are `50arms/tests/text-sizes.test.tsx`.
 
 ## Telling a text outside its own hook
 
