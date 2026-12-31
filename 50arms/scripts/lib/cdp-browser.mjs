@@ -2,7 +2,7 @@
 // The plugin ships no node_modules, so Playwright is not resolvable from it; Node 22's built-in
 // WebSocket plus an installed Chromium-family browser is all a capture needs.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
@@ -11,6 +11,8 @@ export const POLL_MS = 100;
 /** How long the last probe of a wait, which may start at its deadline, has to answer. */
 const LAST_PROBE_MS = 1000;
 export const PROFILE_PREFIX = "50arms-capture-";
+/** The browser's own temporary folder, inside its profile so that it is deleted with it. */
+const BROWSER_TEMP = "temp";
 /** Windows holds a profile's files briefly after the browser exits (Crashpad); rmSync retries EBUSY/EPERM/ENOTEMPTY with this. */
 const RM_RETRY = { maxRetries: 10, retryDelay: 200 };
 const STDERR_TAIL_CHARS = 2000;
@@ -175,6 +177,17 @@ async function stopBrowser(child, exited, exitWaitMs) {
 }
 
 /**
+ * The browser's environment. On Windows Chrome downloads packages of its own into the temporary folder and leaves
+ * them there when it is stopped, so it gets one of its own. TMPDIR stays as it is: Chrome puts a socket there on macOS and
+ * Linux, and a longer folder can take that socket's path over the system's length limit.
+ */
+function browserEnv(profile) {
+  const temp = path.join(profile, BROWSER_TEMP);
+  mkdirSync(temp);
+  return { ...process.env, TEMP: temp, TMP: temp };
+}
+
+/**
  * Launches a headless browser on a throwaway profile, drawing at `dpr`; returns a page session and a close().
  * Whatever fails, and on SIGINT/SIGTERM, the browser is killed and the profile removed.
  */
@@ -222,7 +235,7 @@ export async function launchPage(executable, timeoutMs, dpr) {
         `--force-device-scale-factor=${dpr}`,
         "about:blank",
       ],
-      { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
+      { stdio: ["ignore", "ignore", "pipe"], windowsHide: true, env: browserEnv(profile) },
     );
     let spawnError = null;
     child.stderr.on("data", (d) => (stderrTail = (stderrTail + d).slice(-STDERR_TAIL_CHARS)));
