@@ -1,5 +1,5 @@
 /**
- * CP-192 (DX-8553; DEC-3938, DEC-3941 to DEC-3947): this repo's client of the machine's one test box (the `danxbot-test-runner` daemon of the danxbot repo), which admits every test run of every repo of the project so none competes for the
+ * CP-192 (DX-8553; DEC-3938, DEC-3941 to DEC-3947): this repo's client of the machine's one test box (the `50arms-test-runner` daemon of the danxbot repo), which admits every test run of every repo of the project so none competes for the
  * machine outside its queue (dan, DEC-3916). This repo keeps its own test image and starts its own container per run (DEC-3938); what it takes from the box is admission and a size. The wire is written on danxbot's docs page `topic.testing`
  * ("Another repo's test run asks the box through its own entry"); this file is its client, no shared package (DEC-3946), so a difference between it and the box is caught by the exact version check on the first run.
  *
@@ -11,17 +11,17 @@ import http from "node:http";
 /** The version of the box's entry for other repos' runs (`EXTERNAL_RUN_PROTOCOL_VERSION` in danxbot's `src/test-slot/protocol.mjs`): checked exactly by the box, never moved with its other versions (DEC-3945). */
 export const EXTERNAL_RUN_PROTOCOL_VERSION = 1;
 /** The box's container, the port its daemon answers on inside it, and the network its container and every run's container share (`BOX_NAME`, `DAEMON_PORT`, `TEST_NETWORK` of danxbot's `src/test-slot`). */
-export const BOX_NAME = "danxbot-test-runner";
+export const BOX_NAME = "50arms-test-runner";
 export const BOX_DAEMON_PORT = 7358;
-export const BOX_NETWORK = "danxbot-test-net";
+export const BOX_NETWORK = "50arms-test-net";
 /** The two variables the runner gives its container: where the box is and which run's hold to open. */
 export const BOX_HOST_ENV = "TEST_BOX_HOST";
 export const BOX_RUN_ID_ENV = "TEST_BOX_RUN_ID";
 /** The one command this repo's tests run through, named by every refusal. */
 export const TEST_COMMAND = "npm test [-- <test files>]";
 
-/** The class of the landing runner's check (`BATTERY_POOL_CLASS`), the first in the box's queue, which the landing runner names in `POOL_CLASS_ENV` and an agent's shell never asks (DEC-3906, DEC-4350). */
-export const BATTERY_CLASS = "lander-battery";
+/** The class of the delivery runner's check (`BATCH_CHECK_BATTERY_POOL_CLASS` of danxbot), the first in the box's queue, which the delivery runner names in `POOL_CLASS_ENV` and an agent's shell never asks (DEC-3906, DEC-4350). */
+export const BATTERY_CLASS = "batch-check-battery";
 export const BUILDER_CLASS = "builder";
 export const POOL_CLASS_ENV = "DANXBOT_TEST_POOL_CLASS";
 /** The variables that name an agent's shell: a session's and a dispatched agent's (`AGENT_SHELL_ENV_NAMES` of danxbot's `src/test-pool/agent-shell.mjs`). */
@@ -38,15 +38,18 @@ export const SUITE = Object.freeze({ repo: "claude-plugins", suite: "plugin", me
 export class BoxError extends Error {}
 
 /**
- * The class this run queues in: `lander-battery` when the environment names it (the landing runner's check), else `builder`. A run whose environment names an agent's shell and the landing class is refused before it asks, as the box's own
+ * The class this run queues in: `batch-check-battery` when the environment names it (the delivery runner's check), `builder` when it names that or none; any other name is refused. A run whose environment names an agent's shell and the batch check class is refused before it asks, as the box's own
  * client refuses it (DEC-3906): such a run would jump every builder's place in the one queue.
  */
 export function runClassOf(env) {
-  if ((env[POOL_CLASS_ENV] ?? "") !== BATTERY_CLASS) return BUILDER_CLASS;
+  const asked = env[POOL_CLASS_ENV] || BUILDER_CLASS;
+  if (asked === BUILDER_CLASS) return BUILDER_CLASS;
+  // CP-430: a name this client does not know once queued as a builder's run, so a rename of the batch check's class went unseen and every batch check waited behind the builders.
+  if (asked !== BATTERY_CLASS) throw new BoxError(`refused: ${POOL_CLASS_ENV} is ${JSON.stringify(asked)}, which is no class of the test box's queue for this repo (${BUILDER_CLASS}, ${BATTERY_CLASS}).`);
   const named = AGENT_SHELL_ENV_NAMES.filter((name) => (env[name] ?? "") !== "");
   if (named.length > 0)
     throw new BoxError(
-      `refused: this shell is an agent's (${named.join(" and ")} ${named.length === 1 ? "is" : "are"} set) and ${POOL_CLASS_ENV} asks the landing battery's class (${BATTERY_CLASS}), which only the landing runner queues in: an agent that asked it would jump every builder's place in the test box's queue. A builder's run names no class.`,
+      `refused: this shell is an agent's (${named.join(" and ")} ${named.length === 1 ? "is" : "are"} set) and ${POOL_CLASS_ENV} asks the batch check's class (${BATTERY_CLASS}), which only the delivery runner queues in: an agent that asked it would jump every builder's place in the test box's queue. A builder's run names no class.`,
     );
   return BATTERY_CLASS;
 }
@@ -81,7 +84,7 @@ export function externalHoldRoute(runId, container) {
 const DOCKER_SHORT_ID_LENGTH = 12;
 
 /**
- * The box as one `docker inspect danxbot-test-runner` answered it: `port`, the loopback port it publishes its daemon on (null when it runs without one), and `hostInContainer`, where a run's container finds this same box on
+ * The box as one `docker inspect 50arms-test-runner` answered it: `port`, the loopback port it publishes its daemon on (null when it runs without one), and `hostInContainer`, where a run's container finds this same box on
  * `BOX_NETWORK`. That address is the box's container id, never its name: a box being replaced is renamed and keeps the runs it granted until they end, while its name goes to the new box, which answers 409 for a run it never granted.
  */
 export function boxOfInspect(dockerInspectOutput) {

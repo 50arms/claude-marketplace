@@ -4,8 +4,8 @@
 // What the handshake is. 50 Arms decides when a session is worth compacting (cost saved against time lost), asks the session's agent to prepare, and only
 // after the agent says ready does a compaction run. Nothing compacts by itself. This module decides the things the plugin owns:
 //   - THE START: when the agent's ready is accepted, the control file carries a release (`releaseId`, `releaseUntilMs`). At the next main-loop turn end the
-//     plugin runs Claude Code's own /compact (`$.command.run({ command: 'compact' })`, verified live on 2.1.299); `readyRelease` says
-//     whether one is waiting. The compaction reaches PreCompact and `session.compact` as trigger `manual`. The plugin sets NO early-proposal variable for the
+//     plugin runs Claude Code's own /compact (`$.command.run({ command: 'compact' })`, verified live on 2.1.299); the shared core's `waitingRelease`
+//     (hooks/worker-core.ts) says whether one is waiting. The compaction reaches PreCompact and `session.compact` as trigger `manual`. The plugin sets NO early-proposal variable for the
 //     main agent, so the main loop proposes only at Claude Code's own threshold.
 //   - THE GATE: a `classic.PreCompact` hook refuses an automatic proposal while the session is under the handshake. A person's own /compact (trigger `manual`,
 //     which the plugin's own start also is) always passes, and so does a proposal at the size where refusing would end the session (the SAFETY VALVE,
@@ -34,26 +34,21 @@
 // less the largest single step seen), and the relay writes it into the file as `passAtTokens`: the gate reads that number and holds no copy of the margin,
 // so a change to the margin moves every gate. Pinned by the same literal in this plugin's tests and in the relay's own tests.
 
-import type { ReadyRelease } from '../../types'
 import { OUTDATED_SERVER_FIX } from '../relay/text'
+import type { CompactionMode, ReleaseControl } from '../worker-core'
 
 // Refusal (section 565 "Refusals" of the event-system plan): a PreCompact refusal the compaction handshake decides (the control file), and it fails open with no dashboard, so it stays code.
 export const HELD_REASON = '[50 ARMS] automatic compaction is held: your agent compacts the session when it says ready'
 
 // `windowTokens` is the context window 50 Arms assumed for the session's model (its table lists a window per exact model version); the floor and
 // the valve were computed from it, so a session whose real window is smaller must not be held (`windowFits`).
-export type GateControl = {
+// The release and its `mode` are the shared core's (`ReleaseControl`): `compact` runs Claude Code's /compact, `clear` clears the conversation when nothing runs in the session (the main agent's own choice, `clear: true` on its ready, which the dashboard sends and the relay writes).
+export type GateControl = ReleaseControl & {
   floorTokens: number
   passAtTokens: number
   windowTokens: number
-  releaseUntilMs: number | null
-  releaseId: string | null
-  // what the plugin does once the agent says ready: `compact` runs Claude Code's /compact, `clear` clears the conversation when nothing runs in the session (the main agent's own choice, `clear: true` on its ready, which the dashboard sends and the relay writes).
-  mode: CompactionMode
   subagents: SubagentControl
 }
-
-export type CompactionMode = 'compact' | 'clear'
 
 export type SubagentControl = {
   // each sub-agent's own control by agent id; `{}` while none has been recommended
@@ -205,49 +200,11 @@ function parseValves(value: unknown): ModelValves | string {
 // never be reached. Held only when the real window is not known to be smaller.
 export const windowFits = (control: GateControl, realWindow: number | null): boolean => realWindow === null || realWindow >= control.windowTokens
 
+// The control a file carries, null for none: no file, one that cannot be read, or a session the handshake does not hold.
+export const controlOf = (file: ControlFile): GateControl | null => (file.kind === 'control' ? file.control : null)
+
 // the session is under the handshake exactly when its file carries a control; only such a session can be given a ready.
-export const underHandshake = (file: ControlFile): boolean => file.kind === 'control' && file.control !== null
-
-// A release the plugin acts on: the go-ahead for one compaction (or the clear the agent chose), valid until `untilMs`.
-export type { ReadyRelease }
-
-// The release waiting to be acted on, and where the plugin got it: the control file's (the dashboard's stream frame, written by the session's own platform MCP server) when it has an
-// unexpired one the plugin has not spent (`spentIds`: the ids it spent), else the one kept from the answer to the agent's own ready call (`held`), which is how a release reaches a session whose server the
-// event stream refused. A release is acted on once: whichever carries a spent id gives none.
-export function waitingRelease(file: ControlFile, held: ReadyRelease | null, spentIds: ReadonlySet<string>, nowMs: number): ReadyRelease | null {
-  const open = (r: ReadyRelease): boolean => r.untilMs > nowMs && !spentIds.has(r.releaseId)
-  if (file.kind === 'control' && file.control !== null) {
-    const c = file.control
-    if (c.releaseUntilMs !== null && c.releaseId !== null && open({ releaseId: c.releaseId, untilMs: c.releaseUntilMs, mode: c.mode })) return { releaseId: c.releaseId, untilMs: c.releaseUntilMs, mode: c.mode }
-  }
-  return held !== null && open(held) ? held : null
-}
-
-// The releases a file or the held one names: the ids whose spent record the plugin must read before judging.
-export function candidateReleaseIds(file: ControlFile, held: ReadyRelease | null): string[] {
-  const ids = file.kind === 'control' && file.control !== null && file.control.releaseId !== null ? [file.control.releaseId] : []
-  return held !== null && !ids.includes(held.releaseId) ? [...ids, held.releaseId] : ids
-}
-
-// The control file's own release waiting to be acted on (see waitingRelease).
-export const readyRelease = (file: ControlFile, usedReleaseId: string | null, nowMs: number): string | null => waitingRelease(file, null, new Set(usedReleaseId === null ? [] : [usedReleaseId]), nowMs)?.releaseId ?? null
-
-// The agent's ready call: `POST /api/plan-sessions/me/compaction-ready`. Its answer carries the release the dashboard issued for the compaction (`release_id`, with `release_mode` and
-// `release_expires_at`), null for a sub-agent's ready.
-export const COMPACTION_READY_PATH = '/api/plan-sessions/me/compaction-ready'
-export type ReadyAnswerRelease = { kind: 'none' } | { kind: 'release'; release: ReadyRelease } | { kind: 'bad'; why: string }
-
-export function releaseOfReadyAnswer(method: string, path: string, ok: boolean, body: unknown): ReadyAnswerRelease {
-  if (!ok || method.toUpperCase() !== 'POST' || path !== COMPACTION_READY_PATH) return { kind: 'none' }
-  const b = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : null
-  if (b === null || b.release_id === null || b.release_id === undefined) return { kind: 'none' }
-  // the route answers an ISO time
-  const until = typeof b.release_expires_at === 'string' ? Date.parse(b.release_expires_at) : NaN
-  if (typeof b.release_id !== 'string' || b.release_id === '') return { kind: 'bad', why: `release_id is ${JSON.stringify(b.release_id)}` }
-  if (b.release_mode !== 'compact' && b.release_mode !== 'clear') return { kind: 'bad', why: `release_mode is ${JSON.stringify(b.release_mode)}` }
-  if (!Number.isFinite(until)) return { kind: 'bad', why: `release_expires_at is ${JSON.stringify(b.release_expires_at)}` }
-  return { kind: 'release', release: { releaseId: b.release_id, untilMs: until, mode: b.release_mode } }
-}
+export const underHandshake = (file: ControlFile): boolean => controlOf(file) !== null
 
 export type GateInput = {
   trigger: unknown
@@ -299,7 +256,10 @@ export function runsSessionCompact(base: string | undefined): boolean {
 }
 
 // The percent the plugin arms the sub-agents with, null when the session is not under the handshake (nothing is armed, and an armed value is taken back).
-export const armedPercentOf = (file: ControlFile): number | null => (file.kind === 'control' && file.control !== null ? floorPercent(file.control.floorTokens, file.control.windowTokens) : null)
+export function armedPercentOf(file: ControlFile): number | null {
+  const control = controlOf(file)
+  return control === null ? null : floorPercent(control.floorTokens, control.windowTokens)
+}
 
 // A sub-agent's context as its last model response reported it: the whole prompt it was answered over (uncached, cache-read and cache-written input) and the model that answered.
 export type AgentSize = { tokens: number; model: string }

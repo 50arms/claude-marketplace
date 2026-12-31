@@ -40,12 +40,7 @@ export const IN_PROGRESS_QUERY = (planId: number) => ({ filter: { plan_id: planI
 // themselves, whose items and every review round's findings make the answer grow past what the host accepts on a long-worked card
 export const CARD_PROGRESS_FIELDS = { ac_total: true, ac_done: true }
 
-// where the session reports its rate-limit windows, and how often it does so before 50 Arms has said (every answer carries
-// `report_every_ms`, the interval the dashboard sets, which the plugin then follows). The tick matters even when nothing moved: an idle
-// session's figure freezes at its last response and `session.measure` skips a moved reset time at an unchanged percent.
-export const USAGE_PATH = '/api/plan-sessions/me/usage'
-export const USAGE_TICK_MS = 60_000
-// ... and the shortest cadence the plugin accepts from 50 Arms: a smaller one is a malformed answer, not a request to report in a loop.
+// the shortest cadence the plugin accepts from 50 Arms for its usage reports: a smaller one is a malformed answer, not a request to report in a loop.
 export const MIN_USAGE_TICK_MS = 5_000
 
 // EVERY plan load (the first and each refresh) answers within this or is shown as an error. It is also the start-up's one deadline (startup.ts STARTUP_DEADLINE_MS): a step is

@@ -1,12 +1,11 @@
-// the agent pause, as the plugin's hooks read it. A session with nothing it can do tells 50 Arms so (`PUT` this path); while the pause
-// stands, the dashboard holds the machine's messages, so a hook that would cost the session a paid turn (the ready-cards Stop reminder) stays quiet.
-// (the plan-tab keepalive costs no turn any more, so it ignores the pause.) Pure: register.tsx makes the read and asks these functions what the answer means.
+// the agent pause, as the plugin reads it. A session with nothing it can do tells 50 Arms so (`PUT` this path); while the pause stands, the dashboard holds the machine's messages, and the band and the session's
+// title show it (plan/load.ts). Pure: the caller makes the read and asks this function what the answer means.
 
 // `GET` answers `{pause}`: null, the session's agent pause, or a usage-limit pause. The read stamps nothing and ends nothing: it is the ONE
 // pause-neutral read (every other call carrying the session header to a card or plan route is the agent's own call and ends its pause).
 export const PAUSE_PATH = '/api/plan-sessions/me/pause'
 
-export type PauseRead = { kind: 'free' } | { kind: 'nothing' } | { kind: 'paused'; reason: string; until: number | null; waitsOn: string | null } | { kind: 'failed'; reason: string }
+export type PauseRead = { kind: 'free' } | { kind: 'paused'; reason: string; until: number | null; waitsOn: string | null } | { kind: 'failed'; reason: string }
 
 // The answer of one read at wall-clock `now` (epoch ms). Only an unexpired (or untimed) AGENT pause quiets a hook: no pause, a usage-limit pause (its own
 // mechanism, which the hooks never keyed on) and an agent pause past its expiry (the server ends it on its next tick) are all free.
@@ -24,11 +23,4 @@ export function pauseOf(body: unknown, now: number): PauseRead {
   const waitsOn = typeof p.waits_on === 'string' ? p.waits_on : null
   if (untimed) return { kind: 'paused', reason: p.reason, until: null, waitsOn }
   return until > now ? { kind: 'paused', reason: p.reason, until, waitsOn } : { kind: 'free' }
-}
-
-// The 404 a session the dashboard has never seen answers (it made no dashboard call yet, so it has no pause and nothing is held for it). Matched by the
-// server's stable `message_id` (never its English sentence).
-export const UNREGISTERED_MESSAGE_ID = 'issuesDb.sessionNeverRegistered'
-export function isUnregisteredSession(body: unknown): boolean {
-  return (body as { message_id?: unknown } | null)?.message_id === UNREGISTERED_MESSAGE_ID
 }

@@ -54,6 +54,8 @@ const personStops = {
   },
 }
 export const testWithStop = makeTest((name, options, body) => (baseTest as any)(name, { ...options, plugins: [personStops] }, body))
+/** `test` with the plugin's `userConfig` values standing as `userConfig`. */
+export const testWithOptions = (userConfig: Record<string, unknown>) => makeTest((name, options, body) => (baseTest as any)(name, { ...options, options: userConfig }, body))
 
 // A path as the fixture's disk keys it: a Windows path (C:\Users\x) loses its drive letter and its backslashes, and the Linux test engine's resolution of it
 // against its own working directory (/app/50arms/C:\Users\x) is undone, so a test holds the file at /Users/x
@@ -112,7 +114,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
   event,
   matchers: ['tool_name', 'tool_command', 'tool_path'],
   hook_slots: extra.hookSlots ?? [],
-  mechanisms: [{ mechanism: extra.mechanism ?? 'plugin.context', cap: extra.cap ?? null, over_cap_pointer: extra.cap === undefined ? null : extra.pointer ?? 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.', sub_agent: null }],
+  mechanisms: [{ mechanism: extra.mechanism ?? 'plugin.context', cap: extra.cap ?? null, over_cap_pointer: extra.cap === undefined ? null : extra.pointer ?? 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' }],
   attachments: texts.map((text, i) => ({
     attachment_id: (extra.id ?? 1000) + i,
     mechanism: extra.mechanism ?? 'plugin.context',
@@ -131,7 +133,7 @@ export const bundleEvent = (event: string, texts: string[], extra: { mechanism?:
 export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
   const sections: Record<string, unknown> = {}
   const ids = new Map<string, string>()
-  const mechanisms: { mechanism: string; cap: number | null; over_cap_pointer: string | null; sub_agent: null }[] = []
+  const mechanisms: { mechanism: string; cap: number | null; over_cap_pointer: string | null }[] = []
   const wire = events.map(event => {
     // a mechanism has one cap in a bundle: the event a test gives a cap wins over the kit's uncapped default
     for (const m of event.mechanisms) {
@@ -139,7 +141,7 @@ export function assembleBundle(events: ReturnType<typeof bundleEvent>[]) {
       if (listed === -1) mechanisms.push(m)
       else if (m.cap !== null) mechanisms[listed] = m
     }
-    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null, sub_agent: null })
+    for (const r of event.reads) if (!mechanisms.some(x => x.mechanism === r.mechanism)) mechanisms.push({ mechanism: r.mechanism, cap: null, over_cap_pointer: null })
     return {
       event: event.event,
       matchers: event.matchers,
@@ -258,6 +260,9 @@ export const RETIRED_SESSION_EVENTS = ['session.start', 'session.resume', 'sessi
 export const retireSessionEvents = (d: { world: any }) => {
   for (const event of RETIRED_SESSION_EVENTS) d.world.bundle.events[event] = bundleEvent(event, [], { reads: [] })
 }
+/** The most bytes one `$.fs.read` of the engine answers. */
+export const FS_READ_MAX_BYTES = 4 * 1024 * 1024
+
 /** What the plugin reported delivering for one catalog event (`GET`-free: from the recorded `POST behavior-events` bodies); `await d.clock.settle()` first, the reports go out in the background. */
 export const deliveredReports = (d: { world: { deliveryReports: { body: any }[] } }, event: string): any[] =>
   d.world.deliveryReports.flatMap(r => r.body.reports as any[]).filter(r => r.kind === 'delivery' && r.event === event)
@@ -456,8 +461,6 @@ export function dashboard(
     usageReadFails?: string
     // DX-4340: what GET /api/pacing/line answers (the session's pacing verdict and line): a body (any shape) or an error status; the dashboard's 404 (unrouted) by default
     pacingLine?: { body: unknown } | { status: number }
-    // the board's plan-design review grade the gate instruction route answers (model and effort; opus at high by default), or an error status
-    designerGrade?: { model: unknown; effort: unknown } | { status: number }
     // DX-4631: each pacing line read answers only after this long on the harness clock (a slow or hung dashboard); the read is counted when it starts
     pacingHoldMs?: number
     // DX-5593 (C1): what DELETE /api/pacing/agents/claim (the claim given back) answers instead of the real release: an error status, or any body (a 200)
@@ -506,6 +509,13 @@ export function dashboard(
     readyMark: null as string | null,
     agentClaim: null as object | null,
     clearedReports: [] as string[],
+    // `/50arms connect`: what the three computer-request routes answer (a test scripts another with `routeAnswers`), how the spawned client start ends, and
+    // the system the computer says it runs (`hostSystem`)
+    computerAsk: { ok: true, state: 'asked', url: 'https://app.example.test/connect/computer/abc', confirm_code: '7KQ2-M9', poll_ms: 3_000, expires_at: '2026-10-03T09:00:00.000Z' } as object,
+    computerClaim: { state: 'waiting' } as object,
+    computerFailure: { ok: true, state: 'failed' } as object,
+    hostSystem: { sysname: 'Windows_NT', release: '10.0.26300' },
+    spawnAnswer: { code: 0 } as { code: number; stderr?: string; throws?: string; hold?: Promise<void> },
     clearedRefusal: null as { status: number; body: any } | null,
     // the agent the next plan-less claim hands out, when not the one it held
     agentNext: null as { id: number; name: string; avatar_url: null } | null,
@@ -544,6 +554,8 @@ export function dashboard(
     clearDoesNothing: false,
     // a test can hold the reset's /clear (it waits for the session to be idle, and then runs) and act meanwhile; `clearsStarted` counts the /clears begun, held or not
     clearHold: null as Promise<void> | null,
+    // a /compact that has been queued and has not run: its command comes back when this resolves
+    compactHold: null as Promise<void> | null,
     clearsStarted: 0,
     // one-shot holds: the next 50arms_api call of that method and path, and the next `$.process.run` of that command line, waits on `hold`; and what holds the plan leave on its way
     // `early`: the answer is made when the call arrives and held on its way back, so it says what the dashboard held then
@@ -588,6 +600,8 @@ export function dashboard(
     card: null as { id: string; title: string } | null,
     // CP-149: the session holds a queued job (its plan_sessions row exists with no plan and no card)
     holdsQueuedJob: false,
+    // CP-370: the card of the dispatch queue's ask that stands for the session (GET /api/plan-sessions/me `queue_ask`); null for none
+    queueAsk: null as string | null,
     // what DELETE /api/plan-sessions/me/card (the band's leave of a held card) answers: the leave works (default), a 500, or a 200 that names no card left
     cardLeave: 'ok' as 'ok' | 'boom' | 'noLeftCard',
     // the order the band's leaves and Revoke ran in: `plan`, `card`, `person-disconnect`, `release` of the team agent
@@ -714,36 +728,30 @@ export function dashboard(
     restart: {} as { json?: unknown; raw?: unknown; deny?: string; delayMs?: number; hangs?: boolean },
     // DX-4508: this session's sub-agents as `$.agent.list()` answers them (the engine's own list), none by default
     agents: [] as { id: string; type: string; description: string; status: string; parentId?: string }[],
+    // CP-426: the engine cannot answer that list
+    agentsUnreadable: false,
     titleSeen: undefined as string | undefined,
-    // DX-4235: the boards GET /api/plans/mine names for the session's plan, each board's ToDo card rows as GET /api/issues answers them
-    // (the ready-cards check), and a per-route override of a report or ready-cards answer (`<METHOD> <path>`): an error status (with
-    // its body), the engine's refusal (`deny`), or an answer that comes only after `delayMs` on the harness clock
-    planBoards: [7] as number[],
-    readyRows: {} as Record<string, unknown[]>,
-    // CP-34: the cards GET /api/plans/<id>/connected-session/detail answers as `detail.cards` (each with the `activity` on it now)
-    heldRows: [] as unknown[],
     // DX-4997: what GET /api/plan-sessions/me/pause answers as `pause` (null, an agent pause, a usage pause)
     pause: null as unknown,
     // DX-5692: what GET /api/plan-sessions/me/owed-comments answers as `owedComments` (the comments the session still owes an answer)
     owedComments: [] as unknown[],
+    // DX-4235: a per-route override of a report's answer (`<METHOD> <path>`): an error status (with its body), the engine's refusal (`deny`), or an answer that comes only after `delayMs` on the harness clock
     reportReplies: {} as Record<string, { status?: number; body?: unknown; deny?: string; delayMs?: number }>,
     // CP-292: the open-permission-prompt reports (PUT /api/plan-sessions/me/permission-prompt) the stand-in took, in order, as the route stores them: a report at or before the stored `reported_at` answers `stale` and changes nothing
     permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
     permissionPromptStored: null as { open_since: string | null; reported_at: string } | null,
     // CP-366: each report of what the session's person typed (POST /api/plan-sessions/me/person-message) that reached the stand-in, taken or refused, in order
     personMessages: [] as string[],
-    // whether the dashboard reads the session as talking with its person: `other` sets it, `ready` ends it, and a sign-in that carries the platform server's noted report (`personNoted`) sets it
-    personTalking: false,
-    // the report the platform server holds in its memory for the session's next sign-in (`person_wrote` on any session_connect); a test that restarts the server sets it to false
-    personNoted: false,
-    // a platform server from before the report refuses `person_wrote` as an unknown key
-    personWroteRefused: false,
+    // those of them the stand-in took
+    personMessagesTaken: [] as string[],
     // DX-4993: the context `$.session.usage()` answers (tokens now, the model's window): none by default, a session before its first response
     context: {} as { tokens?: number; window?: number },
     // DX-4993: files on the fixture's disk by path (the compaction control the relay writes), as `$.fs.exists` / `$.fs.read` see them
     files: {} as Record<string, string>,
     // CP-175: a file's modification time (epoch ms) as `$.fs.stat` answers it; a file with none answers 0
     fileTimes: {} as Record<string, number>,
+    // CP-439: the refusal `$.fs.read` answers for a file that exists but cannot be read, by its path; none by default
+    fsReadDenial: undefined as undefined | ((path: string) => string | undefined),
     // DX-4993: what `git status --porcelain=v1 -b` prints in the session's directory (the resume briefing), or its exit code when it fails
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
     // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
@@ -754,8 +762,8 @@ export function dashboard(
     giveBack: { status: 200, body: { ok: true } } as { status: number; body: unknown },
     // What a `$.process.run` answers by its program (argv[0], for example `df` or `cmd.exe`); a program with no entry answers the git status above. An entry may be a function of the whole argv and the folder it runs in, for a program a test answers per command.
     processes: {} as Record<string, ProcessAnswer | ((argv: string[], cwd: string | undefined) =>ProcessAnswer | Promise<ProcessAnswer>)>,
-    // the folder the session's shell is in, and the session's project root
-    cwd: SESSION_ROOT,
+    // the folder the session's shell is in (null: it cannot be read), and the session's project root
+    cwd: SESSION_ROOT as string | null,
     root: SESSION_ROOT,
     // DX-4336: the rate-limit windows `$.session.usage()` answers (none by default: a session off a subscription, or before its first response)
     rateLimits: [] as { kind: string; percentUsed: number; resetsAt?: string }[],
@@ -812,6 +820,9 @@ export function dashboard(
     const answers = world.routeAnswers[`${method} ${path}`]
     const scripted = typeof answers === 'function' ? answers(body) : answers
     if (scripted !== undefined && scripted !== null) return reply(scripted.body, scripted.status)
+    if (method === 'POST' && path === '/api/computer-requests') return reply(world.computerAsk)
+    if (method === 'POST' && path === '/api/computer-requests/claim') return reply(world.computerClaim)
+    if (method === 'POST' && path === '/api/computer-requests/failure') return reply(world.computerFailure)
     if (method === 'GET' && path === '/api/plan-sessions/me') {
       // DX-4233: GET /api/plan-sessions/me answers this as its body, whatever its shape (a string makes the plugin's session read throw)
       if (world.plansBody !== undefined) return reply(world.plansBody)
@@ -841,6 +852,7 @@ export function dashboard(
             : { attached: options.attached ?? world.listener === 'healthy', state: world.listener, nextStep: world.listener === 'healthy' ? null : NEXT_STEP(world.listener) },
         // DX-6692: the session's ready loop and whether its job has ended, as the server judges it
         ready_loop: readyLoopView(),
+        queue_ask: world.queueAsk === null ? null : { card_id: world.queueAsk },
         ...(options.dashboardUrl === NO_DASHBOARD_URL ? {} : { dashboard_url: options.dashboardUrl === undefined ? DASHBOARD_URL : options.dashboardUrl }),
         ...(world.clientVersions === undefined ? {} : { clientVersions: world.clientVersions }),
       })
@@ -966,8 +978,8 @@ export function dashboard(
       if (world.giveBack.status < 300 && world.card?.id === query?.target) world.card = null
       return reply(world.giveBack.body, world.giveBack.status)
     }
-    // DX-9096, CP-344: the give-back of a job accepted beside a plan or card, on the general route or the older fix-job one; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
-    if (method === 'POST' && /^\/api\/dispatch-queue\/(jobs|fix-jobs)\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
+    // DX-9096, CP-344: the give-back of a job accepted beside a plan or card; `world.fixJobGiveBack` is the refusal a test scripts (answers ok otherwise)
+    if (method === 'POST' && /^\/api\/dispatch-queue\/jobs\/[^/]+\/give-back$/.test(path)) return world.fixJobGiveBack === null ? reply({ ok: true }) : reply(world.fixJobGiveBack.body, world.fixJobGiveBack.status)
     return reply({ error: `unrouted ${method} ${path}` }, 404)
   }
 
@@ -978,11 +990,13 @@ export function dashboard(
     calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string; session_root?: string }[],
     // CP-296: a server from before the release that takes `session_root` (0.1.806 or older) refuses a call that carries it: as a rejection, or as an error result; null is a server that takes it
     refusesRoot: null as 'rejection' | 'error result' | null,
-    buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[] }[],
+    buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[]; askCard?: string; shownReport?: string }[],
     plan: undefined as number | undefined,
     script: [] as (() => any)[],
     stopped: undefined as { reason: string; detail: string; fix: string } | undefined,
     wake: null as (() => void) | null,
+    // CP-290: ends the wait that is open now, with no events: a newer wait does, as on the real server
+    endOlderWait: null as (() => void) | null,
     // a call that finds nothing waits until an event is pushed and never on the fake clock, so a test that moves the clock a long way
     // (a 30-minute cache, a sub-agent's life) does not also run a 20 s wait per step. A test of the wait itself sets how long it lasts
     // on the fake clock: the call's own `timeout_ms`, or this many ms.
@@ -1003,6 +1017,7 @@ export function dashboard(
   }
   async function planEventsWaitOnce(args: any) {
     server.calls.push(args)
+    server.endOlderWait?.()
     if (server.refusesRoot !== null && args.session_root !== undefined) {
       // the words of the real server (0.1.805), its list printed over several lines
       const refusal = `MCP error -32602: Input validation error: Invalid arguments for tool plan_events_wait: ${JSON.stringify([{ code: 'unrecognized_keys', keys: ['session_root'], path: [], message: "Unrecognized key(s) in object: 'session_root'" }], null, 2)}`
@@ -1036,8 +1051,12 @@ export function dashboard(
     const ready = () => server.buffer
     if (ready().length === 0) {
       const woken = new Promise<void>(resolve => (server.wake = resolve))
-      await (server.holdMs === undefined ? woken : Promise.race([clock.sleep(server.holdMs === 'timeout_ms' ? args.timeout_ms : server.holdMs), woken]))
+      let isReplaced = false
+      const replaced = new Promise<void>(resolve => (server.endOlderWait = () => resolve(void (isReplaced = true))))
+      await Promise.race([woken, replaced, ...(server.holdMs === undefined ? [] : [clock.sleep(server.holdMs === 'timeout_ms' ? args.timeout_ms : server.holdMs)])])
+      if (isReplaced) return { value: text({ events: [] }) }
       server.wake = null
+      server.endOlderWait = null
     }
     return { value: text({ events: ready() }) }
   }
@@ -1108,7 +1127,6 @@ export function dashboard(
   const pacingReads: number[] = []
   // DX-5593: the spawn claim (POST /api/pacing/agents/claim) and its give-back (DELETE ...?client_token=): every attempt, the ids 50 Arms allowed, the ids given back (each by the token its claim carried)
   const claimAttempts = { n: 0 }
-  const designerGradeReads: string[] = []
   const claimsAllowed: string[] = []
   const claimsReleased: string[] = []
   // DX-8451 (DEC-3533): the claim each client token names, so a give-back by token is recorded as the claim it gives back
@@ -1137,9 +1155,7 @@ export function dashboard(
   const replyToFileRefusals: string[] = []
   // CP-299: the calls an MCP in `beforeConversation` mode refused for carrying `conversation`
   const conversationRefusals: string[] = []
-  // DX-4235: the fields every GET /api/issues row carries without being asked for (the issue resource's compact row)
-  const ISSUE_ROW_FIELDS = ['id', 'type', 'title', 'status', 'parent_id', 'priority', 'created_at', 'updated_at', 'assigned_agent', 'content_hash']
-  // DX-4235: the reports' calls and the ready-cards reads, in order, kept out of `calls` and `api` like the context reads (every suite that
+  // DX-4235: the reports' calls and the pause and owed-comments reads, in order, kept out of `calls` and `api` like the context reads (every suite that
   // counts a load's reads or a session's writes stays about its own subject)
   const reportCalls: { method: string; path: string; body?: any; query?: any; board?: string }[] = []
   // DX-5694: the turn activity sends, in order
@@ -1149,21 +1165,19 @@ export function dashboard(
   const turnActivityCalls: { activity: string; since: string }[] = []
   // DX-4235: the report calls and the plugin server's tool calls in the order they were made (`report <METHOD> <path>`, `tool <name>`)
   const sequence: string[] = []
+  const isActivityReport = (a: any) => a.method === 'POST' && a.path === '/api/plan-sessions/me/activity'
+  // CP-402: the report that a relayed record was shown
+  const isShownReport = (a: any) => a.method === 'POST' && /^\/api\/plan-sessions\/me\/pacing-tickets\/\d+\/shown$/.test(a.path)
   const isReportCall = (a: any) =>
-    (a.method === 'POST' && a.path === '/api/plan-sessions/me/activity') ||
-    (a.method === 'GET' && (a.path === '/api/plans/mine' || (a.path === '/api/issues' && a.board !== undefined) || a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments' || /^\/api\/plans\/\d+\/connected-session\/detail$/.test(a.path)))
-  // ... answered as the real routes answer them (50 Arms plan-sessions-routes, plans/mine, the issues list)
+    isActivityReport(a) ||
+    isShownReport(a) ||
+    (a.method === 'GET' && (a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments'))
+  // ... answered as the real routes answer them (50 Arms plan-sessions-routes)
   function reportAnswer(a: any) {
     if (a.path === '/api/plan-sessions/me/activity') return reply({ runningActivities: 1 })
+    if (isShownReport(a)) return reply({ outcome: 'recorded', ticket_id: Number(a.path.split('/').at(-2)), hold_end: null })
     if (a.path === '/api/plan-sessions/me/pause') return reply({ pause: world.pause })
-    if (/\/connected-session\/detail$/.test(a.path)) return reply({ detail: { cards: world.heldRows } })
-    if (a.path === '/api/plan-sessions/me/owed-comments') return reply({ owedComments: world.owedComments })
-    if (a.path === '/api/plans/mine') return world.planId === null ? reply({ error: 'session_not_connected' }, 409) : reply({ id: world.planId, boards: world.planBoards })
-    // as the issues list answers: the always-returned row, plus only the fields the `fields` tree names
-    const rows = (world.readyRows[a.board] ?? []).map((row: any) =>
-      Object.fromEntries(Object.entries(row).filter(([key]) => ISSUE_ROW_FIELDS.includes(key) || a.query?.fields?.[key] === true)),
-    )
-    return reply({ issues: rows, total: rows.length })
+    return reply({ owedComments: world.owedComments })
   }
   const isContextRead = (a: any) => a.method === 'GET' && a.path === '/api/behavior-events/bundle'
   // the bundle: one attachment per old registry event (its text a test may set), the events a test adds or replaces by catalog key, `{version, unchanged: true}` for the known version, and a 426 below the floor
@@ -1309,14 +1323,6 @@ export function dashboard(
       if (e.args.background !== true) unmarked.push(`${e.args.method} ${e.args.path}`)
       serverPauseRule(e.args)
     }
-    // what the spawn guard reads to learn a designer's floor: the plan-design review grade of the card's board
-    if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'GET' && /^\/api\/issues\/[^/]+\/quality-gates\/plan-design\/instruction$/.test(e.args.path)) {
-      designerGradeReads.push(e.args.path)
-      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
-      const given = options.designerGrade ?? { model: 'opus', effort: 'high' }
-      if ('status' in given) return { value: reply({ error: 'grade boom' }, given.status) }
-      return { value: reply({ gate: 'plan-design', board: 9, review_grade: 'high', ...given }) }
-    }
     if (pacingPath(e, '/api/pacing/line')) {
       pacingAttempts.n++
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
@@ -1347,7 +1353,8 @@ export function dashboard(
     }
     // DX-5549: the agent gate closes every 50arms_api call but the proposal routes (packages/platform-mcp agent-gate.ts); each refused call is still
     // recorded where its suite counts it
-    if (e.server === SERVER && e.tool === '50arms_api' && world.agentGate !== null && !(e.args.method === 'POST' && e.args.path.startsWith('/api/team/agent-proposals')) && !(world.agentGate === 'agent_not_held' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/agent')) {
+    // CP-412: the dashboard's own gate (`agent_not_held`) leaves the activity route open, so a session without its agent still reports its sub-agents (EV-2553)
+    if (e.server === SERVER && e.tool === '50arms_api' && world.agentGate !== null && !(e.args.method === 'POST' && e.args.path.startsWith('/api/team/agent-proposals')) && !(world.agentGate === 'agent_not_held' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/agent') && !(world.agentGate === 'agent_not_held' && isActivityReport(e.args))) {
       if (isContextRead(e.args)) contextReads.push(e.args.path)
       else if (e.args.method === 'DELETE' && e.args.path === '/api/plan-sessions/me/agent') releaseCalls.push({ method: e.args.method, path: e.args.path, background: e.args.background })
       else calls.push({ server: e.server, tool: e.tool, args: e.args })
@@ -1500,8 +1507,8 @@ export function dashboard(
       const over = world.reportReplies['POST /api/plan-sessions/me/person-message']
       if (over?.delayMs !== undefined) await clock.sleep(over.delayMs)
       if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'person message boom' }, over.status) }
-      world.personTalking = e.args.body.message === 'other'
-      return { value: reply({ talking_since: world.personTalking ? new Date(clock.now()).toISOString() : null, ready: null }) }
+      world.personMessagesTaken.push(e.args.body.message)
+      return { value: reply({ clear_withdrawn: false }) }
     }
     // DX-5694: the turn activity sends (PUT /api/plan-sessions/me/turn-activity), kept in their own list so every suite that asserts on `reports` stays about its own subject
     if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'PUT' && e.args.path === '/api/plan-sessions/me/turn-activity') {
@@ -1513,6 +1520,7 @@ export function dashboard(
       // CP-149: a session on no plan and no card has no plan_sessions row unless the test says it holds a queued job (`holdsQueuedJob`): the dashboard answers 404 and records nothing
       if (world.planId === null && world.card === null && world.holdsQueuedJob !== true) return { value: reply({ error: 'session_not_found' }, 404) }
       turnActivityCalls.push({ activity: e.args.body.activity, since: e.args.body.since })
+      if (over?.delayMs !== undefined) await clock.sleep(over.delayMs)
       if (over?.deny !== undefined) return { deny: over.deny }
       if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'turn activity boom' }, over.status) }
       return { value: reply({ status: 'updated' }) }
@@ -1580,10 +1588,6 @@ export function dashboard(
     if (e.server === SERVER && e.tool === 'session_connect' && e.args.registration_only === true) {
       const machine = world.machine
       machine.calls.push(e.args)
-      if (e.args.person_wrote === true) {
-        if (world.personWroteRefused) return { deny: 'MCP error -32602: Invalid arguments for tool session_connect: [{"code":"unrecognized_keys","keys":["person_wrote"],"path":[],"message":"Unrecognized key: \\"person_wrote\\""}]' }
-        world.personNoted = true
-      }
       // an MCP older than the flag refuses it: every tool's input schema is strict
       if (machine.refuse === 'deny') return { deny: 'session_connect: unrecognized key registration_only' }
       if (machine.refuse === 'error') return { value: { content: [{ type: 'text', text: 'MCP error -32602: Invalid arguments: unrecognized key registration_only' }], isError: true } }
@@ -1636,9 +1640,6 @@ export function dashboard(
         const approvedAnswer = () => {
           world.signedOut = null
           world.keyStoredAt = clock.now()
-          // the sign-in carries the report the platform server holds, and the server then holds none
-          if (world.personNoted) world.personTalking = true
-          world.personNoted = false
           if (e.args.target === undefined) return { value: text({ state: 'signed_in', instruction: 'This session is signed in. Call `session_connect` with `target` to connect it to a plan or a card.' }) }
           world.titleSeen = e.args.title
           if (planNumberOf(e.args.target) === undefined) return { value: text({ ok: true, status: 200, body: { session: { cardId: e.args.target } } }) }
@@ -1952,13 +1953,20 @@ export function dashboard(
     world.fsReads.push(path)
     // CP-146: the plugin names its own version from its manifest (`<plugin root>/.claude-plugin/plugin.json`), whatever the root is
     if (path.endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ name: '50arms', version: world.pluginVersion }) } as any
-    return (path in world.files ? { value: world.files[path] } : { deny: `ENOENT: no such file ${path}` }) as any
+    if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
+    const denial = world.fsReadDenial?.(path)
+    if (denial !== undefined) return { deny: denial } as any
+    // CP-415: a range of a file's bytes, and the engine's refusal of a read that would answer more than 4 MiB
+    const bytes = new TextEncoder().encode(world.files[path])
+    const asked = e.as === 'bytes' ? bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length)) : bytes
+    if (asked.length > FS_READ_MAX_BYTES) return { deny: `$.fs.read: ${path} refused: the file is over 4 MiB` } as any
+    return { value: e.as === 'bytes' ? { base64: (asked as any).toBase64() } : world.files[path] } as any
   })
   // CP-175: a file of the fixture's disk, with its modification time; a path with no file is ENOENT
   on('fs.stat', (_$: any, e: any) => {
     const path = fsKey(e.path)
     if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
-    return { value: { kind: 'file', size: world.files[path].length, mtimeMs: world.fileTimes[path] ?? 0, isLink: false } } as any
+    return { value: { kind: 'file', size: new TextEncoder().encode(world.files[path]).length, mtimeMs: world.fileTimes[path] ?? 0, isLink: false } } as any
   })
   // a directory listing from the fixture's disk: the first path segment under it of every file held there. An entry is a dir when something lies deeper or its text is empty
   on('fs.list', (_$: any, e: any) => {
@@ -2004,7 +2012,10 @@ export function dashboard(
     return { value: undefined } as any
   })
   on('env.get', (_$: any, e: any) => ({ value: liveEnv[e.name] }) as any)
-  on('session.cwd', () => ({ value: world.cwd }) as any)
+  on('session.cwd', () => {
+    if (world.cwd === null) throw new Error('the working folder cannot be read')
+    return { value: world.cwd } as any
+  })
   on('session.root', () => ({ value: world.root }) as any)
   // Every `$.process.run` the plugin makes, as its argv, and the folder each ran in
   const runCalls: string[][] = []
@@ -2056,13 +2067,22 @@ export function dashboard(
     if (sendMode.current === 'throws') throw new Error('the host dropped the send')
     return (sendMode.current === 'refused' ? { isDelivered: false, reason: 'nobody by that name' } : { isDelivered: true }) as any
   })
-  on('agent.list', () => ({ value: world.agents }) as any)
-  // every `$.process.spawn` the plugin makes, as its argv: the plugin spawns no child, and a test says so by reading this
+  on('agent.list', () => {
+    if (world.agentsUnreadable) throw new Error('agent list unavailable')
+    return { value: world.agents } as any
+  })
+  // every `$.process.spawn` the plugin makes, as its argv: the one child it spawns starts the 50 Arms client of `/50arms connect`. `world.spawnAnswer` says what it writes to
+  // stderr and how it ends (`hold` keeps it running until it resolves)
   const spawns: string[][] = []
   on('process.spawn', async function* (_$: any, e: any) {
     spawns.push([...e.argv])
-    return { value: { code: 0, signal: null } }
+    const answer = world.spawnAnswer
+    if (answer.throws !== undefined) throw new Error(answer.throws)
+    if (answer.stderr !== undefined) yield { stream: 'stderr', text: answer.stderr }
+    await answer.hold
+    return { value: { code: answer.code, signal: null } }
   } as any)
+  on('session.machine', () => ({ value: { ...world.hostSystem, machine: 'x86_64', packageManagers: [], runtimes: [] } }) as any)
   // what the engine draws above the prompt when no plugin does: nothing
   on('ui.render', { component: 'AbovePrompt' }, ($: any, e: any) => {
     const { Box } = $.ui.resolve(e)
@@ -2105,6 +2125,7 @@ export function dashboard(
   on('command.run', { command: 'compact' }, async (_$: any, e: any) => {
     world.readySteps.push('compact')
     compactRuns.push(e.args ?? null)
+    if (world.compactHold !== null) await world.compactHold
     if (options.compactRunFails !== undefined) throw new Error(options.compactRunFails)
     return { value: undefined } as any
   })
@@ -2140,7 +2161,7 @@ export function dashboard(
     // (DX-4721: every record the server answers carries a boolean `urgent`; a test that does not say is a not-urgent record)
     // (DX-5846: so does `acks`, the events the record asks the session to acknowledge; a test that does not say asks for none)
     // (CP-284: so does `idleOnly`, whether the record is meant only for an idle session; a test that says `idleOnly: undefined` is a server too old to send it)
-    push: (...events: { cursor: string; text: string; urgent?: boolean; idleOnly?: boolean; acks?: { eventId: number; attempt: number }[] }[]) => {
+    push: (...events: { cursor: string; text: string; urgent?: boolean; idleOnly?: boolean; acks?: { eventId: number; attempt: number }[]; askCard?: string; shownReport?: string }[]) => {
       server.buffer.push(...events.map(e => ({ urgent: false, idleOnly: false, acks: [], ...e })))
       server.wake?.()
     },
@@ -2200,7 +2221,7 @@ export function dashboard(
     }, suspend: (ms: number) => void (asleepMs += ms), wipeState, beforeNextRead: (key: string, step: () => Promise<void>) => {
       if (!stateGetHooked) throw new Error('beforeNextRead needs dashboard(on, { stateSteps: true })')
       beforeStateRead.set(key, step)
-    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, conversationRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, designerGradeReads, setDesignerGrade: (given: typeof options.designerGrade) => void (options.designerGrade = given), claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, runFolders, runEnvs, hookEnvFails: (on = true) => void (hookEnvFails.on = on), toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile' | 'beforeConversation') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
+    }, serversCalled, beforeNextWrite:(key: string, step: () => Promise<void>) => void beforeStateWrite.set(key, step), beforeWriteWhere: (key: string, when: (value: any) => boolean, step: () => Promise<void>) => void beforeStateWriteWhere.push({ key, when, step }), refuseNextWrite: (key: string) => void refuseNextWrite.add(key), reports: reportCalls, turnActivity: turnActivityCalls, relayHolds: relayHoldCalls, answerRelayHold: (given: { status?: number; holdMs?: number }) => void Object.assign(relayHoldAnswer, { status: undefined, holdMs: 0 }, given), loadPauseReads: [] as typeof reportCalls, unmarked, backgroundRefusals, replyToFileRefusals, conversationRefusals, agentCall: (method: string, path: string) => { serverPauseRule({ method, path }) }, sequence, unbind: () => void (world.bound = false), bind: () => void (world.bound = true), unboundCalls, holdApi: (ms: number) => void (flags.apiHoldMs = ms), issueReads, stored, relay, seedPending: (texts: string[]) => void (seededPending = texts), seedState, seedRelay: (state: { phase: string; planId: number | null; detail: string | null }) => void (seededRelay = state), release: hung.release, ageLiveAgent: (id: string, ms: number) => void aged.set(id, ms), pacingReads, claimAttempts, claimsAllowed, claimsReleased, claimBodies, heldClaims, contextReads, restartCalls, releaseCalls, personDisconnects, toolLists, pacingAttempts, setPacingLine: (given: { body: unknown } | { status: number } | undefined) => void (options.pacingLine = given), setEnv: (name: string, value: string) => void (liveEnv[name] = value), env: (name: string) => liveEnv[name], failUsage: (reason: string | undefined) => void (options.usageReadFails = reason), spawns, runCalls, runFolders, runEnvs, hookEnvFails: (on = true) => void (hookEnvFails.on = on), toastTimeouts, setAppReady: (ready: boolean) => void (world.appSession.unavailable = !ready), setMcp: (mode: 'up' | 'down' | 'flaky' | 'refused' | 'stale' | 'strictKeys' | 'beforeReplyToFile' | 'beforeConversation') => void (options.mcp = mode), failInProgress: (on = true) => void (options.inProgressFails = on), failViewWrite: (on = true) => void (flags.viewWriteFails = on), setListener: (state: string | null) => void (world.listener = state), refusedViewWrites: () => flags.refusedViewWrites, stateWrites, viewClaims: () => new Set(stateWrites.filter(w => w.key === 'gate' && (w.value as any)?.inFlight === true).map(w => (w.value as any).at)).size, failList: (on = true) => void (options.sessionReadFails = on), roster, calls, api, toasts, get versionReads() { return versionReads }, statuses, commands, compactRuns, world, clock, writes: () => api.filter(a => a.method !== 'GET') }
 }
 
 // DX-5605: the session's stored events warning (the text its one toast is built from): the latest value the plugin wrote, null while events flow.
@@ -2377,7 +2398,9 @@ export async function forceRefresh($: any, d: Dashboard) {
 // DX-4235: what the reports sent, read off the kit's `reports` list: every activity row posted, in order
 export const activityRows = (d: Dashboard): any[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity').flatMap(r => r.body.activities ?? [])
 // CP-258: the live sub-agent lists a new process sent, one per activity report that carried one
-export const liveAgentLists = (d: Dashboard): string[][] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity' && r.body.liveAgents !== undefined).map(r => r.body.liveAgents)
+export const liveAgentLists = (d: Dashboard): string[][] => liveAgentReports(d).map(r => r.liveAgents)
+// CP-412: the same reports whole, with the process start each one names
+export const liveAgentReports = (d: Dashboard): { liveAgents: string[]; processStartedAt: number }[] => d.reports.filter(r => r.path === '/api/plan-sessions/me/activity' && r.body.liveAgents !== undefined).map(r => r.body)
 // ... and the finished ones among them
 export const finishes = (d: Dashboard): any[] => activityRows(d).filter(r => r.finishedAt !== null)
 

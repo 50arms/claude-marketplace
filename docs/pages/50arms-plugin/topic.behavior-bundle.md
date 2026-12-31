@@ -2,7 +2,7 @@
 id: topic.behavior-bundle
 type: Topic
 title: "The behavior bundle: how the plugin fetches, checks, evaluates and delivers the texts 50 Arms gives an agent"
-summary: "The behavior bundle is the set of agent texts 50 Arms renders per session. This page covers its file transport, caching, evaluation, size limits, hold, floor, Stop and spawn texts, reports and tests."
+summary: "The behavior bundle is the set of agent texts 50 Arms renders per session. This page covers its file transport, caching, evaluation, size limits, hold, floor, spawn texts, reports and tests."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
@@ -17,9 +17,9 @@ rules:
 watch_out_for:
   - "Never test with a bundle smaller than the one 50 Arms hosts: a smaller test bundle proves nothing about the size limits."
   - "A sub-agent's call-time reads are fetched before anything of its event is counted as told or reported."
-  - "The Stop reasons and the spawn refusals are the bundle's policy texts. Never reword them in this repository; change the policy."
+  - "The spawn refusals are the bundle's policy texts. Never reword them in this repository; change the policy."
 provenance:
-  cards: [CP-146, CP-171, CP-182, CP-197, CP-212, CP-230, CP-273, CP-312, CP-362, CP-110, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
+  cards: [CP-146, CP-171, CP-182, CP-197, CP-212, CP-230, CP-273, CP-312, CP-362, CP-110, CP-401, CP-413, DX-7803, DX-7810, DX-7947, DX-8226, DX-8274, DX-8589, EV-455, EV-919, EV-1316, DEC-1385, DEC-1452, DEC-1453, DEC-3503, DEC-4265, DEC-5100, DEC-5715]
   plans: [PLAN-151]
 ---
 
@@ -134,17 +134,12 @@ computed texts for one mechanism into one entry.
 An entry over the mechanism's served `cap` is told as consecutive entries, each
 within the cap, in order and whole. Each cut falls at a line break where one is
 in reach (`splitText`, counted in characters, not bytes). No file is written and
-no pointer is told for it. A bundle that still names a pointer for this
-mechanism (cap 10,000 today) is read the same way, and the pointer is ignored.
-This is the CP-197 rule.
+no pointer is told for it. A pointer a bundle names for this mechanism is
+ignored. This is the CP-197 rule.
 
-A sub-agent's first context (its `classic.SubagentStart` hook, `subAgentStart`)
-takes the mechanism's `sub_agent` cap and pointer when the bundle names them.
-DX-8589 serves the plugin context at 99,000 characters with no pointer, and at
-10,000 with a pointer there. EV-455 never measured past that 10,000 limit. So an
-entry over the sub-agent cap is written to a file and pointed at, as described
-below. A mechanism whose `sub_agent` is null serves that context as the rest
-does. A mechanism with no `sub_agent` key is a bundle shape error.
+A sub-agent's first context (its `classic.SubagentStart` hook) is split the same
+way, within the same cap: EV-2207 measured it taking one 99,000-character entry,
+and 132,000 characters together, whole.
 
 Another mechanism over its cap (`plugin.subagent_start`) still gets its whole
 entry written once to `~/.config/danxbot/behavior-text/`. The bundle's pointer
@@ -213,6 +208,18 @@ context is due (`noticeOf`). Each line is told once, and never after a later one
 
 A deploy restart takes about 35 seconds, so most holds end in the first 2 minutes.
 
+One delivery tells a context one state of its instructions, true as it is
+delivered (`hookTold` in `state.ts`, CP-401). A hook can word a line and leave it
+for the context's next hook: a connect whose reply carries the role defers all it
+tells, and a hook the engine gave up keeps its leading lines. So the last write
+of each hook leaves out every unconfirmed, loading or hold line (`isLateLine`)
+once the context is no longer held past that delivery: its hold has ended, or it
+is a hold for an undelivered text that this delivery tells
+(`holdEndsDelivered`, the same check `releaseWhenDelivered` ends it by). A
+delivery that still carries such a line never carries the line that says the
+owed texts arrived (`OWED_ARRIVED`): the texts that did arrive are told beside
+the late line alone.
+
 A context is owed texts when one of these waits for it:
 
 - a start event or a moment;
@@ -236,7 +243,9 @@ One hook has one wait. Once a context is held, later calls of the hook are
 answered from that wait while a fetch is in flight. A held main conversation
 gives its queued jobs back at once, and it leaves the ready list only once the
 hold line starts. A start the plugin cannot read for is owed, whatever failed.
-Only a session known to be signed in is also held (`startUnread`).
+Only a session known to be signed in is also held (`startUnread`), and that
+hold is one for an undelivered text: a current bundle never ends it while the
+start is owed (CP-401).
 
 A text that cannot be delivered while the bundle is current holds the context
 as a failed fetch and owes the event again. Such a text may be a shape error
@@ -275,7 +284,6 @@ function, called with `{{slot:name}}` placeholders. The floor holds:
 - the machine-registered note, told before any sign-in (DEC-3503);
 - the failure line that a failed report tells;
 - the refusals that a plugin check decides and that no policy words: the
-  SubagentStop background-wait guard (`hooks/reports/bg-wait-guard.ts`), the
   compaction hold, and the spawn refusals for a claim or a grade that could not
   be read;
 - one floor line for each workflow text that is a policy (see the next section).
@@ -287,21 +295,26 @@ never reads a line back. The route refuses the whole set when a line's reason is
 not a snake_case key, when it names an event the catalog lacks, or when it holds
 more than 100 lines.
 
-## Stop reasons and spawn refusals are policies
+## Spawn refusals are policies
 
-The Stop reasons and the spawn refusals are policies (CP-182, PLAN-151 RULE-46).
+The spawn refusals are policies (CP-182, PLAN-151 RULE-46).
 The check, the refusal and the slots are plugin code. The words are the bundle's
 policy text for the moment's own event. They are fired only while that event's
 case holds (`workflowWords`, `register.tsx`).
 
-A Stop block has three events, `turn.stop.held_idle`, `.ready_cards` and
-`.review_runnable`. Each one fires only when it has cards to name.
-
 A pacing refusal (`pacingRefusal`) is named by its cause: `subagent.refused.pacing_level`,
 `.pacing_budget`, or `.pacing_queue` for the claim's `reserved`. Then comes
-`.pacing_figures` when the claim's answer carries figures. Then comes
+`.pacing_figures` when the claim's answer carries figures. After the figures of a
+`.pacing_budget` refusal comes `.pacing_held` with the count of held slots
+(`reservedAgents`) when it is above 0. Then comes
 `.pacing_ticket_waiting` or `.pacing_ticket_ready` when the answer names a ticket.
 The hold minutes of a ticket are the answer's own.
+
+A claim that could not be made is refused in the plugin's own words
+(`claimFailedReason`), because there is no answer to word it from. When 50 Arms
+answered the claim with an error status, those words carry its refusal (CP-319):
+the status, `error` and message, then what to do: the texts of `policies[]`, else
+`instruction`, else `next_step`. An answer with no body is told by its status alone.
 
 A designer refusal is its shortfall event, then its fix event
 (`subagent.refused.designer_fix_call`). The refusal is judged on the model's own
@@ -326,13 +339,19 @@ context's next prompt or tool result tells the rest.
 ## Reports to the dashboard
 
 Reports are sent in the background by `flushReports` (`reports.ts`). A hook
-never awaits them. There are three kinds:
+never awaits them. There are four kinds:
 
 - `kind: "delivery"`: each delivery of a text.
 - `kind: "hold"`: each hold. An open report is sent only for a hold that 50 Arms
   answered, an outdated plugin or a revoked key. Every other hold is reported once,
   with `ended_at` when an answer ends it.
-- `kind: "report_failed"`: a report that failed loudly.
+- `kind: "report_failed"`: a report that failed loudly, with a final
+  refusal (400, 428) quoted as the reason. Any other failure says only its status, or `no
+  answer`: its words can be the machine's, and stay in the session (CP-413).
+
+- `kind: "text_sizes"`: the sizes of the repo's instruction files and of the
+  plugin's own texts (see "The text sizes" below). It is never retried and never
+  loud, unlike what follows.
 
 They go to `POST /api/plan-sessions/me/behavior-events`. A failed report is kept
 in `$.state`, so a hot reload keeps it. It is retried at 1, 2 and 4 minutes. It is
@@ -341,6 +360,30 @@ and the band shows the failure until a later report is sent. That later report a
 lets a new failure be told again. The `report_failed` itself does neither, since it
 only records the failure (CP-212). No report delays a hook. The plugin's own writes
 sign nothing (DX-7947, acceptance criterion 76319).
+
+## The text sizes
+
+50 Arms lists the size of every text agents are sent (PLAN-202 GOAL-2). Two kinds
+it cannot see: the instruction files of a connected repo, which Claude Code loads
+from the checkout, and the plugin's own texts. `reportTextSizes` sends their sizes,
+never a text, once in a session, from the first load that finds it signed in with
+its agent (CP-440). The report's shape is set on DX-12921 (CHK-123745).
+
+- `repo` is the GitHub `owner/name` of the checkout's `origin`. A checkout of a repo
+  the team has not connected reports nothing.
+- The instruction files (the root `CLAUDE.md` and every file under `.claude/rules`)
+  are read from `origin/HEAD`, never the working folder, so a card's draft is not
+  taken for the repo's text. `as_of` is that commit's time. A checkout with no
+  `origin/HEAD` reports nothing; `git remote set-head origin --auto` names it.
+- The plugin's own texts are the prompt stamp at its widest and the floor lines, each
+  once with its slots unfilled. An installed plugin has no git history, so each
+  carries a hash, and 50 Arms keeps when it first saw it. The stamp is made from fixed
+  times, so its hash changes only with its wording.
+- `chars` counts Unicode code points.
+- A report that fails, for any cause, is dropped with a debug log line
+  (`topic.dashboard-reports` says why).
+
+The tests are `50arms/tests/text-sizes.test.tsx`.
 
 ## Telling a text outside its own hook
 
@@ -374,9 +417,16 @@ key, and an error override), `world.eventText[name]` (the old registry event
 names map to catalog keys by `BUNDLE_EVENT_KEY`), `world.deliveryReports`,
 `world.floorSends` and `world.bundleReads`, all in `50arms/tests/plan-kit.tsx`.
 
-The hold, the owed delivery and the reports are tested in
-`50arms/tests/behavior-bundle-hooks.test.tsx`. The pure parts are tested in
-`50arms/tests/bundle-pure.test.tsx`. The moment read has its own tests (see
+The tests are apart by subject, and share `50arms/tests/behavior-bundle-kit.tsx`:
+
+- `behavior-bundle-hooks.test.tsx`: the start texts, a bundle that cannot be had and
+  the reports.
+- `behavior-bundle-role.test.tsx`: the role from `session.bind`.
+- `behavior-bundle-file.test.tsx`: a bundle of the hosted size, read as a file.
+- `behavior-bundle-holds.test.tsx`: a running session's stale, late or signed-out
+  answers, its holds, and its end while it holds.
+
+The pure parts are tested in `50arms/tests/bundle-pure.test.tsx`. The moment read has its own tests (see
 `topic.conversation-moments`).
 
 The `GET /api/reminders/event/:event` route is no longer called. DX-7810 deletes it.

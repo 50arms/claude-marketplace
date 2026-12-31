@@ -4,15 +4,18 @@
 // server's calls to a raised endpoint (426 `mcp_outdated`) until the session runs a newer one. The session is updated where it stands, never replaced by a copy:
 //   1. update: the newest plugin and platform MCP are installed in the background (scripts/update-for-restart.mjs), and the desktop app loads the installed plugin into the session;
 //      only then is `waiting` reported, which is what makes 50 Arms order the agent to compact: a compaction before the plugin is loaded cannot do the update. A load the app missed
-//      is asked for again (below, loadMissed), and an install that failed is tried again by the session itself (afterFailure). The agent goes on working, and nobody is asked anything.
+//      is asked for again (below, loadMissed), and an install that failed, or got a server older than the required version (installedServerFailure), is tried again by the session
+//      itself (afterFailure). The agent goes on working, and nobody is asked anything.
 //   2. At the agent's next compaction through 50 Arms (its ready), or the clear the agent or the ready list chose: step `server` replaces the session's server, then step
 //      `compact` runs the compaction or clear, and `done` follows once it came back. Whatever goes wrong, the compaction or clear still runs.
 // Every step is reported to the dashboard's progress route (the "Upgrade required" toast shows it). A session that waits for its next compaction shows as `waiting`, however
 // long that takes, never as failed.
 //
 // A step that fails is judged from the session's state now, never from the failure alone (failureOutcome): a session whose own row says it runs the versions it must has no
-// error and its update ends `done`; a behind session that an automatic step can still move on has no error either (it goes back to `waiting` for its next compaction, or a
-// failed step waits for the session's own next try); only a behind session that no automatic step can move on is reported failed, with why.
+// error and its update ends `done`; a behind session that an automatic step can still move on has no error either. A failed server step or compaction of such a session is
+// reported with its code first and then goes back to `waiting` for its next compaction, so 50 Arms keeps why the update still waits; a failed install waits for the session's
+// own next try. Only a behind session that no automatic step can move on stays reported failed; the session itself is told what went wrong. Where a compaction would summarise
+// that away, or comes before the agent reads anything, the words are kept (OwedReason) and told with the first prompt or tool result after it.
 //
 // The server step: the new version is started once as a check (scripts/check-server-start.mjs); then the session's OWN server alone is ended with SIGKILL after the proof that it
 // descends from this session's engine (scripts/lib/own-server.mjs); Claude Code starts the server again by itself for the next call, through the fixed start entry
@@ -21,10 +24,10 @@
 // The root file (`<CLAUDE_PLUGIN_DATA>/session-roots/<session id>`, one line `{root, writer}`) is how the start script finds the plugin folder the session runs: the hooks module
 // writes it at every load, whenever the session's id changes, and right before the server is ended; the start script skips a file whose writer (the engine's pid) has ended.
 
-import type { OutdatedStop, UpdateHold, UpdateRun, UpdateStep } from '../../types'
-import { COMPACTION_READY_PATH } from '../compaction/control'
+import type { OutdatedStop, StepFailure, UpdateFailureReport, UpdateHold, UpdateRun, UpdateStep } from '../../types'
+import { COMPACTION_READY_PATH } from '../worker-core'
 
-export type { UpdateHold, UpdateRun, UpdateStep }
+export type { StepFailure, UpdateHold, UpdateRun, UpdateStep }
 
 // The steps in the order they run, named as the dashboard's progress route names them.
 export const UPDATE_STEPS: readonly UpdateStep[] = ['update', 'waiting', 'server', 'compact', 'done']
@@ -77,8 +80,6 @@ export const fixFor = (underWay: boolean, fix: string): string => (underWay ? UP
 
 export const PROGRESS_PATH = '/api/session-restart-progress'
 export const SESSION_SELF_PATH = '/api/plan-sessions/me'
-// the longest reason the progress route takes
-export const PROGRESS_FAILED_MAX = 300
 // a progress report that gets no answer holds up nothing: each has this limit
 export const REPORT_TIMEOUT_MS = 20_000
 // One read an update step waits for through the session's own server (the session's row, the tool list): the host is not known to end a call that gets no answer, and a step that waited
@@ -236,9 +237,9 @@ export function newRun(release: OutdatedRelease, before: UpdateRun | null = null
   return { release: release.key, step: 'update', failed: null, installed: null, load: null, retry: null, tried: before?.release === release.key ? before.tried : null, unreported: null, minimum: release.mcp === null ? null : release.mcp.need, busy: true, before: null, idBefore: null, how: null, acted: false, compacted: null }
 }
 
-// The body of one progress report: the step, the reason it failed when it did (cut to the longest the route takes) and, on `waiting`, what the install got.
-export function progressBody(step: UpdateStep, failed: string | null, installed: UpdateRun['installed'] = null): { step: UpdateStep; failed?: string; installed?: NonNullable<UpdateRun['installed']> } {
-  if (failed !== null) return { step, failed: failed.slice(0, PROGRESS_FAILED_MAX) }
+// The body of one progress report: the step, the code of its failure when it failed and, on `waiting`, what the install got.
+export function progressBody(step: UpdateStep, failed: UpdateFailureReport | null, installed: UpdateRun['installed'] = null): { step: UpdateStep; failed?: UpdateFailureReport; installed?: NonNullable<UpdateRun['installed']> } {
+  if (failed !== null) return { step, failed }
   return step === 'waiting' && installed !== null ? { step, installed } : { step }
 }
 
@@ -247,7 +248,7 @@ export function progressBody(step: UpdateStep, failed: string | null, installed:
 // not answer, a key or a team agent that lapsed for a while.
 export type ProgressOutcome = { kind: 'recorded' } | { kind: 'already' } | { kind: 'update_missing' } | { kind: 'refused' }
 
-export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: boolean, status: number, body: unknown): ProgressOutcome {
+export function progressOutcomeOf(step: UpdateStep, failed: UpdateFailureReport | null, ok: boolean, status: number, body: unknown): ProgressOutcome {
   if (ok) return { kind: 'recorded' }
   const last = status === 409 && isObject(body) && body.error === 'restart_out_of_order' && isObject(body.message_values) ? body.message_values.last : undefined
   if (failed === null && last === step) return { kind: 'already' }
@@ -256,10 +257,10 @@ export function progressOutcomeOf(step: UpdateStep, failed: string | null, ok: b
 }
 
 // The report the run still owes the dashboard, of where it stands (UpdateRun.unreported); null when none is, or when a step works on the run, whose own end is what is reported then.
-export function owedReport(run: UpdateRun): { step: UpdateStep; failed: string | null; installed: UpdateRun['installed'] } | null {
+export function owedReport(run: UpdateRun): { step: UpdateStep; failed: UpdateFailureReport | null; installed: UpdateRun['installed'] } | null {
   if (!run.unreported || run.busy) return null
   if (run.step === 'waiting') return { step: 'waiting', failed: null, installed: run.installed }
-  return run.failed === null ? null : { step: run.step, failed: run.failed, installed: null }
+  return run.failed === null ? null : { step: run.step, failed: run.failed.report, installed: null }
 }
 
 // What a ready does with the update, from the run and what the session's own row says (`behind`, by behindOf: null is no verdict, as for a row that could not be read).
@@ -283,8 +284,8 @@ export function readyAction(run: UpdateRun | null, behind: boolean | null): Read
 // (`stuck`: the plugin knows the next try would meet the same blocker) or the session has a try of its own left (`triesLeft`, afterFailure). Only a behind session that cannot go on has an error; nothing else is reported failed:
 //   'current' the row says the session runs the versions it must: no error, the update ends `done`, reporting `report` (the steps the route takes to get there honestly, below).
 //   'error'   behind (or no row verdict) and stuck, or no try is left: the failure is reported as the step's, naming why nothing automatic can move the session on.
-//   'retry'   behind, at `server` or `compact`: the session goes back to `waiting` through the install (what is installed is skipped), so 50 Arms asks the agent to compact
-//             again, mandatory, and that compaction tries the update again.
+//   'retry'   behind, at `server` or `compact`: the failure is reported as the step's, then the session goes back to `waiting` through the install (what is installed is skipped),
+//             so 50 Arms asks the agent to compact again, mandatory, and that compaction tries the update again.
 //   'wait'    behind at `update`, or no row verdict (the session tries again by itself, retryDue), or `waiting` (the next ready tries the step again, readyAction): the failure is kept
 //             for that try and not reported.
 export type FailureOutcome = { kind: 'current'; report: UpdateStep[] } | { kind: 'error' } | { kind: 'retry' } | { kind: 'wait' }
@@ -354,9 +355,22 @@ export function toolListCheck(tools: unknown, minimum: string): { ok: true } | {
   return compareVersions(version, minimum) >= 0 ? { ok: true } : { ok: false, reason: `the session's tool list names platform MCP ${version}, below ${minimum}: it is still the old server's` }
 }
 
+// The server the session can get is older than the one it must run: npm did not have the required version yet. A failure that passes by itself.
+export const versionNotPublished = (have: string, need: string): StepFailure => ({ report: 'version_not_published', reason: `npm did not have platform MCP ${need} yet and gave ${have}` })
+
+// Why the install's result cannot be applied: it got a platform MCP below `minimum`, or names no version while one is required; null when it can, and when no version is required
+// (`minimum` null: only the plugin is behind).
+export function installedServerFailure(installed: NonNullable<UpdateRun['installed']>, minimum: string | null): StepFailure | null {
+  if (minimum === null) return null
+  const have = installed.platform_mcp
+  if (have === null || !STRICT_VERSION.test(have)) return { report: 'install_failed', reason: `the install named no platform MCP version, and ${minimum} is required` }
+  return compareVersions(have, minimum) < 0 ? versionNotPublished(have, minimum) : null
+}
+
 // A script's outcome, from its exit code and the one JSON line it prints last (`{ok: true, ...}` or `{ok: false, reason}`).
 // `pending`: the plugin version that is installed but not loaded into the session yet (check-reload.mjs), which is no failure by itself. `final`: no later run of the script can end otherwise.
-export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; pending?: string; final?: true }
+// `version`: the server version the start check found, when it is below the minimum (check-server-start.mjs).
+export type ScriptOutcome = { ok: true; data: Record<string, any> } | { ok: false; reason: string; exitStatus?: number; pending?: string; final?: true; version?: string }
 
 export function scriptOutcomeOf(what: string, exitCode: number, stdout: string): ScriptOutcome {
   const line = stdout.split(/\r?\n/).filter(l => l.trim() !== '').at(-1) ?? ''
@@ -364,11 +378,11 @@ export function scriptOutcomeOf(what: string, exitCode: number, stdout: string):
   try {
     parsed = JSON.parse(line)
   } catch {
-    return { ok: false, reason: `${what} printed no outcome line (exit ${exitCode}): ${line.slice(0, 200) || 'no output'}` }
+    return { ok: false, reason: `${what} printed no outcome line (exit ${exitCode}): ${line.slice(0, 200) || 'no output'}`, exitStatus: exitCode }
   }
-  if (!isObject(parsed) || typeof parsed.ok !== 'boolean') return { ok: false, reason: `${what} printed an outcome with no ok (exit ${exitCode})` }
-  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, ...(typeof parsed.pending === 'string' ? { pending: parsed.pending } : {}), ...(parsed.final === true ? { final: true as const } : {}) }
-  if (exitCode !== 0) return { ok: false, reason: `${what} exited ${exitCode} after it printed ok` }
+  if (!isObject(parsed) || typeof parsed.ok !== 'boolean') return { ok: false, reason: `${what} printed an outcome with no ok (exit ${exitCode})`, exitStatus: exitCode }
+  if (!parsed.ok) return { ok: false, reason: typeof parsed.reason === 'string' && parsed.reason !== '' ? parsed.reason : typeof parsed.detail === 'string' ? parsed.detail : `${what} failed (exit ${exitCode})`, exitStatus: exitCode, ...(typeof parsed.pending === 'string' ? { pending: parsed.pending } : {}), ...(parsed.final === true ? { final: true as const } : {}), ...(typeof parsed.version === 'string' ? { version: parsed.version } : {}) }
+  if (exitCode !== 0) return { ok: false, reason: `${what} exited ${exitCode} after it printed ok`, exitStatus: exitCode }
   return { ok: true, data: parsed }
 }
 
@@ -423,3 +437,15 @@ export const updateMarkKey = (hostId: string): string => `update-compact:${hostI
 export function updateMarkOf(raw: unknown): UpdateMark | null {
   return isObject(raw) && typeof raw.release === 'string' && typeof raw.at === 'number' && typeof raw.until === 'number' ? { release: raw.release, at: raw.at, until: raw.until } : null
 }
+
+// ---- why the update still waits, owed to the session's agent ----
+
+// `$.store`, under the desktop session's host id: the words of the newest failed try, told once with the first prompt or tool result after the compaction or clear. It outlives a
+// reload, a replaced run and a clear that ends the process. `until` is when it stops counting.
+export type OwedReason = { text: string; until: number }
+export const owedReasonKey = (hostId: string): string => `update-reason:${hostId}`
+
+export function owedReasonOf(raw: unknown): OwedReason | null {
+  return isObject(raw) && typeof raw.text === 'string' && typeof raw.until === 'number' ? { text: raw.text, until: raw.until } : null
+}
+

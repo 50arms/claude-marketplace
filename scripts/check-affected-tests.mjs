@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CP-193: the test check of the landing runner's batch (`make tests`, the tests step of the board's landing profile). It selects the tests the batch
+// CP-193: the test check of the delivery runner's batch (`make tests`, the tests step of the board's delivery profile). It selects the tests the batch
 // affects from its base and head (DANX_BATTERY_BASE..DANX_BATTERY_HEAD) with the repo's own scope tool (lib/publish-scope.mjs: the same rules a
 // publish uses), never the whole suite by default, and runs them through `npm test`, the repo's one test command, which asks the machine's test
 // box for the run (CP-192, DX-8553). Nothing here starts a test any other way: not on the host, not in a second container.
@@ -8,7 +8,7 @@
 // the batch's range is unknown.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { batchRange, changedFiles, run, exitFor } from "./lib/landing-check.mjs";
+import { batchRange, changedFiles, run, exitFor } from "./lib/batch-check.mjs";
 import { publishScope, readRepo } from "./lib/publish-scope.mjs";
 
 /** The `npm test` arguments for a scope: none for the whole suite, else `-- <files>`. `null`: no test is affected. */

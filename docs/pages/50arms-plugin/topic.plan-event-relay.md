@@ -16,13 +16,15 @@ rules:
   - "Every host call issueOutbox and settleOutbox await is bounded by hostCall. No wait on the outbox head is unbounded."
   - "A server older than the plugin is refused loudly with the update step, never served on a degraded path and never retried."
   - "A queued relayOutbox entry not in the shape toPending writes is refused (StalePendingError), never read with a default."
+  - "As a main turn ends the relay gives up its long wait for short ones with pauses: Claude Code starts no turn from its queue while a plugin's MCP call is open."
   - "A record meant only for an idle session (idleOnly) is held in the heldNudge atom and judged by lookAtHeldNudge, never submitted by issueOutbox."
+  - "The dispatch queue's ask to a ready agent (askCard, not urgent) is held in the heldAsk atom and submitted only by submitHeldAsk, while the session is idle and 50 Arms still names its card in queue_ask."
 watch_out_for:
   - "Delivered means handed over, not acknowledged: an event can be lost if Claude Code exits while its prompt is still queued behind a running turn."
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-377]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-370, CP-377, CP-425, CP-290, CP-402, CP-451]
   plans: [PLAN-151]
 ---
 
@@ -136,6 +138,32 @@ taken event that is not delivered yet therefore exists nowhere but in the plugin
   exits while its prompt is still queued behind a running turn.
 - A new process has no atom, and the server resumes from the stored (delivered) cursor.
 
+## The wait at the end of a turn (CP-290)
+
+Claude Code starts no turn from its queue while a plugin's call to an MCP server
+(`$.mcp.call`) is open as a turn ends. That holds for everything in the queue: a person's
+message, a background task's notice and a plugin's prompt, `wait: false` or not. The relay
+always has such a call open, its wait of `WAIT_MS` (20 s), so a message that waited as a turn
+ended entered up to 20 s late. `$.clock.sleep` holds nothing.
+
+- `onTurnComplete` calls `shortenWaits` first, for a main turn only. The loop gives up its
+  open wait and asks for one of `TURN_END_WAIT_MS` (1 s, the shortest the server takes) with
+  the same cursor. The server answers the older wait empty at once when a newer one comes, so
+  only the short one is left to end.
+- After a short wait the loop makes no call for `QUEUE_PAUSE_MS`. The queue is served there. A
+  next wait made at once holds the queue again for its whole length (measured).
+- The plugin's other calls at a turn's end (the activity report, the plan refresh) hold the
+  queue too, so `TURN_END_WAITS` short waits, each with its pause, pass before the next long
+  one. A turn that starts ends them.
+- No event is lost: the given-up wait's cursor acknowledged nothing new, so whatever it would
+  have answered comes with the next one.
+- A short wait is not the whole wait of idleness a held nudge needs.
+- Tests: `plan-relay-wait.test.tsx` (the loop), `plugin-prompts-engine.test.mjs` (the real
+  engine).
+
+Any other plugin call to an MCP server that stays open as a turn ends delays the queue in the
+same way: keep such calls short.
+
 ## Acknowledgement dedupe (DX-5846)
 
 An event that asks to be acknowledged carries `acks` (`{eventId, attempt}[]`, REQUIRED on
@@ -148,8 +176,11 @@ prompt while its turn runs, so `issueOutbox` drops it:
 
 - The `ackInFlight` atom (`[eventId, attempt][]`, oldest first, capped at
   `ACK_IN_FLIGHT_MAX` = 200) holds the ack events issued and not yet acknowledged.
-- `shouldDropResend` drops a record only when it has acks, every ack has `attempt` above 1,
-  every id is in `ackInFlight`, and the main turn is running (`turn` atom).
+- `shouldDropResend` (`hooks/relay/outbox.ts`) drops a record only when the main turn is running
+  (`turn` atom) and the shared worker core's `isIssuedRetry` holds: it has acks, every ack has
+  `attempt` above 1, and every id is in `ackInFlight`. The core decides what a retry is; the
+  plugin keeps the rest: the persisted `ackInFlight` (it survives a reload; the core's own
+  in-flight set is per turn and does not), its cap, and the native acknowledgement receipts.
 - A dropped record counts as delivered (cursor saved, removed from the outbox and the atom,
   `markDelivered`). A first send is never dropped, and a re-send after the turn ended goes
   through.
@@ -212,11 +243,16 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
 
 - `issueOutbox` never submits one: it goes to the `heldNudge` atom (the newest replaces an
   older one), its cursor is stored, and the events behind it go on.
-- `lookAtHeldNudge` judges it as a wait ends with no event (`idleOnlyStep`,
-  `hooks/relay/delivery.ts`): it waits until one WHOLE wait has passed with the session idle
-  and no turn started, then drops it when `runningAgents`, `readyShells` or `heldNotices`
-  holds anything (the dashboard decides a new one after the session's next call), else
-  submits it.
+- `lookAtHeldNudge` judges it as a wait ends with no event (the core's `idleOnlyStep`,
+  `hooks/worker-core.ts`): it waits until one WHOLE wait has passed with the session idle
+  and no turn started, then drops it when `isWorkRunning` holds (the dashboard decides a new
+  one after the session's next call), else submits it. Running work is anything in
+  `runningAgents` (a sub-agent that waits for its own work stays there), or a background
+  command in `shellStarts` younger than `COMMAND_COUNTS_MS`.
+- **A background command counts for 30 minutes from its start (CP-451, DEC-818).** The
+  dashboard counts it for the same time. A command left up on purpose, such as a preview
+  server, never ends: counted for as long as it runs, it dropped every later nudge while the
+  dashboard stored each as delivered.
 - **A nudge the session's own work outdated is dropped (CP-377).** A nudge held through a
   turn in which the session, or a sub-agent of it, calls 50 Arms says something that is no
   longer true ("no call for 106 minutes"), and the dashboard decides a new one by itself
@@ -234,12 +270,33 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   it held, so it never queues behind a turn that can outdate it.
 - **Why a whole wait, and why never earlier:** a submitted prompt is out of the plugin's
   reach (the engine does not run the plugin's own `prompt.submit` hook on it, EV-1145), and
-  prompts already queued at a turn's end enter one per wait, up to 20 s later (EV-1149),
-  each starting a turn ahead of the nudge.
+  a prompt already queued at a turn's end enters only after the relay's first short wait
+  ("The wait at the end of a turn"), starting a turn ahead of the nudge.
 - A record with no `idleOnly` comes from a server older than the plugin: the relay stops
   with the update step and delivers nothing (CP-301). A value that is no boolean is a
   malformed answer.
-- Tests: `plan-relay-idle-only.test.tsx`.
+- Tests: `plan-relay-idle-only.test.tsx`; a record with no `idleOnly`: `plan-relay-failure.test.tsx`.
+
+## The dispatch queue's ask is held until the session is idle (CP-370)
+
+The dispatch queue offers a **ready agent** (a signed-in session holding no card or plan) a
+card for about a minute, then asks another agent. That record carries `askCard`, the card's
+id, and is not urgent. Submitted during a turn, its prompt would wait in Claude Code's queue
+until the turn ends, out of the plugin's reach, and start a turn for an ask that is over.
+
+- `issueOutbox` never submits one: it goes to the `heldAsk` atom (the newest replaces an
+  older one), its cursor is stored, and the events behind it go on.
+- `lookAtHeldAsk` judges it as a wait ends with no event. It needs one wait that ended with the
+  session idle before it, so that a prompt queued ahead has started its turn. A short wait
+  counts, unlike for a nudge, and `holdAsk` shortens the waits of an idle session: an ask cannot
+  sit out a wait of `WAIT_MS`.
+- `submitHeldAsk` reads `GET /api/plan-sessions/me` and submits only while `queue_ask.card_id`
+  is the ask's card and the session holds nothing. Any other answer drops the ask. A read that
+  fails keeps it for the next wait, with a toast. A turn that starts during the read keeps it
+  held.
+- An urgent record with `askCard` is the other ask, to hold a card beside running work: it
+  enters the running turn as every urgent record does.
+- Tests: `plan-relay-queue-ask.test.tsx`.
 
 ## The relay's failures: retries, and stops that name the update (DX-4233, CP-301)
 
@@ -268,6 +325,88 @@ answer does; one still signed in on the run's plan retries.
 If the engine's auto permission mode refuses the relay's own call, the relay's wait is told
 once as `events delayed` and retried on the backoff, never halted: see
 `topic.plan-tab-and-permissions`.
+
+## When a note counts as read
+
+An urgent event in a running turn is a note (`$.session.append`). The engine answers the append
+with the uuid the note's row is stored under, and the turn state keeps that uuid as pending. A
+note is read when a model request of the turn carried it: a main-loop tool result carries every
+note appended before it (and clears them from pending), and the turn's next request carries a
+note appended after the last tool result. When the turn ends, the plugin asks the engine's store
+(`$.session.messages({ after: <uuid> })`) for each note still pending: rows after the note mean a
+request carried it and the answer was stored; none mean it still waits. One short prompt then
+points at the notes nothing carried, never repeating their text. A turn the person aborted sends
+no prompt and makes no read. A read that fails counts its note unread (the session is woken) and
+is toasted once.
+
+### An unread ask of the dispatch queue (CP-363)
+
+The dispatch queue asks a working session to hold a Job card, and the ask is over within a
+minute: its time passed, another agent took the card, or it was withdrawn. A turn started for
+an ask that is over is wasted, since its accept is refused. So the record of an ask carries
+`askCard`, the card's id. The outbox entry keeps it, and the turn state keeps it by the note's
+uuid (`asks`).
+
+- When every unread note is such an ask, `pointAtNotes` reads `queue_ask` of
+  `GET /api/plan-sessions/me`, the ask that still stands. It wakes the session only when that
+  names one of their cards, and not when another turn began during the read (that turn carries
+  the notes).
+- Any other unread note wakes the session at once, with no read, whatever lies beside it.
+- A read that fails counts the ask as standing: the session is woken and the failure toasted.
+
+## The report that a record was shown (CP-402)
+
+A record can carry `shownReport`: a dashboard path to `POST`, with no body, once the main agent
+was shown the record. The slot-ready message of a sub-agent slot does: 50 Arms keeps renewing the
+hold on that slot while it does not know the message was shown, so the slot serves no other
+session meanwhile.
+
+- **A note** is shown when a main-loop tool result carries it, when a later model request of the
+  turn carried it (the turn's end asks the engine's store), or when the prompt that points at
+  unread notes entered. A sub-agent's tool result shows the main agent nothing, and a turn the
+  person aborted shows nothing either.
+- **A prompt** is shown when its submit settles with no refusal. A refused one is issued again and
+  reported then. A re-send the relay drops as already issued is never reported.
+- The turn state keeps each pending note's path beside its uuid (`shownReports`), and the outbox
+  atom keeps the path of a record not delivered yet.
+- A report is owed in the `shownReportsOwed` atom until 50 Arms answers it, whatever the
+  `outcome`. A failure is tried again after `reportWaitMs`, a reload and a plan load send what is
+  owed, and a refusal no retry changes drops it with a toast. The send is detached, so no tool call
+  or delivery waits for it.
+- Code: `hooks/reports/shown.ts`, and `reportShown` / `sendShownReports` in `register.tsx`. Tests:
+  `plan-relay-delivery.test.tsx`.
+
+## The shared worker core (CP-407)
+
+`hooks/worker-core.ts` is one pinned copy of the shared worker core's single source file (no
+imports, no install), the code Claude and Codex both make these decisions with. The plugin
+keeps its own copy of none of the rules it takes from it:
+
+- **Message delivery** (this page): `useActiveTurn` (note or prompt, `issueLine`),
+  `idleOnlyStep` (`lookAtHeldNudge`) and `isIssuedRetry` (`shouldDropResend`).
+- **Which release a compaction may act on** (CP-425, `topic.compaction-handshake`):
+  `waitingRelease`, `candidateReleaseIds` and `releaseOfReadyAnswer`.
+- **The turn activity report** (CP-425, `topic.dashboard-reports`): the word owed, its start
+  and its body.
+- **The usage report** (CP-425): `usageBody`, the account's 5-hour and weekly limits. The
+  plugin names the account (`usageAccount`): always one of Anthropic's, with its uuid when the
+  desktop app gives it.
+
+The rules' own cases are tested with the core; the plugin's suites test what a session does
+with them. It stays Claude's own: the courier, notes and `pending`, `ackInFlight` and its cap,
+the receipts, the spent-release record in `$.store` with its claim, and every sub-agent gate.
+
+- The copy is never edited here. `scripts/worker-core-pin.json` (outside `50arms/`, which may
+  not name the internal repo) records the core's commit and the copy's SHA-256;
+  `make worker-core-pin` fails when the copy differs, and `node scripts/check-worker-core-pin.mjs
+  <checkout>` also fails when that checkout's source differs. A new core is copied byte for byte
+  and restamped. Every delivery batch runs `make worker-core-pin` as a checks step of board 9's
+  `Merge only` profile (CP-408), so an in-place edit of the copy turns the batch red.
+- The copy ships to other teams, so the audience check reads its comments too: one that names
+  a card or a source file is reworded in the core itself, never here.
+- A broken import fails `claude plugin validate 50arms`. To go back to an earlier core, revert
+  the commit that took the newer one: the copy, its stamp and the plugin code that uses it
+  change in one commit.
 
 ## Plan load deadlines (DX-4233)
 

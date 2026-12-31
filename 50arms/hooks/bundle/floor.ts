@@ -1,5 +1,6 @@
 import { foregroundLockNotice } from '../context/foreground'
 import { diskFaultLine, floorsUnavailableLine } from '../context/disk'
+import { missingNodeLine } from '../context/node'
 import { STALE_MCP_FIX, delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
 import { machineRegisteredNote } from '../plan/registration'
 import { permissionExpiredNote, revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from '../plan/notes'
@@ -69,6 +70,10 @@ const TEXTS: Record<FloorReason, string> = { signed_out: SIGN_IN_INVITATION, unc
 
 const REASONS = Object.keys(TEXTS) as FloorReason[]
 
+// Whether a text is a line that says a context's instructions are late (the unconfirmed, loading or hold line): each begins with its own words up to its first slot.
+const LATE_OPENINGS = REASONS.filter(r => r !== 'signed_out').map(r => TEXTS[r].slice(0, TEXTS[r].indexOf('{{slot:')))
+export const isLateLine = (text: string): boolean => LATE_OPENINGS.some(opening => text.startsWith(opening))
+
 // The other texts the plugin must be able to say when the server cannot be reached or the session is not signed in. Each is the plugin's own function, called with a
 // `{{slot:name}}` placeholder where the session's value goes, so the set carries the very words the plugin tells and never a copy. Two kinds: what to do when the session is not connected to 50 Arms
 // (the relay failure lines, the revoked-key note, the sign-in notes, the expired permission request) and how to report an error to the person (the failed report, the foreground-lock notice, the disk
@@ -80,7 +85,7 @@ export type NoticeReason =
   | 'revoke_note' | 'revoke_note_failed'
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
   | 'permission_expired' | 'machine_registered'
-  | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable'
+  | 'report_failed' | 'foreground_lock' | 'disk_check_failed' | 'disk_floors_unavailable' | 'node_missing'
   | 'card_type_base'
 
 const NOTICES: { reason: NoticeReason; text: string }[] = [
@@ -104,6 +109,7 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'foreground_lock', text: foregroundLockNotice(slot('reason')) },
   { reason: 'disk_check_failed', text: diskFaultLine(new Error(slot('detail'))) },
   { reason: 'disk_floors_unavailable', text: floorsUnavailableLine(slot('floors_path')) },
+  { reason: 'node_missing', text: missingNodeLine(slot('node_path')) },
   { reason: 'card_type_base', text: CARD_TYPE_BASE },
 ]
 
@@ -128,23 +134,19 @@ export function floorText(reason: FloorReason, values: FloorValues): string {
 
 const fillFloor = (text: string, values: FloorValues): string => text.replace(/\{\{slot:([a-z_][a-z0-9_]*)\}\}/g, (_all, name: string) => values[name] ?? `[${name} unknown]`)
 
-// The 50 Arms workflow texts an agent is told at a moment the plugin itself recognises (a Stop check that finds work idle, a refused sub-agent start): each is a policy on the plugin event of its own name, rendered from the
+// The 50 Arms workflow texts an agent is told at a moment the plugin itself recognises (a refused sub-agent start): each is a policy on the plugin event of its own name, rendered from the
 // bundle. The line here is its floor, told only when no bundle text arrives (a bundle that cannot be read, a context held, an event with no policy on it), with the same slots filled. Never read back from the app.
 const PACING_STOP = 'Put all outstanding work on its cards or plan, push unpushed code, pause with PUT /api/plan-sessions/me/pause {waits_on: "pacing"}, do not do the work yourself, and wait until you are told to continue.'
 const DESIGNER_HEAD =
-  "The board's plan-design review grade is {{slot:design_grade_model}} at {{slot:design_grade_effort}} effort, so a screen design runs on {{slot:design_floor_model}} or better at {{slot:design_floor_effort}} effort or higher"
+  "The designer's instruction for this card names {{slot:design_grade_model}} at {{slot:design_grade_effort}} effort, so a screen design runs on {{slot:design_floor_model}} or better at {{slot:design_floor_effort}} effort or higher"
 
 export const WORKFLOW_FLOORS = {
-  'turn.stop.held_idle':
-    'You hold {{slot:card_count}} card(s) nobody is working: {{slot:card_list}}. Work each now (a sub-agent), or record on the card why it waits and release it with `DELETE /api/issues/<id>/assigned-agent` (or `rollback_pickup` without `keep_assignment`). A card nobody is working is assigned to no agent.',
-  'turn.stop.ready_cards':
-    'Your plan has {{slot:card_count}} ready, unblocked card(s) nobody is working: {{slot:card_list}}. Dispatch each now by adding it to the dispatch queue, or record on the card why it cannot run (dependency, problem). A card the queue already carries is never listed here: never open a problem or block a card because it waits in the queue for an agent.',
-  'turn.stop.review_runnable':
-    'Your plan has {{slot:card_count}} card(s) whose plan review can run now while the build of each waits: {{slot:card_list}}. Start each review now, or record on the card why it cannot run (problem).',
   'subagent.refused.pacing_level': `Usage pacing: this account is not on pace. ${PACING_STOP}`,
   'subagent.refused.pacing_budget': `Usage pacing: no sub-agent slot is free on this account. ${PACING_STOP}`,
   'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
   'subagent.refused.pacing_figures': 'Account figures: level {{slot:pacing_level}}, {{slot:running_sub_agents}} sub-agent(s) running, {{slot:pacing_budget_text}}; {{slot:pacing_reset_text}}.',
+  'subagent.refused.pacing_held':
+    '{{slot:held_slots}} more slot(s) are held for sessions whose queue ticket is ready or for batch fix jobs, so the sub-agents running and the held slots together leave no slot free.',
   'subagent.refused.pacing_ticket_waiting':
     'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
   'subagent.refused.pacing_ticket_ready':
@@ -155,7 +157,7 @@ export const WORKFLOW_FLOORS = {
     'Start the designer again with the Agent call naming a model of {{slot:design_floor_model}} or better and an effort of {{slot:design_floor_effort}} or higher.',
 } as const
 
-// One workflow event the plugin fires, with the slots it fills. A refusal or a Stop block is one or more of them, told in order.
+// One workflow event the plugin fires, with the slots it fills. A refusal is one or more of them, told in order.
 export type WorkflowPart = { event: keyof typeof WORKFLOW_FLOORS; slots: FloorValues }
 
 // The words of a workflow moment: the bundle's text for its event when one arrived (`told`), else the floor line with the same slots.

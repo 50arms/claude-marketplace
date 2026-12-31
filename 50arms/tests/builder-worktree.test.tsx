@@ -12,7 +12,7 @@ declare const setTimeout: (fn: () => void, ms: number) => unknown
 
 const CARD = 'AB-7'
 const WORKTREE = '/work/repo/.claude/worktrees/AB-7'
-const JOB_WORKTREE = '/work/repo/.claude/worktrees/landing-fix'
+const JOB_WORKTREE = '/work/repo/.claude/worktrees/batch-fix'
 const COMMAND = ['make', 'add-worktree', 'ID={card}']
 const DECLARED = { kind: 'declared' as const, repo: 'app', template: COMMAND, remote: 'acme/app' }
 
@@ -43,7 +43,7 @@ describe('where git says the session stands', () => {
     expect(isCardsWorktree(linked(null, 'elsewhere'), HELD)).toBe(false)
     expect(isCardsWorktree(MAIN, { ...HELD, tree: WORKTREE })).toBe(false)
     expect(isCardsWorktree(MAIN, { ...HELD, tree: MAIN.top, job: MAIN.top })).toBe(false)
-    expect(isCardsWorktree(linked('card/XY-9', 'landing-fix'), { ...HELD, job: JOB_WORKTREE })).toBe(true)
+    expect(isCardsWorktree(linked('card/XY-9', 'batch-fix'), { ...HELD, job: JOB_WORKTREE })).toBe(true)
     expect(isCardsWorktree(linked('card/XY-9', 'elsewhere'), { ...HELD, tree: '/work/repo/.claude/worktrees/elsewhere' })).toBe(true)
     const settled = { ...HELD, stays: '/work/repo' }
     expect([isCardsWorktree(MAIN, settled), isRightPlace(MAIN, settled), isRightPlace(MAIN, HELD)]).toEqual([false, true, false])
@@ -100,6 +100,7 @@ describe('the decision table', () => {
     const seen = { standing, record, commands: 0, entered: [] as string[], told: [] as string[], stop: new AbortController() }
     const env: CheckEnv = {
       record: async () => seen.record,
+      beside: async () => [],
       remember: async (card, change) => void (seen.record = seen.record?.card === card ? { ...seen.record, ...change } : seen.record),
       standing: async () => seen.standing,
       worktree: async () => (seen.commands++, { path: WORKTREE }),
@@ -111,6 +112,7 @@ describe('the decision table', () => {
         seen.standing = { kind: 'linked', branch: 'wt', top: path }
         return null
       },
+      exit: async () => null,
       tell: async text => void seen.told.push(text),
       now: async () => clock,
       waitFor: run => run,
@@ -159,6 +161,12 @@ describe('the decision table', () => {
     const none = world({ worktree: async () => null })
     expect(await goes(none.env)).toBe(true)
     expect([none.seen.entered.length, none.seen.told.length]).toEqual([0, 0])
+  })
+
+  // CP-337
+  test("a failed move on a Job card's branch is refused as on any other card's branch", async () => {
+    const { env } = world(COMMAND_FAILS, linked('card/JOB-XY-9', 'fix'))
+    expect(await goes(env)).toBe(false)
   })
 
   for (const [what, standing] of [['a main checkout', MAIN], ["another card's branch", linked('card/XY-9', 'XY-9')]] as const) {

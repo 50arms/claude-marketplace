@@ -4,8 +4,8 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { SPAWNED_KEPT, announcedBy, endedWithParent, endsRun, finishedAgentLabel, messageQueued, messageTaken, runStarted, spawnedAfter } from '../hooks/context/record'
-import { BRIEFED_CARDS_DEADLINE_MS } from '../hooks/reports/held-idle'
-import { INTERIM_NOTE } from '../hooks/context/interim-notice'
+import { BRIEFED_CARDS_DEADLINE_MS } from '../hooks/reports/briefs'
+import { INTERIM_NOTE } from '../hooks/context/task-notice'
 import { test, SURFACES, EVENT_TEXT, bundleEvent, finishedAgentsText, dashboard, deliveredReports, startSession } from './plan-kit'
 
 // the mechanism whose over-cap entry still goes to a file with a pointer (CP-197: the plugin context mechanism's is split instead)
@@ -16,7 +16,7 @@ The session "Shelfwise: search books" you started (local_61d5e678-7063-4899-be62
 </system-reminder>`
 
 describe('the sub-agent finish notice (pure)', () => {
-  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null, messageWaiting: false, runEnded: false }
+  const agent = { description: 'Build the search box', background: true, direct: true, parent: null as string | null, messageWaiting: false, runEnded: false, isOwnStart: false, ownWorkLeft: false }
   test('it names the agent by description and id and by the cards its brief named', () => {
     expect(finishedAgentLabel('a1', agent, [])).toBe('"Build the search box" (a1)')
     expect(finishedAgentLabel('a1', agent, ['CP-1', 'CP-2'])).toBe('"Build the search box" (a1) (its brief named CP-1, CP-2)')
@@ -33,7 +33,7 @@ describe('the sub-agent finish notice (pure)', () => {
     expect(announcedBy({ ...agent, background: false, direct: false })).toBeNull()
     expect(announcedBy(undefined)).toBeNull()
   })
-  test("CP-360: a run ends once, and not while a SendMessage waits for the agent: its next tool result or its resume takes the message, and a resume starts a run that can end", () => {
+  test("CP-360: a run ends once, and not while a SendMessage waits for the agent: its next model request or its resume takes the message, and a resume starts a run that can end", () => {
     expect(endsRun(agent)).toBe(true)
     expect(endsRun(messageQueued(agent))).toBe(false)
     expect(endsRun(messageTaken(messageQueued(agent)))).toBe(true)
@@ -172,20 +172,16 @@ for (const surface of SURFACES) {
       expect(typeof holdReports(d)[0].ended_at).toBe('string')
     })
 
-    // DX-8589: the bundle serves the plugin context at 99,000 with no pointer, and a sub-agent's first context (its SubagentStart hook) at 10,000 with a pointer (`sub_agent`), a limit EV-455 never measured past
-    test("a sub-agent's first context uses the bundle's sub_agent cap and pointer: a start text over 10,000 is written to a file and pointed at", async ($, on) => {
+    // CP-405: a sub-agent's first context is split like every other context entry
+    test("a sub-agent's start text over the plugin context's cap is told whole in consecutive entries, never saved to a file", async ($, on) => {
       const d = await started($, on)
-      const big = 'w'.repeat(30_000)
-      const start: any = bundleEvent('subagent.start', [big], { id: 300, cap: 99_000 })
-      start.mechanisms[0] = { mechanism: 'plugin.context', cap: 99_000, over_cap_pointer: null, sub_agent: { cap: 10_000, over_cap_pointer: 'It is {{slot:chars}} characters: read {{slot:carrier_file}}.' } }
-      d.world.bundle.events['subagent.start'] = start
+      const big = 'w'.repeat(120_000)
+      d.world.bundle.events['subagent.start'] = bundleEvent('subagent.start', [big], { id: 300, cap: 99_000 })
       await spawn($, 'a1')
-      const r: any = await startAgent($)
-      const told = (r.additionalContext ?? []).join('\n')
-      const file = /read (\/home\/u\/\.config\/danxbot\/behavior-text\/\S+\.txt)\./.exec(told)?.[1]
-      expect(file).toBeDefined()
-      expect(d.world.files[file as string]).toBe(big)
-      expect(told).not.toContain(big)
+      const told: string[] = ((await startAgent($)) as any).additionalContext ?? []
+      expect(told.map(t => t.length)).toEqual([99_000, 21_000])
+      expect(told.join('')).toBe(big)
+      expect(Object.keys(d.world.files).filter(f => f.includes('/behavior-text/'))).toEqual([])
     })
 
     // CP-197: entries a sub-agent's hook could not fit within one delivery are kept for its next hook; its end leaves nothing to tell them to
@@ -321,16 +317,16 @@ for (const surface of SURFACES) {
       await spawn($, 'a1', { prompt: 'Build CP-15 on its branch', description: 'Build the search box' })
       await startAgent($)
       await stopAgent($)
-      expect((await notice($, INTERIM('a1'))).drop).toBeDefined()
+      expect(finishesIn(await notice($, INTERIM('a1')))).toEqual([])
       await startAgent($)
       await stopAgent($)
       const r = await notice($, FINAL('a1'))
       expect(r.drop).toBeUndefined()
       expect(finishesIn(r)).toEqual([toldFor('"Build the search box" (a1) (its brief named CP-15)')])
-      // the brief ended with the finish: a resume that ends again names no card
+      // the brief stays with the agent: a resume that ends again names its cards again
       await startAgent($)
       await stopAgent($)
-      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build the search box" (a1)')])
+      expect(finishesIn(await notice($, FINAL('a1')))).toEqual([toldFor('"Build the search box" (a1) (its brief named CP-15)')])
     })
 
     test("CP-360: a background agent a SendMessage reaches as it ends is told finished once, at its final notice, naming the cards of its brief and of the message and no other ref, though its start came before its spawn answered", async ($, on) => {

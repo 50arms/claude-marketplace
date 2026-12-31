@@ -1,5 +1,6 @@
 import type { PlanView } from '../../types'
 import { APPROVE_SIGN_IN_LABEL, codeLabel } from './approval'
+import type { ComputerPart } from './computer'
 import type { ApprovalRequest } from './approval'
 import { BLOCKED_LINE, DANGER, DISCONNECTING_LABEL, DISCONNECT_GLYPH, DONUT_BAND_PX, REVOKE_GLYPH, REVOKING_LABEL, SIGNING_IN_LABEL, boardCardUrl, SIGN_IN_LABEL, SUCCESS, WARNING, busyKey, needsYouUrl, planUrl } from './config'
 import { REGISTER_MACHINE_LABEL } from './registration'
@@ -14,6 +15,8 @@ import { bandContent, bandLabelCols, bandNameText, needsYouBadge, signInOffered,
 
 // The controls' labels the width budget counts.
 const CLOSE_LABEL = '×'
+// The cells the plan's side starts from while the connection shares the line.
+const PLAN_SIDE_START_COLS = 16
 
 // Where the band's id link goes: the plan's page, else the held card's page; null with neither, or while no dashboard origin is known.
 function idUrl(plan: PlanView['connected'], card: PlanView['card'], dashboardUrl: string | null): string | null {
@@ -26,6 +29,7 @@ function idUrl(plan: PlanView['connected'], card: PlanView['card'], dashboardUrl
 // opens a page is a Markdown link (links.tsx), so the app opens it in the in-app browser the way it opens a link in the thread.
 // The held plan's `PLAN-NN` (or a card-only session's card id) in the label is that link: there is no separate Open control.
 // `hasSvg`: the surface draws an Svg (the desktop; the terminal shows the glyph as text).
+// While this computer is being connected (`/50arms connect`), a part of the plan's line says how far it is.
 export function renderBand(
   E: any,
   hd: Handlers,
@@ -45,6 +49,8 @@ export function renderBand(
   shownRegistration: MachineRegistration | null = null,
   // what the start-up says (startup.ts `shownStatus`): a step the band waits for, or one down at its deadline; null once every step is up.
   start: StartupStatus | null = null,
+  // how far connecting this computer is (computer.ts `computerPart`); null outside it.
+  computer: ComputerPart | null = null,
 ): any {
   const { Box, Text, Button } = E
   const close = (
@@ -76,8 +82,9 @@ export function renderBand(
   const disconnectOffered = holdsPlanOrCard(hold)
   const revokeOffered = holdsAnything(hold)
   // The band draws no events
-  // status: the band is sign-in, the plan and Disconnect (operator, 2026-10-22); a relay fault reaches the person as its toast. The one exception
-  // is events held until the person sends a message (operator, 2026-10-25): that is the person's step, so it stays on the band until done.
+  // status: the band is sign-in, the plan and Disconnect; a relay fault reaches the person as its toast. The two exceptions
+  // are events held until the person sends a message (the person's step, so it stays on the band until done), and connecting
+  // this computer, drawn only while it is being connected.
   const disconnecting = busyKey.isDisconnecting(busy)
   // Disconnect is the glyph in the theme's error color. A Button's `label`, when set, is what the desktop draws (ButtonProps.label), so it carries
   // none: the `Text` child is its text (children of strings and Text are drawn in the label's place) and the Button is keyed instead.
@@ -117,56 +124,94 @@ export function renderBand(
     )
   const content = bandContent(v, labelCols, start)
   const parts = 'parts' in content ? content.parts : null
-  const line = (
-    <Box key="band-line" flexDirection="row" gap={1} minWidth={0}>
-      <Box flexShrink={0}>{indicator}</Box>
-      {/* the Needs You card count leads the plan link: a call to action that opens the plan's Needs You tab. */}
-      {showBadge && plan !== null && <Box flexShrink={0}>{mdLink(E, 'needs-you', badge, needsYouUrl(plan))}</Box>}
-      {/* a flex item never shrinks below its content's width unless its min width is 0, so without minWidth={0} and the
-          clip the full name pushed the controls off the band's edge instead of being cut by `truncate-end`. */}
-      <Box flexShrink={1} minWidth={0} overflow="hidden" flexDirection="row">
-        {/* a held plan or card reads `<id> · <name>`, the id the link that opens the plan (or the card of a plan-less session). */}
-        {parts !== null && linkUrl !== null && mdLink(E, plan !== null ? 'open-plan' : 'open-card', parts.ref, linkUrl)}
-        {parts !== null && linkUrl === null && <Text dimColor wrap="truncate-end">{parts.ref}</Text>}
-        {/* a failed load is full-strength red, not dimmed: dim red washes out and reads as decoration. */}
-        <Text color={failedColor} dimColor={!failed && !loadFailed} wrap="truncate-end">
-          {'parts' in content ? bandNameText(content.parts) : content.state}
-        </Text>
-      </Box>
-      <Box flexGrow={1} />
-      <Box flexDirection="row" gap={1} flexShrink={0}>
-        {offerSignIn && (
-          <Button key="sign-in" variant="primary" onPress={() => hd.signIn()}>
-            {busyKey.isSigningIn(busy) ? SIGNING_IN_LABEL : SIGN_IN_LABEL}
-          </Button>
-        )}
-        {registration !== null && mdLink(E, 'register-machine', REGISTER_MACHINE_LABEL, registration.url)}
-        {registration !== null && <Text key="registration-code">{codeLabel(registration)}</Text>}
-        {signIn !== null && mdLink(E, 'approve-sign-in', APPROVE_SIGN_IN_LABEL, signIn.url)}
-        {signIn !== null && <Text key="sign-in-code">{codeLabel(signIn)}</Text>}
-        {/* the newest open permission request: its approval page, with the code to check against the page. */}
-        {permission !== null && mdLink(E, 'open-permission', permissionLabel, permission.newest.url)}
-        {permission !== null && <Text key="permission-code">{codeLabel(permission.newest)}</Text>}
-        {/* Disconnect and Revoke sit together with no gap on a graphical surface, whose native buttons carry their own padding (the
-            person asked for less space between the two icons); the terminal keeps its one-cell gap, which the column model counts. */}
-        {(disconnectOffered || revokeOffered) && (
-          <Box key="session-controls" flexDirection="row" gap={hasSvg ? 0 : 1}>
-            {disconnectOffered && (
-              <Button key="disconnect" plain dimColor={disconnecting} onPress={() => hd.disconnect(hold)}>
-                <Text color="error">{disconnectShown}</Text>
-              </Button>
-            )}
-            {revokeOffered && (
-              <Button key="revoke" plain dimColor={revoking} onPress={() => hd.revoke(hold)}>
-                <Text color="error">{revokeShown}</Text>
-              </Button>
-            )}
-          </Box>
-        )}
-        {close}
-      </Box>
+  // the plan's side of the line: the status mark, the Needs You card count and the name
+  const indicatorBox = <Box flexShrink={0}>{indicator}</Box>
+  // the Needs You card count leads the plan link: a call to action that opens the plan's Needs You tab.
+  const needsYouBox = showBadge && plan !== null && <Box flexShrink={0}>{mdLink(E, 'needs-you', badge, needsYouUrl(plan))}</Box>
+  // a flex item never shrinks below its content's width unless its min width is 0, so without minWidth={0} and the
+  // clip the full name pushed the controls off the band's edge instead of being cut by `truncate-end`.
+  const nameBox = (
+    <Box flexShrink={1} minWidth={0} overflow="hidden" flexDirection="row">
+      {/* a held plan or card reads `<id> · <name>`, the id the link that opens the plan (or the card of a plan-less session). */}
+      {parts !== null && linkUrl !== null && mdLink(E, plan !== null ? 'open-plan' : 'open-card', parts.ref, linkUrl)}
+      {parts !== null && linkUrl === null && <Text dimColor wrap="truncate-end">{parts.ref}</Text>}
+      {/* a failed load is full-strength red, not dimmed: dim red washes out and reads as decoration. */}
+      <Text color={failedColor} dimColor={!failed && !loadFailed} wrap="truncate-end">
+        {'parts' in content ? bandNameText(content.parts) : content.state}
+      </Text>
     </Box>
   )
+  const controlsBox = (
+    <Box flexDirection="row" gap={1} flexShrink={0}>
+      {offerSignIn && (
+        <Button key="sign-in" variant="primary" onPress={() => hd.signIn()}>
+          {busyKey.isSigningIn(busy) ? SIGNING_IN_LABEL : SIGN_IN_LABEL}
+        </Button>
+      )}
+      {registration !== null && mdLink(E, 'register-machine', REGISTER_MACHINE_LABEL, registration.url)}
+      {registration !== null && <Text key="registration-code">{codeLabel(registration)}</Text>}
+      {signIn !== null && mdLink(E, 'approve-sign-in', APPROVE_SIGN_IN_LABEL, signIn.url)}
+      {signIn !== null && <Text key="sign-in-code">{codeLabel(signIn)}</Text>}
+      {/* the newest open permission request: its approval page, with the code to check against the page. */}
+      {permission !== null && mdLink(E, 'open-permission', permissionLabel, permission.newest.url)}
+      {permission !== null && <Text key="permission-code">{codeLabel(permission.newest)}</Text>}
+      {/* Disconnect and Revoke sit together with no gap on a graphical surface, whose native buttons carry their own padding (the
+          person asked for less space between the two icons); the terminal keeps its one-cell gap, which the column model counts. */}
+      {(disconnectOffered || revokeOffered) && (
+        <Box key="session-controls" flexDirection="row" gap={hasSvg ? 0 : 1}>
+          {disconnectOffered && (
+            <Button key="disconnect" plain dimColor={disconnecting} onPress={() => hd.disconnect(hold)}>
+              <Text color="error">{disconnectShown}</Text>
+            </Button>
+          )}
+          {revokeOffered && (
+            <Button key="revoke" plain dimColor={revoking} onPress={() => hd.revoke(hold)}>
+              <Text color="error">{revokeShown}</Text>
+            </Button>
+          )}
+        </Box>
+      )}
+      {close}
+    </Box>
+  )
+  const toneColor = computer === null || computer.tone === 'quiet' ? undefined : computer.tone === 'good' ? SUCCESS : computer.tone === 'warn' ? WARNING : DANGER
+  // With a connection to show, the line itself never wraps: the plan's side and the connection wrap inside a box of their own, and the controls stand beside it, top
+  // aligned, so the close mark keeps the top right corner. The plan's side starts narrow and grows, so a long name is cut before the connection moves down.
+  const line =
+    computer === null ? (
+      <Box key="band-line" flexDirection="row" gap={1} minWidth={0}>
+        {indicatorBox}
+        {needsYouBox}
+        {nameBox}
+        <Box flexGrow={1} />
+        {controlsBox}
+      </Box>
+    ) : (
+      <Box key="band-line" flexDirection="row" alignItems="flex-start" gap={1} minWidth={0}>
+        <Box key="band-wrap" flexDirection="row" flexWrap="wrap" flexGrow={1} flexShrink={1} minWidth={0} gap={1}>
+          <Box key="band-plan" flexDirection="row" flexGrow={1} flexShrink={1} width={PLAN_SIDE_START_COLS} minWidth={0} gap={1}>
+            {indicatorBox}
+            {needsYouBox}
+            {nameBox}
+          </Box>
+          {/* the dot stands beside the box that wraps, so whatever wraps starts under the words */}
+          <Box key="computer" flexDirection="row" flexShrink={1} minWidth={0} gap={1}>
+            <Text color={toneColor} dimColor={computer.tone === 'quiet'}>●</Text>
+            <Box flexDirection="row" flexWrap="wrap" flexShrink={1} minWidth={0} gap={1}>
+              <Text key="computer-words" color={toneColor} dimColor={computer.tone === 'quiet'}>{computer.words}</Text>
+              {computer.links.map(l => mdLink(E, l.key, l.label, l.url))}
+              {computer.code !== null && <Text key="computer-code">{computer.code}</Text>}
+              {computer.retry !== null && (
+                <Button key="computer-retry" variant="primary" onPress={() => hd.connectComputer()}>
+                  {computer.retry}
+                </Button>
+              )}
+            </Box>
+          </Box>
+        </Box>
+        {controlsBox}
+      </Box>
+    )
   if (!blocked && held === null && failureLine === null) return line
   return (
     <Box key="band-blocked" flexDirection="column" minWidth={0}>

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 //
-// Post-delivery check for the delivery command (scripts/deliver.mjs; DX-3057).
+// Post-install check for the release install command (scripts/install-release.mjs; DX-3057).
 //
-// After the landing runner lands a plugin's version bump and scripts/deliver.mjs runs
+// After the delivery runner merges a plugin's version bump and scripts/install-release.mjs runs
 // update-plugins.sh, this proves the bump is actually LIVE on this
 // machine rather than assuming a zero exit from update-plugins.sh means
 // so. It reads this machine's installed_plugins.json + plugin cache
@@ -33,10 +33,10 @@
 // Exit 0 only if every checked row matches and the cache is current.
 // Exit 1 on any mismatch OR any read/shape error, printing one line per
 // row (OK / SKIPPED / MISMATCH) plus any structural errors, so the
-// caller (deliver.mjs) can just check the exit status.
+// caller (install-release.mjs) can just check the exit status.
 //
 // Usage:
-//   node scripts/verify-delivery.mjs <installedFile> <cacheRoot> <marketplace> <plugin> <expected>
+//   node scripts/verify-install.mjs <installedFile> <cacheRoot> <marketplace> <plugin> <expected>
 
 import fs from "fs";
 import path from "path";
@@ -71,7 +71,7 @@ function main() {
   const [installedFile, cacheRoot, marketplace, plugin, expected] = process.argv.slice(2);
   if (!installedFile || !cacheRoot || !marketplace || !plugin || !expected) {
     err(
-      "Usage: verify-delivery.mjs <installedFile> <cacheRoot> <marketplace> <plugin> <expected>"
+      "Usage: verify-install.mjs <installedFile> <cacheRoot> <marketplace> <plugin> <expected>"
     );
     process.exit(1);
   }

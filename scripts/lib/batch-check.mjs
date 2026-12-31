@@ -1,4 +1,4 @@
-// CP-193: what the landing checks share (each a Makefile target that a step of the board's landing profile names, run by the landing runner in its clean worktree at the batch's head).
+// CP-193: what the batch checks share (each a Makefile target that a step of the board's delivery profile names, run by the delivery runner in its clean worktree at the batch's head).
 // Exit 0 passed and any other code failed, unless the check printed the no-verdict lines (below): it then could not run, so it judged nothing, and the runner
 // judges it again while the batch stays checking. A check that cannot run also exits FAULT_EXIT (79), never 1, and a check that ran and found a fault never
 // exits 79 and never prints those lines.
@@ -50,7 +50,7 @@ const GIT_OUTPUT_MAX_BYTES = 256 * 1024 * 1024;
 export function batchRange(env) {
   const base = env[BASE_ENV];
   const head = env[HEAD_ENV];
-  if (!base || !head) throw new CheckFault(`${BASE_ENV} and ${HEAD_ENV} are not set: this check judges a batch's range, and only the landing runner names it`);
+  if (!base || !head) throw new CheckFault(`${BASE_ENV} and ${HEAD_ENV} are not set: this check judges a batch's range, and only the delivery runner names it`);
   return { base, head };
 }
 

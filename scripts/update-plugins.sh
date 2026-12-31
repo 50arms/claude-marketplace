@@ -46,8 +46,8 @@
 #   --dry-run          Report what would be updated; run no update, pull no clone.
 #   --quiet            Suppress per-row progress; print only summary and errors.
 #   --wait             Wait (up to 10 minutes) for another run's lock, then run: the
-#                      delivery uses it so a sweep already running never makes the
-#                      delivery report a run that did not happen. Without it, a
+#                      release install uses it so a sweep already running never makes the
+#                      install report a run that did not happen. Without it, a
 #                      locked run is skipped (exit 0), as the SessionStart sweep wants.
 #   --throttle <secs>  Exit 0 immediately if a run finished less than <secs>
 #                      ago. For the SessionStart hook, so opening ten sessions
@@ -114,7 +114,7 @@ log() { printf '%s\n' "$*" >> "$LOG_FILE"; }
 # nothing is actually updated.
 #
 # DX-3057 — a session spawned by the Claude Code desktop app (the normal way
-# this script gets run, via `scripts/deliver.mjs` from the landing runner) does
+# this script gets run, via `scripts/install-release.mjs` from the delivery runner) does
 # NOT put `claude` on PATH for its Bash/PowerShell tool shells. Confirmed on
 # this machine: `command -v claude` and `where claude` both fail, `claude
 # --version` is "command not found" — in a shell that has

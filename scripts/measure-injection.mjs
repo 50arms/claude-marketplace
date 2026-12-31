@@ -10,7 +10,7 @@
 // standing text a module hands the model is the time stamp on each prompt (prompt.submit; a tool call is never stamped):
 // the pure `stamp` of <plugin>/hooks/context/stamp.ts, the very text register.tsx hands the model. It is run
 // here, at its widest (the first stamp, which carries the date). Everything else a module says is the dashboard's (the
-// registry's event text, the restart notice, a ready-cards block), fetched only for a plan-connected session, with no
+// registry's event text, the restart notice), fetched only for a plan-connected session, with no
 // offline text to count. A plugin with `modules` that ships no stamp.ts stamps no prompt (CP-188: a theme plugin only sets
 // the desktop app's look), so it is a zero-byte row of kind `none` that says so, never absent; a stamp.ts that cannot be
 // run is an error row.

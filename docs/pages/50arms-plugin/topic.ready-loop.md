@@ -24,7 +24,7 @@ watch_out_for:
   - "The test runner cannot carry a host's rejection text through $.command.run, so stoppedByPerson is tested as a pure function and its wiring is not."
   - "Release order: the dashboard that serves a change to the job take must run first. A dashboard that still offers a take and expects the plugin to take it would strand the job, and a session on an older plugin cannot serve a dashboard without the take routes."
 provenance:
-  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, CP-381, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
+  cards: [CP-43, CP-54, CP-202, CP-206, CP-220, CP-296, CP-301, CP-314, CP-336, CP-344, CP-366, CP-381, CP-410, CP-413, CP-426, DX-4400, DX-5279, DX-6692, DX-7812, DX-8681, DX-9227, DX-10482, DX-10568, PBLM-7536]
   plans: [PLAN-116, PLAN-151]
 ---
 
@@ -127,7 +127,11 @@ only pay for a summary the `/clear` throws away), once per `releaseId`.
   longer lists them). When background shells alone hold it, the model is told once
   per release (`tellTasksHoldClear`, `ReadyLoop.tasksHoldTold`) which run and since
   when (`shellStarts`) and is asked to stop the ones it no longer needs; the plugin
-  stops none, and the clear follows the turn that ends with none running.
+  stops none, and the clear follows the turn that ends with none running. The shells
+  are told at once, also beside a running sub-agent.
+- A sub-agent mostly ends by itself, so one is told only once sub-agents have held the
+  agreed clear for two minutes (`AGENTS_HOLD_TOLD_MS`), by its description and id, once
+  per release (`tellAgentsHoldClear`, `ReadyLoop.agentsHold`; CP-426).
 - A `/clear` a Stop rejected (`remote-cancel`, or Claude Code's hold,
   `stoppedByPerson`) takes the session out of the loop.
 - The fresh conversation is told `session_start`'s text (`loopReset`) on its next
@@ -141,7 +145,8 @@ only pay for a summary the `/clear` throws away), once per `releaseId`.
 
 `syncReady` is the one step, single-flight, run when the loop starts, at every
 main-loop turn end and every `READY_TICK_MS`; nothing moves while a turn or a
-sub-agent runs. It reads the row (claiming an agent first when the hold gate
+sub-agent runs. With no turn but a sub-agent running, the look only reads the row and
+tells what holds an agreed clear (`lookAtHeldClear`). Otherwise it reads the row (claiming an agent first when the hold gate
 answers or the row holds none), then the clear file, and then:
 
 - a release to run: it clears and reports it;
@@ -164,6 +169,24 @@ taken over acts on no answer it gets after that, except a mark of its own that
 landed after the loop ended, which is taken back. One clear runs at a time, timed
 afresh when it ends.
 
+### A sub-agent held only by a message (CP-426, DEC-7218)
+
+An end of a sub-agent counts for nothing while a message waits for it, since Claude
+Code resumes it with that message. Should the message never reach it, the sub-agent
+would count as running for good and the session would never clear. So each look, before
+anything else, asks Claude Code's own list (`$.agent.list()`) about the running
+sub-agents that only a waiting message holds (`heldOnlyByMessage`).
+
+- One the list calls ended, or does not name, at every look over at least half a tick
+  (`FOUND_ENDED_FOR_MS`) is ended like any other: its row closes and its finish is named.
+  Half a tick means two looks of the ticker, never two that turn ends made seconds
+  apart, because Claude Code may be about to resume it.
+- One found alive in between starts over, and so does every one at a reload of the module.
+- One whose own background work still runs is left alone, since that work wakes it.
+- A finish the clear overtakes is dropped with the conversation it was for (`resetCleared`),
+  so the next job is not told of the last one's sub-agent.
+- A list that cannot be read ends nothing and is told once.
+
 ### Leaving the list is never the loop's call (DX-9227 AC4)
 
 `leaveReady` ends only the plugin's loop (its ticker and state) and sends nothing.
@@ -180,9 +203,10 @@ silent, or the dashboard's own rules.
 
 ### A person's `ready` is no word of the plugin's (CP-220, replaces CP-202 and CP-54)
 
-The plugin joins and leaves nothing on the word `ready`: it only tells 50 Arms that the
-person typed it, or typed anything else, and 50 Arms puts the session back on the list
-or keeps it off (CP-366, `topic.dashboard-reports`, "What the person typed").
+The plugin joins and leaves nothing on the word `ready`, and nothing a person types moves
+the session on or off the list (PLAN-116 RULE-28). The plugin only tells 50 Arms that the
+person typed `ready` or anything else, and anything else takes back an agreement to clear
+whose clear has not run yet (CP-410, `topic.dashboard-reports`, "What the person typed").
 
 Beyond that report, the prompt `ready` or `ready off` is an ordinary prompt to the plugin (only a
 signed-out session's model is told to sign in on it, by the invitation above,
@@ -294,8 +318,11 @@ server, so a reload of this module releases nothing.
   session's refused step quotes it the same way.
 - A failure is told once per job and error (`jobFailuresTold` in `$.state`, newest
   20, carried across a /clear; a made worktree starts the job over). The plugin
-  gives a connect's job back to the queue with that error (CP-215), and a refused
-  give-back is told and never retried.
+  gives a connect's job back to the queue (CP-215) with a code of the failure and
+  never its text (CP-413): `command_failed:<exit status>`, `command_not_run` (it could
+  not start, or timed out), `unusable_worktree` (no path as its last line),
+  `unsupported_command` (a malformed `fixJob`) or `checkout_unverified` (no main
+  checkout git can name). A refused give-back is told and never retried.
 - A `message` dispatch (the answer's `queueItem.purpose`) gets no worktree and no
   line: the purpose and context pass to the model as the dashboard wrote them.
 
@@ -306,12 +333,12 @@ job and none for any other kind, which needs nothing prepared.
 
 - The plugin first proves the main checkout is the job's repo (`folderRepoError`:
   its origin against the repo row's GitHub remote). A folder proven to be another
-  repo's gives the job back itself through the give-back of the route it accepted
-  by (`/api/dispatch-queue/jobs/<card>/give-back`), and any other failure leaves
+  repo's gives the job back itself through the job's give-back
+  (`/api/dispatch-queue/jobs/<card>/give-back`), and any other failure leaves
   the job with the session, whose line names that give-back.
-- The older `fix-jobs/<card>/accept` route is read the same way only until the
-  dashboard that moves the beside accept to the general route is deployed; its
-  removal is a card waiting on that deploy.
+- In a session holding a card, the job's sub-agent is started with a brief naming the job
+  and begins in the job's worktree (`topic.card-worktree-and-subagents`, CP-419). A session
+  holding a plan works there by its path.
 
 Other facts of the job take:
 

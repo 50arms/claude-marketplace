@@ -1,14 +1,13 @@
 import "./run-tests-with-npm-test.generated"
 // CP-284: 50 Arms marks a record meant only for an idle session (`idleOnly`: the idle nudge and the queued-job nudge, which say "nothing of yours is running"). Claude Code queues a submitted prompt behind a running
 // turn, where the plugin cannot look at it again, so the plugin holds such a record until the session has stayed idle for one whole wait of the relay (20 s), then drops it when a sub-agent or a background command of
-// the session runs and delivers it otherwise. The surface makes no difference to any of it, so one is tested.
+// the session (one that 50 Arms still counts as running) runs and delivers it otherwise. The surface makes no difference to any of it, so one is tested.
 import { describe, expect } from 'claude-code/testing'
 
 import { readWaitAnswer } from '../hooks/relay/answer'
 import { COUNTED_AGAIN_MS, WAIT_MS } from '../hooks/relay/config'
 import { isCountedCall } from '../hooks/relay/counted-call'
-import { OUTDATED_SERVER_FIX, outdatedServerDetail } from '../hooks/relay/text'
-import { test, dashboard, REQUIRED_VERSIONS_RUN, startSession, answerEngineClear, engineClears } from './plan-kit'
+import { test, dashboard, startSession, answerEngineClear, engineClears } from './plan-kit'
 
 const KEY = 'relayCursor:sess-own'
 const START = { turnId: 't1' } as any
@@ -21,6 +20,8 @@ const CONNECT_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', targ
 const LEAVE_JOB = { tool: 'mcp__plugin_50arms_platform__session_connect', target: 'CP-7', disconnect: true } as any
 // longer than the two waits the plugin needs to see the session idle
 const LONG_IDLE_MS = 3 * WAIT_MS
+// a command is aged with `d.suspend`, which moves the clock the plugin reads without running the 90 waits in between
+const MINUTE_MS = 60_000
 const API = 'mcp__plugin_50arms_platform__50arms_api'
 // the model's own call that the dashboard counts as the session at work
 const CARD_READ = { tool: API, method: 'GET', path: '/api/issues/CP-7' } as any
@@ -32,7 +33,8 @@ describe('a record meant only for an idle session', () => {
     on('turn.complete', () => ({ text: 'done' }) as any)
     on('classic.SubagentStart', () => ({}) as any)
     on('classic.SubagentStop', () => ({}) as any)
-    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+    let commands = 0
+    on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `bg${++commands}` }, text: 'running' }) as any)
     // the model's own connect holds the card on the dashboard's row, and its leave ends that hold
     on('tool.call', { tool: CONNECT_JOB.tool }, (_$: any, e: any) => {
       d.world.card = e.disconnect ? null : { id: e.target, title: 'A queued job' }
@@ -65,11 +67,38 @@ describe('a record meant only for an idle session', () => {
     expect(d.stored.get(KEY)).toMatchObject({ planId: 23, cursor: 'c1' })
   })
 
-  test('a nudge is dropped while a background command of the session runs', async ($, on) => {
+  test('a nudge is dropped while a background command of the session that started less than 30 minutes ago runs', async ($, on) => {
     const d = await started($, on)
     await $.turn.start(START)
-    await push(d, NUDGE)
     await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
+    await $.turn.complete(TURN)
+    d.suspend(28 * MINUTE_MS)
+    await push(d, NUDGE)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
+  })
+
+  // 50 Arms counts a background command as running work for 30 minutes from its start, so a nudge it sends after that is meant for the session although the command is still up
+  test('a nudge is delivered when the only running work is a background command that started 30 minutes ago', async ($, on) => {
+    const d = await started($, on)
+    await $.turn.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
+    await $.turn.complete(TURN)
+    d.suspend(30 * MINUTE_MS)
+    await push(d, NUDGE)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+  })
+
+  test('a nudge is dropped while a younger background command runs beside one too old to count', async ($, on) => {
+    const d = await started($, on)
+    await $.turn.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'npm run preview', run_in_background: true } as any)
+    await $.turn.complete(TURN)
+    d.suspend(30 * MINUTE_MS)
+    await $.turn.start(START)
+    await $.tool.call({ tool: 'Bash', command: 'make build', run_in_background: true } as any)
+    await push(d, NUDGE)
     await $.turn.complete(TURN)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([])
@@ -256,15 +285,6 @@ describe('a record meant only for an idle session', () => {
     d.relay.acceptPrompts()
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
-  })
-
-  // CP-301: a server too old to mark the records is refused loudly, never served on a degraded path that delivers unmarked nudges
-  test('a server too old to mark the records stops the relay with the restart to load the current platform MCP, and delivers none of them', async ($, on) => {
-    const d = await started($, on, d => (d.world.clientVersions = REQUIRED_VERSIONS_RUN))
-    await push(d, { cursor: 'c1', text: 'one', idleOnly: undefined })
-    expect(texts(d)).toEqual([])
-    expect(d.relay.told).toEqual([`[50 Arms plan event] events stopped: events are NOT reaching this session: ${outdatedServerDetail('its events carry no idleOnly')}. Fix: ${OUTDATED_SERVER_FIX}.`])
-    expect(d.relay.told[0]).toContain('restart the session to load the current platform MCP')
   })
 
   test('only an accepted call on a card, a plan or a connect is one the dashboard is sure to count', () => {

@@ -6,10 +6,10 @@ import "./run-tests-with-npm-test.generated"
 // case below is copied from those tests' shell-label cases: the `redactLabel` table as it stands, and the `describeToolCall` cases for
 // Bash and PowerShell, read through `labelOf` (the label part of `describeToolCall`, and exactly what the old command hook sent as a
 // shell row's `description`: `labelOf(toolInput.description)`). When the package's cases change, these change with them, in the same
-// card. The 120-character cap of `describeToolCall` is not ported: it caps the current-activity text, never a row's description.
+// card. `reportedLabel` is the package's `asActivityLabel`, which cuts a label as it is reported.
 import { describe, expect, test } from 'claude-code/testing'
 
-import { labelOf, redactLabel } from '../hooks/reports/label'
+import { REPORTED_LABEL_MAX, labelOf, redactLabel, reportedLabel } from '../hooks/reports/label'
 
 describe('redactLabel (ported from 50 Arms DX-4498)', () => {
   const cases: [string, string][] = [
@@ -64,5 +64,13 @@ describe("a shell call's label (describeToolCall's Bash / PowerShell cases, thro
 
   test("a shell call's description reaches the row redacted", () => {
     expect(labelOf('Inspect C:\\Users\\newms\\danx')).toBe('Inspect [path]')
+  })
+})
+
+describe('a label as a row carries it', () => {
+  test('one of the longest length is whole; a longer one is cut to that length, ending in three dots', () => {
+    const longest = 'a'.repeat(REPORTED_LABEL_MAX)
+    expect(reportedLabel(longest)).toBe(longest)
+    expect(reportedLabel(`${longest}b`)).toBe(`${'a'.repeat(REPORTED_LABEL_MAX - 3)}...`)
   })
 })

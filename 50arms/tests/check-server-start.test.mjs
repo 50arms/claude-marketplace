@@ -39,6 +39,7 @@ describe("checkServerStart", () => {
     const outcome = await check({ FAKE_VERSION: "0.1.699" });
     assert.equal(outcome.ok, false);
     assert.match(outcome.reason, /0\.1\.699 is below the minimum 0\.1\.700/);
+    assert.equal(outcome.version, "0.1.699");
   });
 
   test("a start script that ran another plugin folder fails the check: the very launcher the session will run is what is checked", async () => {
@@ -82,6 +83,13 @@ describe("the pieces", () => {
     assert.equal(fallback.env.CLAUDE_PLUGIN_ROOT, "fixed-text");
     assert.equal(fallback.env.DANXBOT_PLUGIN_DASHBOARD_URL, "https://dashboard.example");
     assert.equal(startEntryOf(manifest, { CLAUDE_PLUGIN_OPTION_DASHBOARD_URL: "http://localhost:5555" }).env.DANXBOT_PLUGIN_DASHBOARD_URL, "http://localhost:5555");
+  });
+
+  test("startEntryOf fills the command's variable in as Claude Code does: its value when it is set, else the default", () => {
+    const manifest = path.join(folder, ".claude-plugin", "plugin.json");
+    writeFileSync(manifest, JSON.stringify({ mcpServers: { platform: { command: "${FIFTY_ARMS_NODE:-node}", args: [FAKE] } } }));
+    assert.equal(startEntryOf(manifest, { PATH: "p" }).command, "node");
+    assert.equal(startEntryOf(manifest, { PATH: "p", FIFTY_ARMS_NODE: "/opt/own/node" }).command, "/opt/own/node");
   });
 
   test("announcedVersionOf reads only a description that starts exactly `@50arms/platform-mcp <version>. `", () => {

@@ -9,7 +9,7 @@ framework: none
 # agent files) plus the danxbot plugin's function hooks. Tests run in the one
 # designated Linux container: `npm test` (DX-5648). The "gate" for a change
 # reaching consumers is the version bump in <plugin>/.claude-plugin/plugin.json,
-# landed on origin/main by the landing runner (npm run land). See workflow.md.
+# merged on origin/main by the delivery runner (npm run deliver). See workflow.md.
 commands:
   test: npm test
   lint: ""

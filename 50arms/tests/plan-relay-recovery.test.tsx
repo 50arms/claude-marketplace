@@ -178,7 +178,8 @@ for (const surface of SURFACES) {
       await startSession($, d, surface)
       await $.turn.complete(TURN)
       await d.clock.settle()
-      expect(d.relay.calls).toHaveLength(1)
+      // CP-290: the running loop's wait and the short one that replaces it as the turn ends; a second loop would add a third
+      expect(d.relay.calls).toHaveLength(2)
     })
   })
 

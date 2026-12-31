@@ -1,6 +1,6 @@
 /**
  * DX-5648 - the ONE way this repo's tests run: Linux, inside a container started from Dockerfile.test. `npm test` and
- * the landing runner's test check both come through here; a test file run anywhere else refuses before any test runs
+ * the delivery runner's test check both come through here; a test file run anywhere else refuses before any test runs
  * (50arms/tests/designated-test-container.mjs).
  *
  *   npm test                                       the whole suite: the node suites, then `claude plugin test 50arms`
@@ -12,7 +12,7 @@
  * A container-side write can never reach a host node_modules, and a host node_modules (Windows-native binaries) never goes in. The
  * container also gets a git repository whose HEAD is the copied tree: the delivery and publish suites clone it.
  *
- * HOW THE RUN IS ADMITTED (CP-192, DX-8553; DEC-3938 to DEC-3947). 50 Arms is one project spread over several repos on this machine, and the machine's one test box (`danxbot-test-runner`) admits every test run of every one of
+ * HOW THE RUN IS ADMITTED (CP-192, DX-8553; DEC-3938 to DEC-3947). 50 Arms is one project spread over several repos on this machine, and the machine's one test box (`50arms-test-runner`) admits every test run of every one of
  * them, so none competes for the machine outside its queue. Before it builds the source archive or starts a container, this runner opens one connection to the box's entry for other repos' runs (scripts/lib/test-box-client.mjs),
  * naming this repo, its suite, its fixed memory room, the checkout's commit and tree, and the run's class, and waits for the grant, printing the box's wait lines. The container is then capped to the grant, pinned to the box's
  * core set, named on the box before it starts, and opens the box's hold before any test (scripts/test-container-hold.mjs). The connection stays open until the container has ended: the box takes the room back the moment it ends,
@@ -24,7 +24,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { noVerdictLines } from "./lib/landing-check.mjs";
+import { noVerdictLines } from "./lib/batch-check.mjs";
 import { containerRunArgs } from "./lib/container-run-args.mjs";
 import {
   BOX_DAEMON_PORT,
@@ -67,7 +67,7 @@ process.on("exit", () => {
 
 /**
  * CP-193: the exit code of a run that could not be made (no Docker, no box, a box that refuses or has no entry, an image, copy or container that could not be made): it
- * judged nothing, and it is the landing runner's check-fault code (`BATTERY_FAULT_EXIT`), so a landing check that runs `npm test` passes it straight through as "no verdict".
+ * judged nothing, and it is the delivery runner's check-fault code (`BATTERY_FAULT_EXIT`), so a batch check that runs `npm test` passes it straight through as "no verdict".
  * A run that started and failed ends with its own status, never this one.
  */
 export const RUN_NOT_MADE_EXIT = 79;
@@ -75,7 +75,7 @@ export const RUN_NOT_MADE_EXIT = 79;
 const USAGE_EXIT = 64;
 
 const die = (message, code = RUN_NOT_MADE_EXIT) => {
-  if (code === RUN_NOT_MADE_EXIT) process.stdout.write(noVerdictLines(`test-in-container: ${message}`)); // the landing runner's no-verdict line, which survives make (CP-260)
+  if (code === RUN_NOT_MADE_EXIT) process.stdout.write(noVerdictLines(`test-in-container: ${message}`)); // the delivery runner's no-verdict line, which survives make (CP-260)
   console.error(`test-in-container: ${message}`);
   process.exit(code);
 };
@@ -180,7 +180,7 @@ function runningBox() {
   if (box === null || !box.running || box.port === null) {
     const why = box?.running ? `publishes no loopback port for ${BOX_DAEMON_PORT}` : `is not running (${box ? "it is stopped" : r.stderr.trim() || `docker inspect exited ${r.status}`})`;
     die(
-      `no test box: the container ${BOX_NAME} ${why}. Every test run of this project is admitted by the machine's one test box, so no container was started. The box is made and repaired by the landing runner and by any test run in the danxbot repo.`,
+      `no test box: the container ${BOX_NAME} ${why}. Every test run of this project is admitted by the machine's one test box, so no container was started. The box is made and repaired by the delivery runner and by any test run in the danxbot repo.`,
     );
   }
   return box;

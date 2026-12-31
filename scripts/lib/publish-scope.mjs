@@ -1,4 +1,4 @@
-// CP-16: which tests a batch runs. The landing runner's test check (scripts/check-affected-tests.mjs) runs the affected tests for what the batch
+// CP-16: which tests a batch runs. The delivery runner's test check (scripts/check-affected-tests.mjs) runs the affected tests for what the batch
 // changed, never the whole suite by default. `publishScope(changed, repo)` answers one of
 //   all                 the change is broad: run the whole suite
 //   none                no test is affected: run no suite

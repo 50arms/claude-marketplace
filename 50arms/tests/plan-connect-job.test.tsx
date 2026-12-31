@@ -12,18 +12,18 @@ import { test, SURFACES, dashboard, startSession } from './plan-kit'
 const CARD = 'DX-90'
 const ITEM = 41
 const CONNECT = { tool: 'mcp__plugin_50arms_platform__session_connect', target: CARD, title: 'Tendai: DX-90 A fix job' } as any
-const WORKTREE_PATH = '/work/repo/.claude/worktrees/landing-fix'
+const WORKTREE_PATH = '/work/repo/.claude/worktrees/batch-fix'
 // the `fixJob` a card connect answers for a fix Job card (lockJobAnswer)
 const FIX_JOB = {
   item_id: ITEM,
   repo: 'danxbot',
   target_branch: 'main',
-  branch: 'landing-fix',
+  branch: 'batch-fix',
   red_sha: 'abc123',
   failures: [{ check: 'test', file: 'src/a.test.ts' }],
   cards: [{ card: 'DX-1', title: 'A card', sha: 'def456' }],
   last_verdict: null,
-  worktree: { branch: 'landing-fix', commit: 'abc123', folder: '.claude/worktrees/landing-fix' },
+  worktree: { branch: 'batch-fix', commit: 'abc123', folder: '.claude/worktrees/batch-fix' },
   worktree_command: ['make', 'add-worktree', 'BRANCH={branch}', 'AT={commit}'],
   instruction: 'Fix every listed failure together.',
 }
@@ -61,8 +61,8 @@ describe('what a connect answer asks the plugin to prepare', () => {
   test('a fix job names its worktree and command, filled with its branch and commit', () => {
     expect(jobPlanOf({ queueItem: BUILD, fixJob: FIX_JOB })).toEqual({
       itemId: ITEM,
-      worktree: { branch: 'landing-fix', commit: 'abc123' },
-      argv: ['make', 'add-worktree', 'BRANCH=landing-fix', 'AT=abc123'],
+      worktree: { branch: 'batch-fix', commit: 'abc123' },
+      argv: ['make', 'add-worktree', 'BRANCH=batch-fix', 'AT=abc123'],
     })
   })
 
@@ -98,9 +98,9 @@ for (const surface of SURFACES) {
       d.world.processes['make'] = { stdout: `starting pass\n${WORKTREE_PATH}\n` }
       await startSession($, d, surface)
       const r = await connect($, d)
-      expect(d.runCalls).toContainEqual(['make', 'add-worktree', 'BRANCH=landing-fix', 'AT=abc123'])
+      expect(d.runCalls).toContainEqual(['make', 'add-worktree', 'BRANCH=batch-fix', 'AT=abc123'])
       expect(said(r)).toContain(WORKTREE_PATH)
-      expect(said(r)).toContain('on landing-fix at abc123')
+      expect(said(r)).toContain('on batch-fix at abc123')
       expect(queueCalls(d)).toEqual([])
     })
 
@@ -123,7 +123,7 @@ for (const surface of SURFACES) {
       const r = await connect($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('fatal: not a git repository')
-      expect(giveBacks(d)).toEqual([expect.objectContaining({ body: { worktree_error: expect.stringContaining('fatal: not a git repository') } })])
+      expect(giveBacks(d)).toEqual([expect.objectContaining({ body: { worktree_error: 'checkout_unverified' } })])
     })
 
     describe('the repo command runs under the right bash with the session environment', () => {
@@ -147,7 +147,7 @@ for (const surface of SURFACES) {
         await startSession($, d, surface)
         const r = await connect($, d)
         const at = d.runCalls.findIndex((argv: string[]) => argv[0] === GIT_BASH)
-        expect(d.runCalls[at]).toEqual([GIT_BASH, 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH=landing-fix'])
+        expect(d.runCalls[at]).toEqual([GIT_BASH, 'scripts/50arms-command.sh', 'add-worktree', 'BRANCH=batch-fix'])
         expect(d.runEnvs[at].CLAUDE_CODE_SESSION_ID).toBe(d.world.sessionId)
         expect(said(r)).toContain(WORKTREE_PATH)
       })
@@ -219,13 +219,13 @@ for (const surface of SURFACES) {
       const r = await connect($, d)
       expect(said(r)).toContain(`the queued job for ${CARD}`)
       expect(said(r)).not.toContain(String(ITEM))
-      expect(said(r)).toContain('`make add-worktree BRANCH=landing-fix AT=abc123`')
+      expect(said(r)).toContain('`make add-worktree BRANCH=batch-fix AT=abc123`')
       expect(said(r)).toContain('exited 2')
       expect(said(r)).toContain('fatal: origin has no commit abc123')
       expect(said(r)).toContain('gave the job back to the queue')
       expect(said(r)).not.toContain('still holds')
       expect(queueCalls(d)).toEqual([])
-      expect(giveBacks(d)).toEqual([{ method: 'DELETE', path: '/api/plan-sessions/me/connect', query: { target: CARD }, body: { worktree_error: expect.stringContaining('fatal: origin has no commit abc123') } }])
+      expect(giveBacks(d)).toEqual([{ method: 'DELETE', path: '/api/plan-sessions/me/connect', query: { target: CARD }, body: { worktree_error: 'command_failed:2' } }])
     })
 
     test('a give-back the dashboard refuses is told as it is and is not sent again, not even by a reconnect of the holder', async ($, on) => {
@@ -252,16 +252,18 @@ for (const surface of SURFACES) {
       expect(said(await connect($, d))).toContain('spawn make ENOENT')
       d.world.processes['make'] = { stdout: 'worktree ready at: somewhere\n' }
       expect(said(await connect($, d))).toContain('printed no worktree path as its last line')
+      expect(giveBacks(d).map((a: any) => a.body)).toEqual([{ worktree_error: 'command_not_run' }, { worktree_error: 'unusable_worktree' }])
     })
 
     test('a fixJob that cannot be read runs no command and says why', async ($, on) => {
       const d = dashboard(on)
       answersConnects(on, d)
-      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, worktree: { branch: 'landing-fix' } } }
+      d.world.cardConnect[CARD] = { queueItem: BUILD, fixJob: { ...FIX_JOB, worktree: { branch: 'batch-fix' } } }
       await startSession($, d, surface)
       const r = await connect($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toContain('no worktree branch or commit')
+      expect(giveBacks(d).map((a: any) => a.body)).toEqual([{ worktree_error: 'unsupported_command' }])
       expect(queueCalls(d)).toEqual([])
     })
 
@@ -295,7 +297,7 @@ for (const surface of SURFACES) {
       d.seedState('queueJobTaking', { item_id: ITEM, assignment_id: 7 })
       await startSession($, d, surface)
       let release!: () => void
-      d.world.processHolds.push({ command: 'make add-worktree BRANCH=landing-fix AT=abc123', hold: new Promise<void>(resolve => (release = resolve)) })
+      d.world.processHolds.push({ command: 'make add-worktree BRANCH=batch-fix AT=abc123', hold: new Promise<void>(resolve => (release = resolve)) })
       const pending = $.tool.call(CONNECT)
       await d.clock.settle()
       expect(queueCalls(d)).toEqual([])
@@ -365,10 +367,10 @@ ${WORKTREE_PATH}
 ` }
       await startSession($, d, surface)
       const r = await accept($, d)
-      expect(d.runCalls).toContainEqual(['make', 'add-worktree', 'BRANCH=landing-fix', 'AT=abc123'])
+      expect(d.runCalls).toContainEqual(['make', 'add-worktree', 'BRANCH=batch-fix', 'AT=abc123'])
       expect(makeFolders(d)).toEqual(['/work'])
       expect(said(r)).toContain(WORKTREE_PATH)
-      expect(said(r)).toContain('on landing-fix at abc123')
+      expect(said(r)).toContain('on batch-fix at abc123')
     })
 
     test('a job of another kind answers no fixJob: nothing runs and nothing is added', async ($, on) => {
@@ -379,18 +381,6 @@ ${WORKTREE_PATH}
       const r = await accept($, d)
       expect(makeRuns(d)).toEqual([])
       expect(said(r)).toBe('')
-    })
-
-    test('an accept on the older fix-job route is prepared the same way and gives back on that route', async ($, on) => {
-      const d = dashboard(on)
-      answersAccept(on, OK_ACCEPT)
-      inJobRepo(d)
-      inRepo(d, { stdout: 'https://github.com/Flytedesk/other-repo.git' })
-      await startSession($, d, surface)
-      const r = await $.tool.call({ ...ACCEPT, path: `/api/dispatch-queue/fix-jobs/${CARD}/accept` })
-      await d.clock.settle()
-      expect(said(r)).toContain('gave the job back')
-      expect(d.api.filter((a: any) => a.method === 'POST' && String(a.path).endsWith('/give-back')).map((a: any) => a.path)).toEqual([`/api/dispatch-queue/fix-jobs/${CARD}/give-back`])
     })
 
     test('a failing command is one failure line naming its exit; the accept stands', async ($, on) => {

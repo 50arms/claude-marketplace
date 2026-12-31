@@ -9,7 +9,7 @@
 // file under the wrong id. One that does not stop in time is ended hard and the check fails.
 //
 //   node check-server-start.mjs <plugin folder> <minimum platform MCP version>
-// Prints ONE JSON line: `{ok: true, version, folder}` or `{ok: false, reason}`. Exit 0 when it passed.
+// Prints ONE JSON line: `{ok: true, version, folder}` or `{ok: false, reason}`, with the `version` it found when that is below the minimum. Exit 0 when it passed.
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -59,6 +59,9 @@ export function killTree(child, { platform = process.platform, run = spawnSync, 
   }
 }
 
+/** A manifest text with its `${NAME:-default}` filled in from `env`, as Claude Code fills it in: the default stands only for a variable that is not set. */
+const filledIn = (text, env) => text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}/g, (_all, name, fallback) => env[name] ?? fallback);
+
 /** The start entry of the manifest, with its environment as Claude Code builds it: `base`, then the manifest's own `env` over it. */
 export function startEntryOf(manifestPath, base) {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -68,7 +71,7 @@ export function startEntryOf(manifestPath, base) {
   const dashboard = base.DANXBOT_PLUGIN_DASHBOARD_URL ?? base.CLAUDE_PLUGIN_OPTION_DASHBOARD_URL ?? manifest?.userConfig?.dashboard_url?.default;
   const env = { ...base, ...(dashboard === undefined ? {} : { DANXBOT_PLUGIN_DASHBOARD_URL: dashboard }) };
   for (const [key, value] of Object.entries(entry.env ?? {})) if (typeof value === "string" && !value.includes("${")) env[key] = value;
-  return { command: entry.command, args: entry.args, env };
+  return { command: filledIn(entry.command, base), args: entry.args, env };
 }
 
 /** Runs the check. Seams: `spawnFn`, `timeoutMs`, `stopWaitMs`, `base` (the environment). Never throws: `{ok: false, reason}`. */
@@ -139,7 +142,7 @@ export async function checkServerStart({ folder, minimum, base = process.env, sp
             return finish({ ok: false, reason: `the start script ran the plugin folder ${printedFolder ?? "(it printed none)"}, not this session's ${folder}` });
           }
           if (version === null) return finish({ ok: false, reason: `the new version's tool list carries no version in the description of ${NOTICE_TOOL}` });
-          if (compareVersions(version, minimum) < 0) return finish({ ok: false, reason: `the new version ${version} is below the minimum ${minimum}` });
+          if (compareVersions(version, minimum) < 0) return finish({ ok: false, reason: `the new version ${version} is below the minimum ${minimum}`, version });
           finish({ ok: true, version, folder: printedFolder });
         }
       }

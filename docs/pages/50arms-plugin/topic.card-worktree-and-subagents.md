@@ -22,7 +22,7 @@ watch_out_for:
   - "A rules file written into a worktree does not reach a sub-agent: a sub-agent takes its instruction files from the parent's project."
   - "Several things are not shown yet: see the lists at the end of each section."
 provenance:
-  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, DX-10304]
+  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, CP-415, CP-419, DX-10304]
   plans: [PLAN-151]
 ---
 
@@ -38,7 +38,7 @@ and behavior policies. The code is `50arms/hooks/builder/*` and `50arms/hooks/re
 
 The check (`50arms/hooks/builder/guard.ts` is its order, `worktree.ts` its pure parts,
 `register.tsx` its `$` calls) acts on the main conversation of a session that holds a
-card, never on a card read from a brief, at two steps:
+card, at two steps:
 
 - a sub-agent start that is not a fork, a resume, a teammate or a workflow agent
   (`agent.spawn`);
@@ -57,6 +57,33 @@ nothing from 50 Arms (make the card's worktree, `cd` back to the session's own f
 enter the worktree) and stands until the session has entered, or the app has shown that
 the way out does not work. Every row asks a folder one question, `isCardsWorktree`: the
 card's branch, the card's name, a fix job's folder, or the path the repo's command gave.
+
+### A sub-agent for a card beside the held one (CP-419, EV-3660)
+
+A session can work on more than the card it holds. A Feature or an Epic is built through the
+cards below it, which its session claims with `pickup`, and a session holding a card can
+accept a red batch's fix job beside it. Claude Code lets a sub-agent run git and write only in
+the folder it began in, so such a start must begin in that card's worktree.
+
+- **Which cards count** is `cardsBeside` in `$.state`: a card joins it when 50 Arms accepts the
+  session's own `pickup` of a card it does not hold, or when the plugin has made an accepted
+  fix job's worktree. It leaves on `rollback_pickup`, Done, Cancelled or the job's give-back,
+  when the session comes to hold it, and at the ready loop's clear. A brief naming any other
+  card never moves the session: its start is the held card's.
+- **The start** (`startInPlace`) is judged by the same table on that card's own record, moves
+  the session in, starts the sub-agent and moves the session back to where it stood. A running
+  sub-agent keeps the folder it began in when the session moves (EV-3660), so sub-agents of
+  several cards run side by side. A session that cannot go back is told, and its next step for
+  the held card moves it.
+- **One at a time** (`inTurn`): the session has one folder, so while it has such a card its
+  starts and edits take turns, each until the sub-agent has begun or the edit is made. A
+  leave that comes due meanwhile stays owed until the turn ends. No hook sits on Bash, so
+  nothing can hold up a commit or a push: a command that runs at the very moment of such a
+  start can run in the other card's worktree, so name the folder in a command sent beside one.
+- **An edit** goes on when the session has entered such a worktree itself.
+
+A session on a plan holds no card, so none of this acts on it: it works in a fix job's worktree
+by its path.
 
 ### The session's own EnterWorktree and ExitWorktree are read, never changed
 
@@ -118,6 +145,14 @@ second `agent.spawn` registration without a matcher (the module does not load), 
 order cannot be two registrations. The hook's `.catch` leaves a start the check already
 passed on alone (`passedStarts`), whatever pacing then does.
 
+### Pacing never changes a start's model (CP-318)
+
+A start that gets a slot, the last free one too, runs on the model and effort its call
+named, whatever its job: `spawnGuard` passes it on as it came. A start with no free slot
+is refused with `Usage pacing:` and waits for one. Work an agent is told to do inline, in
+its own session, starts no sub-agent, so it needs no slot: the guard hooks `agent.spawn`
+only and holds no other call.
+
 ### The calls of one message share one decision
 
 This is `shared` in `guard.ts`. A hook has 10 s of its own, which stand still only while
@@ -146,7 +181,7 @@ left. So the moment of the leave is:
 - within the model's own call that ends the card's work (Done, Cancelled) or connects to
   something new, whose result it reads next;
 - at the end of the turn, in the `turn.complete` hook, for a card let go of during a turn
-  (registered for landing, handed back, released by its own disconnect): until then the
+  (entered delivery, handed back, released by its own disconnect): until then the
   session still stands in the worktree (`leavesOwed` in `$.state`);
 - at once when no turn runs, and just before the ready loop's `/clear` (`resetCleared`).
 
@@ -164,7 +199,7 @@ has arrived (`turnBeginning`), never a wait in `turn.start`.
 
 ### Nothing here removes a worktree
 
-The card's gates, a fix round and the landing still use the worktree, and the repo's own
+The card's gates, a fix round and the delivery still use the worktree, and the repo's own
 cleanup removes it. Once the session is in a worktree the app itself refuses a Bash
 command whose folder is the shared checkout, `git -C <shared checkout>` included; the
 plugin refuses no Bash. A rules file written into a worktree does not reach a sub-agent:
@@ -194,6 +229,11 @@ The target is one of `"card": "<card id>"`, `"plan": "PLAN-<n>"`,
 `"behavior_policy": "BP-<n>"` or `"BPC-<n>"`, `"behavior_group": "BPG-<n>"` or
 `"BPGC-<n>"`, and `"behavior_library": true`. Nothing is inferred from the session's held
 card, the agent type or the brief's wording.
+
+A card id is read by the grammar 50 Arms uses for card ids (`CARD_ID` in
+`50arms/hooks/plan/card-ref.ts`): `ABC-12`, a Job card's `JOB-ABC-12`, and either with an
+import suffix (`ABC-12-IMPORTED-2`). The worktree check reads the card of a `card/<id>`
+branch by the same one (CP-337).
 
 - A brief that is plain text, or JSON with no `profile`, starts an ordinary sub-agent,
   untouched.
@@ -270,10 +310,14 @@ earlier turn is).
   call's own model. A resume (`resume` set) is left as it is.
 - A designer start keeps the floor through the same brief reader (`designerStartOf` in
   `hooks/plan/pacing-guard.ts`: a structured brief whose `profile` is `gate-designer`, its
-  card the target; a target that is no card is refused there, since no board grade can be
-  read for it). The floor is judged on the Agent call's own `model` and `effort` in the
-  `tool.check` hook (`designerCallCheck`), the one hook that sees the call's effort,
-  before the call's own hook starts anything.
+  card the target; a target that is no card is refused there, since no grade can be read
+  for it). The floor is Opus or the model the designer's instruction names, whichever is
+  higher, at the effort it names (the `hints` of the profile instruction). The Agent
+  call's own `tool.call` hook judges the call's `model` and `effort` (`designerCallCheck`)
+  against the instruction it reads for the start anyway, before it registers anything.
+  The `tool.check` hook judges a call that hook does not answer (a fork) and reads the
+  instruction for it. Hints that cannot be read, or name no model or effort, refuse the
+  start.
 - **An ordinary Agent call names its model and effort too (CP-327, EV-1391):** in a
   session signed in to 50 Arms (its dashboard server lists `50arms_api`, or a sign-in is
   due), the Agent call's own `tool.call` hook (`CardTypes.onAgentCall`) refuses a
@@ -292,15 +336,16 @@ background sub-agent ends.
 - The hook therefore answers a start of this session's default (background tasks on,
   `$.agent.limits()`) at once with an `async_launched` object (no output file: the
   plugin's start has none).
-- The sub-agent's first report is its end. `agent.report` records it in `$.state`
+- The sub-agent's first report is its end, unless its stop left work of its own
+  running (next section). `agent.report` records it in `$.state`
   (`ownStartReports`, written at the start by the `agent.spawn` hook, so a reload of the
-  plugin loses none of it), ends the sub-agent's brief and agent context and records its
+  plugin loses none of it), ends the sub-agent's agent context and records its
   finish through the same `finishedAgents` record every sub-agent's finish uses
   (`endBackgroundAgent`, shared with a final task notice; the `Finished:` line names it
   and the cards its brief named).
 - Then `deliverOwnReports` tells the report to the loop that made the call, under a one-line
   heading naming the sub-agent: `$.session.send` to a calling sub-agent; to the main
-  conversation, by the rule of an urgent relay event (`deliveryMode`, `issueLine`).
+  conversation, by the rule of an urgent relay event (`useActiveTurn` of the shared core, `issueLine`).
   - While a main turn runs, the report is a note in that turn (`appendTrackedNote`), read
     beside its next tool result with the `Finished:` line. It is never a prompt then: Claude
     Code keeps a prompt until the turn ends, so the report came up to 22 minutes late and
@@ -326,8 +371,13 @@ background sub-agent ends.
   holds the reports owed to other callers or to the main conversation.
 - A report to the main conversation says it is a sub-agent's report, not a plan event.
 - A calling sub-agent that has ended (`$.agent.list()`) is sent nothing, since a message
-  would resume it: its report comes whole to the main conversation. A later report of that
-  sub-agent, which is a resume's and has a task of its own, is the engine's to deliver.
+  would resume it: the report comes whole to the main conversation. One that ended its turn
+  to wait for work of its own (`waitsForOwnWork`) is sent it, since that resume is what it
+  waits for (CP-444).
+- A run that another sub-agent resumed with a message is owed to that sub-agent too, and
+  sent unless the engine told it: the engine tells a caller only with a later model request of
+  its turn, and the main conversation otherwise (CP-448; "When a sub-agent's run ends" on
+  `topic.dashboard-reports`). A run the main conversation resumed is the engine's to tell.
 - The call's `name` is carried to the start; its `isolation` cannot be (a start of the
   plugin takes none), so a call that names one is refused.
 - Both answers are typed against the engine's `BuiltinToolResults['Agent']`.
@@ -336,6 +386,24 @@ background sub-agent ends.
   plugin drops that wait with the hook, and what the engine then answers that call is not
   measured) and answers with a `completed` object holding the final text. The counts the
   plugin cannot see (tool uses, tokens) are 0.
+
+### A sub-agent that waits for its own work is not told as finished (CP-415, CP-444)
+
+A sub-agent can end its turn while a background command or sub-agent it started still
+runs; the end of that work wakes it. For a start of the plugin's own, the engine reports that first
+stop as `completed` all the same, and tells the session nothing itself.
+
+- That report is no finish (`reportWaits`): nothing is recorded as finished, and its text
+  is told at once under a line that says the sub-agent waits (`waitingNotice`), in words
+  50 Arms does not read as an end. It is never held back: the text is often the real
+  report (the last one then only says "that was an old search"), a command such as a
+  server may never end, and a hold hides a sub-agent that never wakes (DEC-837).
+- The run that work wakes it for has a task, so the engine announces its end with its
+  own task notice. In order come `SubagentStart` (no `agent.spawn`), `SubagentStop`,
+  `agent.report`, then the notice (EV-2661). So the plugin tells no second report, and the
+  finish is recorded at that notice (`finishNoticeLabel`). Only a start made from another
+  sub-agent is ended at the report, since its notice goes to that sub-agent.
+- A run that failed or was stopped is over, whatever it left running.
 
 ### Hidden, resumable
 
