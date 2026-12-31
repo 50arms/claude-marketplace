@@ -990,7 +990,7 @@ export function dashboard(
     calls: [] as { plan_id: number; cursor: string | null; timeout_ms: number; transcript_path?: string; session_root?: string }[],
     // CP-296: a server from before the release that takes `session_root` (0.1.806 or older) refuses a call that carries it: as a rejection, or as an error result; null is a server that takes it
     refusesRoot: null as 'rejection' | 'error result' | null,
-    buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[]; askCard?: string }[],
+    buffer: [] as { cursor: string; text: string; urgent: boolean; idleOnly?: boolean; acks: { eventId: number; attempt: number }[]; askCard?: string; shownReport?: string }[],
     plan: undefined as number | undefined,
     script: [] as (() => any)[],
     stopped: undefined as { reason: string; detail: string; fix: string } | undefined,
@@ -1166,12 +1166,16 @@ export function dashboard(
   // DX-4235: the report calls and the plugin server's tool calls in the order they were made (`report <METHOD> <path>`, `tool <name>`)
   const sequence: string[] = []
   const isActivityReport = (a: any) => a.method === 'POST' && a.path === '/api/plan-sessions/me/activity'
+  // CP-402: the report that a relayed record was shown
+  const isShownReport = (a: any) => a.method === 'POST' && /^\/api\/plan-sessions\/me\/pacing-tickets\/\d+\/shown$/.test(a.path)
   const isReportCall = (a: any) =>
     isActivityReport(a) ||
+    isShownReport(a) ||
     (a.method === 'GET' && (a.path === '/api/plan-sessions/me/pause' || a.path === '/api/plan-sessions/me/owed-comments'))
   // ... answered as the real routes answer them (50 Arms plan-sessions-routes)
   function reportAnswer(a: any) {
     if (a.path === '/api/plan-sessions/me/activity') return reply({ runningActivities: 1 })
+    if (isShownReport(a)) return reply({ outcome: 'recorded', ticket_id: Number(a.path.split('/').at(-2)), hold_end: null })
     if (a.path === '/api/plan-sessions/me/pause') return reply({ pause: world.pause })
     return reply({ owedComments: world.owedComments })
   }
@@ -2157,7 +2161,7 @@ export function dashboard(
     // (DX-4721: every record the server answers carries a boolean `urgent`; a test that does not say is a not-urgent record)
     // (DX-5846: so does `acks`, the events the record asks the session to acknowledge; a test that does not say asks for none)
     // (CP-284: so does `idleOnly`, whether the record is meant only for an idle session; a test that says `idleOnly: undefined` is a server too old to send it)
-    push: (...events: { cursor: string; text: string; urgent?: boolean; idleOnly?: boolean; acks?: { eventId: number; attempt: number }[]; askCard?: string }[]) => {
+    push: (...events: { cursor: string; text: string; urgent?: boolean; idleOnly?: boolean; acks?: { eventId: number; attempt: number }[]; askCard?: string; shownReport?: string }[]) => {
       server.buffer.push(...events.map(e => ({ urgent: false, idleOnly: false, acks: [], ...e })))
       server.wake?.()
     },

@@ -1,5 +1,5 @@
 import type { AckInFlight, AckRef, PendingEvent } from '../../types'
-import { isAckList, isAskCard, type RelayEvent } from './answer'
+import { isAckList, isAskCard, isShownReport, type RelayEvent } from './answer'
 import { isIssuedRetry } from '../worker-core'
 
 // the relay's outbox. The poll loop (plan_events_wait) takes events from the server and puts them here; a separate pump delivers them to
@@ -84,6 +84,7 @@ export const toPending = (outbox: readonly Queued[]): PendingEvent[] =>
     ...(q.event.idleOnly ? { idleOnly: true as const } : {}),
     acks: q.event.acks,
     ...(q.event.askCard === undefined ? {} : { askCard: q.event.askCard }),
+    ...(q.event.shownReport === undefined ? {} : { shownReport: q.event.shownReport }),
     ...(q.again === true ? { again: true as const } : {}),
   }))
 
@@ -91,7 +92,7 @@ export const toPending = (outbox: readonly Queued[]): PendingEvent[] =>
 // the outbox's order, so the events get the sequence numbers `firstSeq`, `firstSeq + 1`, ... in that order.
 // an entry that is not in the shape `toPending` writes throws StalePendingError, never a default (the caller stops the relay with a remedy).
 export class StalePendingError extends Error {}
-const PENDING_KEYS: readonly string[] = ['planId', 'cursor', 'text', 'urgent', 'idleOnly', 'acks', 'askCard', 'again']
+const PENDING_KEYS: readonly string[] = ['planId', 'cursor', 'text', 'urgent', 'idleOnly', 'acks', 'askCard', 'shownReport', 'again']
 const isPendingShape = (p: PendingEvent): boolean =>
   Object.keys(p).every(k => PENDING_KEYS.includes(k)) &&
   typeof p.cursor === 'string' &&
@@ -100,7 +101,8 @@ const isPendingShape = (p: PendingEvent): boolean =>
   (p.idleOnly === undefined || p.idleOnly === true) &&
   (p.again === undefined || p.again === true) &&
   isAckList(p.acks) &&
-  isAskCard(p.askCard)
+  isAskCard(p.askCard) &&
+  isShownReport(p.shownReport)
 // Whether the kept queue holds an entry this plugin cannot read: such a queue is delivered by no run of it.
 export const isStalePending = (pending: readonly PendingEvent[]): boolean => !pending.every(isPendingShape)
 export const fromPending = (pending: readonly PendingEvent[], planId: number | null, firstSeq: number): Queued[] =>
@@ -108,7 +110,7 @@ export const fromPending = (pending: readonly PendingEvent[], planId: number | n
     .filter(p => p.planId === planId)
     .map((p, i) => {
       if (!isPendingShape(p)) throw new StalePendingError(`a queued event (cursor ${String(p.cursor)}) is not in the shape this plugin stores`)
-      return { planId: p.planId, seq: firstSeq + i, event: { cursor: p.cursor, text: p.text, urgent: p.urgent, idleOnly: p.idleOnly === true, acks: p.acks, ...(p.askCard === undefined ? {} : { askCard: p.askCard }) }, held: false, ...(p.again === true ? { again: true as const } : {}) }
+      return { planId: p.planId, seq: firstSeq + i, event: { cursor: p.cursor, text: p.text, urgent: p.urgent, idleOnly: p.idleOnly === true, acks: p.acks, ...(p.askCard === undefined ? {} : { askCard: p.askCard }), ...(p.shownReport === undefined ? {} : { shownReport: p.shownReport }) }, held: false, ...(p.again === true ? { again: true as const } : {}) }
     })
 
 // the dashboard re-sends an event the session has not acknowledged, `attempt` counting the sends. A session that already holds the
