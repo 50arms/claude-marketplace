@@ -188,7 +188,8 @@ export type ReportState = { agents: Record<string, number>; shells: string[]; pl
 // session refused it. `again`: it was delivered once at its call (its cursor is stored, maybe behind later ones), so issuing it again stores no cursor.
 // `acks`: the events the record asks the session to acknowledge (empty for most records); required, so an entry without it is not in the stored shape and is a fault when it is read back (fromPending).
 // `idleOnly`: the record is meant only for an idle session (written only when it is, like `again`).
-export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; again?: true }
+// `askCard`: the card the record offers the session (only on an ask of the dispatch queue).
+export type PendingEvent = { planId: number | null; cursor: string; text: string; urgent: boolean; idleOnly?: true; acks: AckRef[]; askCard?: string; again?: true }
 
 // one event the dashboard needs the session to acknowledge; `attempt` is how many times it has been sent (1 = the first send).
 export type AckRef = { eventId: number; attempt: number }
@@ -499,6 +500,8 @@ declare module 'claude-code' {
       // `holds` is what the session held as it came (the role key: `card:<id>`, `plan:<id>` or `none`); it is submitted only while the session's row still holds the same.
       // `countsFrom` (epoch ms): a call the session makes from then on is sure to be counted by the dashboard after it decided this record, so it outdates the record, which is dropped.
       heldNudge: { planId: number | null; text: string; holds: string; countsFrom: number } | null
+      // the newest ask of the dispatch queue to this ready agent, taken from the stream and held until the session is idle (null: none); it is submitted only while 50 Arms still names `card` as the session's standing ask.
+      heldAsk: { planId: number | null; cursor: string; text: string; card: string } | null
       // when (epoch ms) the session or a sub-agent of it last called 50 Arms, the plugin's own calls left out (null: no call yet).
       lastModelCallAt: number | null
       // the events issued to the session whose acknowledgement call has not succeeded yet (see AckInFlight): the relay drops a re-send of one the session already holds while its turn runs.
