@@ -22,7 +22,7 @@ watch_out_for:
   - "A rules file written into a worktree does not reach a sub-agent: a sub-agent takes its instruction files from the parent's project."
   - "Several things are not shown yet: see the lists at the end of each section."
 provenance:
-  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, CP-415, DX-10304]
+  cards: [CP-200, CP-269, CP-304, CP-323, CP-327, CP-364, CP-415, CP-419, DX-10304]
   plans: [PLAN-151]
 ---
 
@@ -38,7 +38,7 @@ and behavior policies. The code is `50arms/hooks/builder/*` and `50arms/hooks/re
 
 The check (`50arms/hooks/builder/guard.ts` is its order, `worktree.ts` its pure parts,
 `register.tsx` its `$` calls) acts on the main conversation of a session that holds a
-card, never on a card read from a brief, at two steps:
+card, at two steps:
 
 - a sub-agent start that is not a fork, a resume, a teammate or a workflow agent
   (`agent.spawn`);
@@ -57,6 +57,33 @@ nothing from 50 Arms (make the card's worktree, `cd` back to the session's own f
 enter the worktree) and stands until the session has entered, or the app has shown that
 the way out does not work. Every row asks a folder one question, `isCardsWorktree`: the
 card's branch, the card's name, a fix job's folder, or the path the repo's command gave.
+
+### A sub-agent for a card beside the held one (CP-419, EV-3660)
+
+A session can work on more than the card it holds. A Feature or an Epic is built through the
+cards below it, which its session claims with `pickup`, and a session holding a card can
+accept a red batch's fix job beside it. Claude Code lets a sub-agent run git and write only in
+the folder it began in, so such a start must begin in that card's worktree.
+
+- **Which cards count** is `cardsBeside` in `$.state`: a card joins it when 50 Arms accepts the
+  session's own `pickup` of a card it does not hold, or when the plugin has made an accepted
+  fix job's worktree. It leaves on `rollback_pickup`, Done, Cancelled or the job's give-back,
+  when the session comes to hold it, and at the ready loop's clear. A brief naming any other
+  card never moves the session: its start is the held card's.
+- **The start** (`startInPlace`) is judged by the same table on that card's own record, moves
+  the session in, starts the sub-agent and moves the session back to where it stood. A running
+  sub-agent keeps the folder it began in when the session moves (EV-3660), so sub-agents of
+  several cards run side by side. A session that cannot go back is told, and its next step for
+  the held card moves it.
+- **One at a time** (`inTurn`): the session has one folder, so while it has such a card its
+  starts and edits take turns, each until the sub-agent has begun or the edit is made. A
+  leave that comes due meanwhile stays owed until the turn ends. No hook sits on Bash, so
+  nothing can hold up a commit or a push: a command that runs at the very moment of such a
+  start can run in the other card's worktree, so name the folder in a command sent beside one.
+- **An edit** goes on when the session has entered such a worktree itself.
+
+A session on a plan holds no card, so none of this acts on it: it works in a fix job's worktree
+by its path.
 
 ### The session's own EnterWorktree and ExitWorktree are read, never changed
 

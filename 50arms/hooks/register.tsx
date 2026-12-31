@@ -114,8 +114,8 @@ import type { HeadWatch, Queued } from './relay/outbox'
 import { classifierRefusal, isStaleMcpRefusal, staleMcpLine, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { DESIGNER_PROFILE, designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
-import { faultVerdict, isCheckedStart, noteOwnMove, noteRefusedEntry, worktreeCheck, type CheckEnv } from './builder/guard'
-import { cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
+import { editInPlace, faultVerdict, isCheckedStart, isPlaceTaken, noteOwnMove, noteRefusedEntry, startFault, startInPlace, type CheckEnv } from './builder/guard'
+import { besideWith, besideWithout, cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, endedCallerNotice, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, owesReportTo, waitingNotice, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
 import { withExitStatus, type UpdateFailureReport } from './reports/failure-codes'
@@ -279,6 +279,8 @@ const lastModelCallAt = atom({ plugin: '50arms', key: 'lastModelCallAt' } as con
 const jobFailuresTold = atom({ plugin: '50arms', key: 'jobFailuresTold' } as const, [] as JobFailureTold[])
 // the card 50 Arms last answered the session holds, and where it works on it (builder/worktree.ts `CardWorktree`): what the worktree check and the leave read, written by `noteCard`. $.state, so a reload keeps it; carried across a /clear, which keeps the card.
 const cardWorktree = atom({ plugin: '50arms', key: 'cardWorktree' } as const, null as CardWorktree | null)
+// the session's cards beside the held one: claimed with `pickup`, or a fix job accepted (builder/worktree.ts `besideWith`). $.state, so a reload keeps them; carried across a /clear, which hands none back.
+const cardsBeside = atom({ plugin: '50arms', key: 'cardsBeside' } as const, [] as CardWorktree[])
 // the cards let go of whose place the session has not been taken out of yet (`leaveOwed`). $.state, so a reload in the middle of a turn still finds them; carried across a /clear, which moves nobody.
 const leavesOwed = atom({ plugin: '50arms', key: 'leavesOwed' } as const, [] as CardWorktree[])
 // the events issued to the session that asked to be acknowledged and whose acknowledgement call has not succeeded (relay/outbox.ts, shouldDropResend). $.state, so a reload keeps it.
@@ -368,6 +370,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     outdatedStop: read($, outdatedStop),
     heldRelease: read($, heldRelease),
     cardWorktree: read($, cardWorktree),
+    cardsBeside: read($, cardsBeside),
     leavesOwed: read($, leavesOwed),
     behavior: read($, behavior),
     permissionPrompts: read($, permissionPrompts),
@@ -447,6 +450,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, outdatedStop, () => carried.outdatedStop),
     update($, heldRelease, () => carried.heldRelease),
     update($, cardWorktree, () => carried.cardWorktree),
+    update($, cardsBeside, () => carried.cardsBeside),
     update($, leavesOwed, () => carried.leavesOwed),
     update($, behavior, () => carried.behavior),
     update($, permissionPrompts, () => carried.permissionPrompts),
@@ -4952,6 +4956,7 @@ async function resetCleared($: any, sessionId: string, releaseId: string): Promi
   await update($, readyLoop, cur => (cur === null ? null : { ...cur, phase: 'resetting', rejoining: true }))
   // the card is finished: the session leaves its worktree before the clear, so the repo's cleanup can remove the folder
   await noteCard($, null)
+  await update($, cardsBeside, () => [])
   await leaveOwed($, true)
   const { refused, failure } = await clearCommand($)
   if (refused !== null && stoppedByPerson(refused)) {
@@ -5221,7 +5226,9 @@ async function withJobWorktree($: any, ran: any, via: { connect: string } | { ac
         // the worktree check moves the session that holds the job there; a job accepted beside a plan or card is no card it holds
         const held = connectedCardOf(outcome) ?? card
         await update($, cardWorktree, cur => (cur?.card === held ? { ...cur, job: made.path } : cur))
-        return line(worktreeReadyLine(card, made.path, plan.worktree, accepted === null))
+        if (accepted === null) return line(worktreeReadyLine(card, made.path, plan.worktree, 'job'))
+        await update($, cardsBeside, cur => besideWith(cur, card, made.path))
+        return line(worktreeReadyLine(card, made.path, plan.worktree, (await read($, cardWorktree)) === null ? 'beside-plan' : 'beside-card'))
       }
       failure = made
     }
@@ -5292,6 +5299,9 @@ function jobAcceptOf(e: any): JobAccept | null {
   return m === null ? null : { card: m[1], giveBack: `/api/dispatch-queue/jobs/${m[1]}/give-back` }
 }
 
+const JOB_GIVE_BACK_PATH = /^\/api\/dispatch-queue\/jobs\/([^/]+)\/give-back$/
+const jobGivenBackOf = (e: any): string | null => (String(e.method).toUpperCase() === 'POST' ? (JOB_GIVE_BACK_PATH.exec(String(e.path))?.[1] ?? null) : null)
+
 // the model asked for a permission: keep the request for the band, which draws its approval link and code at once
 // (no page is opened by the plugin); never a toast.
 async function onRequestPermission($: any, e: any, next: any) {
@@ -5355,7 +5365,7 @@ async function onAckCall($: any, e: any, next: any) {
   }
   if (answer.ok && isCardTransition(e) && !raisedByPlugin(next.origin, e)) {
     try {
-      await noteCardMoved($, answer.body)
+      await noteCardMoved($, answer.body, e.body?.action)
     } catch (err) {
       $.ui.toast(`50 Arms could not tell whether ${CARD_TRANSITION_PATH.exec(String(e.path))![1]} ended, so this session stays where it stands: ${errMessage(err)}`.slice(0, TOAST_ERROR_MAX))
     }
@@ -5365,6 +5375,8 @@ async function onAckCall($: any, e: any, next: any) {
   if (!raisedByPlugin(next.origin, e)) await noteReadyAnswer($, e, answer)
   const withName = named === null ? ran : withNamedNote(ran, named)
   const told = shown === null ? withName : withPermissionNote(withName, shown)
+  const givenBack = answer.ok ? jobGivenBackOf(e) : null
+  if (givenBack !== null) await update($, cardsBeside, cur => besideWithout(cur, givenBack))
   const accepted = jobAcceptOf(e)
   if (!answer.ok || accepted === null || raisedByPlugin(next.origin, e)) return told
   return withJobWorktree($, told, { accepted: { ...accepted, body: (await wholeAnswer($, answer, false)).body } })
@@ -7217,7 +7229,11 @@ async function waitForHook<T>($: any, run: Promise<T>): Promise<T> {
 function checkEnv($: any, signal: AbortSignal): CheckEnv {
   return {
     record: () => read($, cardWorktree),
-    remember: async (card, change) => void (await update($, cardWorktree, cur => (cur?.card === card ? { ...cur, ...change } : cur))),
+    beside: () => read($, cardsBeside),
+    remember: async (card, change) => {
+      await update($, cardWorktree, cur => (cur?.card === card ? { ...cur, ...change } : cur))
+      await update($, cardsBeside, cur => (cur.some(record => record.card === card) ? cur.map(record => (record.card === card ? { ...record, ...change } : record)) : cur))
+    },
     standing: () => sessionStanding($),
     worktree: async (card, top) => {
       const form = await readCardForm($, card)
@@ -7232,6 +7248,7 @@ function checkEnv($: any, signal: AbortSignal): CheckEnv {
     folders: async () => ({ shell: String(await $.session.cwd()), root: String(await $.session.root()) }),
     cd: folder => moveSession($, { tool: 'Bash', command: `cd "${folder}"` }),
     enter: path => moveSession($, { tool: 'EnterWorktree', path }),
+    exit: () => moveSession($, { tool: 'ExitWorktree', action: 'keep' }),
     tell: text => tellModel($, text),
     now: () => $.clock.now(),
     waitFor: run => waitForHook($, run),
@@ -7270,6 +7287,8 @@ async function noteCard($: any, card: string | null): Promise<void> {
     if ((cur?.card ?? null) === card) return cur
     return card === null ? null : heldCard(card)
   })
+  // held now, so no longer beside
+  if (card !== null) await update($, cardsBeside, cur => besideWithout(cur, card))
   const left = before.record
   if (left !== null && left.card !== card) await update($, leavesOwed, cur => [...cur, left])
   // a card let go of and held again before the leave: the session stays where it is
@@ -7279,8 +7298,9 @@ async function noteCard($: any, card: string | null): Promise<void> {
 
 // A transition of the card the session holds, as the dashboard answered it: one that ends the card's work (Done or Cancelled) takes the session out of the card's worktree at once, before its next step, since the
 // next thing a finished card's session does is remove that worktree, which the app cannot do while the session stands in it; one that opens the card again lets the check move it back in. The session still holds the card.
-async function noteCardMoved($: any, body: unknown): Promise<void> {
+async function noteCardMoved($: any, body: unknown, action: unknown): Promise<void> {
   const moved = movedCardOf(body)
+  await noteCardBeside($, moved, action)
   const ending: { record: CardWorktree | null } = { record: null }
   await update($, cardWorktree, cur => {
     ending.record = null
@@ -7293,6 +7313,12 @@ async function noteCardMoved($: any, body: unknown): Promise<void> {
   if (ended === null) return
   await update($, leavesOwed, cur => [...cur, ended])
   await leaveOwed($, true)
+}
+
+// The same answer for a card beside the held one: a pickup claims it, and a hand-back or the end of its work lets it go.
+async function noteCardBeside($: any, moved: { card: string; ended: boolean }, action: unknown): Promise<void> {
+  if (moved.ended || action === 'rollback_pickup') await update($, cardsBeside, cur => besideWithout(cur, moved.card))
+  else if (action === 'pickup' && (await read($, cardWorktree))?.card !== moved.card) await update($, cardsBeside, cur => besideWith(cur, moved.card, null))
 }
 
 // A move out that the model does not know of makes its next relative path act on the shared checkout. So the session leaves only where the model is told before it chooses its next command: between turns, as a
@@ -7318,6 +7344,8 @@ async function takeOwedLeaves($: any, now: boolean, before: Promise<void> | null
   // both asked of the newest values: a load that began before the turn would read that none runs
   const owed: CardWorktree[] = await update($, leavesOwed, cur => cur)
   if (owed.length === 0) return
+  // a sub-agent start or an edit has the session's folder to itself for a moment: the leave stays owed, and the turn's end makes it
+  if (isPlaceTaken()) return
   if (!now && (turnBeginning !== null || (await update($, turn, cur => cur)).isRunning)) return
   const root = String(await $.session.root())
   const standing = await sessionStanding($)
@@ -9337,6 +9365,51 @@ async function boundedBy<T>($: any, deadlineAt: number, read: Promise<Source<T>>
 // the starts the worktree check already passed on, by the Agent call's id: a fault later in the hook (usage pacing, the records) is not the check's, and its catch never refuses such a start
 const passedStarts = new Set<string>()
 
+// A sub-agent start the worktree check passed on, or one it does not act on: usage pacing, the engine's start, then the records kept under the new agent's id
+async function startAgent($: any, e: any, next: any): Promise<any> {
+  // usage pacing denies a sub-agent spawn or lets it through as asked (never a tool call: saving work stays possible)
+  const env = pacingEnv($, next.signal)
+  // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
+  const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
+  if (started.deny === undefined) {
+    // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
+    // Whether the start has already reported is asked inside the write, the same step the report's own write takes, so a report that lands first (and may already be told) is never followed by a fresh entry.
+    if (typeof started.agentId === 'string' && started.agentId !== '') {
+      const agentId = started.agentId
+      await update($, ownStartReports, cur => {
+        const own = cardTypes.ownStart(e)
+        return own === null ? cur : ownStartRecorded(cur, agentId, own)
+      })
+    }
+    // the spawn's answer is the one place the new agent's id is known: its brief and what its finish notice needs are kept under it
+    if (typeof started.agentId === 'string' && started.agentId !== '') {
+      const agentId = started.agentId
+      await update($, agentBriefs, cur => briefSpawned(cur, agentId, e.prompt))
+      const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
+      const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false, isOwnStart: cardTypes.ownStart(e) !== null, ownWorkLeft: false }
+      let evicted: string[] = []
+      await update($, spawnedAgents, cur => {
+        const after = spawnedAfter(cur, agentId, spawned)
+        evicted = after.evicted
+        return after.agents
+      })
+      // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
+      await update($, agentBriefs, cur => briefsDropped(cur, evicted))
+      for (const gone of evicted) {
+        await noteRunEnded($, gone)
+        await endAgentContext($, gone, false)
+      }
+      // a resume raises no SubagentStart, so the agent counts as running again, and its activity row opens again, from here
+      if (e.resume !== undefined) {
+        await noteRunningAgent($, agentId, true)
+        detach($, '50 Arms activity report', reportSubagentStart($, { agent_id: agentId, agent_type: e.subagentType }))
+      }
+    }
+  }
+  passedStarts.delete(e.tool_use_id)
+  return started
+}
+
 // the plugin's `dashboard_url` option, as the engine passed it to register (the last resort of blockedOrigin)
 let dashboardOption: string | undefined
 
@@ -9379,8 +9452,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: /^(Edit|Write|NotebookEdit)$/ }, async ($, e, next) => {
     if (e.agentId !== undefined || raisedByPlugin(next.origin, e)) return next(e)
     const path = e.tool === 'NotebookEdit' ? (e as any).notebook_path : (e as any).file_path
-    const verdict = await worktreeCheck(checkEnv($, next.signal), { edit: typeof path === 'string' ? path : null })
-    return verdict.go ? next(e) : { deny: verdict.deny }
+    return editInPlace(checkEnv($, next.signal), typeof path === 'string' ? path : null, async () => next(e))
   }).catch(async ($, e, next) => {
     if (next.called || e.agentId !== undefined || raisedByPlugin(next.origin, e)) return next(e)
     return afterCheckFault($, e, next)
@@ -9395,58 +9467,17 @@ export const register: Register = (on, options) => {
   // minute), and a start the check refuses never holds a slot. The engine refuses a second agent.spawn registration without a matcher, so the order is the order of the steps of this one hook, not of two registrations. A fault of the
   // check itself is judged by git and the record alone (`faultVerdict`) and never touches a start the check already passed on, whatever usage pacing then does.
   on('agent.spawn', async ($, e, next) => {
-    if (isCheckedStart(e)) {
-      const verdict = await worktreeCheck(checkEnv($, next.signal), 'start')
-      if (!verdict.go) return { deny: verdict.deny }
+    if (!isCheckedStart(e)) return startAgent($, e, next)
+    return startInPlace(checkEnv($, next.signal), e.prompt, () => {
       passedStarts.add(e.tool_use_id)
-    }
-    // usage pacing denies a sub-agent spawn or lets it through as asked (never a tool call: saving work stays possible)
-    const env = pacingEnv($, next.signal)
-    // the plugin's own start of a structured brief's type (its Agent call's hook made it) carries the brief as its prompt, which the pacing claim, a designer's floor and the brief records read; beneath them its first message is the brief's message
-    const started = await spawnGuard(env)(e, x => cardTypes.onSpawn(x, next))
-    if (started.deny === undefined) {
-      // a start of the plugin's own: its first report is owed to the loop that made the call (the engine gives it no task), kept until it is told. Written before anything else here, so a sub-agent that ends at once finds it.
-      // Whether the start has already reported is asked inside the write, the same step the report's own write takes, so a report that lands first (and may already be told) is never followed by a fresh entry.
-      if (typeof started.agentId === 'string' && started.agentId !== '') {
-        const agentId = started.agentId
-        await update($, ownStartReports, cur => {
-          const own = cardTypes.ownStart(e)
-          return own === null ? cur : ownStartRecorded(cur, agentId, own)
-        })
-      }
-      // the spawn's answer is the one place the new agent's id is known: its brief and what its finish notice needs are kept under it
-      if (typeof started.agentId === 'string' && started.agentId !== '') {
-        const agentId = started.agentId
-        await update($, agentBriefs, cur => briefSpawned(cur, agentId, e.prompt))
-        const parent = typeof e.parentAgentId === 'string' && e.parentAgentId !== '' ? e.parentAgentId : null
-        const spawned = { description: typeof e.description === 'string' ? e.description : '', background: e.background === true, direct: e.parentAgentId === undefined, parent, messageWaiting: false, runEnded: false, isOwnStart: cardTypes.ownStart(e) !== null, ownWorkLeft: false }
-        let evicted: string[] = []
-        await update($, spawnedAgents, cur => {
-          const after = spawnedAfter(cur, agentId, spawned)
-          evicted = after.evicted
-          return after.agents
-        })
-        // an evicted agent's entry is gone, so nothing could end its context later: it ends here, reported if its hold had passed the hold line
-        await update($, agentBriefs, cur => briefsDropped(cur, evicted))
-        for (const gone of evicted) {
-          await noteRunEnded($, gone)
-          await endAgentContext($, gone, false)
-        }
-        // a resume raises no SubagentStart, so the agent counts as running again, and its activity row opens again, from here
-        if (e.resume !== undefined) {
-          await noteRunningAgent($, agentId, true)
-          detach($, '50 Arms activity report', reportSubagentStart($, { agent_id: agentId, agent_type: e.subagentType }))
-        }
-      }
-    }
-    passedStarts.delete(e.tool_use_id)
-    return started
+      return startAgent($, e, next)
+    })
   }).catch(async ($, e, next) => {
     // the id is taken out here after a fault, so a start that threw is found as well as one that ran out of time
     const passed = passedStarts.delete(e.tool_use_id)
     if (next.called) return next(e)
     if (!passed && isCheckedStart(e)) {
-      const verdict = await faultVerdict(checkEnv($, next.signal), `the worktree check failed (${next.error.message ?? next.error.kind})`)
+      const verdict = await startFault(checkEnv($, next.signal), e.prompt, `the worktree check failed (${next.error.message ?? next.error.kind})`)
       if (!verdict.go) return { deny: verdict.deny }
     }
     // the plugin's own start of a structured brief's type is refused, never started on the brief as its first message; any other start goes on
