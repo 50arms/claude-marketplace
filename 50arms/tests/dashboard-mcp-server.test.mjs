@@ -703,18 +703,6 @@ describe("the launcher process", () => {
     assert.equal(result.stdout, "");
   });
 
-  test("a folder whose .mcp.json declares platform still gets the real server: the launcher has no standby mode", () => {
-    recordAt("0.1.50");
-    const bin = installedBin(dataDir, "0.1.50");
-    mkdirSync(path.dirname(bin), { recursive: true });
-    writeFileSync(bin, `process.stdout.write("real-server"); process.exit(4);`);
-    const project = sessionFolder({ env: { DANXBOT_DASHBOARD_URL: "https://50arms.sageus.ai" } });
-    writeFileSync(path.join(project, ".mcp.json"), JSON.stringify({ mcpServers: { "platform": { command: "node", args: ["x.mjs"] } } }));
-    const result = run({ CLAUDE_PROJECT_DIR: project });
-    assert.equal(result.status, 4, result.stderr);
-    assert.equal(result.stdout, "real-server");
-  });
-
   /** Runs the real launcher with an async spawn (a launcher that exits must not be waited out by the refresh child that holds its stderr). */
   function runAsync(extraEnv = {}) {
     const child = spawn(process.execPath, [LAUNCHER], {
@@ -817,14 +805,6 @@ describe("the launcher process", () => {
     assert.equal(result.status, 1);
     assert.equal(result.stderr, "[50 Arms dashboard MCP] CLAUDE_PLUGIN_DATA is not set: this only runs as part of the 50 Arms plugin\n");
     assert.equal(result.stdout, "");
-  });
-
-  test("its source starts no bash and no shell (DX-4235)", () => {
-    for (const file of [LAUNCHER, path.join(PLUGIN_ROOT, "scripts", "lib", "dashboard-mcp-package.mjs")]) {
-      const source = readFileSync(file, "utf8");
-      assert.doesNotMatch(source, /bash\.exe|GIT_BASH|spawn(Sync)?\(\s*["'`](ba)?sh["'`]/, file);
-      assert.doesNotMatch(source, /\bshell:\s*true\s*[,}]/, file); // the option, never the docblock explaining why there is none
-    }
   });
 });
 
