@@ -159,6 +159,11 @@ describe("the dispatch queue's ask to a ready agent", () => {
     expect(d.relay.told).toEqual([ASKED])
   })
 
+  test('a shown report that is no dashboard path is a malformed answer', () => {
+    const events = [{ cursor: 'c1', text: 'x', urgent: false, idleOnly: false, acks: [], shownReport: 'https://elsewhere.example/shown' }]
+    expect(readWaitAnswer({ content: [{ type: 'text', text: JSON.stringify({ events }) }], isError: false })).toMatchObject({ kind: 'failed' })
+  })
+
   test('a card that is no text is a malformed answer', () => {
     const events = [{ cursor: 'c1', text: 'x', urgent: false, idleOnly: false, acks: [], askCard: 7 }]
     expect(readWaitAnswer({ content: [{ type: 'text', text: JSON.stringify({ events }) }], isError: false })).toMatchObject({ kind: 'failed' })
