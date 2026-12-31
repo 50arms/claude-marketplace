@@ -145,6 +145,8 @@ export const WORKFLOW_FLOORS = {
   'subagent.refused.pacing_budget': `Usage pacing: no sub-agent slot is free on this account. ${PACING_STOP}`,
   'subagent.refused.pacing_queue': `Usage pacing: tickets wait ahead of this spawn for a free slot. ${PACING_STOP}`,
   'subagent.refused.pacing_figures': 'Account figures: level {{slot:pacing_level}}, {{slot:running_sub_agents}} sub-agent(s) running, {{slot:pacing_budget_text}}; {{slot:pacing_reset_text}}.',
+  'subagent.refused.pacing_held':
+    '{{slot:held_slots}} more slot(s) are held for sessions whose queue ticket is ready or for batch fix jobs, so the sub-agents running and the held slots together leave no slot free.',
   'subagent.refused.pacing_ticket_waiting':
     'Your spawn is queued at place {{slot:pacing_ticket_place}} in the queue for this account. 50 Arms messages this session when its place is ready, and holds the slot for it for {{slot:pacing_hold_minutes}} minutes once it is ready.',
   'subagent.refused.pacing_ticket_ready':
