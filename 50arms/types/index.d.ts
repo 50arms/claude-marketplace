@@ -131,7 +131,7 @@ export type TurnReport = { owed: 'idle' | 'in_turn' | 'compacting' | null; since
 
 export type ReadyLoop = { phase: 'joining' | 'waiting' | 'working' | 'resetting'; rejoining: boolean; told: string | null; agentName: string | null; agentBlockTold: string | null; tasksHoldTold: string | null; agentsHold: { releaseId: string; since: number; told: boolean } | null }
 
-// what a background task's start leaves for the line that names it while it holds the ready loop's clear: its call's redacted description (null: it gave none) and when it started (epoch ms)
+// what a background task's start leaves, for the line that names it while it holds the ready loop's clear and for whether it still counts as running work when an idle nudge is judged: its call's redacted description (null: it gave none) and when it started (epoch ms)
 export type ShellStart = { label: string | null; startedAt: number }
 
 // the last time stamp handed to the model: when (epoch ms) and which local day (YYYYMMDD) it was; null before the first.
