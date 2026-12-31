@@ -336,6 +336,19 @@ exit 1
     assert.deepEqual(leftovers(), []);
   }));
 
+// CP-376: on Windows, Chrome leaves unfinished downloads in the folder TMP or TEMP names. This browser does the same.
+test("what the browser leaves in its temporary folder is deleted with the profile", () =>
+  withServer(async ({ base, dir, tmp, run }) => {
+    const browserPath = path.join(dir, "browser");
+    const wrote = path.join(dir, "wrote");
+    writeFileSync(browserPath, `#!/bin/sh\necho x > "$TMP/a.tmp" && mkdir "$TEMP/chrome_url_fetcher" && touch "${wrote}"\nexit 1\n`);
+    chmodSync(browserPath, 0o755);
+    const r = await run([`${base}/`, path.join(dir, "p.png")], { CHROME_PATH: browserPath, TMP: tmp });
+    assert.match(r.stderr, /exited 1 before it was ready/);
+    assert.ok(existsSync(wrote), "the browser had a temporary folder to write to");
+    assert.deepEqual(readdirSync(tmp), []);
+  }));
+
 test("pages with nothing to see fail by default, naming the missing content", { skip: !browser }, () =>
   withServer(async ({ base, dir, run, leftovers }) => {
     for (const route of ["/blank", ...Object.keys(BLANKS)]) {
