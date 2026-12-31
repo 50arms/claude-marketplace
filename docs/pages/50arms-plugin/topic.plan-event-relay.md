@@ -24,7 +24,7 @@ watch_out_for:
   - "Whether the promise of a plugin $.prompt.submit settles for a prompt the engine merged into a queued turn is not measured."
   - "The only repeat after a reload is a reload between the call and the cursor store and atom write that follow it."
 provenance:
-  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-370, CP-377, CP-425, CP-290, CP-451]
+  cards: [DX-4233, DX-4982, DX-5398, DX-5602, DX-5846, CP-177, CP-180, CP-284, CP-301, CP-362, CP-363, CP-370, CP-377, CP-425, CP-290, CP-402, CP-451]
   plans: [PLAN-151]
 ---
 
@@ -353,6 +353,28 @@ uuid (`asks`).
   the notes).
 - Any other unread note wakes the session at once, with no read, whatever lies beside it.
 - A read that fails counts the ask as standing: the session is woken and the failure toasted.
+
+## The report that a record was shown (CP-402)
+
+A record can carry `shownReport`: a dashboard path to `POST`, with no body, once the main agent
+was shown the record. The slot-ready message of a sub-agent slot does: 50 Arms keeps renewing the
+hold on that slot while it does not know the message was shown, so the slot serves no other
+session meanwhile.
+
+- **A note** is shown when a main-loop tool result carries it, when a later model request of the
+  turn carried it (the turn's end asks the engine's store), or when the prompt that points at
+  unread notes entered. A sub-agent's tool result shows the main agent nothing, and a turn the
+  person aborted shows nothing either.
+- **A prompt** is shown when its submit settles with no refusal. A refused one is issued again and
+  reported then. A re-send the relay drops as already issued is never reported.
+- The turn state keeps each pending note's path beside its uuid (`shownReports`), and the outbox
+  atom keeps the path of a record not delivered yet.
+- A report is owed in the `shownReportsOwed` atom until 50 Arms answers it, whatever the
+  `outcome`. A failure is tried again after `reportWaitMs`, a reload and a plan load send what is
+  owed, and a refusal no retry changes drops it with a toast. The send is detached, so no tool call
+  or delivery waits for it.
+- Code: `hooks/reports/shown.ts`, and `reportShown` / `sendShownReports` in `register.tsx`. Tests:
+  `plan-relay-delivery.test.tsx`.
 
 ## The shared worker core (CP-407)
 

@@ -364,6 +364,151 @@ for (const surface of SURFACES) {
       expect(d.relay.delivered).toEqual([])
     })
 
+    // CP-402: a record that names a shown report has it made once the main agent was shown the record
+    const SHOWN = '/api/plan-sessions/me/pacing-tickets/7/shown'
+    const SLOT = { cursor: 'c5', text: 'Sub-agent slot is ready', urgent: true, shownReport: SHOWN }
+    const shownReports = (d: any) => d.reports.filter((r: any) => r.path === SHOWN)
+
+    // a running turn that was sent the slot-ready note
+    async function noteSlot($: any, on: any, d: any) {
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('tool.call', () => ({ result: { ok: true }, text: 'done' }) as any)
+      await startSession($, d, surface)
+      await $.turn.start(START)
+      d.relay.push(SLOT)
+      await d.clock.settle()
+      expect(d.relay.told).toEqual([relayLine(SLOT.text)])
+    }
+
+    test('CHK-104756: a note reports itself shown once, with the main-agent tool result that carries it', async ($, on) => {
+      const d = dashboard(on)
+      await noteSlot($, on, d)
+      expect(shownReports(d)).toEqual([])
+      await $.tool.call({ tool: 'Bash', command: 'echo hi' } as any)
+      await $.tool.call({ tool: 'Bash', command: 'echo again' } as any)
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(shownReports(d)).toEqual([{ method: 'POST', path: SHOWN, body: undefined, query: undefined, board: undefined }])
+      expect(d.unmarked).toEqual([])
+    })
+
+    test("CHK-104756: a sub-agent's tool result reports no note shown", async ($, on) => {
+      const d = dashboard(on)
+      await noteSlot($, on, d)
+      await $.tool.call({ tool: 'Bash', command: 'echo hi', agentId: 'agent-1' } as any)
+      await d.clock.settle()
+      expect(shownReports(d)).toEqual([])
+    })
+
+    test('CHK-104757: an idle session reports the record shown once its prompt is submitted', async ($, on) => {
+      const d = dashboard(on)
+      await startSession($, d, surface)
+      d.relay.push(SLOT)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([{ text: relayLine(SLOT.text) }])
+      expect(shownReports(d)).toHaveLength(1)
+    })
+
+    test('CHK-104757: a prompt the session refused reports nothing until a later try enters', async ($, on) => {
+      const d = dashboard(on)
+      await startSession($, d, surface)
+      d.relay.rejectPrompts('busy')
+      d.relay.push(SLOT)
+      await d.clock.settle()
+      expect(shownReports(d)).toEqual([])
+      d.relay.acceptPrompts()
+      await d.clock.advance(60_000)
+      expect(d.relay.delivered).toEqual([{ text: relayLine(SLOT.text) }])
+      expect(shownReports(d)).toHaveLength(1)
+    })
+
+    test('CHK-104757: a note the turn ended without reading is reported once the prompt that points at it is submitted', async ($, on) => {
+      const d = dashboard(on)
+      on('session.messages', () => ({ value: [] }) as any)
+      await noteSlot($, on, d)
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([{ text: unreadNotesLine(1) }])
+      expect(shownReports(d)).toHaveLength(1)
+    })
+
+    test("a note the turn's last model request carried is reported at the turn's end", async ($, on) => {
+      const d = dashboard(on)
+      on('session.messages', () => ({ value: [{ uuid: 'final-answer' }] }) as any)
+      await noteSlot($, on, d)
+      await $.turn.complete(TURN)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([])
+      expect(shownReports(d)).toHaveLength(1)
+    })
+
+    test('a turn the person stopped reports its unread note not shown', async ($, on) => {
+      const d = dashboard(on)
+      await noteSlot($, on, d)
+      await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true })
+      await d.clock.settle()
+      expect(shownReports(d)).toEqual([])
+    })
+
+    test('CHK-104758: a failed shown report is tried again until taken, and the tool call that carried the note never waits for it', async ($, on) => {
+      const d = dashboard(on)
+      await noteSlot($, on, d)
+      d.world.reportReplies[`POST ${SHOWN}`] = { status: 503, delayMs: 5_000 }
+      // answers with the clock standing still, while the report's own answer is five seconds away
+      const r: any = await $.tool.call({ tool: 'Bash', command: 'echo hi' } as any)
+      expect(r.text).toBe('done')
+      await d.clock.advance(5_000)
+      expect(shownReports(d)).toHaveLength(1)
+      delete d.world.reportReplies[`POST ${SHOWN}`]
+      await d.clock.advance(60_000)
+      expect(shownReports(d)).toHaveLength(2)
+      expect(d.toasts.filter((t: string) => t.startsWith('50 Arms shown report failed'))).toHaveLength(1)
+    })
+
+    test('a shown report 50 Arms refuses for good is told once and not tried again', async ($, on) => {
+      const d = dashboard(on)
+      d.world.reportReplies[`POST ${SHOWN}`] = { status: 400, body: { error: 'pacing_ticket_id_invalid' } }
+      await startSession($, d, surface)
+      d.relay.push(SLOT)
+      await d.clock.settle()
+      await d.clock.advance(120_000)
+      expect(shownReports(d)).toHaveLength(1)
+      expect(d.toasts.filter((t: string) => t.includes('pacing_ticket_id_invalid'))).toHaveLength(1)
+    })
+
+    test('a shown report still owed when the module reloads is sent by the next start', async ($, on) => {
+      const d = dashboard(on)
+      d.seedState('shownReportsOwed', [SHOWN])
+      await startSession($, d, surface)
+      await d.clock.settle()
+      expect(shownReports(d)).toHaveLength(1)
+    })
+
+    test('a record taken before a reload keeps its shown report', async ($, on) => {
+      const d = dashboard(on)
+      d.seedState('relayOutbox', [{ planId: 23, cursor: 'c1', text: SLOT.text, urgent: true, acks: [], shownReport: SHOWN }])
+      await startSession($, d, surface)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([{ text: relayLine(SLOT.text) }])
+      expect(shownReports(d)).toHaveLength(1)
+    })
+
+    test('CHK-106663: a re-send the relay drops as already issued makes no report', async ($, on) => {
+      const d = dashboard(on)
+      await noteSlot($, on, d)
+      d.relay.push({ ...SLOT, cursor: 'c6', shownReport: undefined, acks: [{ eventId: 5, attempt: 1 }] })
+      await d.clock.settle()
+      await $.tool.call({ tool: 'Bash', command: 'echo hi' } as any)
+      await d.clock.settle()
+      expect(shownReports(d)).toHaveLength(1)
+      d.relay.push({ ...SLOT, cursor: 'c7', acks: [{ eventId: 5, attempt: 2 }] })
+      await d.clock.settle()
+      await $.tool.call({ tool: 'Bash', command: 'echo again' } as any)
+      await d.clock.settle()
+      expect(d.stored.get('relayCursor:sess-own')).toMatchObject({ cursor: 'c7' })
+      expect(shownReports(d)).toHaveLength(1)
+    })
+
     test("a sub-agent's turn.complete does not end the main loop's turn", async ($, on) => {
       const d = dashboard(on)
       on('turn.complete', () => ({ text: 'done' }) as any)
