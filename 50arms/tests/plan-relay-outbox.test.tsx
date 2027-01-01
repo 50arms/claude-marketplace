@@ -99,7 +99,8 @@ for (const surface of SURFACES) {
       expect(d.stored.get(KEY)).toMatchObject({ planId: 23, cursor: 'c2' })
       await d.clock.advance(60_000)
       expect(d.relay.delivered).toHaveLength(2)
-      expect(d.relay.calls.map(c => c.cursor)).toEqual([null, 'c1', 'c2'])
+      // CP-290: the last is the short wait that replaces the open one as the turn ends, with the same cursor
+      expect(d.relay.calls.map(c => c.cursor)).toEqual([null, 'c1', 'c2', 'c2'])
     })
 
     // DX-5602: the second submit's promise never settles (a prompt merged into a queued turn, or one whose module reloaded), yet the event is delivered:
@@ -206,6 +207,20 @@ for (const surface of SURFACES) {
       expect(d.stored.get(KEY)).toMatchObject({ planId: 23, cursor: 'c2' })
       await d.clock.advance(60_000)
       expect(d.relay.delivered).toHaveLength(2)
+    })
+
+    test("CP-363: a queue ask taken before a reload is still known as one after it: over by the turn's end, it wakes nobody", async ($, on) => {
+      const d = dashboard(on)
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      on('session.messages', () => ({ value: [] }) as any)
+      d.seedState('turn', { isRunning: true, pending: [] })
+      d.seedState('relayOutbox', [{ planId: 23, cursor: 'c1', text: 'hold JOB-DX-1', urgent: true, acks: [], askCard: 'JOB-DX-1' }])
+      await startSession($, d, surface)
+      await d.clock.settle()
+      expect(d.relay.told).toEqual(['[50 Arms plan event] hold JOB-DX-1'])
+      await $.turn.complete({ reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any)
+      await d.clock.settle()
+      expect(d.relay.delivered).toEqual([])
     })
 
     test('an event behind a put-back head is not issued while the head waits out its backoff', async ($, on) => {
@@ -624,18 +639,16 @@ for (const surface of SURFACES) {
       expect(d.relay.told.filter(t => t.includes('oldest queued event'))).toEqual([])
     })
 
-    // CP-184: a Stop's hold is reported to the dashboard with its start, the waiting count and the reason, renewed on each refusal, and cleared once a delivery lands
+    // CP-184: a Stop's hold is reported to the dashboard with its start, the waiting count and the code of the hold (never Claude Code's own refusal), renewed on each refusal, and cleared once a delivery lands
     test('a session a Stop holds reports the hold, keeps its start across refusals, and clears it when a delivery lands', async ($, on) => {
       const d = dashboard(on)
       await startSession($, d, surface)
-      const reason = 'the session was stopped and nobody has sent input since'
-      d.relay.dropPrompts(reason)
+      d.relay.dropPrompts('the session was stopped and nobody has sent input since: "fix the login page"')
       d.relay.push({ cursor: 'c1', text: 'digest' })
       await d.clock.settle()
       expect(d.relayHolds).toHaveLength(1)
       const first = d.relayHolds[0]
-      expect(first).toMatchObject({ held: true, waiting: 1 })
-      expect(first.reason).toContain(reason)
+      expect(first).toEqual({ held: true, since: first.since, waiting: 1, reason: 'stopped_without_input' })
       expect(Number.isNaN(Date.parse(first.since))).toBe(false)
       await d.clock.advance(BACKOFF_MS[0] + 1_000)
       expect(d.relayHolds.length).toBeGreaterThan(1)

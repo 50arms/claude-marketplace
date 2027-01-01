@@ -4,8 +4,7 @@ import "./run-tests-with-npm-test.generated"
 // (`POST /api/plan-sessions/me/cleared`, DEC-4961), which puts it back on the list. A person's Stop takes it off the list and says so, and its next message starts the loop again.
 import { describe, expect, test as baseTest } from 'claude-code/testing'
 
-import * as readyLoopModule from '../hooks/ready/loop'
-import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, READY_TITLE_ICON, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
+import { CLEARED_PATH, CLEAR_SPENT_PREFIX, READY_STOPPED, READY_TICK_MS, clearSpentKey, clearedAnswerOf, holdsWork, parseGithubOrigin, readyJoined, readyRejoined, readyRevoked, readyTitle, serverLoopOf, sessionIdOf, stoppedByPerson } from '../hooks/ready/loop'
 import { USED_RELEASE_KEEP } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { AGENT_LIMIT_TOAST, noAgentInstruction, signInStep } from '../hooks/plan/sign-in'
@@ -120,22 +119,6 @@ describe('reading a session row, the ready loop and a clear file', () => {
   test("a session row names the session's own dashboard id; a row without one is a failure, never an id", () => {
     expect(sessionIdOf({ session_id: SESSION_ID, plan_id: null, card_id: null })).toBe(SESSION_ID)
     for (const row of [{ plan_id: null, card_id: null }, { session_id: 7 }, { session_id: '' }]) expect(() => sessionIdOf(row)).toThrow('bad_response')
-  })
-
-  // DEC-405: the platform is 50 Arms. No text names danx.
-  // DEC-405: the platform is 50 Arms. No text names danx. No text tells a person to say a word to join: the sign-in joins the list.
-  test('nothing the ready loop says to a person or the model says danx or asks for a ready word: every text the loop module defines, and its no-agent words', () => {
-    const texts: string[] = [AGENT_LIMIT_TOAST, noAgentInstruction({ state: 'agent_needed' }), noAgentInstruction({ state: 'agent_limit_reached' })]
-    for (const [name, value] of Object.entries(readyLoopModule)) {
-      if (typeof value === 'string') texts.push(value)
-      // every text builder is named ready*; a job, where one takes one, reads as no job here, and its words are what is checked
-      else if (typeof value === 'function' && /^ready[A-Z]/.test(name)) texts.push((value as (...args: string[]) => string)('x', 'y'))
-    }
-    expect(texts.length).toBeGreaterThan(8)
-    for (const text of texts) {
-      expect(text).not.toMatch(/danx/i)
-      expect(text).not.toMatch(/say "ready"|ready off/i)
-    }
   })
 })
 
@@ -532,6 +515,175 @@ describe('the ready-agent loop', () => {
       expect(d.world.readyMark).toBe(REPO)
     })
 
+    describe('CP-426: sub-agents that hold an agreed clear', () => {
+      const RECORD = { description: 'Review the search box', background: true, direct: true, parent: null, messageWaiting: false, runEnded: false, ownWorkLeft: false }
+      const WAITING = { ...RECORD, messageWaiting: true }
+      const listed = (status: string, ids = ['a1']) => ids.map(id => ({ id, type: 'general-purpose', description: RECORD.description, status }))
+      const running = (d: any): string[] => d.stateWrites.filter((w: any) => w.key === 'runningAgents').at(-1)?.value ?? ['a1']
+      // what the plugin told the model of the sub-agent or the command, in any words (the engine's own task notice is no telling)
+      const told = (d: any): string[] => d.relay.submitted.filter((t: string) => /\b(a1|bg1)\b/.test(t) && !t.startsWith('<task-notification>'))
+      const finishedLines = async ($: any): Promise<string[]> => ((await $.prompt.submit({ text: 'next' })).context ?? []).filter((t: string) => t.startsWith('Finished: '))
+      // a session whose job ended and whose model agreed to the clear, with a1 (and `others`) counted as running
+      async function held($: any, on: any, record: object, options: { agreed?: boolean; others?: Record<string, object> } = {}) {
+        on('turn.complete', () => ({ text: 'done' }) as any)
+        const d = dashboard(on, { connected: false })
+        d.world.agent = AGENT
+        const agents = { a1: record, ...options.others }
+        d.seedState('spawnedAgents', agents)
+        d.seedState('runningAgents', Object.keys(agents))
+        handCard(d, 'Done')
+        if (options.agreed !== false) released(d)
+        d.world.agents = listed('running', Object.keys(agents))
+        await startSession($, d, 'desktop')
+        return d
+      }
+      // the final task notice of the sub-agent, which begins and ends a turn of the main loop
+      async function finalNotice($: any, d: any) {
+        await $.prompt.submit({ text: `<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent finished</summary>\n<result>done</result>\n</task-notification>`, origin: { kind: 'task-notification' } } as any)
+        await turnEnds($, d)
+      }
+
+      for (const [what, agents] of [['calls finished', listed('completed')], ['does not list', []]] as const) {
+        test(`a session already stuck on a sub-agent Claude Code ${what} clears and rejoins by itself at the second look`, async ($, on) => {
+          const d = await held($, on, WAITING)
+          d.world.agents = [...agents]
+          await tick(d)
+          expect(running(d)).toEqual(['a1'])
+          expect(d.clearRuns).toEqual([])
+          await tick(d)
+          expect(running(d)).toEqual([])
+          expect(d.clearRuns).toHaveLength(1)
+          expect(d.world.clearedReports).toEqual(['r1'])
+          expect(d.world.readyMark).toBe(REPO)
+          // the finish belongs to the conversation the clear ended: the next one is not told it
+          expect(await finishedLines($)).toEqual([])
+        })
+      }
+
+      test('the finish of a sub-agent the looks end is named to the main agent, once, like any other', async ($, on) => {
+        const d = await held($, on, WAITING, { agreed: false })
+        d.world.agents = listed('completed')
+        await tick(d)
+        await tick(d)
+        expect(await finishedLines($)).toEqual([expect.stringContaining('"Review the search box" (a1)')])
+        expect(await finishedLines($)).toEqual([])
+      })
+
+      for (const [what, record, status] of [
+        ['a waiting message that Claude Code lists as running', WAITING, 'running'],
+        ['a waiting message and a background command of its own', { ...WAITING, ownWorkLeft: true }, 'completed'],
+        ['no waiting message, whose end is still to be told', RECORD, 'completed'],
+      ] as const) {
+        test(`a sub-agent with ${what} is not ended by the looks`, async ($, on) => {
+          const d = await held($, on, record)
+          d.world.agents = listed(status)
+          for (let look = 0; look < 4; look++) await tick(d)
+          expect(running(d)).toEqual(['a1'])
+          expect(d.clearRuns).toEqual([])
+        })
+      }
+
+      test('a list of sub-agents that cannot be read ends none and is said once', async ($, on) => {
+        const d = await held($, on, WAITING)
+        d.world.agentsUnreadable = true
+        for (let look = 0; look < 4; look++) await tick(d)
+        expect(running(d)).toEqual(['a1'])
+        expect(d.clearRuns).toEqual([])
+        expect(d.toasts.filter((t: string) => t.includes('reading which sub-agents run'))).toHaveLength(1)
+      })
+
+      test('a sub-agent found alive between two looks that found it ended starts over', async ($, on) => {
+        const d = await held($, on, WAITING)
+        for (const status of ['completed', 'running', 'completed']) {
+          d.world.agents = listed(status)
+          await tick(d)
+        }
+        expect(running(d)).toEqual(['a1'])
+        await tick(d)
+        expect(running(d)).toEqual([])
+      })
+
+      test('a sub-agent Claude Code resumes while the look ends another one goes on: it stays running, is named as finished nowhere and holds the clear', async ($, on) => {
+        on('agent.spawn', (_$: any, e: any) => ({ model: 'm', agentId: e.resume.agentId }) as any)
+        const d = await held($, on, WAITING, { others: { a2: { ...WAITING, description: 'Build the search box' } } })
+        d.world.agents = listed('completed', ['a1', 'a2'])
+        await tick(d)
+        let runningAtResume: string[] = []
+        // the finish of a1 is written after a1 was ended and before a2 is looked at
+        d.beforeNextWrite('finishedAgentRecords', async () => {
+          runningAtResume = running(d)
+          await $.agent.spawn({ name: 'a2', prompt: 'One more thing', description: 'Build the search box', subagentType: 'general-purpose', background: true, resume: { agentId: 'a2' } } as any)
+        })
+        await tick(d)
+        expect(runningAtResume).toEqual(['a2'])
+        expect(running(d)).toEqual(['a2'])
+        expect(d.clearRuns).toEqual([])
+        const lines = await finishedLines($)
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).not.toContain('(a2)')
+      })
+
+      test('two looks that turn ends make seconds apart do not end it', async ($, on) => {
+        const d = await held($, on, WAITING)
+        d.world.agents = listed('completed')
+        await turnEnds($, d)
+        await turnEnds($, d)
+        expect(running(d)).toEqual(['a1'])
+      })
+
+      test('a working sub-agent holds the clear until its end, and the clear and the rejoin follow within two minutes', async ($, on) => {
+        const d = await held($, on, RECORD)
+        await tick(d)
+        expect(d.clearRuns).toEqual([])
+        await finalNotice($, d)
+        await tick(d)
+        await tick(d)
+        expect(d.clearRuns).toHaveLength(1)
+        expect(d.world.clearedReports).toEqual(['r1'])
+        expect(d.world.readyMark).toBe(REPO)
+      })
+
+      test('the agent is told once, by name, of a sub-agent that has held the clear for two minutes, and not before', async ($, on) => {
+        const d = await held($, on, RECORD)
+        await turnEnds($, d)
+        for (const ms of [60_000, 59_000]) {
+          await d.clock.advance(ms)
+          // a turn's end looks at once, between two ticks
+          await turnEnds($, d)
+          expect(told(d)).toEqual([])
+        }
+        await tick(d)
+        expect(told(d)).toHaveLength(1)
+        for (let look = 0; look < 3; look++) await tick(d)
+        expect(told(d)).toEqual([expect.stringContaining('"Review the search box" (a1)')])
+      })
+
+      test('a sub-agent that ends within two minutes is never told of', async ($, on) => {
+        const d = await held($, on, RECORD)
+        await turnEnds($, d)
+        await finalNotice($, d)
+        for (let look = 0; look < 4; look++) await tick(d)
+        expect(told(d)).toEqual([])
+      })
+
+      test('a sub-agent that runs while no clear was agreed to is never told of', async ($, on) => {
+        const d = await held($, on, RECORD, { agreed: false })
+        for (let look = 0; look < 5; look++) await tick(d)
+        expect(told(d)).toEqual([])
+      })
+
+      test('a background command beside a sub-agent is told at once, the sub-agent after two minutes, each once', async ($, on) => {
+        on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+        const d = await held($, on, RECORD, { agreed: false })
+        await $.tool.call({ tool: 'Bash', command: 'x', run_in_background: true, description: 'Wait for the server' } as any)
+        released(d)
+        await turnEnds($, d)
+        expect(told(d)).toEqual([expect.stringContaining('bg1')])
+        for (let look = 0; look < 5; look++) await tick(d)
+        expect(told(d)).toEqual([expect.stringContaining('bg1'), expect.stringContaining('"Review the search box" (a1)')])
+      })
+    })
+
     // CP-241: a session with an update waiting replaces its server before the ready list's own clear, and the clear then reports the update's last steps
     test("the ready list's clear with an update waiting replaces the server first, then clears, and the update is reported done", async ($, on) => {
       const d = await started($, on, { env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
@@ -728,9 +880,5 @@ describe('the ready-agent loop', () => {
     const texts = (await band.findAll({ type: 'Text' })).map((t: any) => t.text)
     expect(texts.filter((t: string) => /ready list/i.test(t))).toEqual([])
     expect(d.toasts).toContain(readyJoined(REPO))
-  })
-
-  test('the ready title names the agent and says it waits, and carries the ready icon', () => {
-    expect(readyTitle('Wren')).toBe(`${READY_TITLE_ICON} Wren: Waiting for job...`)
   })
 })

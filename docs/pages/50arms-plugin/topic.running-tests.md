@@ -18,7 +18,7 @@ rules:
 watch_out_for:
   - "A host .tsx run fails with a cannot import error for ./run-tests-with-npm-test.generated: that name is a pointer that exists only inside the container, so the fix is npm test -- <file>."
 provenance:
-  cards: [CP-3, CP-192, DX-5645, DX-5648, DX-8553]
+  cards: [CP-3, CP-11, CP-192, DX-5645, DX-5648, DX-8553]
   plans: [PLAN-151]
 ---
 
@@ -36,8 +36,9 @@ on this machine) admits it, and which ways of running a test are refused.
   `claude` CLI at the version `.claude-code-version` pins, the dependencies).
 - It streams the checkout into a container from that image as a tar archive. Nothing
   is mounted, so a container-side write never reaches a host `node_modules`.
-- It runs `scripts/test-container-entry.sh` in the container: `node --test` over the
-  `.mjs` suites, then `claude plugin test 50arms`.
+- It runs `scripts/test-container-entry.sh` in the container: the hooks module check
+  below, then `node --test` over the `.mjs` suites, then `claude plugin test` for each
+  plugin that ships a hooks module.
 - The container carries the dashboard repo's owner labels (`danxbot.kind=test-run`,
   `danxbot.release=idle:60`, and `danxbot.session` when `CLAUDE_CODE_SESSION_ID` is
   set; CP-3), so the dev machine's `make sweep-docker` releases it rather than
@@ -45,11 +46,16 @@ on this machine) admits it, and which ways of running a test are refused.
 - `npm test -- <files>` runs named files: `.mjs` files under `node --test`, `.tsx`
   files under `claude plugin test`. That command has no file filter, so the entry
   deletes the other `.test.tsx` files from the container's copy.
+- Every run, whole or with named files, first runs `scripts/check-hooks-modules.mjs`,
+  the delivery batch's own check: `claude plugin validate` for each plugin that ships
+  a hooks module (CP-11). A module it refuses, such as one that names a `$.state` key
+  its types contract does not declare, ends the run with the validator's message
+  before any test, because the tests themselves can all pass on such a module.
 
 ## The machine's test box admits every run (CP-192, DX-8553, DEC-3938 to DEC-3947)
 
 50 Arms is one project over several repos on this machine, and its one test box (the
-danxbot repo's `danxbot-test-runner` daemon) admits every test run of every repo, so
+danxbot repo's `50arms-test-runner` daemon) admits every test run of every repo, so
 none competes for the machine outside its queue (dan, DEC-3916).
 
 Before it builds the source archive or starts a container, `npm test` (every mode,
@@ -63,8 +69,9 @@ no shared package. The connection names:
   peak, never learned by the box);
 - the checkout's commit and tree;
 - the card the branch `card/<id>` names;
-- the class: `lander-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
-  runner's check), else `builder`. An agent's shell (`CLAUDE_CODE_SESSION_ID` or
+- the class: `batch-check-battery` when `DANXBOT_TEST_POOL_CLASS` names it (the delivery
+  runner's check), `builder` when it names that or none. Any other name is refused
+  (CP-430). An agent's shell (`CLAUDE_CODE_SESSION_ID` or
   `DANX_AGENT_TOKEN`) that asks the batch check class is refused before it asks.
 
 It prints the box's wait lines and builds and starts nothing until the box answers
@@ -72,7 +79,7 @@ It prints the box's wait lines and builds and starts nothing until the box answe
 
 The container is then capped to the grant (`--memory` and `--memory-swap`), pinned to
 the box's core set, named on the box before it starts (the name is also its hostname)
-and joined to the box's network (`danxbot-test-net`). It finds the box by the box's
+and joined to the box's network (`50arms-test-net`). It finds the box by the box's
 container id, never by its name: a box that is replaced while a run builds its image is
 renamed and keeps the runs it granted until they end, and its name goes to the new box,
 which answers 409 for a run it never granted. The port the run asks on and that id come
@@ -99,6 +106,14 @@ retry by another route (DEC-3947).
   batch checks run.
 - The whole suite (`npm test` with no files) is only for a broad change across many
   parts of the hooks module.
+
+## A test file over ten minutes is killed
+
+Claude Code's plugin test runner kills a `.tsx` file whose run passes 600,000 ms. All its
+results are lost, and the log says `(fail) the file did not load` and `it did not finish`.
+That can be a loop with no `await`, or only a file with too many tests: the same file took
+323 to 511 s in green batch checks and passed 600 s on a busier machine (DLVR-BTCH-947).
+Compare the file's time in earlier runs first, then split a slow file by subject.
 
 ## What is refused
 

@@ -12,7 +12,7 @@ This file holds only the rules for working here. How each part works is on this 
 - Never let a text that cannot be delivered disappear: it holds its context and is owed again.
 - Never write a `plugin.context` text to a file: split it into consecutive entries within the 99,000-character entry limit, and keep one delivery at or under 132,000 characters.
 - Never call `$.prompt.submit` outside the courier (`runCourier`), since Claude Code refuses it from anything a running hook started: submit through `submitEvent`, or `handToCourier` where only the call must be made (CP-273, CP-362).
-- Never reword a Stop reason or a spawn refusal in this repo: change its policy.
+- Never reword a spawn refusal in this repo: change its policy.
 - Never call the dashboard except through the session's own server (`$.mcp.call`), never by spawning the platform-mcp CLI.
 Read `topic.behavior-bundle`.
 
@@ -50,6 +50,7 @@ Read `topic.plugin-own-texts`.
 - Release the team agent (`DELETE /api/plan-sessions/me/agent`) only when the process really ends, never on a `/clear` or `/resume`.
 - Run every write of the desktop app's session title under `underTitleLock`.
 - Add a toast only for an event nothing else on screen shows, and name the event and why in the toast's code; never toast a step that is only not up yet: report it to the one `startupControl` record.
+- Never show, prompt, toast, log or report the one-time code of `/50arms connect`, its secret, the start command or Docker's error text: they stay in `$.state` and the program's arguments.
 Read `topic.team-agent-and-band`.
 
 ## A card session is in its card's worktree
@@ -59,12 +60,15 @@ Read `topic.team-agent-and-band`.
 - Keep the worktree check the FIRST step of the one `agent.spawn` hook, before `spawnGuard`; never add a second `agent.spawn` registration without a matcher.
 - Make a hook wait on another hook through `waitForHook`, never a bare promise or `$.clock.sleep`.
 - Never refuse Bash or read a path a call names in this check.
+- Start a sub-agent for a card the session claimed, or a fix job it accepted, only through `startInPlace`: a brief naming any other card never moves the session (CP-419).
 - Never take a session out of a worktree without telling it both folders before its next command, and never in the middle of a turn except within the model's own call (`leaveOwed`, CP-368).
 Read `topic.card-worktree-and-subagents`.
 
 ## A sub-agent starts as its own agent type
 - A sub-agent brief is JSON naming `profile` and exactly one target; infer nothing from the held card, the agent type or the brief's wording.
+- Refuse a sub-agent's Agent call whose brief names a profile before anything is read or registered: Claude Code lets only the main session's start run (CP-453).
 - Register one agent type per start and start it with `$.agent.spawn` from the Agent call's own hook; never leave the start to the engine (a type registered in that hook is not in its list) and never reuse a type for a later start.
+- Read a start's instruction under its own start name, never `main`, and end every start name once: tied to the sub-agent's id, or given up (CP-400).
 - Answer an Agent call's hook only in the Agent tool's own output shape (an object, never a string).
 - Refuse an Agent call that names no `model` or no `effort`; refuse a start whose instruction answer has no `tools`.
 Read `topic.card-worktree-and-subagents`.
@@ -80,10 +84,12 @@ Read `topic.ready-loop`.
 
 ## The reports are function hooks (DX-4235)
 - Make every `50arms_api` call a hook makes through `api()` (it passes `background: true`); never pass `background` on the agent's own calls, and keep `d.unmarked` in the test kit empty.
-- Never swallow a report the dashboard refuses: toast it.
+- Never swallow a report the dashboard refuses: toast it. The one exception is a failed `text_sizes` report, dropped with a debug log line: its loss costs only an older figure, the next session start sends a fresh one, and the person has nothing to do (CP-440).
+- Never send 50 Arms a command, its output, Claude Code's refusal or other text of a failure: send a code of `hooks/reports/failure-codes.ts` and tell the words to the session's own agent (CP-413).
 - Post every owed close before a leave or move to another plan, in one call bounded by `LEAVE_CLOSE_DEADLINE_MS`.
 - Never retry a call without the `background` key after a stale MCP refuses it (DX-5062); fail once with `staleMcpLine`.
-- Count only what the session itself does as working a card, never a mark set by hand.
+- Never block the end of a main turn to ask for work on cards: 50 Arms sends every such reminder (CP-210).
+- Close a sub-agent's activity row and its place in `runningAgents` together, through `noteRunEnded`, when its run ends (`outlivesTurn`), not when its turn does.
 - Tell what a person typed by the prompt's origin (`composer`, `bridge`), never by its text, and never send the words (CP-366).
 Read `topic.dashboard-reports`.
 
@@ -104,10 +110,12 @@ Read `topic.hooks-module`.
 
 ## The plan event relay (DX-5398, DX-5602, CP-301)
 - Never await a delivery in the relay loop: it only takes events, queues them in the outbox and polls on from the newest cursor it took.
+- Never leave a long `$.mcp.call` open as a main turn ends: Claude Code serves no queued message until it is over (CP-290).
 - Count an event delivered when `$.prompt.submit` or the note append is called for it, never when its promise settles; issue events strictly in the server's order and put a refused one back at its place.
 - Write every queued event to the `relayOutbox` atom before the poll that acknowledges it, and remove it only after its cursor is stored.
 - Bound every host call `issueOutbox` and `settleOutbox` await with `hostCall`; never leave the outbox head waiting unbounded.
 - Never submit an `idleOnly` record from `issueOutbox`: hold it in `heldNudge` for `lookAtHeldNudge`.
+- Never submit the dispatch queue's ask to a ready agent (`askCard`, not urgent) from `issueOutbox`: hold it in `heldAsk` for `lookAtHeldAsk` (CP-370).
 - Drop a held nudge for the session's own call only when the dashboard is sure to have counted that call (`dropOutdatedNudge`); dropped for any other, a queued-job nudge never comes again.
 - Refuse a server older than the plugin (a record without `urgent`, `idleOnly` or `acks`, or a stale outbox entry) loudly with the update step; never serve it on a degraded path, retry it or read a default.
 - Answer every plan load within `LOAD_DEADLINE_MS` or show it as an error.
@@ -153,6 +161,10 @@ Read `topic.plugin-store`.
 - When a running session cannot work with a change, set the release size above the smallest.
 Read `topic.platform-mcp-version`.
 
+## The Node the plugin runs on (CP-433)
+- Start a script of the plugin from a hook only with the program `nodeProgram($)` answers, never a bare `node`; never put the named Node on `PATH` and never fall back when it is missing.
+Read `topic.plugin-node`.
+
 ## The compaction handshake (DX-5231, DX-5222)
 - Never run a second compaction for one release: one session spends one release once (a compare-and-set on `claimedRelease` before any other await), keyed by `usedReleaseKey(hostId, releaseId)`, never by the engine id, which a clear moves.
 - Never set `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, and never arm the main agent to compact: only sub-agents are armed (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`), only while `hostRunsSessionCompact` holds, and the variable is taken back when the handshake ends.
@@ -165,7 +177,7 @@ Read `topic.compaction-handshake`.
 ## Delivering a card and a release (CP-193, CP-194)
 - A card reaches `main` only through `npm run deliver`: never merge a card branch into `main`, never run the finalize script's push, never push to `main` by hand.
 - Never write a check's command anywhere but the root `Makefile`; the delivery profile names only targets.
-- No builder runs `make bump`, `make deliver` or `scripts/update-plugins.sh` to ship a change: delivery bumps, delivers and verifies.
+- No builder runs `make bump`, `make install-release` or `scripts/update-plugins.sh` to ship a change: the delivery runner bumps, installs the release and verifies it.
 - Set the card's release size above `patch` when sessions already running cannot work with the change, and plan the quick revert on the card. No release size waits for the operator.
 - Never test, verify or file AC or problems about the delivered version reaching or loading in a new session.
 - Run `make live-check-end` as soon as a live check is done, a failed one included, and keep a live check short.

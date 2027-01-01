@@ -1,8 +1,9 @@
 // The stand-in for the plugin's platform server in a test that runs the real engine (plugin-prompts-engine.test.mjs): a stdio MCP server that answers what a session holding one card reads at a compaction, and 404 to the rest.
 // The replies it hands over as files go in STAND_IN_DIR; STAND_IN_MANTRA is the text a compaction tells.
 // STAND_IN_UPDATE_ORDER, when set, makes the session one below the version floor and is the text that orders its compaction; its event stream is refused once the file `stream-refused` stands in STAND_IN_DIR.
+// STAND_IN_REAL_WAITS, when set, makes a wait for events last its own `timeout_ms` and end at once when a newer one comes, as the real server's does; each one's length is added to the file `waits` in STAND_IN_DIR as it starts.
 import { createHash } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
@@ -12,7 +13,7 @@ const UPDATE_ORDER = process.env.STAND_IN_UPDATE_ORDER;
 const TOOLS = ["50arms_api", "session_connect", "plan_events_wait", "restart_notice"];
 
 const computed = (key, text) => ({ key, mechanism: "plugin.context", frequency: "every", text, chars: [...text].length, rules: [] });
-const mechanism = (key) => ({ mechanism: key, cap: null, over_cap_pointer: null, sub_agent: null });
+const mechanism = (key) => ({ mechanism: key, cap: null, over_cap_pointer: null });
 const bindEvent = { event: "session.bind", matchers: [], hook_slots: [], mechanism_keys: ["plugin.context"], attachments: [], computed: [], reads: [] };
 const updateEvent = { event: "session.update_ready", matchers: [], hook_slots: ["notice_label", "ready_path"], mechanism_keys: ["plugin.prompt"], attachments: [{ attachment_id: 1, mechanism: "plugin.prompt", frequency: "every", matcher: null, section_ids: ["order"] }], computed: [], reads: [] };
 const orderSection = { label: "rule", kind: "rule", text: UPDATE_ORDER, chars: UPDATE_ORDER?.length, rules: [{ ref: "BPR-1", content_hash: "c".repeat(64) }], slots: [] };
@@ -42,14 +43,24 @@ function api({ path: route, query = {}, reply_to_file }) {
   return { ok: true, status: 200, reply_file: { path: file, bytes: Buffer.byteLength(text), chars: text.length, sha256 } };
 }
 
-async function waitForEvents() {
+let endOlderWait = () => {};
+function realWait(timeoutMs) {
+  endOlderWait();
+  appendFileSync(path.join(DIR, "waits"), `${timeoutMs}\n`);
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    endOlderWait = () => (clearTimeout(timer), resolve());
+  });
+}
+
+async function waitForEvents({ timeout_ms: timeoutMs }) {
   if (existsSync(path.join(DIR, "stream-refused"))) return { stopped: { reason: "mcp_outdated", detail: "the event stream needs a newer server", fix: "restart this session" } };
-  await new Promise((resolve) => setTimeout(resolve, WAIT_MS));
+  await (process.env.STAND_IN_REAL_WAITS === undefined ? new Promise((resolve) => setTimeout(resolve, WAIT_MS)) : realWait(timeoutMs));
   return { events: [] };
 }
 
 async function call({ name, arguments: args }) {
-  if (name === "plan_events_wait") return waitForEvents();
+  if (name === "plan_events_wait") return waitForEvents(args);
   return name === "50arms_api" ? api(args) : { ok: false, status: 404, body: { error: "not served by the stand-in" } };
 }
 

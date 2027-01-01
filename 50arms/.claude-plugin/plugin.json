@@ -1,7 +1,7 @@
 {
   "name": "50arms",
   "description": "50 Arms' way of working: the plan event hooks and the 50 Arms dashboard server.",
-  "version": "0.27.25",
+  "version": "0.27.70",
   "author": {
     "name": "Dan Newman",
     "email": "dan@sagesweeper.com"
@@ -9,7 +9,7 @@
   "types": "./types/index.d.ts",
   "mcpServers": {
     "platform": {
-      "command": "node",
+      "command": "${FIFTY_ARMS_NODE:-node}",
       "args": [
         "--input-type=module",
         "--eval",

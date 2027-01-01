@@ -12,7 +12,7 @@
  * A container-side write can never reach a host node_modules, and a host node_modules (Windows-native binaries) never goes in. The
  * container also gets a git repository whose HEAD is the copied tree: the delivery and publish suites clone it.
  *
- * HOW THE RUN IS ADMITTED (CP-192, DX-8553; DEC-3938 to DEC-3947). 50 Arms is one project spread over several repos on this machine, and the machine's one test box (`danxbot-test-runner`) admits every test run of every one of
+ * HOW THE RUN IS ADMITTED (CP-192, DX-8553; DEC-3938 to DEC-3947). 50 Arms is one project spread over several repos on this machine, and the machine's one test box (`50arms-test-runner`) admits every test run of every one of
  * them, so none competes for the machine outside its queue. Before it builds the source archive or starts a container, this runner opens one connection to the box's entry for other repos' runs (scripts/lib/test-box-client.mjs),
  * naming this repo, its suite, its fixed memory room, the checkout's commit and tree, and the run's class, and waits for the grant, printing the box's wait lines. The container is then capped to the grant, pinned to the box's
  * core set, named on the box before it starts, and opens the box's hold before any test (scripts/test-container-hold.mjs). The connection stays open until the container has ended: the box takes the room back the moment it ends,

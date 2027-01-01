@@ -24,8 +24,7 @@
 // `.claude/settings.local.json` (gitignored: the session's own switch) or `.claude/settings.json` `env.DANXBOT_DASHBOARD_URL`
 // names the dashboard. With none, a DANXBOT_DASHBOARD_URL in the shell or a user setting is REFUSED (it would move every session
 // at once), and the plugin's `userConfig.dashboard_url` (passed as DANXBOT_PLUGIN_DASHBOARD_URL; its default is the hosted
-// dashboard) is used. DANX_REPO_NAME / DANXBOT_BOARD_NAME stay unset: the session names its board per call (the `board` argument)
-// or through `session_connect`.
+// dashboard) is used. DANX_REPO_NAME / DANXBOT_BOARD_NAME stay unset: the session names its board per call (the `board` argument).
 //
 // The ONE dashboard server: no connected repo declares a dashboard server of its own any more, so Claude
 // Code lists exactly this one, named `plugin:50arms:platform`, in every folder of an operator session (a 50 Arms-dispatched agent's
@@ -65,6 +64,16 @@ export function pluginVersion(manifestPath = PLUGIN_MANIFEST) {
   const { version } = JSON.parse(readFileSync(manifestPath, "utf8"));
   if (!/^\d+\.\d+\.\d+/.test(version ?? "")) throw new Error(`${manifestPath} has no valid version: ${JSON.stringify(version ?? null)}`);
   return version;
+}
+
+/**
+ * The session's project folder: Claude Code's CLAUDE_PROJECT_DIR, the folder the session was started in and the one its own process stands
+ * in, else the working directory. Claude Code starts an MCP server in the folder the session stands in at that moment, which can be a card's
+ * worktree the session is later moved out of; the launcher stands in this folder instead (`runServer`), because on Windows a folder that a
+ * running process has as its working directory cannot be removed.
+ */
+export function sessionProjectDir(env, cwd = process.cwd()) {
+  return env.CLAUDE_PROJECT_DIR || cwd;
 }
 
 /** The per-folder settings files a session's dashboard can be named in: the gitignored local one wins over the committed one. */
@@ -117,7 +126,7 @@ function folderEnvSetting(projectDir, key, isValid, expected) {
  * environment WITHOUT a folder naming it came from the shell or a user setting, which would move every session at once: refused.
  * Returns `{tag, source}`; a tag that is no valid dist-tag name fails loudly, naming the file.
  */
-export function distTagChoice(env, projectDir = env.CLAUDE_PROJECT_DIR || process.cwd()) {
+export function distTagChoice(env, projectDir = sessionProjectDir(env)) {
   const folder = folderEnvSetting(projectDir, DIST_TAG_ENV, isDistTagName, "a valid npm dist-tag name");
   if (folder !== undefined) return { tag: folder.value, source: folder.file };
   if (env[DIST_TAG_ENV] !== undefined) {
@@ -166,7 +175,7 @@ function isHttpUrl(value) {
  *     refused, naming the folder file to use instead. One naming the same dashboard moves nothing and is accepted (a user-level environment
  *     that carries the hosted URL is inherited by every session).
  */
-export function dashboardChoice(env, projectDir = env.CLAUDE_PROJECT_DIR || process.cwd()) {
+export function dashboardChoice(env, projectDir = sessionProjectDir(env)) {
   const marker = localDashboardMarker(projectDir);
   const folder = folderDashboard(projectDir);
   if (marker !== undefined) {
@@ -191,7 +200,7 @@ export function dashboardChoice(env, projectDir = env.CLAUDE_PROJECT_DIR || proc
 }
 
 /** The URL this session talks to (see `dashboardChoice`). */
-export function dashboardUrl(env, projectDir = env.CLAUDE_PROJECT_DIR || process.cwd()) {
+export function dashboardUrl(env, projectDir = sessionProjectDir(env)) {
   return dashboardChoice(env, projectDir).url;
 }
 
@@ -230,7 +239,7 @@ function startRefresh(recorded, { env, spawnFn, stderr, tag }) {
  * `npm` / `installTimeoutMs`.
  */
 export async function launch({ env = process.env, spawnFn = spawn, fetchFn = fetch, stderr = process.stderr, onServer = () => {}, cwd = process.cwd(), ...installOptions } = {}) {
-  const projectDir = env.CLAUDE_PROJECT_DIR || cwd;
+  const projectDir = sessionProjectDir(env, cwd);
   const choice = dashboardChoice(env, projectDir);
   const { url, source } = choice;
   // The hosted default is never chosen by guessing the folder. Claude Code always sets CLAUDE_PROJECT_DIR for a plugin's MCP
@@ -347,8 +356,22 @@ function wireServer(run) {
   for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => child.kill(sig));
 }
 
+/** Makes `dir` this process's working directory; a folder that cannot be entered fails the start, naming it. */
+function enterFolder(dir) {
+  try {
+    process.chdir(dir);
+  } catch (err) {
+    throw new Error(`cannot move to the session's project folder ${dir} (${err.code ?? err.message})`);
+  }
+}
+
+/**
+ * The launcher process's whole life as the server's parent. It first moves to the session's project folder, before it starts any child, so
+ * neither it nor npm, the refresh or the server (each inherits this folder) stands in a card's worktree for the rest of the session.
+ */
 async function runServer() {
   try {
+    enterFolder(sessionProjectDir(process.env));
     await launch({ onServer: wireServer });
   } catch (err) {
     fail(err.message);

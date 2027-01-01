@@ -1,27 +1,27 @@
 ---
 id: topic.delivery-and-release
 type: Topic
-title: "Delivery and release: live-checking a plugin change, how a card reaches main, how the delivery runner bumps and delivers a release, and what shipped files may name"
-summary: "How a plugin change is checked in a real session (live-check), how a card branch reaches main only through npm run deliver, the batch checks, the bump and the delivery that make a release, the release size, and the rule that shipped files name no card, plan, problem id or internal source path."
+title: "Delivery and release: live-checking a plugin change, how a card reaches main, how the delivery runner bumps and installs a release, and what shipped files may name"
+summary: "How a plugin change is checked in a real session (live-check), how a card branch reaches main only through npm run deliver, the batch checks, the bump and the release install that make a release, the release size, and the rule that shipped files name no card, plan, problem id or internal source path."
 schema_version: 3
 part_of: area.50arms-plugin
 audience: [developer, agent]
-look_in: ["scripts", "50arms", ".danxbot/config"]
+look_in: ["scripts", "50arms", ".50arms"]
 why_it_matters: "A merged change ships to no consumer unless its plugin's version rose, and everything under 50arms/ except tests/ is installed on third-party machines. A hand-run publish, a merge or push to main by hand, a release size left at patch for a change running sessions cannot work with, or a card id in a shipped file each breaks a consumer or the landing process."
 rules:
   - "A card reaches main only through npm run deliver. Never merge a card branch into main, never run the finalize script's push and never push to main by hand."
-  - "No builder runs make bump, make deliver or scripts/update-plugins.sh to ship a change. Delivery bumps, delivers and verifies."
+  - "No builder runs make bump, make install-release or scripts/update-plugins.sh to ship a change. The delivery runner bumps, installs the release and verifies it."
   - "Set the card's release size above patch (minor or major) when sessions already running cannot work with the change, and plan the quick revert on the card. No release size waits for the operator."
-  - "Never test, verify, or file AC or problems about the delivered version reaching or loading in a new session. That is the Claude Code harness's job."
+  - "Never test, verify, or file AC or problems about the released version reaching or loading in a new session. That is the Claude Code harness's job."
   - "A shipped file (everything under 50arms/ except tests/) never names a card, plan or problem id, a path or module in the dashboard repo's source, an internal profile or script, or an internal person or repo. A comment that needs a reason states the reason in words."
   - "A line the general-audience check fails is reworded, never allow-listed."
   - "Run make live-check-end as soon as a live check is done, a failed check included."
 watch_out_for:
   - "A live check puts every desktop session on the machine on the branch while it is out. Keep it short, and make one of a change that can break running sessions only with the operator present."
   - "Routes that look like a live check silently run the old plugin: a test folder's own CLAUDE_CODE_PLUGIN_DIRS setting, a dev mod named 50arms, and a headless claude -p with only the branch's plugin (EV-1053)."
-  - "The delivery's step 5 fails when a live check holds the preview folder, naming the check. Ending the check does that step."
+  - "Step 5 of the release install fails when a live check holds the preview folder, naming the check. Ending the check does that step."
 provenance:
-  cards: [CP-380, CP-277, CP-193, CP-194, CP-288, CP-83, DX-5786]
+  cards: [CP-397, CP-380, CP-277, CP-193, CP-194, CP-288, CP-83, DX-5786]
   plans: [PLAN-151]
 ---
 
@@ -30,7 +30,9 @@ session, how a finished card reaches `main`, and how a release then reaches this
 The marketplace is the `50arms` marketplace; a **plugin** is one directory with a
 `.claude-plugin/plugin.json` manifest. A **batch** is the set of changes the delivery runner
 merges together. The **delivery runner** is the 50 Arms process that checks a registered card
-branch, moves it onto `main` and delivers the result.
+branch, moves it onto `main` and installs the release on this machine.
+**Deliver** means only getting a card onto `main`; the step after the merge is the **release
+install**.
 
 ## Live-checking a plugin change (CP-277)
 
@@ -49,7 +51,7 @@ it (`scripts/live-check.mjs`), run from any checkout of this repo:
   fails, do what it names and run it again.
 - **Every desktop session on the machine runs the branch while it is out**, so keep the
   check short, and make one of a change that can break running sessions only with the
-  operator present. A batch that merges meanwhile fails step 5 of its delivery, naming
+  operator present. A batch that merges meanwhile fails step 5 of its release install, naming
   the check; ending the check does that step.
 - **Routes that look like a live check and silently run the old plugin** (EV-1053): a test
   folder's own `CLAUDE_CODE_PLUGIN_DIRS` setting (the user setting wins), a dev mod named
@@ -72,7 +74,7 @@ never push to `main` by hand.
 
 `npm run batch-fix-done -- CARD=<fix job card id>` and `npm run add-worktree -- ID=<id>` are the
 same install commands for a red batch's fix job and a new worktree. All three run
-`scripts/50arms-command.sh` (a verbatim copy of the install's thin script), which finds the
+`.50arms/50arms-command.sh` (a verbatim copy of the install's thin script), which finds the
 install in the machine's record and fails naming `make record-install-location` when there
 is none.
 
@@ -82,6 +84,9 @@ The delivery profile of the repo's board (`Merge only`, on board 9) names the ch
 checks and tests steps. The runner runs each step as `make <command>` in a clean worktree at
 the batch's head. They are:
 
+- `worker-core-pin` (`scripts/check-worker-core-pin.mjs`): the plugin's pinned copy of the
+  shared worker core differs from its recorded hash (`topic.plan-event-relay`). It runs first,
+  right after `bump` (CP-408).
 - `frontmatter-lint` (`scripts/check-frontmatter.mjs`).
 - `general-audience` (`scripts/check-general-audience.mjs`).
 - `line-endings` (`scripts/check-line-endings.mjs`): a file of the batch with CRLF endings
@@ -101,24 +106,24 @@ again. Any other non-zero exit is a failed check.
 The marketplace loader compares each plugin's `version` field
 (`<plugin>/.claude-plugin/plugin.json`), never commit shas, so a merged change ships to no
 consumer unless its plugin's version rose. There is no hand-run publish: nothing here bumps,
-tests, commits or pushes a version by hand, and no builder runs `make bump`, `make deliver`
-or `scripts/update-plugins.sh` to ship a change. Delivery does all of it: the bump rides in
-the batch, and the delivery follows the merge.
+tests, commits or pushes a version by hand, and no builder runs `make bump`,
+`make install-release` or `scripts/update-plugins.sh` to ship a change. The delivery runner
+does all of it: the bump rides in the batch, and the release install follows the merge.
 
 ### The Makefile
 
 The root `Makefile` holds the repo's delivery commands, each a plain `node` line: a target
-per batch check (`make frontmatter-lint`, `general-audience`, `line-endings`,
-`hooks-modules`, `injection-budget`, `tests`).
+per batch check (`make worker-core-pin`, `frontmatter-lint`, `general-audience`,
+`line-endings`, `hooks-modules`, `injection-budget`, `tests`).
 
 - The profile's steps name only the targets, so a check's command lives only in the
   Makefile.
 - The runner starts it through Git for Windows' bash (`exec "$@"`) with its allow-listed
   `PATH`, where `make` resolves, and the scripts read `DANX_BATTERY_BASE` and
   `DANX_BATTERY_HEAD` from the environment.
-- The Makefile also holds `bump` and `deliver`. The repo's board registers them and names
+- The Makefile also holds `bump` and `install-release`. The repo's board registers them and names
   them as steps of its delivery profile (the checks as checks or tests steps, `bump` before
-  the merge, `deliver` after it).
+  the merge, `install-release` after it).
 
 ### The bump
 
@@ -149,16 +154,16 @@ The release size is the card's and defaults to the smallest (`patch`).
   platform-tool option that an older running server lacks (the `reply_to_file` case on
   0.17.170), or the change otherwise holds or breaks sessions already running. The builder
   also plans the quick revert on the card.
-- No release size waits for the operator: every batch merges and is delivered as soon as its
+- No release size waits for the operator: every batch merges and is installed as soon as its
   checks pass (DEC-5983, which overrules DEC-3131's hold).
 - A plugin change that running sessions cannot work with is refused loudly in them (see
   `topic.platform-mcp-version`, the rule that a plugin never serves an older relay): set the
-  release size above `patch`, so its version says so. It still merges and is delivered with no
+  release size above `patch`, so its version says so. It still merges and is installed with no
   ask (DEC-5983).
 
-### The delivery
+### The release install
 
-`make deliver LANDED_BRANCH=main` (`scripts/deliver.mjs`) runs after the merge, in a checkout
+`make install-release MERGED_BRANCH=main` (`scripts/install-release.mjs`) runs after the merge, in a checkout
 of the merged commit that the runner makes off the merge path.
 
 - On this machine that checkout is a worktree of the runner's checkout, run from its Git Bash
@@ -185,7 +190,7 @@ record never leaves every session on the old plugin:
    plugin versions are recorded PER PROJECT in `~/.claude/plugins/installed_plugins.json`,
    and the desktop app disables Claude Code's own plugin auto-update, so a push alone leaves
    every project on the old version, silently.
-4. Verify, with `scripts/verify-delivery.mjs`, that every installed plugin of the marketplace
+4. Verify, with `scripts/verify-install.mjs`, that every installed plugin of the marketplace
    is recorded at the version the merged commit carries in every install row a session loads,
    and its newest cached version is that one. Which rows those are is the rule of `loadedRow`
    ("The row a session loads" in `topic.update-in-place`). `plugin update` never reaches any
@@ -201,17 +206,17 @@ record never leaves every session on the old plugin:
    instructions. A branch checked out there moves with it. The step fails and leaves the
    folder untouched, saying why, when it has changed tracked files, stands on a commit that
    is not on `main`, or holds an untracked or ignored file the merged commit would
-   overwrite. The first delivery after that is cleared moves it.
+   overwrite. The first release install after that is cleared moves it.
 
-So a delivery moves two folders: the live plugin folder, which sessions run the plugin from
+So a release install moves two folders: the live plugin folder, which sessions run the plugin from
 (step 5), and the main folder, which they read this repo's instructions from (step 6). A
 card's worktree is never moved.
 
-The delivery is safe to run again on a commit it already delivered. Updates apply to the
+The release install is safe to run again on a commit it already installed. Updates apply to the
 NEXT session; a running session keeps the versions it loaded.
 
 `scripts/update-plugins.sh` stays as the sweep over every plugin of every project on this
-machine. The delivery calls it, and a `SessionStart` hook in the operator's settings also
+machine. The release install calls it, and a `SessionStart` hook in the operator's settings also
 runs it with a 6 hour throttle as a backstop. It is not a way to ship.
 
 ### The order of the checks
@@ -232,8 +237,8 @@ Before a batch merges, the checks run in this order (the delivery profile's step
 
 ### What not to test
 
-Never test, verify, or file AC or problems about the delivered version reaching or loading in
-a new session (operator, 2026-09-27): that is the Claude Code harness's job. The delivery's
+Never test, verify, or file AC or problems about the released version reaching or loading in
+a new session (operator, 2026-09-27): that is the Claude Code harness's job. The release install's
 own verify step proves the records.
 
 ## Shipped files carry no card ids, source paths or internal mechanics (DX-5786, operator 2026-10-22)

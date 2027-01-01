@@ -199,10 +199,8 @@ for (const surface of SURFACES) {
         m.world.files['/Users/dev/.danxbot/machine-disk-floors'] = FLOORS_FILE
       })
       expect(noticeOf((await $.prompt.submit({ text: 'hello' })).context)).toMatch(LOW)
-      // the other powershell.exe run is the session start's foreground lock timeout (foreground-lock-hooks.test.tsx)
-      const probes = runsOf(d, 'powershell.exe').filter((argv: string[]) => argv.join(' ').includes('DriveInfo'))
-      expect(probes).toHaveLength(1)
-      expect(probes[0].join(' ')).toContain("DriveInfo 'C'")
+      // the session start's token leak look is a PowerShell run of its own
+      expect(runsOf(d, 'powershell.exe').filter((argv: string[]) => argv.join(' ').includes("DriveInfo 'C'"))).toHaveLength(1)
       expect(runsOf(d, 'cmd.exe')).toEqual([])
     })
 

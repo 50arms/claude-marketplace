@@ -1,5 +1,5 @@
 import { SIGNED_OUT_PATTERN } from '../plan/config'
-import { RELAY_TOOL, FAILURE_MAX, WAIT_MS } from './config'
+import { RELAY_TOOL, FAILURE_MAX } from './config'
 import { OUTDATED_SERVER_FIX, outdatedServerDetail } from './text'
 import { keyRevokedBy, mcpText } from '../plan/mcp'
 import { classifierRefusal, refusedKeys } from './refusal'
@@ -7,7 +7,7 @@ import { MCP_OUTDATED_REASON } from '../update/session-update'
 import type { AckRef } from '../../types'
 
 // What one `plan_events_wait` call came to. The tool answers:
-//   {events: [{cursor: string, text: string, urgent: boolean, idleOnly: boolean, acks: {eventId, attempt}[]}]}   (events empty when the wait timed out)
+//   {events: [{cursor: string, text: string, urgent: boolean, idleOnly: boolean, acks: {eventId, attempt}[], askCard?: string, shownReport?: string}]}   (events empty when the wait timed out)
 //   {stopped: {reason, detail, fix}}             (the relay cannot go on: the server's own detail and fix; the reason is its key, `mcp_outdated` for a server below the event stream's floor)
 // as JSON text. Anything else is a failure shown as one, never an empty list (Core Principle 1).
 // A record's `cursor` is an opaque string the server minted: what to send back, and store, once that record is delivered. The plugin
@@ -16,8 +16,11 @@ import type { AckRef } from '../../types'
 // `urgent` and `idleOnly` are the server's decisions, by the record's kind, and `acks` the events the record asks the session to acknowledge (empty for most): all three are
 // required on every record. A record that lacks one comes from a server older than this plugin, which stops the relay with the update step (never a default); one whose
 // value is there and of the wrong type is malformed. An `idleOnly` record (a nudge to go on with held work) is meant only for a session with nothing running, so it is
-// held and judged (delivery.ts, `idleOnlyStep`).
-export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[] }
+// held and judged (the shared core's `idleOnlyStep` in hooks/worker-core.ts; register.tsx `lookAtHeldNudge` says why).
+// `askCard` is the card a record of the dispatch queue asks the session to hold or take; the ask is soon over. One that is not urgent is the ask to a ready agent, held and judged too (relay/ask.ts); an urgent
+// one is a note in the running turn, and an unread one wakes the session only while it stands (relay/delivery.ts).
+// `shownReport` is the dashboard path to POST (no body) once the session has been shown the record: 50 Arms holds a sub-agent slot for the session until then (reports/shown.ts).
+export type RelayEvent = { cursor: string; text: string; urgent: boolean; idleOnly: boolean; acks: AckRef[]; askCard?: string; shownReport?: string }
 export type WaitAnswer =
   | { kind: 'events'; events: RelayEvent[] }
   // `reason` is the server's own key for why it stopped (the one its logs use): `mcp_outdated` too when the plugin itself judged the server too old; null when the answer names none
@@ -30,10 +33,10 @@ export type WaitAnswer =
   | { kind: 'failed'; message: string }
 
 // The arguments of one `plan_events_wait` call, built here and nowhere else: the plan the relay serves (the server starts clean
-// whenever it changes), the cursor, how long the server may hold the call, the transcript path when one is known,
+// whenever it changes), the cursor, how long the server may hold the call (WAIT_MS, or TURN_END_WAIT_MS as a turn ends), the transcript path when one is known,
 // and the folder the session stands in now: 50 Arms lists the session under that folder's repo, and only a session that names it is offered queued cards of other repos.
-export function waitArgs(planId: number | null, cursor: string | null, transcriptPath: string | null, sessionRoot: string) {
-  return { plan_id: planId, cursor, timeout_ms: WAIT_MS, ...(transcriptPath !== null ? { transcript_path: transcriptPath } : {}), session_root: sessionRoot }
+export function waitArgs(planId: number | null, cursor: string | null, transcriptPath: string | null, sessionRoot: string, timeoutMs: number) {
+  return { plan_id: planId, cursor, timeout_ms: timeoutMs, ...(transcriptPath !== null ? { transcript_path: transcriptPath } : {}), session_root: sessionRoot }
 }
 
 // how much of a malformed answer's text one failure line quotes
@@ -44,7 +47,9 @@ const isRecord = (x: any): boolean =>
   x !== null && typeof x === 'object' && typeof x.text === 'string' && x.text !== '' && typeof x.cursor === 'string' && x.cursor !== ''
 export const isAckList = (x: any): x is AckRef[] =>
   Array.isArray(x) && x.every(a => a !== null && typeof a === 'object' && Number.isSafeInteger(a.eventId) && a.eventId > 0 && Number.isSafeInteger(a.attempt) && a.attempt >= 1)
-const isEvent = (x: any): x is RelayEvent => isRecord(x) && typeof x.urgent === 'boolean' && typeof x.idleOnly === 'boolean' && isAckList(x.acks)
+export const isAskCard = (x: unknown): x is string | undefined => x === undefined || (typeof x === 'string' && x !== '')
+export const isShownReport = (x: unknown): x is string | undefined => x === undefined || (typeof x === 'string' && x.startsWith('/api/'))
+const isEvent = (x: any): x is RelayEvent => isRecord(x) && typeof x.urgent === 'boolean' && typeof x.idleOnly === 'boolean' && isAckList(x.acks) && isAskCard(x.askCard) && isShownReport(x.shownReport)
 // the fields every record must carry
 const REQUIRED_FIELDS = ['urgent', 'idleOnly', 'acks'] as const
 
@@ -67,11 +72,11 @@ export function readWaitAnswer(r: any): WaitAnswer {
     return { kind: 'stopped', detail: s.detail, fix: s.fix, reason: typeof s.reason === 'string' ? s.reason : null }
   }
   const list: any[] | null = parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.events) ? parsed.events : null
-  if (list !== null && list.every(isEvent)) return { kind: 'events', events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, idleOnly: x.idleOnly, acks: x.acks })) }
+  if (list !== null && list.every(isEvent)) return { kind: 'events', events: list.map(x => ({ cursor: x.cursor, text: x.text, urgent: x.urgent, idleOnly: x.idleOnly, acks: x.acks, ...(x.askCard === undefined ? {} : { askCard: x.askCard }), ...(x.shownReport === undefined ? {} : { shownReport: x.shownReport }) })) }
   if (list !== null && list.every(isRecord)) {
     const missing = REQUIRED_FIELDS.filter(field => list.some(x => x[field] === undefined))
     if (missing.length > 0) return { kind: 'stopped', detail: outdatedServerDetail(`its events carry no ${missing.join(', ')}`), fix: OUTDATED_SERVER_FIX, reason: MCP_OUTDATED_REASON }
-    return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent or idleOnly is not a boolean or whose acks is not a list of {eventId, attempt}: ${cut(text, SNIPPET_MAX)}` }
+    return { kind: 'failed', message: `${RELAY_TOOL} answered a record whose urgent or idleOnly is not a boolean, whose acks is not a list of {eventId, attempt}, whose askCard is not a card id or whose shownReport is not a dashboard path: ${cut(text, SNIPPET_MAX)}` }
   }
   return { kind: 'failed', message: `${RELAY_TOOL} answered neither {events} nor {stopped}: ${cut(text, SNIPPET_MAX)}` }
 }

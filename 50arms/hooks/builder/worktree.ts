@@ -3,6 +3,8 @@
 // absolute path as its last line, the contract a fix job's `worktree_command` has (ready/connect-job.ts `worktreePathOf`). Running it again for a card that has its worktree prints the same path. The plugin
 // names no command of its own. The pure part is here; every `$` call is in the hooks module.
 
+import { CARD_ID } from '../plan/card-ref'
+
 // The repo of a card is its board's `repo_name`: the card's `board_id` (`GET /api/issues/<card>`) and the board's row (`GET /api/boards/<board_id>`). Both reads need only the permission to view cards,
 // where the boards list needs another one an agent's key does not have until a person approves it. An answer that names no board or no type, or a board that names no repo, is a failure, never a default.
 // `isJob`: a Job card of any kind (a red batch, a failed deploy, a runner start, a task), for which no card worktree is ever made.
@@ -63,6 +65,11 @@ export const cardArgv = (template: readonly string[], card: string): string[] =>
 export type CardWorktree = { card: string; job: string | null; tree: string | null; stays: string | null; last: 'refused' | 'shut' | 'moved' | null; ended: boolean }
 export const heldCard = (card: string): CardWorktree => ({ card, job: null, tree: null, stays: null, last: null, ended: false })
 
+// The session's cards beside the one it holds, each with a record of its own: one it claimed (`job` null), or a fix job it accepted, whose worktree is `job`.
+export const besideWith = (cards: CardWorktree[], card: string, job: string | null): CardWorktree[] =>
+  cards.some(record => record.card === card) ? cards.map(record => (record.card === card ? { ...record, job: job ?? record.job } : record)) : [...cards, { ...heldCard(card), job }]
+export const besideWithout = (cards: CardWorktree[], card: string): CardWorktree[] => (cards.some(record => record.card === card) ? cards.filter(record => record.card !== card) : cards)
+
 // The card states in which a card's work is over
 const ENDED_STATUSES: readonly string[] = ['Done', 'Cancelled']
 
@@ -109,7 +116,7 @@ export const isBelowFolder = (path: string, folder: string): boolean => {
   return !file.split('/').some(part => part === '.' || part === '..') && file.startsWith(`${plain(folder)}/`)
 }
 
-const CARD_BRANCH = /^card\/([A-Z][A-Z0-9]*-[0-9]+)$/
+const CARD_BRANCH = new RegExp(`^card/(${CARD_ID.source})$`, 'u')
 
 // the card whose branch the session stands on, when it is another card's
 export const otherCardOf = (standing: Standing, card: string): string | null => {
@@ -143,7 +150,7 @@ export function refusedText(card: string, standing: Standing, cause: string): st
   const other = otherCardOf(standing, card)
   const where = other === null ? 'a shared checkout' : `the worktree of ${other}`
   const leaveFirst = other === null ? '' : ' If the app answers that switching is limited, call ExitWorktree with action keep first.'
-  return `This step is refused: ${cause}, and this session, which holds ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions, go back to this session's own folder with \`cd "${standing.top}"\` (the app refuses to enter the folder the shell is in), then call EnterWorktree with the worktree's path; every step then goes through.${leaveFirst} None of that needs 50 Arms. If the app still refuses that call, repeat this step.`
+  return `This step is refused: ${cause}, and this session, which works on ${card}, stands in ${where}, not in ${card}'s worktree. To go on: find or make ${card}'s worktree by this repo's own instructions, go back to this session's own folder with \`cd "${standing.top}"\` (the app refuses to enter the folder the shell is in), then call EnterWorktree with the worktree's path; every step then goes through.${leaveFirst} None of that needs 50 Arms. If the app still refuses that call, repeat this step.`
 }
 
 // Refusal (section 565 "Refusals" of the event-system plan): the plugin's own check decides this, so it stays code.
@@ -157,6 +164,10 @@ export const wentOnText = (card: string, cause: string): string =>
 // told when the session was taken out of the worktree (`from`) and stands in `to`: its relative paths and plain git commands act on another checkout from here on
 export const leftText = (card: string, from: string, to: string): string =>
   `The plugin took this session out of ${card}'s worktree, because the session let go of ${card} or its work is over. This session now stands in ${to}, which other sessions may use too: a relative path, and a git command that names no folder, act there and say nothing of ${card}. The worktree it left is ${from}, which this move did not change. Clean up and check ${card}'s work by that full path, for example with git -C "${from}" status.`
+
+// told when the session was moved into `at` for a sub-agent start on another card of its own and could not go back to `home`
+export const backFailedText = (card: string, at: string, home: string, cause: string): string =>
+  `The plugin moved this session into ${card}'s worktree at ${at} for a sub-agent start and could not move it back to ${home} (${cause}). Until you leave, a relative path, and a git command that names no folder, act on ${card}: call EnterWorktree with ${home}, or ExitWorktree with action keep.`
 
 // told when taking the session out of the worktree failed: the one call to make
 export const leaveFailedText = (card: string, cause: string): string =>

@@ -6,7 +6,7 @@ import "./run-tests-with-npm-test.generated"
 import { describe, expect } from 'claude-code/testing'
 
 import { agentListSlot, cardListSlot, gitStatusSlot, owedListSlot, parseGitStatus, planIdSlot, planNameSlot } from '../hooks/compaction/briefing'
-import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, readyRelease, releaseOfReadyAnswer, staleReleaseKeys, usedReleaseKey, verdict, waitingRelease } from '../hooks/compaction/control'
+import { HELD_REASON, USED_RELEASE_KEEP, USED_RELEASE_PREFIX, parseControlFile, staleReleaseKeys, usedReleaseKey, verdict } from '../hooks/compaction/control'
 import { sessionFilePath } from '../hooks/relay/session-file'
 import { OUTDATED_SERVER_FIX } from '../hooks/relay/text'
 import type { AgentControl, ControlFile, GateControl, GateInput, ModelValves } from '../hooks/compaction/control'
@@ -102,29 +102,6 @@ describe('the wire shape (pure)', () => {
     // a different pass-at size moves the valve: nothing else decides it
     const other = parse(RELAY_FILE.replace('907000', '500000'))
     expect(verdict({ ...input, file: other, tokens: 500_000 })).toEqual({ pass: true, why: 'valve' })
-  })
-})
-
-describe('the release that starts a compaction (pure)', () => {
-  const REL = '2026-10-14T11:59:00.000Z'
-  const release = (over: Partial<GateControl> = {}) => withControl({ releaseUntilMs: NOW + 60_000, releaseId: REL, ...over })
-
-  test('an unexpired release the plugin has not spent is waiting; a spent one, an expired one and no release are not', () => {
-    expect(readyRelease(release(), null, NOW)).toBe(REL)
-    expect(readyRelease(release(), REL, NOW)).toBeNull()
-    expect(readyRelease(release({ releaseUntilMs: NOW }), null, NOW)).toBeNull()
-    expect(readyRelease(release({ releaseUntilMs: NOW - 1 }), null, NOW)).toBeNull()
-    expect(readyRelease(withControl(), null, NOW)).toBeNull()
-  })
-
-  test('a later release is a new one', () => {
-    expect(readyRelease(release({ releaseId: 'newer' }), REL, NOW)).toBe('newer')
-  })
-
-  test('a session the handshake does not hold, or whose file cannot be read, has none', () => {
-    expect(readyRelease({ kind: 'control', control: null }, null, NOW)).toBeNull()
-    expect(readyRelease({ kind: 'absent' }, null, NOW)).toBeNull()
-    expect(readyRelease({ kind: 'bad', reason: 'x' }, null, NOW)).toBeNull()
   })
 })
 
@@ -797,33 +774,3 @@ for (const surface of SURFACES) {
     })
   })
 }
-
-describe('the release carried by the answer to the ready call (pure)', () => {
-  const PATH = '/api/plan-sessions/me/compaction-ready'
-  const answer = { release_id: 'rel-9', release_mode: 'clear', release_expires_at: new Date(NOW + 60_000).toISOString() }
-  const held = { releaseId: 'rel-9', untilMs: NOW + 60_000, mode: 'clear' as const }
-
-  test('an accepted ready answer with a release is that release; a sub-agent\'s ready, another route and a refusal carry none', () => {
-    expect(releaseOfReadyAnswer('POST', PATH, true, answer)).toEqual({ kind: 'release', release: held })
-    expect(releaseOfReadyAnswer('POST', PATH, true, { release_id: null, release_mode: null, release_expires_at: null })).toEqual({ kind: 'none' })
-    expect(releaseOfReadyAnswer('GET', PATH, true, answer)).toEqual({ kind: 'none' })
-    expect(releaseOfReadyAnswer('POST', '/api/plan-sessions/me/clear-ready', true, answer)).toEqual({ kind: 'none' })
-    expect(releaseOfReadyAnswer('POST', PATH, false, answer)).toEqual({ kind: 'none' })
-  })
-
-  test('a release whose mode or expiry cannot be read is told as unreadable, never guessed', () => {
-    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_mode: 'x' }).kind).toBe('bad')
-    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: 'soon' }).kind).toBe('bad')
-    expect(releaseOfReadyAnswer('POST', PATH, true, { ...answer, release_expires_at: NOW + 60_000 }).kind).toBe('bad')
-  })
-
-  test('the held release waits unless it expired or was spent, and the control file\'s own release comes first', () => {
-    const none = { kind: 'absent' } as const
-    expect(waitingRelease(none, held, new Set(), NOW)).toEqual(held)
-    expect(waitingRelease(none, held, new Set(['rel-9']), NOW)).toBeNull()
-    expect(waitingRelease(none, { ...held, untilMs: NOW }, new Set(), NOW)).toBeNull()
-    const file = withControl({ releaseUntilMs: NOW + 5_000, releaseId: 'from-file', mode: 'compact' })
-    expect(waitingRelease(file, held, new Set(), NOW)).toEqual({ releaseId: 'from-file', untilMs: NOW + 5_000, mode: 'compact' })
-    expect(waitingRelease(file, held, new Set(['from-file']), NOW)).toEqual(held)
-  })
-})

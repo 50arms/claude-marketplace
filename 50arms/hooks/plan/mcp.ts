@@ -13,6 +13,13 @@ export function isServerNotConnected(message: string): boolean {
   return SERVER_NOT_CONNECTED.test(message)
 }
 
+// The engine's refusal of a call made before it has tied its process to the session, as at a session's start.
+const SESSION_NOT_BOUND = /no session is bound in this process/
+
+export function isSessionNotBound(message: string): boolean {
+  return SESSION_NOT_BOUND.test(message)
+}
+
 export function mcpText(r: any): string {
   return (r?.content ?? []).map((b: any) => (b.type === 'text' ? b.text : '')).join('')
 }

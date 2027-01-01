@@ -21,8 +21,9 @@ rules:
 watch_out_for:
   - "A platform server from before 0.1.809 refuses the conversation argument as an unknown key: the plugin's own call fails as staleMcpLine (isStaleMcpRefusal), which holds the session with the line naming the fix."
   - "On Windows a detached refresh child gets a hard terminate, so its npm and stage are left to the next prune."
+  - "Claude Code starts an MCP server in the folder the session stands in, which can be a card's worktree: the launcher moves to CLAUDE_PROJECT_DIR before it starts any child, or a running server keeps a Done card's worktree from being removed on Windows."
 provenance:
-  cards: [CP-221, CP-298, CP-299, CP-301, CP-330, CP-340, DX-4321, DX-5075, DX-5314]
+  cards: [CP-221, CP-298, CP-299, CP-301, CP-317, CP-330, CP-340, CP-396, DX-4321, DX-5075, DX-5314]
   plans: [PLAN-151]
 ---
 
@@ -51,7 +52,25 @@ child is started with the tag as its last argument.
 
 The MCP server launcher (`50arms/scripts/dashboard-mcp-server.mjs`, through
 `50arms/scripts/lib/dashboard-mcp-package.mjs`) is the one thing that refreshes and
-installs it.
+installs it. Which Node and npm it runs on is `topic.plugin-node`.
+
+## The folder the launcher stands in (CP-396)
+
+Claude Code starts a plugin's MCP server in the folder the session stands in at that
+moment. A session the plugin has moved into a card's worktree (a separate checkout under
+`.claude/worktrees/<card id>`) therefore started its launcher and server in that
+worktree whenever its MCP servers restarted (a plugin update restarts them). Moving the
+session out later does not move a running process. On Windows a folder that a running
+process has as its working directory cannot be renamed or removed, so the worktree of a
+Done card stayed on disk until the session ended (EV-2011).
+
+The launcher's first step is therefore to move itself to the session's project folder,
+Claude Code's `CLAUDE_PROJECT_DIR`: the folder the session was started in, where Claude
+Code's own process stands. npm, the refresh and the server inherit that folder; a folder
+that cannot be entered fails the start, naming it. A tool call that reads or writes the
+session's files does not act in the server's own folder: it acts in the folder its
+tool-use file names (`session_root`, CP-361), else in the one the relay named on its
+latest wait.
 
 ## The refresh and the install
 
@@ -130,15 +149,36 @@ PLAN-151 comment 31877: a path for an older platform server lives at most 24 hou
   one call of a response voids auto mode's verdict for every other call of it, a Bash
   call included (EV-1601).
 - Instead, just before the model's call goes out, the innermost `tool.call` hook
-  (`onConversationStamp`) writes `{v: 1, conversation, title?}` to
+  (`onConversationStamp`) writes `{v: 1, conversation, conversation_model?,
+  conversation_effort?, session_root?, title?}` to
   `~/.config/danxbot/tool-use/<tool use id>.json` and removes the file once the call
   has answered. `title` is set only on a call after which the plugin names the thread, a
   desktop session's connect or card pickup: the real title (`realTitleOf`), or null when
   none could be read. Its presence tells 50 Arms that the plugin names the thread, so the
   reply orders the model no rename (CP-390, DX-11073).
+- `session_root` is the absolute folder the calling conversation works in as the call
+  is made (`callFolder`, CP-361): `$.session.cwd()`, which inside a hook is the calling
+  loop's own folder, a sub-agent's included. The server keeps the folder it started in,
+  so its file tools (design restore and publish, plugin publish, docs search and read,
+  git hooks install) act in the named one (DX-10787). A folder that cannot be read, or
+  is no absolute path, is left out and toasted once; the server then uses the folder the
+  relay's last wait named.
 - The platform server reads that file by the `claudecode/toolUseId` Claude Code sends
   with every call (the same id the hook sees, EV-1603) and takes its values in place
   of the same-named arguments (DX-10631).
+- `conversation_model` and `conversation_effort` say what the calling conversation runs on
+  (CP-317, DEC-5977), beside the name on both kinds of call. 50 Arms records them on the
+  gate round a reviewer signs, so a review that ran on another model than asked shows there.
+  - A sub-agent's are its `lastRequest` in `$.agent.list()`: what its last model request
+    really ran on, after a fallback or a cap. The list's own `effort` is only
+    the one set for it, and is absent for a sub-agent that takes a default.
+  - The main conversation's are those of its latest `turn.step`, noted as the request starts
+    (`noteStep`, `mainRunsOn`): nothing else gives a hook its effort before a call goes out.
+    This effort is the one the request asked for, so a limit that lowers it on the way out
+    is not seen. A gate reviewer is a sub-agent, so its round is not affected.
+  - A value that cannot be read is left out, never guessed: before a conversation's first
+    request, right after a hot reload of the plugin, for a workflow's agent (the list has
+    none), or on a model that takes no effort.
 - A file that cannot be written leaves the call unnamed and is toasted once; the call
   still runs.
 - Each session start prunes files older than an hour, left behind by a process that

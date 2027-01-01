@@ -18,7 +18,7 @@ watch_out_for:
   - "The engine takes one unmatched registration per event, so a turn's end, a sub-agent's stop and a session start end prompts from the hooks those events already have, never from a second registration."
   - "Whether an approval's clear lands before a slow command finishes is not shown live (the live commands were instant); which of PostToolUseFailure or PermissionDenied a person's refusal raises is not known."
 provenance:
-  cards: [CP-292, DX-10180, DX-10205]
+  cards: [CP-292, DX-10180, DX-10205, CP-423]
 ---
 
 A *permission prompt* is Claude Code asking a person to allow a tool call
@@ -62,8 +62,9 @@ every hook call, with:
 A decision equal to the last one sends nothing. The newest unsent report is
 sent single-flight and retried (5 s, doubling to 60 s) until 50 Arms takes
 it (an `outcome` of `stale` counts as taken) or a newer report replaces it.
-A session with no key or a revoked key ends it quietly; a 4xx other than
-408 and 429 ends it with a toast.
+A session with no key or a revoked key ends it quietly; a 4xx ends it with a
+toast (`isFinalRefusal`), except a 408, a 429 and a 409 `write_busy` (another
+write held the session's record and nothing was saved), which are retried.
 
 ## The refusal
 

@@ -6,7 +6,7 @@ import { describe, expect } from 'claude-code/testing'
 
 import { PERMISSION_POLL_MS } from '../hooks/plan/config'
 import { claimStatus, permissionRequestOf, refusalPermissionRequestOf } from '../hooks/plan/permission'
-import { test, SURFACES, browserCalls, dashboard, linksOf, startSession } from './plan-kit'
+import { test, SURFACES, answerEngineClear, browserCalls, dashboard, engineClears, linksOf, startSession } from './plan-kit'
 import { RELAY_MARKER } from '../hooks/relay/config'
 
 const URL_A = 'https://50arms.example/connect/aaaa'
@@ -17,6 +17,8 @@ const answer = (state: string, url: string, code: string) =>
 const TOOL = 'mcp__plugin_50arms_platform__request_permission'
 const CALL = (permissions: string[]) => ({ tool: TOOL, permissions, reason: 'to read members' }) as any
 const BAND = { plugin: '50arms', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } } as any
+// a minute past the 10 minutes a request once stayed open
+const PAST_OLD_WINDOW_MS = 11 * 60_000
 // the band's permission link label, or undefined when none is drawn
 const permissionLabel = (links: { key: string | undefined; label: string }[]) => links.find(l => l.key === 'open-permission')?.label
 const claims = (d: any) => d.api.filter((a: any) => /\/claim$/.test(a.path))
@@ -152,10 +154,14 @@ describe('request_permission', () => {
     await startSession($, d, 'desktop')
     const band = await $.ui.mount(BAND)
     await $.tool.call(CALL(['team.members.view']))
-    // past the old 10-minute window, polled all the while (a longer wait only repeats the same pending claim; DX-4586: every poll tick of a
-    // longer advance is real time that times the test out under machine load)
-    await d.clock.advance(660_000)
     await d.clock.settle()
+    const before = claims(d).length
+    // CP-414: only the wall clock moves past the window. Advancing the clock through it fires every timer on the way, real time that
+    // times the test out on a busy machine. The one poll after it is the poll that would drop a request judged too old.
+    d.suspend(PAST_OLD_WINDOW_MS)
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    expect(claims(d).length).toBeGreaterThan(before)
     expect(await band.find({ key: 'open-permission' })).toBeDefined()
     expect(promptsOf(d)).toEqual([])
   })
@@ -363,6 +369,46 @@ describe('the model is told the decision', () => {
     await d.clock.settle()
     expect(await band.find({ key: 'open-permission' })).toBeUndefined()
     expect(promptsOf(d)).toHaveLength(1)
+  })
+})
+
+// CP-333: a request belongs to the conversation that opened it; a /clear starts another one in the same session, which carries the open requests
+describe('a decision that lands after a /clear', () => {
+  async function askedThenCleared($: any, on: any) {
+    answerEngineClear(on)
+    const d = dashboard(on, { stateSteps: true })
+    answering(on, [answer('approval_required', URL_A, 'CODE1'), answer('approval_pending', URL_A, 'CODE1')])
+    await startSession($, d, 'desktop')
+    await $.tool.call(CALL(['team.members.view']))
+    await d.clock.settle()
+    await engineClears($, d)
+    return d
+  }
+  const decided = async (d: any, status: string) => {
+    d.world.permissionClaim = status
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+  }
+  const toldOfRequest = (d: any) => promptsOf(d).filter(t => t.includes('CODE1'))
+
+  test('the request stays on the band and is claimed until decided, then leaves it, and the new conversation is told nothing', async ($, on) => {
+    const d = await askedThenCleared($, on)
+    const band = await $.ui.mount(BAND)
+    const before = claims(d).length
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    expect(claims(d).length).toBeGreaterThan(before)
+    expect(permissionLabel(await linksOf(band))).toBe('⚠ 1 permission request')
+    await decided(d, 'approved')
+    expect(await band.find({ key: 'open-permission' })).toBeUndefined()
+    expect(toldOfRequest(d)).toEqual([])
+  })
+
+  test('a new conversation that asked for the same request itself is told its decision', async ($, on) => {
+    const d = await askedThenCleared($, on)
+    await $.tool.call(CALL(['team.members.view']))
+    await decided(d, 'approved')
+    expect(toldOfRequest(d)).toHaveLength(1)
   })
 })
 

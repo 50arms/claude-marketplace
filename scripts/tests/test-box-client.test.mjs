@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import {
   AGENT_SHELL_ENV_NAMES,
-  BATTERY_CLASS,
   BoxError,
   EXTERNAL_RUN_PROTOCOL_VERSION,
   SUITE,
@@ -36,13 +35,17 @@ test("a run with no batch-check-class variable queues as a builder's", () => {
 });
 
 test("the delivery runner's class is taken from an environment that names no agent's shell", () => {
-  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS }), BATTERY_CLASS);
-  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS, CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" }), BATTERY_CLASS);
+  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery" }), "batch-check-battery");
+  assert.equal(runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery", CLAUDE_CODE_SESSION_ID: "", DANX_AGENT_TOKEN: "" }), "batch-check-battery");
+});
+
+test("a class the box's queue does not have is refused by its name, never queued as a builder's", () => {
+  assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: "no-such-class" }), (error) => error instanceof BoxError && error.message.includes("no-such-class"));
 });
 
 for (const name of AGENT_SHELL_ENV_NAMES) {
   test(`the batch check class from an agent's shell (${name} set) is refused, naming the variable`, () => {
-    assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: BATTERY_CLASS, [name]: "x" }), (error) => error instanceof BoxError && error.message.includes(name) && error.message.includes("refused"));
+    assert.throws(() => runClassOf({ DANXBOT_TEST_POOL_CLASS: "batch-check-battery", [name]: "x" }), (error) => error instanceof BoxError && error.message.includes(name) && error.message.includes("refused"));
   });
 }
 
@@ -63,7 +66,7 @@ test("the first line names this repo, its suite, its fixed room, the subject and
 });
 
 test("the box's loopback port and the address its run's containers find it at, its container id, are read from one docker inspect", () => {
-  const inspected = (Running, Ports) => JSON.stringify([{ Id: "1fd5f34ae971189d45259e6209d900c843b8651bec269560d9991f4abc9a563e", Name: "/danxbot-test-runner", State: { Running }, NetworkSettings: { Ports } }]);
+  const inspected = (Running, Ports) => JSON.stringify([{ Id: "1fd5f34ae971189d45259e6209d900c843b8651bec269560d9991f4abc9a563e", Name: "/50arms-test-runner", State: { Running }, NetworkSettings: { Ports } }]);
   const hostInContainer = "1fd5f34ae971:7358";
   assert.deepEqual(boxOfInspect(inspected(true, { "7358/tcp": [{ HostIp: "127.0.0.1", HostPort: "49153" }] })), { running: true, port: 49153, hostInContainer });
   assert.deepEqual(boxOfInspect(inspected(true, { "7358/tcp": [{ HostIp: "0.0.0.0", HostPort: "49153" }] })), { running: true, port: null, hostInContainer });

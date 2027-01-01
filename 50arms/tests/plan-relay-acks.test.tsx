@@ -166,6 +166,21 @@ for (const surface of SURFACES) {
       expect(inFlight(d)).toEqual([[7, 3]])
     })
 
+    test('an event issued before a reload stays in flight: its re-send is dropped while the turn runs and delivered once the turn ended', async ($, on) => {
+      const d = dashboard(on)
+      on('turn.complete', () => ({ text: 'done' }) as any)
+      d.seedState('ackInFlight', [[5, 1]])
+      await startSession($, d, surface)
+      await $.turn.start(START)
+      d.relay.push({ cursor: 'c1', text: 'resent', acks: [{ eventId: 5, attempt: 2 }] })
+      await d.clock.settle()
+      expect(texts(d)).toEqual([])
+      await $.turn.complete(TURN)
+      d.relay.push({ cursor: 'c2', text: 'resent again', acks: [{ eventId: 5, attempt: 3 }] })
+      await d.clock.settle()
+      expect(texts(d)).toEqual(['[50 Arms plan event] resent again'])
+    })
+
     test('records from a server that sends no acks list stop the relay with the restart to load the current platform MCP, told once, never retried', async ($, on) => {
       const d = dashboard(on)
       d.world.clientVersions = REQUIRED_VERSIONS_RUN

@@ -23,7 +23,7 @@ watch_out_for:
   - "When the main agent and a sub-agent compact together, the sub-agent's restart can use up the main agent's note. If the main compaction then fails, the main agent gets a stray briefing."
   - "Three kinds of proposal skip session.compact and reach only the classic hooks, so each passes the classic gate unjudged. That is fail open, and it assumes the 1M models the handshake is built for (PLAN-42 caveat CAV-2)."
 provenance:
-  cards: [DX-5231, DX-5222, DX-7106, DX-7133, CP-104, CP-249, CP-343, CP-60, CP-301, DX-5217, DX-5259, DX-5365, DX-5344, DX-5385, DX-5562, DX-5230, CP-379]
+  cards: [DX-5231, DX-5222, DX-7106, DX-7133, CP-104, CP-249, CP-343, CP-60, CP-301, DX-5217, DX-5259, DX-5365, DX-5344, DX-5385, DX-5562, DX-5230, CP-379, CP-425]
   plans: [PLAN-42, PLAN-151]
 ---
 
@@ -35,7 +35,9 @@ operator session in agreement, and that agreement is the **compaction handshake*
 answers with a **release** (one id for one permission to compact), and the plugin spends
 the release by starting the command itself. The code is `50arms/hooks/register.tsx`
 (`startReadyCompaction`, `compactionVerdict` and the rest named below) and the pure part
-`hooks/compaction/control.ts`.
+`hooks/compaction/control.ts`. Which release waits to be acted on (`waitingRelease`) and what
+the ready call answered (`releaseOfReadyAnswer`) are rules of the shared worker core
+(`hooks/worker-core.ts`, `topic.plan-event-relay`), the same for every agent program.
 
 The dashboard talks to the plugin through the **control file** of the session's stream:
 the MCP relay writes it, and the plugin reads it with `parseControlFile`. It is the
@@ -325,11 +327,11 @@ nothing to carry the briefing. So `classic.SessionStart` detaches `resumeAfterCo
 ### Size
 
 `session.compact` carries no token count and `$.session.usage()` is the main conversation's.
-So a streaming `turn.step` hook (`noteAgentStep`) records each sub-agent's last response
+So the streaming `turn.step` hook (`noteStep`, a sub-agent's part `noteAgentStep`) records each sub-agent's last response
 (prompt tokens and model from the step's `usage`, `agentSizes`).
 
-- A main-loop step never reaches the hook (the registration matches an `agentId`) and takes
-  no slot. `AGENT_SIZES_KEEP` sub-agents are kept.
+- A main-loop step notes only the model and effort it runs on (`topic.platform-mcp-version`)
+  and takes no slot. `AGENT_SIZES_KEEP` sub-agents are kept.
 - The hook only observes (DX-5562): a wrong-form agent id (`subagentKey` throws) is told once
   and the step returns, never failing the sub-agent's request.
 

@@ -21,6 +21,7 @@ import {
   installVersion,
   installedBin,
   leaseVersion,
+  NAMED_NODE_ENV,
   npmCommand,
   pruneInstalls,
   recordedVersionOrNull,
@@ -267,12 +268,13 @@ describe("recorded version", () => {
     recordAt("0.1.50");
     const readyFile = path.join(dataDir, "observer-ready");
     const stopFile = path.join(dataDir, "observer-stop");
+    const readEnoughFile = path.join(dataDir, "observer-read-enough");
     const observer = spawn(
       process.execPath,
       [
         "-e",
         `const fs = require("node:fs");
-         const [file, readyFile, stopFile] = process.argv.slice(1);
+         const [file, readyFile, stopFile, readEnoughFile] = process.argv.slice(1);
          const safety = Date.now() + 20000;
          let reads = 0;
          const bad = [];
@@ -283,12 +285,14 @@ describe("recorded version", () => {
            let text;
            try { text = fs.readFileSync(file, "utf8"); } catch { continue; } // a rename in flight can refuse a read on Windows; a partial write cannot hide behind it
            reads += 1;
+           if (reads === 101) fs.writeFileSync(readEnoughFile, "");
            if (!/^0\\.1\\.5[01]\\n$/.test(text)) bad.push(JSON.stringify(text));
          }
          process.stdout.write(JSON.stringify({ reads, bad: bad.slice(0, 5) }));`,
         recordFile(),
         readyFile,
         stopFile,
+        readEnoughFile,
       ],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
@@ -296,10 +300,10 @@ describe("recorded version", () => {
     observer.stdout.on("data", (chunk) => (out += chunk));
     const closed = new Promise((resolve) => observer.on("close", resolve));
     while (!existsSync(readyFile)) await new Promise((resolve) => setTimeout(resolve, 10));
-    // Write until enough replacements happened (not for a fixed time: a loaded machine does fewer per second), with a cap.
+    // Write until enough replacements happened AND the observer read often enough beside them (a loaded machine can give either process far less time than the other), with a cap.
     const until = Date.now() + 15_000;
     let writes = 0;
-    for (let i = 0; writes <= 150 && Date.now() < until; i += 1) {
+    for (let i = 0; (writes <= 150 || !existsSync(readEnoughFile)) && Date.now() < until; i += 1) {
       try {
         writeRecordedVersion(i % 2 === 0 ? "0.1.51" : "0.1.50", env);
         writes += 1;
@@ -318,26 +322,38 @@ describe("recorded version", () => {
 });
 
 describe("npmCommand: npm with no shell (DX-4235)", () => {
+  // the failure's code, and the node and the npm path it names
+  const isNpmNotFound = (node, cli) => (err) => err.message.startsWith("npm_not_found:") && err.message.includes(node) && err.message.includes(cli);
+
   test("on Windows the running node runs npm's own npm-cli.js from beside it: no .cmd, no shell", () => {
     const node = "C:\\Program Files\\nodejs\\node.exe";
     const cli = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js";
     const seen = [];
-    assert.deepEqual(npmCommand("win32", node, (f) => (seen.push(f), true)), { command: node, args: [cli] });
+    assert.deepEqual(npmCommand("win32", node, (f) => (seen.push(f), true), {}), { command: node, args: [cli] });
     assert.deepEqual(seen, [cli]);
   });
 
   test("on Windows a node with no npm beside it is a loud failure naming both paths", () => {
-    assert.throws(() => npmCommand("win32", "D:\\n\\node.exe", () => false), /^Error: npm_not_found: the node running this \(D:\\n\\node\.exe\) has no npm beside it at D:\\n\\node_modules\\npm\\bin\\npm-cli\.js$/);
+    assert.throws(() => npmCommand("win32", "D:\\n\\node.exe", () => false, {}), isNpmNotFound("D:\\n\\node.exe", "D:\\n\\node_modules\\npm\\bin\\npm-cli.js"));
   });
 
   test("elsewhere `npm` from PATH, which the OS starts directly", () => {
-    assert.deepEqual(npmCommand("linux", "/usr/bin/node", () => assert.fail("no lookup")), { command: "npm", args: [] });
-    assert.deepEqual(npmCommand("darwin", "/opt/homebrew/bin/node", () => assert.fail("no lookup")), { command: "npm", args: [] });
+    assert.deepEqual(npmCommand("linux", "/usr/bin/node", () => assert.fail("no lookup"), {}), { command: "npm", args: [] });
+    assert.deepEqual(npmCommand("darwin", "/opt/homebrew/bin/node", () => assert.fail("no lookup"), {}), { command: "npm", args: [] });
   });
 
-  test("this machine's own answer exists (the command a real install runs)", () => {
-    const npm = npmCommand();
-    for (const file of npm.args) assert.ok(existsSync(file), file);
+  test("elsewhere a Node the machine named runs its own npm, whatever npm PATH holds", () => {
+    const node = "/opt/fifty-arms/bin/node";
+    const cli = "/opt/fifty-arms/lib/node_modules/npm/bin/npm-cli.js";
+    for (const platform of ["linux", "darwin"]) {
+      const seen = [];
+      assert.deepEqual(npmCommand(platform, node, (f) => (seen.push(f), true), { [NAMED_NODE_ENV]: node }), { command: node, args: [cli] });
+      assert.deepEqual(seen, [cli]);
+    }
+  });
+
+  test("elsewhere a named Node with no npm of its own is a loud failure naming both paths, never the npm on PATH", () => {
+    assert.throws(() => npmCommand("linux", "/n/bin/node", () => false, { [NAMED_NODE_ENV]: "/n/bin/node" }), isNpmNotFound("/n/bin/node", "/n/lib/node_modules/npm/bin/npm-cli.js"));
   });
 });
 

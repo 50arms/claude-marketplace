@@ -104,7 +104,7 @@ test("the container's hostname is its registered name, and it joins the box's ne
   const args = argsOf("claude-plugins-test-1-2", []);
   assert.equal(valueAfter(args, "--name"), "claude-plugins-test-1-2");
   assert.equal(valueAfter(args, "--hostname"), "claude-plugins-test-1-2");
-  assert.equal(valueAfter(args, "--network"), "danxbot-test-net");
+  assert.equal(valueAfter(args, "--network"), "50arms-test-net");
   const env = args.flatMap((a, i) => (args[i - 1] === "-e" ? [a] : []));
   assert.deepEqual(env, [`TEST_BOX_HOST=${BOX_HOST}`, `TEST_BOX_RUN_ID=${RUN_ID}`]);
 });

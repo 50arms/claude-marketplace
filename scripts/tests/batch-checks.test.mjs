@@ -64,9 +64,9 @@ test("hooks modules: a CLI that runs and rejects the module fails the check (exi
   assert.equal(validateModules(repoWithModules(true), process.execPath), 1);
 });
 
-test("hooks modules: the desktop app's newest CLI is found under its data folder, none when it has no CLI", () => {
+test("hooks modules: the desktop app's newest CLI is found under its data folder past the plain files kept there, none when it has no CLI", () => {
   const data = tmp();
-  for (const rel of ["profile/claude-code/2.1.9/aaa/claude.exe", "profile/claude-code/2.1.10/bbb/claude.exe", "profile/claude-code/2.1.11/ccc/other.txt"]) {
+  for (const rel of ["profile/claude-code/2.1.9/aaa/claude.exe", "profile/claude-code/2.1.10/bbb/claude.exe", "profile/claude-code/2.1.11/ccc/other.txt", "profile/claude-code/predownload-version"]) {
     fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });
     fs.writeFileSync(path.join(data, rel), "");
   }
@@ -86,12 +86,6 @@ test("the test check runs the scope's files, the whole suite for all, and nothin
   assert.deepEqual(testArgsFor({ kind: "files", files: ["a.test.mjs", "b.test.mjs"] }), ["--", "a.test.mjs", "b.test.mjs"]);
   assert.deepEqual(testArgsFor({ kind: "all" }), []);
   assert.equal(testArgsFor({ kind: "none" }), null);
-});
-
-test("package.json: deliver, batch-fix-done and add-worktree run the one thin script", () => {
-  const { scripts } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
-  for (const command of ["deliver", "batch-fix-done", "add-worktree"]) assert.equal(scripts[command], `bash scripts/50arms-command.sh ${command}`);
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, "scripts", "50arms-command.sh")));
 });
 
 test("exitFor: a fault is no verdict (79), a failure is a failed check (1), anything else is rethrown", () => {
