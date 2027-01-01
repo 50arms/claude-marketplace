@@ -4,7 +4,7 @@ import type { ApprovalRequest } from './approval'
 import { PROBLEM_GLYPH } from './config'
 import { isSignedOut, outcomeRevokedBy } from './mcp'
 import type { ToolOutcome } from './mcp'
-import { permissionExpiredNote } from './notes'
+import { guardedCallExpiredNote, permissionExpiredNote } from './notes'
 
 // a `request_permission` call of the dashboard MCP. It answers at once, never waiting
 // for the person:
@@ -13,6 +13,8 @@ import { permissionExpiredNote } from './notes'
 // claim route, `POST /api/permission-requests/<publicId>/claim`, answers `{status, granted}` with status one of
 // pending | approved | claimed | denied | expired, and `granted` the subset the owner granted once approved (null otherwise). Its `refused_call`
 // ({method, path}) is the call a refusal opened the request for, null for a request the model asked for with `request_permission`.
+// A guarded call (an account, security, credential or approval action only a person may do) is asked for by its refusal too, but names no permission:
+// its request has no `permissions`, and its approval answers `granted: null` with the call in `refused_call`.
 // a request has no expiry clock: it stays open until the session that asked ends (its key revoked or lapsed), when
 // the claim answers `expired`. Only the claim decides it, so an `expiresAt` in the answer is not read.
 
@@ -45,20 +47,25 @@ export const claimPath = (r: PermissionRequest) => `/api/permission-requests/${r
 
 // the claim's answer as the decision the model is told. `approved` (the first claim of a grant) and `claimed` (every
 // later one, the MCP's own poll may claim first) are both `granted`, with the subset granted. Anything unreadable, an approval
-// naming no grant included, is `unknown`: the request stays for the next poll.
+// naming neither a grant nor a call included, is `unknown`: the request stays for the next poll. An approval with no grant that names its call is a
+// guarded call's (`call-approved`).
 export type ClaimDecision =
   | { kind: 'pending' }
   | { kind: 'granted'; granted: string[]; refusedCall: string | null }
-  | { kind: 'denied' }
+  | { kind: 'call-approved'; refusedCall: string }
+  | { kind: 'denied'; refusedCall: string | null }
   | { kind: 'expired' }
   | { kind: 'unknown' }
 
 export function claimStatus(body: any): ClaimDecision {
   const status = body?.status
-  if (status === 'pending' || status === 'denied' || status === 'expired') return { kind: status }
+  if (status === 'pending' || status === 'expired') return { kind: status }
+  const refusedCall = refusedCallOf(body?.refused_call)
+  if (status === 'denied') return { kind: 'denied', refusedCall }
   if (status === 'approved' || status === 'claimed') {
     const granted = body.granted
-    return Array.isArray(granted) && granted.every(p => typeof p === 'string') ? { kind: 'granted', granted, refusedCall: refusedCallOf(body.refused_call) } : { kind: 'unknown' }
+    if (granted === null && refusedCall !== null) return { kind: 'call-approved', refusedCall }
+    return Array.isArray(granted) && granted.every(p => typeof p === 'string') ? { kind: 'granted', granted, refusedCall } : { kind: 'unknown' }
   }
   return { kind: 'unknown' }
 }
@@ -72,9 +79,8 @@ function refusedCallOf(call: any): string | null {
 // (null: told nothing). A key a person revoked is dropped untold: every tool already tells the session to stop, and "ask again"
 // would contradict that. A lapsed key, or a request the dashboard no longer knows (404: gone, or this session holds another key
 // now), is the session having ended: told as expired. Any other failure keeps the request.
-// `granted`: what a person granted, on the answer that granted anything or nothing; absent on any other drop.
 export type Telling = { kind: 'note'; text: string } | { kind: 'event'; event: string; extra: Record<string, string> }
-export type Settled = { kind: 'keep' } | { kind: 'drop'; telling: Telling | null; granted?: string[] }
+export type Settled = { kind: 'keep' } | { kind: 'drop'; telling: Telling | null }
 
 // The bundle event a decision is told as: one per outcome whose wording differs, its slots the request's code and the lists as the person's decision made them.
 // A grant of a request a refused call opened (`refusedCall`, `<METHOD> <path>`) names that call, and says nothing made it again; a denial or a grant of nothing reads the same for either kind.
@@ -89,17 +95,25 @@ export function decisionTelling(r: Pick<PermissionRequest, 'code' | 'permissions
   return { kind: 'event', event: refusedCall === null ? 'permission.granted_part' : 'permission.refused_call_granted_part', extra: { ...extra, permissions_not_granted: notGranted.join(', ') } }
 }
 
+// a guarded call's request is the one that asks for no permission
+const isGuardedCall = (r: Pick<PermissionRequest, 'permissions'>): boolean => r.permissions.length === 0
+
+// The bundle event the decision on a guarded call is told as: it names the call, since the request names no permission.
+const guardedCallTelling = (r: Pick<PermissionRequest, 'code'>, event: 'permission.guarded_call_approved' | 'permission.guarded_call_denied', refusedCall: string): Telling =>
+  ({ kind: 'event', event, extra: { permission_code: r.code, refused_call: refusedCall } })
+
 const KEEP: Settled = { kind: 'keep' }
 const drop = (telling: Telling | null): Settled => ({ kind: 'drop', telling })
-const expired = (r: PermissionRequest): Settled => drop({ kind: 'note', text: permissionExpiredNote(r) })
+const expired = (r: PermissionRequest): Settled => drop({ kind: 'note', text: isGuardedCall(r) ? guardedCallExpiredNote(r.code) : permissionExpiredNote(r) })
 
 export function settle(r: PermissionRequest, out: ToolOutcome): Settled {
   if (outcomeRevokedBy(out) !== null) return drop(null)
   if (out.status === 404 || isSignedOut(out)) return expired(r)
   if (!out.ok) return KEEP
   const decision = claimStatus(out.body)
-  if (decision.kind === 'granted') return { kind: 'drop', telling: decisionTelling(r, decision.granted, decision.refusedCall), granted: decision.granted }
-  if (decision.kind === 'denied') return drop(decisionTelling(r, null, null))
+  if (decision.kind === 'granted') return drop(decisionTelling(r, decision.granted, decision.refusedCall))
+  if (decision.kind === 'call-approved') return drop(guardedCallTelling(r, 'permission.guarded_call_approved', decision.refusedCall))
+  if (decision.kind === 'denied') return drop(isGuardedCall(r) && decision.refusedCall !== null ? guardedCallTelling(r, 'permission.guarded_call_denied', decision.refusedCall) : decisionTelling(r, null, null))
   if (decision.kind === 'expired') return expired(r)
   return KEEP
 }

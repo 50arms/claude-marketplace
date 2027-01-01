@@ -59,11 +59,16 @@ describe('claimStatus', () => {
     expect(claimStatus({ status: 'pending', granted: null })).toEqual({ kind: 'pending' })
     expect(claimStatus({ status: 'approved', granted: ['team.members.view'], refused_call: null })).toEqual({ kind: 'granted', granted: ['team.members.view'], refusedCall: null })
     expect(claimStatus({ status: 'claimed', granted: ['boards.view'], refused_call: { method: 'GET', path: '/api/repos' } })).toEqual({ kind: 'granted', granted: ['boards.view'], refusedCall: 'GET /api/repos' })
-    expect(claimStatus({ status: 'denied', granted: null })).toEqual({ kind: 'denied' })
+    expect(claimStatus({ status: 'denied', granted: null })).toEqual({ kind: 'denied', refusedCall: null })
     expect(claimStatus({ status: 'expired', granted: null })).toEqual({ kind: 'expired' })
   })
 
-  test('anything it cannot read is unknown: a strange status, or an approval that names no grant', () => {
+  test('an approval that grants nothing by name but names its call is that guarded call approved', () => {
+    const call = { method: 'PUT', path: '/api/account/password' }
+    expect(claimStatus({ status: 'approved', granted: null, refused_call: call })).toEqual({ kind: 'call-approved', refusedCall: 'PUT /api/account/password' })
+  })
+
+  test('anything it cannot read is unknown: a strange status, or an approval that names neither a grant nor a call', () => {
     expect(claimStatus({ status: 'maybe' })).toEqual({ kind: 'unknown' })
     expect(claimStatus({ status: 'approved', granted: null })).toEqual({ kind: 'unknown' })
     expect(claimStatus({ status: 'approved', granted: ['ok', 3] })).toEqual({ kind: 'unknown' })
@@ -487,5 +492,61 @@ describe('a request a refused call opened', () => {
     expect(told).toHaveLength(1)
     expect(told[0]).toContain('your refused call GET /api/repos opened')
     expect(told[0]).toContain('Not granted: team.members.view')
+  })
+
+  // an account, security, credential or approval action only a person may do: the refusal's request names no permission, and the claim answers the call alone
+  const GUARDED = { error: 'person_only', permission_request: { publicId: 'aaaa', approvalUrl: URL_A, confirmCode: 'CODE1', permissions: [], granted: false } }
+  const decideGuarded = async (d: any, status: string) => {
+    d.world.permissionClaim = status
+    d.world.permissionGranted = null
+    d.world.permissionRefusedCall = { method: 'PUT', path: '/api/account/password' }
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+  }
+
+  for (const status of ['approved', 'claimed']) {
+    test(`a guarded call ${status}: the model is told once it may make that call now, and the request is checked no more`, async ($, on) => {
+      const { d, band } = await refuse($, on, GUARDED)
+      await decideGuarded(d, status)
+      expect(await band.find({ key: 'open-permission' })).toBeUndefined()
+      const told = promptsOf(d)
+      expect(told).toHaveLength(1)
+      expect(told[0]).toContain('Guarded call PUT /api/account/password (request CODE1) was approved')
+      const decided = claims(d).length
+      await d.clock.advance(PERMISSION_POLL_MS * 3)
+      await d.clock.settle()
+      expect(claims(d)).toHaveLength(decided)
+      expect(promptsOf(d)).toHaveLength(1)
+    })
+  }
+
+  test('a guarded call denied: the model is told so, naming the call', async ($, on) => {
+    const { d, band } = await refuse($, on, GUARDED)
+    await decideGuarded(d, 'denied')
+    expect(await band.find({ key: 'open-permission' })).toBeUndefined()
+    const told = promptsOf(d)
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain('Guarded call PUT /api/account/password (request CODE1) was denied')
+  })
+
+  test('a denied request for permissions that a refused call opened is told by its permissions', async ($, on) => {
+    const { d } = await refuse($, on)
+    d.world.permissionRefusedCall = { method: 'GET', path: '/api/repos' }
+    d.world.permissionClaim = 'denied'
+    await d.clock.advance(PERMISSION_POLL_MS)
+    await d.clock.settle()
+    const told = promptsOf(d)
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain('(asked: boards.view) was denied')
+  })
+
+  test('a guarded call whose request expired: the model is told to make the call again, never to ask for a permission', async ($, on) => {
+    const { d } = await refuse($, on, GUARDED)
+    await decideGuarded(d, 'expired')
+    const told = promptsOf(d)
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain('CODE1')
+    expect(told[0]).toContain('make that call again')
+    expect(told[0]).not.toContain('request_permission')
   })
 })

@@ -22,10 +22,15 @@ export function signInNote(target: string | null, connected: boolean): string {
 // the decision on one of the model's `request_permission` requests, told once in its chat: the MCP only frees
 // its slot, so without this the model learns the outcome only by retrying.
 type Asked = Pick<PermissionRequest, 'code' | 'permissions'>
-const askedList = (permissions: readonly string[]) => (permissions.length > 0 ? permissions.join(', ') : 'the permissions it asked for')
 
 export function permissionExpiredNote(r: Asked): string {
-  return `[50 Arms] Permission request ${r.code} (asked: ${askedList(r.permissions)}) expired before it was decided: this session's dashboard session or key ended. Reconnect the session (call session_connect), then call request_permission again for ${askedList(r.permissions)}.`
+  const asked = r.permissions.join(', ')
+  return `[50 Arms] Permission request ${r.code} (asked: ${asked}) expired before it was decided: this session's dashboard session or key ended. Reconnect the session (call session_connect), then call request_permission again for ${asked}.`
+}
+
+// a guarded call's request names no permission, so there is none to ask for again: the refused call itself opens a new request.
+export function guardedCallExpiredNote(code: string): string {
+  return `[50 Arms] Request ${code}, which your refused call opened, expired before it was decided: this session's dashboard session or key ended. Reconnect the session (call session_connect), then make that call again if you still need it: its refusal opens a new request.`
 }
 
 // the outcome of a sign-in the model itself started (its `session_connect` answered `approval_required`), told once in its

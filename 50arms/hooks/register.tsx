@@ -2141,11 +2141,9 @@ async function refresh($: any, force = false): Promise<void> {
 // one a /clear ended made a call the current conversation never made, and the current one works on something else.
 async function settlePermissionRequests($: any): Promise<void> {
   const tellings = new Map<string, Telling | null>()
-  const granted = new Map<string, string[]>()
   for (const r of await read($, permissionRequests)) {
     const settled = settle(r, await api($, 'POST', claimPath(r)))
     if (settled.kind === 'drop') tellings.set(r.publicId, settled.telling)
-    if (settled.kind === 'drop' && settled.granted !== undefined) granted.set(r.publicId, settled.granted)
   }
   // only what this run takes out of the list is told by it: a settle running beside it (the fast poll and a refresh) takes
   // none of the same requests

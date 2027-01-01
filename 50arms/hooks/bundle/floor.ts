@@ -3,7 +3,7 @@ import { missingNodeLine } from '../context/node'
 import { tokenLeakFault } from '../context/token-leak'
 import { STALE_MCP_FIX, delayedLine, refusedLine, stalledLine, stoppedLine } from '../relay/text'
 import { machineRegisteredNote } from '../plan/registration'
-import { permissionExpiredNote, revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from '../plan/notes'
+import { guardedCallExpiredNote, permissionExpiredNote, revokeNote, signInApprovedNote, signInDeniedNote, signInExpiredNote, signInNote } from '../plan/notes'
 import { failureLine } from './reports'
 import type { FloorReason, HoldReason } from '../../types'
 
@@ -84,7 +84,7 @@ export type NoticeReason =
   | 'relay_stopped' | 'relay_refused' | 'relay_delayed' | 'relay_stalled'
   | 'revoke_note' | 'revoke_note_failed'
   | 'sign_in_note_no_target' | 'sign_in_note_refused' | 'sign_in_note_connected' | 'sign_in_approved' | 'sign_in_approved_no_target' | 'sign_in_denied' | 'sign_in_expired'
-  | 'permission_expired' | 'machine_registered'
+  | 'permission_expired' | 'guarded_call_expired' | 'machine_registered'
   | 'report_failed' | 'disk_check_failed' | 'disk_floors_unavailable' | 'node_missing' | 'token_leak_check_failed'
   | 'card_type_base'
 
@@ -103,6 +103,7 @@ const NOTICES: { reason: NoticeReason; text: string }[] = [
   { reason: 'sign_in_denied', text: signInDeniedNote(slot('code')) },
   { reason: 'sign_in_expired', text: signInExpiredNote(slot('code')) },
   { reason: 'permission_expired', text: permissionExpiredNote({ code: slot('code'), permissions: [slot('permissions')] }) },
+  { reason: 'guarded_call_expired', text: guardedCallExpiredNote(slot('code')) },
   // told before any sign-in, when no bundle can be read, so it is plugin text and never a policy
   { reason: 'machine_registered', text: machineRegisteredNote(slot('code')) },
   { reason: 'report_failed', text: failureLine(slot('reason')) },

@@ -173,6 +173,11 @@ follows moves the mark to what the view says. It then connects again with that t
   `/clear` carries the open requests: each stays on the band and is claimed until it is
   decided, but its decision is told only to the conversation that opened it. Asking for the
   same request again in the new conversation makes it that conversation's own.
+- A request for a guarded call (an account, security, credential or approval action only a
+  person may do) names no permission: its claim answers `granted: null` with the call in
+  `refused_call` (CP-455). The model is told its decision on
+  `permission.guarded_call_approved` or `permission.guarded_call_denied`, which name the
+  call; the plugin never makes the call itself.
 - A toast is kept only for an event with no other visual indicator (a failure, a refusal,
   a denied sign-in, the ready loop's reports). An outcome the band, the thread or the
   engine's own UI already shows (signed in, Disconnected, Revoked, signed out, access

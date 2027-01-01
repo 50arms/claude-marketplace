@@ -226,6 +226,8 @@ export const MOMENT_EVENTS = [
   slotted('permission.refused_call_granted_part', 2062, 'The person approved permission request {{slot:permission_code}} that your refused call {{slot:refused_call}} opened (asked: {{slot:permissions_asked}}): granted {{slot:permissions_granted}}. Not granted: {{slot:permissions_not_granted}}. Nothing made that call again.', [...PERMISSION_SLOTS, 'permissions_granted', 'permissions_not_granted', 'refused_call'], 'plugin.prompt'),
   slotted('permission.granted_none', 2070, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was approved but granted none of it: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
   slotted('permission.denied', 2080, 'Permission request {{slot:permission_code}} (asked: {{slot:permissions_asked}}) was denied: do not retry the refused call.', PERMISSION_SLOTS, 'plugin.prompt'),
+  slotted('permission.guarded_call_approved', 2082, 'Guarded call {{slot:refused_call}} (request {{slot:permission_code}}) was approved: make it again now.', ['permission_code', 'refused_call'], 'plugin.prompt'),
+  slotted('permission.guarded_call_denied', 2084, 'Guarded call {{slot:refused_call}} (request {{slot:permission_code}}) was denied: do not make it again.', ['permission_code', 'refused_call'], 'plugin.prompt'),
   slotted('session.agent_changed', 2090, 'Your team agent lapsed and this session signed in again as {{slot:agent_name}}. Sign as {{slot:agent_name}} from now on.', ['agent_name'], 'plugin.prompt'),
   slotted('subagent.finished', 2100, 'Finished: {{slot:sub_agent_labels}}.', ['sub_agent_labels']),
 ]
@@ -779,7 +781,8 @@ export function dashboard(
     permissionClaimDelayMs: 0,
     permissionClaim: 'pending' as 'pending' | 'approved' | 'claimed' | 'denied' | 'expired' | 'notFound' | 'boom',
     // DX-4530: the subset the owner granted, which the claim answers once approved (and on every later, `claimed`, claim)
-    permissionGranted: ['team.members.view'] as string[],
+    // null: a guarded call's approval, which grants no permission
+    permissionGranted: ['team.members.view'] as string[] | null,
     // the call a refusal opened the request for, which the claim answers as `refused_call`; null for a request asked for with request_permission
     permissionRefusedCall: null as { method: string; path: string } | null,
     cards: [
