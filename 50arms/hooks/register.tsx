@@ -130,7 +130,7 @@ import { labelOf } from './reports/label'
 import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
 import type { Briefs, Read } from './reports/briefs'
 import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, contextAnswered, contextItems, contextsLeft, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
-import { DIALOG_WAIT_MS, NO_PRESENCE, PERSON_WROTE_PREFIX, QUESTION_PATH, dialogQuestionOf, lastWroteIn, messageAnswered, personSpoke, personWrote, personWroteKey, presenceFound, presenceNoTurn, presenceTurnStarted, questionNotToldLine, questionOf, questionText, secondsSince, storedWroteAt, timeUnknownLine, voiceWordsAt, wroteAtRecord, type AskedThrough, type PersonPresence } from './reports/question-asked'
+import { DIALOG_WAIT_MS, NO_PRESENCE, PERSON_WROTE_PREFIX, QUESTION_PATH, dialogQuestionOf, lastWroteIn, messageAnswered, personSpoke, personWrote, personWroteKey, presenceFound, presenceNoTurn, presenceResumed, presenceTurnStarted, questionNotToldLine, questionOf, questionText, secondsSince, storedWroteAt, timeUnknownLine, voiceWordsAt, wroteAtRecord, type AskedThrough, type PersonPresence } from './reports/question-asked'
 import type { PersonMessage, PersonReport } from './reports/person-message'
 import type { OwedReason } from './update/session-update'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
@@ -459,7 +459,7 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, permissionPrompts, () => carried.permissionPrompts),
     update($, personReport, () => carried.personReport),
     update($, personContexts, () => carried.personContexts),
-    update($, personPresence, () => carried.personPresence),
+    update($, personPresence, () => (source === 'resume' ? presenceResumed(carried.personPresence) : carried.personPresence)),
   ])
   // the new conversation's transcript does not hold when the person last wrote in the old one
   keepWroteAt($)
@@ -4524,7 +4524,7 @@ async function onSessionEnd($: any, e: any, next: any) {
     stopReadyTicker()
     stopComputerTicker()
   } else if (e.reason === 'clear' || e.reason === 'resume') {
-    await settleWroteAt($, e.sessionId)
+    if (e.reason === 'clear') await settleWroteAt($, e.sessionId)
     // another conversation: its sub-agents and transcript are not this one's
     // nor is the plan its model named
     await update($, modelPlan, () => null)
@@ -6838,7 +6838,7 @@ async function wroteAtInTranscript($: any): Promise<number | 'never'> {
   }
 }
 
-// A conversation is ending, and its transcript and id go with it: a time not looked up yet is looked up now, and one that cannot be found is `lost` for the conversation after it, never `never`
+// A conversation ends by a /clear, and its transcript and id go with it: a time not looked up yet is looked up now, and one that cannot be found is `lost` for the conversation after it, never `never`
 const WROTE_AT_SETTLE_MS = 3_000
 async function settleWroteAt($: any, conversation: unknown): Promise<void> {
   const looked = lastWroteAt($, typeof conversation === 'string' ? conversation : undefined).catch(() => undefined)

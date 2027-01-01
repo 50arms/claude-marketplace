@@ -47,7 +47,7 @@ const answeredHeadings = (text: string): string =>
 
 const OTHER_AGENT = '(?:[\\w-]+ )?(?:agent|sub-?agent|builder|reviewer|orchestrator|designer)'
 // a label at a paragraph's start that addresses all of it to another agent: `Questions for the builder:`
-const ALL_FOR_ANOTHER_AGENT = new RegExp(`^(?:(?:(?:a )?questions? )?(?:for|to) )?(?:the |my |a )?${OTHER_AGENT}\\b[^.?!:,]{0,30}:`, 'i')
+const ALL_FOR_ANOTHER_AGENT = new RegExp(`^(?:(?:(?:a )?questions? )?(?:for|to) (?:the |my |a )?${OTHER_AGENT}\\b[^.?!:,]{0,30}|(?:the )?${OTHER_AGENT}\\s*):`, 'i')
 // a sentence said to or about another agent, or that reports a review's finding, asks nobody itself; the ones after it still may
 const FOR_ANOTHER_AGENT = new RegExp(
   `^(?:(?:(?:a )?questions? )?(?:for|to) (?:the |my |a )?${OTHER_AGENT}\\b[^.?!:,]{0,30}[:,]|${OTHER_AGENT}\\s*[,:]|I (?:asked|told|messaged|sent) (?:the |my |a )?${OTHER_AGENT}\\b|CHK-\\d+\\b|(?:blocking |review )?finding\\b[^:]{0,20}:)`,
@@ -73,17 +73,18 @@ const WAITING = [
   new RegExp(`\\b${PERSONS}\\s+${GIVEN}\\b[^.?!;\\n]{0,40}\\b(?:is|are) (?:needed|required|pending)\\b`, 'gi'),
   /\b(?:waiting|waits?|awaiting|holding|blocked|paused|on hold)\b[^.?!;\n]{0,40}\b(?:on|for) you\b/gi,
   /\b(?:waiting (?:on|for)|awaiting|holding for|on hold (?:for|until))\s+(?:a |the )?(?:go[- ]?ahead|approval|decision)\b/gi,
-  // what is still to come: `once you approved` tells of what is over
-  /\b(?:until|(?:will|can|ready|I'll|I’ll|we'll|we’ll)\b[^.?!;\n]{0,60}\b(?:once|when)) you(?:(?:'ve| have|’ve) (?:approved|confirmed|decided|answered|given (?:me )?(?:the )?go[- ]?ahead)| (?:approve|confirm|decide|answer|give (?:me )?(?:the )?go[- ]?ahead|say (?:so|yes|the word|go)))\b/gi,
   /\bsay the word\b/gi,
 ]
 
+// A wait until the person acts. A denial before it is the wait itself (`No merge until you approve`), and `once you approved` tells of what is over
+const UNTIL_YOU = /\b(?:until|(?:will|can|ready|I'll|I’ll|we'll|we’ll)\b[^.?!;\n]{0,60}\b(?:once|when)) you(?:(?:'ve| have|’ve) (?:approved|confirmed|decided|answered|given (?:me )?(?:the )?go[- ]?ahead)| (?:approve|confirm|decide|answer|give (?:me )?(?:the )?go[- ]?ahead|say (?:so|yes|the word|go)))\b/i
+
 // What stands right before a wait that is not there (`nothing needs`, `no card is blocked`, `not waiting`, `without waiting`) or is over (`was waiting`). Only filler words may stand between, so
 // `I have not merged it and need your approval` still waits.
-const FILLER = '(?:\\s+(?:is|are|has|have|been|be|being|now|currently|still|yet|left|else|here|more|that|which|actually|really|any|will))*'
+const FILLER = '(?:\\s+(?:is|are|has|have|been|be|being|now|currently|still|yet|left|else|here|more|that|which|actually|really|any|will)|\\s+(?:in|on|of|from|about) (?:this|these|that|the|my)(?: [\\w-]+){1,2}?)*'
 const NO_WAIT = new RegExp(`(?:\\b(?:nothing|nobody|no one|none(?: of (?:it|them|these|this|(?:the|my) [\\w-]+))?|no(?: [\\w-]+){1,2}|not|never|no longer|without|was|were|had)|n['’]t)${FILLER}\\s*$`, 'i')
 
-const waits = (sentence: string): boolean => WAITING.some(w => [...sentence.matchAll(w)].some(m => !NO_WAIT.test(sentence.slice(0, m.index))))
+const waits = (sentence: string): boolean => UNTIL_YOU.test(sentence) || WAITING.some(w => [...sentence.matchAll(w)].some(m => !NO_WAIT.test(sentence.slice(0, m.index))))
 
 const asksPerson = (paragraph: string): boolean => {
   const read = answeredHeadings(unquoted(paragraph))
@@ -158,9 +159,13 @@ export const presenceFound = (s: PersonPresence, found: WroteAt): PersonPresence
 // A turn can start from one queued message or from several put together, so it answers the person when its text holds any of them as whole lines; those, and the ones queued before them, are used
 export const presenceTurnStarted = (s: PersonPresence, text: string): PersonPresence => {
   const lines = `\n${text.trim()}\n`
-  const used = s.queued.findLastIndex(q => lines.includes(`\n${q}\n`))
+  // a message of images alone has no words, and matches only a turn that has none
+  const used = s.queued.findLastIndex(q => (q === '' ? text.trim() === '' : lines.includes(`\n${q}\n`)))
   return { ...s, answers: s.next || used >= 0, next: false, queued: s.queued.slice(used + 1) }
 }
+
+// another conversation is resumed in this process: when the person last wrote is looked up in its own history
+export const presenceResumed = (s: PersonPresence): PersonPresence => ({ ...s, wroteAt: null })
 
 // a message that started no turn (refused, or a local command) no longer waits to start one
 export const presenceNoTurn = (s: PersonPresence): PersonPresence => (s.next ? { ...s, next: false } : s)

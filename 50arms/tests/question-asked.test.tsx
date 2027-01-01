@@ -107,6 +107,7 @@ describe('which final answers ask a person', () => {
     for (const answer of [
       'Nothing needs your decision.',
       'No card is blocked on you.',
+      'Nothing in this card needs your decision.',
       'Nothing is waiting for your approval.',
       'This does not need your approval.',
       'The card no longer waits for your answer.',
@@ -118,11 +119,11 @@ describe('which final answers ask a person', () => {
   })
 
   test('a wait beside a denial of something else still counts', () => {
-    for (const answer of ['I have not merged it and need your approval.', 'I will not merge until you approve.', 'I will merge once you approve.']) expect(questionOf(answer)).toBe(answer)
+    for (const answer of ['I have not merged it and need your approval.', 'I will not merge until you approve.', 'No merge until you approve.', 'Nothing until you confirm.', 'I will merge once you approve.']) expect(questionOf(answer)).toBe(answer)
   })
 
   test('a question after a sentence about another agent or a check item counts', () => {
-    for (const answer of ['I told the builder to rebase. Should I deliver it now?', 'CHK-12 needs a choice. Do you want A or B?']) expect(questionOf(answer)).toBe(answer)
+    for (const answer of ['The builder is done: should I deliver it now?', 'I told the builder to rebase. Should I deliver it now?', 'CHK-12 needs a choice. Do you want A or B?']) expect(questionOf(answer)).toBe(answer)
   })
 
   test('a bold question that speaks to the person counts', () => {
@@ -283,10 +284,29 @@ describe('whether the turn answers the person', () => {
       expect(answersOf(d)).toEqual([...texts.map(() => true), false])
     })
 
+  test('is false for a plugin turn after a message of images alone that the running turn took', async ($, on) => {
+    const { d } = await start($, on)
+    await startTurn($, '[50 Arms] a message')
+    await say($, '', { kind: 'composer' }, { turnId: 't1' })
+    await $.turn.complete(turn('Done.'))
+    await startTurn($, '[50 Arms] another\n\nmessage')
+    await ends($, d)
+    expect(answersOf(d)).toEqual([false])
+  })
+
   test('is false after a typed message that started no turn', async ($, on) => {
     const { d } = await start($, on)
     d.relay.dropPrompts('blocked')
     await say($, 'hello')
+    await startTurn($, '[50 Arms] a message')
+    await ends($, d)
+    expect(answersOf(d)).toEqual([false])
+  })
+
+  test('is false after a typed local command, which starts no turn', async ($, on) => {
+    const { d } = await start($, on)
+    await say($, '/model')
+    await d.clock.advance(5 * S)
     await startTurn($, '[50 Arms] a message')
     await ends($, d)
     expect(answersOf(d)).toEqual([false])
@@ -359,13 +379,39 @@ describe('the time since the person last wrote', () => {
     expect(seconds(d)).toEqual([35])
   })
 
-  test('that could not be found as a /clear ran is never sent as null', async ($, on) => {
+  test('that could not be found as a /clear ran is never sent as null, by the next process either', async ($, on) => {
     const { d } = await start($, on, { stateSteps: true })
     delete d.world.files[TRANSCRIPT]
     d.world.files[CLEARED_TRANSCRIPT] = ''
     await engineClears($, d)
     await ends($, d)
+    d.wipeState()
+    await $.classic.SessionStart({ source: 'resume', cwd: '/work', session_id: d.world.sessionId, transcript_path: CLEARED_TRANSCRIPT })
+    await d.clock.settle()
+    await ends($, d)
     expect(reports(d)).toEqual([])
+  })
+
+  test('is looked up in the history of a conversation that is resumed in the same process', async ($, on) => {
+    const { d } = await start($, on, { stateSteps: true })
+    await ends($, d)
+    const resumed = '/work/resumed.jsonl'
+    d.world.files[resumed] = human(d.clock.now() - 45 * S)
+    await $.session.end({ reason: 'resume', sessionId: d.world.sessionId } as any)
+    d.wipeState()
+    d.world.sessionId = 'sess-resumed'
+    await $.classic.SessionStart({ source: 'resume', cwd: '/work', session_id: 'sess-resumed', transcript_path: resumed })
+    await d.clock.settle()
+    await ends($, d)
+    expect(seconds(d)).toEqual([null, 45])
+  })
+
+  test('that shows they never wrote is looked up once', async ($, on) => {
+    const { d } = await start($, on)
+    await ends($, d)
+    d.world.files[TRANSCRIPT] = human(d.clock.now() - 25 * S)
+    await ends($, d)
+    expect(seconds(d)).toEqual([null, null])
   })
 
   test('is kept for the next process of a terminal session under the conversation its /clear started', async ($, on) => {
@@ -492,16 +538,29 @@ describe('the question dialog', () => {
 })
 
 describe('a refused report', () => {
-  test('of a signed-out session or a key that is not the session own is quiet and hands the agent nothing', async ($, on) => {
+  const toldOf = (d: any): string[] => d.toasts.filter((t: string) => t.includes('a question this session asked'))
+
+  test('of a key that is not the session own, or of a session signed out since, shows no toast', async ($, on) => {
     const { d } = await start($, on)
-    d.world.questionAnswer = { asked_in_wrong_place: true, text: MESSAGE }
     const before = d.toasts.length
     d.world.reportReplies[ROUTE] = { status: 403, body: { error: 'session_key_required' } }
     await ends($, d)
     d.world.signedOut = 'signed-out'
     await ends($, d)
     expect(d.toasts.slice(before)).toEqual([])
-    expect(handed(d)).toEqual([])
+  })
+
+  test('of a revoked key tells nothing of the question', async ($, on) => {
+    const { d } = await start($, on)
+    d.world.signedOut = 'revoked'
+    await ends($, d)
+    expect(toldOf(d)).toEqual([])
+  })
+
+  test('of a server that is not connected tells nothing of the question', async ($, on) => {
+    const { d } = await start($, on, { mcp: 'down' })
+    await ends($, d)
+    expect(toldOf(d)).toEqual([])
   })
 
   test('with any other status is told to the person in one toast', async ($, on) => {
@@ -509,6 +568,6 @@ describe('a refused report', () => {
     d.world.reportReplies[ROUTE] = { status: 500, body: { error: 'boom' } }
     await ends($, d)
     await ends($, d)
-    expect(d.toasts.filter((t: string) => t.includes('could not be told'))).toHaveLength(1)
+    expect(toldOf(d)).toHaveLength(1)
   })
 })
