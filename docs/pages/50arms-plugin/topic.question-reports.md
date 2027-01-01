@@ -43,8 +43,8 @@ A sub-agent's turn or call, a stopped turn and a failed turn are not reported.
 
 The person's words are a prompt of origin `composer` or `bridge`, or words spoken on a
 voice call that another session passes on in a `ReadNotifications` result: the unindented
-`cited` tags of `author="user"` that an unindented line names as from a voice call. Whether
-a hook hears that tool's result live is unverified.
+`cited` tags of `author="user"` that an unindented line names as from a voice call. A
+hook receives the same result object the transcript stores.
 
 The time is held in `$.state.personPresence`, across a reload and a `/clear`, and in
 `$.store` for the session's next process: under the desktop app's id of the session, or in a
