@@ -288,7 +288,7 @@ describe('a record meant only for an idle session', () => {
   })
 
   // CP-457: 50 Arms counts a nudge as delivered only once the plugin reports that the session was shown it
-  const SHOWN = '/api/plan-sessions/me/nudges/7/shown'
+  const SHOWN = '/api/plan-sessions/me/pacing-tickets/7/shown'
   const REPORTED = { ...NUDGE, shownReport: SHOWN }
   const posted = (d: any, path = SHOWN) => d.reports.filter((r: any) => r.method === 'POST' && r.path === path)
 
@@ -346,7 +346,7 @@ describe('a record meant only for an idle session', () => {
   })
 
   test('CHK-128232: a newer nudge with the same words that replaces a held one reports only its own path', async ($, on) => {
-    const newer = '/api/plan-sessions/me/nudges/8/shown'
+    const newer = '/api/plan-sessions/me/pacing-tickets/8/shown'
     const d = await started($, on)
     await push(d, REPORTED)
     await push(d, { ...REPORTED, cursor: 'c2', shownReport: newer })
