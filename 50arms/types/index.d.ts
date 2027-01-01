@@ -126,6 +126,9 @@ export type PromptState = { open: { key: string; tool: string; at: number }[]; w
 // what the session's person typed last, as 50 Arms is still owed it (null: it has it), which message that is, whether the person was told it has not arrived, its failed sends, and the copy kept in $.store for the session's next process (hooks/reports/person-message.ts).
 export type PersonReport = { owed: 'ready' | 'other' | null; seq: number; told: boolean; tries: number; saved: 'ready' | 'other' | null }
 
+// when the person last wrote (epoch ms; `never`: looked up, they never did; `lost`: no longer to be found; null: not looked up), whether the running turn answers a message of theirs, whether one waits to start the next turn, and the words of each one submitted over a running turn (hooks/reports/question-asked.ts).
+export type PersonPresence = { wroteAt: number | 'never' | 'lost' | null; answers: boolean; next: boolean; queued: string[] }
+
 // the session's newest turn activity: the word 50 Arms has not taken yet (`owed`, null once it has), when the newest word began (epoch ms, null before the first; the next one begins strictly later), how many tries failed, and whether the person was told of one. The shared core's `TurnReport` (hooks/worker-core.ts), written out here because Claude Code refuses a contract that imports.
 export type TurnReport = { owed: 'idle' | 'in_turn' | 'compacting' | null; since: number | null; tries: number; told: boolean }
 
@@ -527,6 +530,8 @@ declare module 'claude-code' {
       personReport: PersonReport
       // the texts 50 Arms answered such reports with that no message has carried to the model yet, oldest first (see hooks/reports/person-message.ts).
       personContexts: string[]
+      // when the person last wrote and whether the running turn answers them, for the report of a question the agent asks (see hooks/reports/question-asked.ts).
+      personPresence: PersonPresence
       // the card-shaped refs each sub-agent was briefed on (`UTF-8` is one too), by agent id, and those of its latest SendMessage (see hooks/reports/briefs.ts).
       agentBriefs: { byAgent: Record<string, string[]>; resumed?: Record<string, string[]> }
       // what the plugin kept of each sub-agent at its spawn (description, background, spawned by the main loop, its parent agent) and of its current run (a SendMessage it has not taken, whether the run's end was handled, whether its last stop left work of its own running, the call that began it, and for a resumed run the calls of the runs before it and whether it has ended a turn), by agent id, the newest 200 (see hooks/context/record.ts).

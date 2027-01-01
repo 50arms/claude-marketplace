@@ -130,6 +130,7 @@ import { labelOf } from './reports/label'
 import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
 import type { Briefs, Read } from './reports/briefs'
 import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, contextAnswered, contextItems, contextsLeft, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
+import { DIALOG_WAIT_MS, NO_PRESENCE, PERSON_WROTE_PREFIX, QUESTION_PATH, dialogQuestionOf, lastWroteIn, messageAnswered, personSpoke, personWrote, personWroteKey, presenceFound, presenceNoTurn, presenceRecovered, presenceResumed, presenceTurnStarted, questionNotToldLine, questionOf, questionText, secondsSince, storedWroteAt, timeUnknownLine, voiceWordsAt, wroteAtRecord, type AskedThrough, type PersonPresence, type WroteAt } from './reports/question-asked'
 import type { PersonMessage, PersonReport } from './reports/person-message'
 import type { OwedReason } from './update/session-update'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
@@ -377,6 +378,7 @@ async function carryAcrossConversation($: any): Promise<void> {
     permissionPrompts: read($, permissionPrompts),
     personReport: read($, personReport),
     personContexts: read($, personContexts),
+    personPresence: read($, personPresence),
   }
   carriedState = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([key, value]) => [key, await value] as const)))
 }
@@ -457,7 +459,16 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, permissionPrompts, () => carried.permissionPrompts),
     update($, personReport, () => carried.personReport),
     update($, personContexts, () => carried.personContexts),
+    update($, personPresence, () => carried.personPresence),
   ])
+  // a resumed conversation has its own history: the time held, and one still being looked up, are of another
+  if (source === 'resume') {
+    lateWroteAt = null
+    await update($, personPresence, presenceResumed)
+  }
+  // the new conversation's transcript does not hold when the person last wrote in the old one
+  keepWroteAt($)
+  if (lateWroteAt !== null) detach($, 'Finding when you last wrote', takeLateWroteAt($, lateWroteAt))
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
   detach($, 'Plan refresh', refresh($, true))
@@ -4519,6 +4530,7 @@ async function onSessionEnd($: any, e: any, next: any) {
     stopReadyTicker()
     stopComputerTicker()
   } else if (e.reason === 'clear' || e.reason === 'resume') {
+    if (e.reason === 'clear') await settleWroteAt($, e.sessionId)
     // another conversation: its sub-agents and transcript are not this one's
     // nor is the plan its model named
     await update($, modelPlan, () => null)
@@ -5924,6 +5936,12 @@ async function wslHome($: any): Promise<string | null> {
 async function onPromptStamp($: any, e: any, next: any) {
   // runs beside the reads below, and is over, or past its wait, before the prompt enters: an agreed clear that has not run is taken back before the turn its person starts
   const reporting = reportTyped($, e)
+  // noted before the turn this message starts: a question of that turn answers them
+  if (personMessageOf(e.origin, e.text) !== null) {
+    const now = await $.clock.now()
+    await update($, personPresence, cur => personWrote(cur, now, String(e.text), e.turnId !== undefined))
+    keepWroteAt($)
+  }
   // a person's message ends a Stop's leave of the ready loop (Claude Code dropped the plugin's prompts until it); the loop starts detached, so it never holds the prompt
   readyStopped = false
   $.clock.after(0, () => detach($, 'Ready list', ensureReadyLoop($)))
@@ -5950,6 +5968,7 @@ async function onPromptStamp($: any, e: any, next: any) {
   try {
     const r = await next({ ...e, context: [...(e.context ?? []), stamp, ...(owed === null ? [] : [owed.text]), ...told.items.map(i => i.text)] })
     entered = r?.drop === undefined
+    if (!entered) await update($, personPresence, presenceNoTurn)
     if (entered && owed !== null && !budget.isStopped()) await reasonTold($, owed)
     // only a prompt that entered carried them: after any other, and one whose hook the engine gave up, they still wait
     if (entered && answered.length > 0 && !budget.isStopped()) await update($, personContexts, cur => contextsLeft(cur, answered))
@@ -6776,6 +6795,154 @@ async function restorePersonReport($: any): Promise<void> {
   await sendPersonReport($)
 }
 
+// ---- a question the main agent asks its person inside the session is reported to 50 Arms (hooks/reports/question-asked.ts) ---------------------------------------
+const personPresence = atom({ plugin: '50arms', key: 'personPresence' } as const, NO_PRESENCE as PersonPresence)
+const QUESTION_TASK = 'Reporting a question the session asked'
+// the stored copies of when the person last wrote, one after another: the newest is written last
+let presenceStores: Promise<unknown> = Promise.resolve()
+// the failures of a question's report already told, each told once
+const questionLinesTold = new Set<string>()
+
+const presenceNow = ($: any): Promise<PersonPresence> => update($, personPresence, cur => cur)
+
+// The id the session's next process finds its record by: the host's, else (a terminal) the conversation's own, which a `/clear` changes
+const wroteAtKey = async ($: any, conversation?: string): Promise<string> => personWroteKey((await hostSessionId($)) ?? conversation ?? String(await $.session.id()))
+
+// When the person last wrote, kept for the session's next process
+function keepWroteAt($: any): void {
+  const kept = presenceStores.then(async () => {
+    const { wroteAt } = await presenceNow($)
+    if (wroteAt === null) return
+    const key = await wroteAtKey($)
+    const before = await storeOp($, { op: 'get', key })
+    if (wroteAt === 'never') {
+      // never stored, since the next process finds it in the transcript; only a `lost` a late lookup settled is taken back
+      if (storedWroteAt(before) === 'lost') await storeOp($, { op: 'delete', key })
+      return
+    }
+    if (storedWroteAt(before) === wroteAt) return
+    await storeOp($, { op: 'set', key, value: wroteAtRecord(wroteAt, await $.clock.now()) })
+    if (before === undefined || before === null) detach($, 'Cleaning up old records of when you wrote', pruneSessionRecords($, PERSON_WROTE_PREFIX))
+  })
+  presenceStores = kept.catch(() => {})
+  detach($, 'Keeping when you last wrote', kept)
+}
+
+// The lookup of a /clear that had not ended when its wait was over: what it finds, `lost` when it fails; null when none is under way
+let lateWroteAt: Promise<WroteAt> | null = null
+
+// When the person last wrote, as the session's earlier process stored it, else as the transcript shows it. Throws when neither can say. The path is read first: a slow store must not lead to
+// the transcript of the conversation after this one.
+async function lookUpWroteAt($: any, conversation?: string): Promise<number | 'never' | 'lost'> {
+  const path = await update($, transcript, cur => cur)
+  return storedWroteAt(await storeOp($, { op: 'get', key: await wroteAtKey($, conversation) })) ?? (await wroteAtInTranscript($, path))
+}
+
+// When the person last wrote: as held, else as looked up. Throws when neither can say.
+async function lastWroteAt($: any): Promise<number | 'never'> {
+  let { wroteAt } = await presenceNow($)
+  if (wroteAt === null) {
+    const found = await lookUpWroteAt($)
+    wroteAt = (await update($, personPresence, cur => presenceFound(cur, found))).wroteAt
+  }
+  if (wroteAt === 'lost' && lateWroteAt !== null) wroteAt = await lateWroteAt
+  if (wroteAt === null || wroteAt === 'lost') throw new Error('it was lost when an earlier conversation of this session was cleared')
+  return wroteAt
+}
+
+async function wroteAtInTranscript($: any, path: string | null): Promise<number | 'never'> {
+  if (path === null) throw new Error('the session has named no transcript')
+  try {
+    return lastWroteIn(await readWholeFile($, path))
+  } catch (err: any) {
+    throw new Error(`the transcript cannot be read: ${transcriptReadCause(err, path)}`)
+  }
+}
+
+// A conversation ends by a /clear, and its transcript and id go with it: a time not looked up yet is looked up now, and one that cannot be found is `lost` for the conversation after it, never
+// `never`. A lookup still running after the wait goes on, and what it finds replaces `lost` (`takeLateWroteAt`).
+const WROTE_AT_SETTLE_MS = 3_000
+async function settleWroteAt($: any, conversation: unknown): Promise<void> {
+  if ((await presenceNow($)).wroteAt !== null) return
+  lateWroteAt = null
+  const looked: Promise<WroteAt> = lookUpWroteAt($, typeof conversation === 'string' ? conversation : undefined).catch(() => 'lost' as const)
+  const found = await withinDeadline<WroteAt>($, WROTE_AT_SETTLE_MS, looked, () => {
+    lateWroteAt = looked
+    return 'lost'
+  })
+  await update($, personPresence, cur => presenceFound(cur, found))
+}
+
+// Run from the conversation after the /clear, whose state the old one's end emptied
+async function takeLateWroteAt($: any, looked: Promise<WroteAt>): Promise<void> {
+  const found = await looked
+  // a later /clear carries the state on and takes the same lookup again
+  if (lateWroteAt !== looked) return
+  await update($, personPresence, cur => presenceRecovered(cur, found))
+  keepWroteAt($)
+}
+
+// toast: a question the agent asked in its session has not reached 50 Arms, so nobody may ever see it; nothing else on screen says so
+function tellQuestionLine($: any, line: string): void {
+  if (questionLinesTold.has(line)) return
+  questionLinesTold.add(line)
+  $.ui.toast(line.slice(0, FAILURE_TOAST_MAX))
+}
+
+// One report of a question, and the message 50 Arms answers with for the agent; null when there is none. The call has no deadline of its own: 50 Arms counts its message as sent once it
+// has answered, so a late answer is still handed over. A signed-out session, a caller that is not the session's own key and an unconnected server are skipped quietly.
+async function reportQuestion($: any, askedThrough: AskedThrough, question: string, answersPerson: boolean): Promise<string | null> {
+  const { phase }: PlanView = await read($, view)
+  if (phase === 'signed-out' || phase === 'key-revoked') return null
+  let wroteAt: number | 'never'
+  try {
+    wroteAt = await lastWroteAt($)
+  } catch (err: any) {
+    tellQuestionLine($, timeUnknownLine(errMessage(err)))
+    return null
+  }
+  const secondsAgo = secondsSince(wroteAt, await $.clock.now())
+  const r = await api($, 'POST', QUESTION_PATH, { body: { question, asked_through: askedThrough, person_typed_seconds_ago: secondsAgo, answers_person: answersPerson } })
+  if (r.ok) return messageAnswered(r.body)
+  const quiet = isSignedOut(r) || outcomeRevokedBy(r) !== null || r.unreachable === true || (r.body as { error?: unknown } | undefined)?.error === 'session_key_required'
+  if (!quiet) tellQuestionLine($, questionNotToldLine(errText(r)))
+  return null
+}
+
+const handQuestionMessage = ($: any, message: string | null): void => {
+  if (message !== null) tellModelAwake($, message, { entersTurn: true })
+}
+
+// The question dialog of the main agent. A message from 50 Arms refuses the call with it; else the dialog opens, and a message that only comes after DIALOG_WAIT_MS follows as a prompt.
+async function onQuestionDialog($: any, e: any, next: any) {
+  const asked = e.agentId === undefined && !raisedByPlugin(next.origin, e) ? dialogQuestionOf(e) : null
+  if (asked === null) return next(e)
+  const { answers } = await presenceNow($)
+  const sent = reportQuestion($, 'dialog', questionText(asked, asked), answers).catch(err => {
+    tellQuestionLine($, questionNotToldLine(errMessage(err)))
+    return null
+  })
+  let late = false
+  const message = await withinDeadline($, DIALOG_WAIT_MS, sent, () => {
+    late = true
+    return null
+  })
+  if (message !== null) return { deny: message }
+  if (late) detach($, QUESTION_TASK, sent.then(answered => handQuestionMessage($, answered)))
+  return next(e)
+}
+
+// Words of the person another session passes on reach the model only in this tool's result
+async function onReadNotifications($: any, e: any, next: any) {
+  const r = await next(e)
+  const at = e.agentId === undefined ? voiceWordsAt(r?.result) : null
+  if (at !== null) {
+    await update($, personPresence, cur => personSpoke(cur, at))
+    keepWroteAt($)
+  }
+  return r
+}
+
 async function onSubagentStop($: any, e: any, next: any) {
   await endAgentPrompts($, e.agent_id)
   const id = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null
@@ -7022,7 +7189,12 @@ async function carriedNotes($: any, pending: string[]): Promise<string[]> {
 // the main loop's turn ended (a sub-agent's `turn.complete` carries its agentId and is not this).
 async function onTurnComplete($: any, e: any, next: any) {
   if (e.agentId === undefined) shortenWaits()
+  // read first: a `read` answers what stood as this hook began, before a next turn began
+  const presence = e.agentId === undefined ? read($, personPresence) : null
   const r = await next(e)
+  const question = presence !== null && e.isAborted !== true && e.reason === 'answer' ? questionOf(e.answer) : null
+  // detached: the turn end never waits on the report
+  if (question !== null) detach($, QUESTION_TASK, Promise.resolve(presence).then(p => reportQuestion($, 'text', questionText(question, e.answer), p!.answers)).then(message => handQuestionMessage($, message)))
   await endAgentPrompts($, e.agentId)
   if (e.agentId === undefined) {
     mainTurnEnds++
@@ -7083,6 +7255,7 @@ async function onTurnStart($: any, e: any, next: any) {
   askSawIdle = false
   if (relayRun !== null) relayRun.shortWaits = 0
   cancelKeepalive()
+  await update($, personPresence, cur => presenceTurnStarted(cur, String(e.text ?? '')))
   const since = await read($, idleSince)
   const now = await $.clock.now()
   // a running turn is no idle period; a reload that finds one running resumes from nothing (armKeepalive), never from the last turn's end
@@ -7424,6 +7597,7 @@ async function leaveSettled($: any): Promise<void> {
 async function noTurnBegan($: any, beginning: object): Promise<void> {
   if (turnBeginning !== beginning) return
   turnBeginning = null
+  await update($, personPresence, presenceNoTurn)
   await leaveOwed($, false)
 }
 
@@ -9649,6 +9823,8 @@ export const register: Register = (on, options) => {
   on('tool.call', onToolStamp)
   // registered after onToolStamp, so it runs inside it (the engine nests one plugin's registrations in order, first outermost): a connect's answer is noted for the role key (`noteHeld`) before onToolStamp reads that key beside the result
   on('tool.call', { tool: toolName('session_connect') }, onConnectCall)
+  on('tool.call', { tool: 'AskUserQuestion' }, onQuestionDialog)
+  on('tool.call', { tool: 'ReadNotifications' }, onReadNotifications)
   // the last tool.call registration, so it runs innermost: the conversation every call to the plugin's server names. A fault before the call ran still sends it: the plugin's own call naming its
   // conversation, the model's own unchanged (never a change auto mode did not review)
   on('tool.call', { tool: PLATFORM_TOOLS }, onConversationStamp).catch(($, e, next) => (next.called || namedBeside(next.origin, e) ? next(e) : next(ownCallStamped(e, RUNS_ON_UNKNOWN))))

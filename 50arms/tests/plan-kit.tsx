@@ -740,6 +740,10 @@ export function dashboard(
     // CP-292: the open-permission-prompt reports (PUT /api/plan-sessions/me/permission-prompt) the stand-in took, in order, as the route stores them: a report at or before the stored `reported_at` answers `stale` and changes nothing
     permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
     permissionPromptStored: null as { open_since: string | null; reported_at: string } | null,
+    // each report of a question the session asked (POST /api/plan-sessions/me/question-asked) that reached the stand-in, and what it answers; a `reportReplies` entry for the route answers
+    // an error, the engine's refusal or a delay
+    questionReports: [] as { body: any; background: unknown }[],
+    questionAnswer: { asked_in_wrong_place: false, text: null } as { asked_in_wrong_place: boolean; text: string | null },
     // CP-366: each report of what the session's person typed (POST /api/plan-sessions/me/person-message) that reached the stand-in, taken or refused, in order
     personMessages: [] as string[],
     // those of them the stand-in took
@@ -752,6 +756,8 @@ export function dashboard(
     fileTimes: {} as Record<string, number>,
     // CP-439: the refusal `$.fs.read` answers for a file that exists but cannot be read, by its path; none by default
     fsReadDenial: undefined as undefined | ((path: string) => string | undefined),
+    // CP-450: how long `$.fs.read` takes to answer a file, by its path; none answers at once
+    fsReadDelayMs: {} as Record<string, number>,
     // DX-4993: what `git status --porcelain=v1 -b` prints in the session's directory (the resume briefing), or its exit code when it fails
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
     // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
@@ -1499,6 +1505,16 @@ export function dashboard(
       world.permissionPromptStored = e.args.body
       return { value: reply({ outcome: e.args.body.open_since === null ? 'cleared' : 'recorded' }) }
     }
+    if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/question-asked') {
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
+      world.questionReports.push({ body: e.args.body, background: e.args.background })
+      const over = world.reportReplies['POST /api/plan-sessions/me/question-asked']
+      if (over?.delayMs !== undefined) await clock.sleep(over.delayMs)
+      if (over?.deny !== undefined) return { deny: over.deny }
+      if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'question boom' }, over.status) }
+      return { value: reply(world.questionAnswer) }
+    }
     // CP-366: the report of what the person typed; a `reportReplies` entry for the route answers an error or a delay, and a session with no key is answered its sign-in halt, which reaches no dashboard
     if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/person-message') {
       if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
@@ -1949,9 +1965,10 @@ export function dashboard(
     return { value } as any
   })
   // DX-4993: the compaction control file, the window the plugin arms, and the git status of the resume briefing
-  on('fs.read', (_$: any, e: any) => {
+  on('fs.read', async (_$: any, e: any) => {
     const path = fsKey(e.path)
     world.fsReads.push(path)
+    if (world.fsReadDelayMs[path] !== undefined) await clock.sleep(world.fsReadDelayMs[path]!)
     // CP-146: the plugin names its own version from its manifest (`<plugin root>/.claude-plugin/plugin.json`), whatever the root is
     if (path.endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ name: '50arms', version: world.pluginVersion }) } as any
     if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any
