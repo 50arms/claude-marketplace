@@ -2,6 +2,10 @@
 // question: the last paragraph of a turn's final answer that asks the person something, or a call of Claude Code's question dialog. 50 Arms answers with a message for the agent, or none.
 // Nothing else of the conversation leaves the computer.
 
+import type { PersonPresence } from '../../types'
+
+export type { PersonPresence }
+
 export const QUESTION_PATH = '/api/plan-sessions/me/question-asked'
 // the most the report's `question` takes, counted as code points
 export const QUESTION_MAX_CHARS = 1_000
@@ -41,9 +45,12 @@ const answeredHeadings = (text: string): string =>
     .replace(/^[ \t]*#{1,6}[ \t][^\n]*\?[ \t#]*\n(?=[\s\S]*\S)/gm, '')
     .replace(/^([ \t]*(?:[-*+][ \t]+|\d+\.[ \t]+)?)(\*\*|__)([^*_\n]*\?)\2(?=\s*\S)/gm, (whole, lead: string, _mark, question: string) => (/\byou(r)?\b|\b(should|shall|may|can|could|do) I\b/i.test(question) ? whole : lead))
 
-const OTHER_AGENT = '(?:agent|sub-?agent|builder|reviewer|orchestrator|designer)'
+const OTHER_AGENT = '(?:[\\w-]+ )?(?:agent|sub-?agent|builder|reviewer|orchestrator|designer)'
+// a label at a paragraph's start that addresses all of it to another agent: `Questions for the builder:`
+const ALL_FOR_ANOTHER_AGENT = new RegExp(`^(?:(?:(?:a )?questions? )?(?:for|to) )?(?:the |my |a )?${OTHER_AGENT}\\b[^.?!:,]{0,30}:`, 'i')
+// a sentence said to or about another agent, or that reports a review's finding, asks nobody itself; the ones after it still may
 const FOR_ANOTHER_AGENT = new RegExp(
-  `^(?:(?:(?:a )?questions? )?(?:for|to) (?:the |my |a )?(?:[\\w-]+ )?${OTHER_AGENT}\\b[^.?!:,]{0,30}[:,]|${OTHER_AGENT}\\s*[,:]|I (?:asked|told|messaged|sent) (?:the |my |a )?(?:[\\w-]+ )?${OTHER_AGENT}\\b|CHK-\\d+\\b|(?:blocking |review )?finding\\b[^:]{0,20}:)`,
+  `^(?:(?:(?:a )?questions? )?(?:for|to) (?:the |my |a )?${OTHER_AGENT}\\b[^.?!:,]{0,30}[:,]|${OTHER_AGENT}\\s*[,:]|I (?:asked|told|messaged|sent) (?:the |my |a )?${OTHER_AGENT}\\b|CHK-\\d+\\b|(?:blocking |review )?finding\\b[^:]{0,20}:)`,
   'i',
 )
 
@@ -60,20 +67,28 @@ const ASKS = /\?[)\]*_]*$/
 
 const PERSONS = "(?:your|the (?:person|operator|user)(?:'s|’s)?|a person(?:'s|’s)?)"
 const GIVEN = '(?:go[- ]?ahead|answer|decision|approval|confirmation|sign[- ]?off|reply|ok(?:ay)?|yes|word|call)'
-const WAITS_FOR = '(?:wait(?:s|ing)?|await(?:s|ing)?|holding|held|blocked|paused|on hold|pending|stopped|need(?:s|ed|ing)?|require(?:s|d)?)'
+const WAITS_FOR = '(?:wait(?:s|ing)?|await(?:s|ing)?|holding|held|blocked|paused|on hold|pending|stopped|needs?|needing|requires?)'
 const WAITING = [
-  new RegExp(`\\b${WAITS_FOR}\\b[^.?!\\n]{0,60}\\b${PERSONS}\\s+(?:[\\w-]+\\s+)?${GIVEN}\\b`, 'i'),
-  new RegExp(`\\b${PERSONS}\\s+${GIVEN}\\b[^.?!\\n]{0,40}\\b(?:is|are) (?:needed|required|pending)\\b`, 'i'),
-  /\b(?:waiting|waits?|awaiting|holding|blocked|paused|on hold)\b[^.?!\n]{0,40}\b(?:on|for) you\b/i,
-  /\b(?:waiting (?:on|for)|awaiting|holding for|on hold (?:for|until))\s+(?:a |the )?(?:go[- ]?ahead|approval|decision)\b/i,
-  /\b(?:once|until|when) you(?:'ve| have|’ve)? (?:approve[ds]?|confirm(?:ed)?|decided?|answer(?:ed)?|g[ai]ve[ns]? (?:me )?(?:the )?go[- ]?ahead|say (?:so|yes|the word|go))\b/i,
-  /\bsay the word\b/i,
+  new RegExp(`\\b${WAITS_FOR}\\b[^.?!;\\n]{0,60}\\b${PERSONS}\\s+(?:[\\w-]+\\s+)?${GIVEN}\\b`, 'gi'),
+  new RegExp(`\\b${PERSONS}\\s+${GIVEN}\\b[^.?!;\\n]{0,40}\\b(?:is|are) (?:needed|required|pending)\\b`, 'gi'),
+  /\b(?:waiting|waits?|awaiting|holding|blocked|paused|on hold)\b[^.?!;\n]{0,40}\b(?:on|for) you\b/gi,
+  /\b(?:waiting (?:on|for)|awaiting|holding for|on hold (?:for|until))\s+(?:a |the )?(?:go[- ]?ahead|approval|decision)\b/gi,
+  // what is still to come: `once you approved` tells of what is over
+  /\b(?:until|(?:will|can|ready|I'll|I’ll|we'll|we’ll)\b[^.?!;\n]{0,60}\b(?:once|when)) you(?:(?:'ve| have|’ve) (?:approved|confirmed|decided|answered|given (?:me )?(?:the )?go[- ]?ahead)| (?:approve|confirm|decide|answer|give (?:me )?(?:the )?go[- ]?ahead|say (?:so|yes|the word|go)))\b/gi,
+  /\bsay the word\b/gi,
 ]
+
+// What stands right before a wait that is not there (`nothing needs`, `no card is blocked`, `not waiting`, `without waiting`) or is over (`was waiting`). Only filler words may stand between, so
+// `I have not merged it and need your approval` still waits.
+const FILLER = '(?:\\s+(?:is|are|has|have|been|be|being|now|currently|still|yet|left|else|here|more|that|which|actually|really|any|will))*'
+const NO_WAIT = new RegExp(`(?:\\b(?:nothing|nobody|no one|none(?: of (?:it|them|these|this|(?:the|my) [\\w-]+))?|no(?: [\\w-]+){1,2}|not|never|no longer|without|was|were|had)|n['’]t)${FILLER}\\s*$`, 'i')
+
+const waits = (sentence: string): boolean => WAITING.some(w => [...sentence.matchAll(w)].some(m => !NO_WAIT.test(sentence.slice(0, m.index))))
 
 const asksPerson = (paragraph: string): boolean => {
   const read = answeredHeadings(unquoted(paragraph))
-  if (FOR_ANOTHER_AGENT.test(bare(read))) return false
-  return sentencesOf(read).some(s => !FOR_ANOTHER_AGENT.test(s) && (ASKS.test(s) || WAITING.some(w => w.test(s))))
+  if (ALL_FOR_ANOTHER_AGENT.test(bare(read))) return false
+  return sentencesOf(read).some(s => !FOR_ANOTHER_AGENT.test(s) && (ASKS.test(s) || waits(s)))
 }
 
 // The last paragraph of a final answer when it asks the person something, whole; else null
@@ -122,30 +137,35 @@ export function dialogQuestionOf(input: { questions?: unknown }): string | null 
 
 // ---- when the person last wrote, and whether the turn answers them -------------------------------------------------------------------------------------------------
 
-// `wroteAt`: when the person last wrote (epoch ms; null: none held). `answers`: the running turn answers a message of theirs. `next`: a message of theirs waits to start the next turn.
-// `queued`: the words of one submitted over a running turn, which may yet start a turn of its own.
-export type PersonPresence = { wroteAt: number | null; answers: boolean; next: boolean; queued: string | null }
-export const NO_PRESENCE: PersonPresence = { wroteAt: null, answers: false, next: false, queued: null }
+// `wroteAt`: when the person last wrote (epoch ms), `never` (looked up: they never did), `lost` (they may have, and when can no longer be found), or null (not looked up yet).
+// `answers`: the running turn answers a message of theirs. `next`: a message of theirs waits to start the next turn. `queued`: the words of each one submitted over a running turn, which may
+// yet start a turn of its own, oldest first.
+export const NO_PRESENCE: PersonPresence = { wroteAt: null, answers: false, next: false, queued: [] }
+export type WroteAt = PersonPresence['wroteAt']
 
-const later = (a: number | null, b: number): number => (a === null || b > a ? b : a)
+const later = (a: WroteAt, b: number): number => (typeof a !== 'number' || b > a ? b : a)
 
+// a message typed while nothing ran leaves none queued from before
 export const personWrote = (s: PersonPresence, at: number, text: string, overTurn: boolean): PersonPresence =>
-  overTurn ? { ...s, wroteAt: later(s.wroteAt, at), answers: true, queued: text.trim() } : { ...s, wroteAt: later(s.wroteAt, at), next: true }
+  overTurn ? { ...s, wroteAt: later(s.wroteAt, at), answers: true, queued: [...s.queued, text.trim()] } : { ...s, wroteAt: later(s.wroteAt, at), next: true, queued: [] }
 
 // words of theirs that reached the running turn another way (spoken on a voice call, passed on by another session)
 export const personSpoke = (s: PersonPresence, at: number): PersonPresence => ({ ...s, wroteAt: later(s.wroteAt, at), answers: true })
 
-export const presenceRestored = (s: PersonPresence, at: number): PersonPresence => (s.wroteAt === null ? { ...s, wroteAt: at } : s)
+// what a lookup found, unless the person wrote meanwhile
+export const presenceFound = (s: PersonPresence, found: WroteAt): PersonPresence => (s.wroteAt === null ? { ...s, wroteAt: found } : s)
 
+// A turn can start from one queued message or from several put together, so it answers the person when its text holds any of them as whole lines; those, and the ones queued before them, are used
 export const presenceTurnStarted = (s: PersonPresence, text: string): PersonPresence => {
-  const queued = s.queued !== null && s.queued === text.trim()
-  return { ...s, answers: s.next || queued, next: false, queued: queued ? null : s.queued }
+  const lines = `\n${text.trim()}\n`
+  const used = s.queued.findLastIndex(q => lines.includes(`\n${q}\n`))
+  return { ...s, answers: s.next || used >= 0, next: false, queued: s.queued.slice(used + 1) }
 }
 
 // a message that started no turn (refused, or a local command) no longer waits to start one
 export const presenceNoTurn = (s: PersonPresence): PersonPresence => (s.next ? { ...s, next: false } : s)
 
-export const secondsSince = (at: number | null, now: number): number | null => (at === null ? null : Math.max(0, Math.floor((now - at) / 1000)))
+export const secondsSince = (at: number | 'never', now: number): number | null => (at === 'never' ? null : Math.max(0, Math.floor((now - at) / 1000)))
 
 // The time of the newest words of the person spoken on a voice call that a ReadNotifications result passes on, or null. The person's own words are the unindented `cited` tags of theirs that an
 // unindented line of the envelope names as from a voice call; the sending session's note, and anything indented, never count.
@@ -168,8 +188,8 @@ export function voiceWordsAt(result: unknown): number | null {
   return newest
 }
 
-// When the person last wrote, by a transcript's rows: a message of theirs (a `user` row, or one queued into a running turn), or voice-call words passed on to it. Null: they never did.
-export function lastWroteIn(transcriptText: string): number | null {
+// When the person last wrote, by a transcript's rows: a message of theirs (a `user` row, or one queued into a running turn), or voice-call words passed on to it. `never`: they never did.
+export function lastWroteIn(transcriptText: string): number | 'never' {
   let newest: number | null = null
   const take = (at: unknown): void => {
     const ms = typeof at === 'string' ? Date.parse(at) : NaN
@@ -190,7 +210,14 @@ export function lastWroteIn(transcriptText: string): number | null {
     const spoke = row?.type === 'user' ? voiceWordsAt(row.toolUseResult) : null
     if (spoke !== null) newest = later(newest, spoke)
   }
-  return newest
+  return newest ?? 'never'
+}
+
+// The stored copy a later process of the session finds; anything unreadable is none. `at` is what the store's clean-up orders the records by.
+export const wroteAtRecord = (wroteAt: number | 'lost', now: number): { at: number; wroteAt: number | 'lost' } => ({ at: wroteAt === 'lost' ? now : wroteAt, wroteAt })
+export const storedWroteAt = (record: unknown): number | 'lost' | null => {
+  const wroteAt = (record as { wroteAt?: unknown } | null | undefined)?.wroteAt
+  return typeof wroteAt === 'number' || wroteAt === 'lost' ? wroteAt : null
 }
 
 // ---- the answer ----------------------------------------------------------------------------------------------------------------------------------------------------

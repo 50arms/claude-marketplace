@@ -51,6 +51,8 @@ The time is held in `$.state.personPresence`, across a reload and a `/clear`, an
 terminal under the conversation's own id, written again after a `/clear`. A plugin that holds none reads the
 transcript (`user` rows and queued messages of origin kind `human`, and voice words), in
 ranges. When it cannot be read nothing is sent, the person is told once, and a dialog opens.
+A `/clear` or a `/resume` looks up a time not held yet before the old conversation's transcript goes; one it
+cannot find is kept as `lost`, so a later question is not reported rather than sent as never written.
 
 ## The answer
 

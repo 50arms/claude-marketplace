@@ -130,7 +130,7 @@ import { labelOf } from './reports/label'
 import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
 import type { Briefs, Read } from './reports/briefs'
 import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, contextAnswered, contextItems, contextsLeft, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
-import { DIALOG_WAIT_MS, NO_PRESENCE, PERSON_WROTE_PREFIX, QUESTION_PATH, dialogQuestionOf, lastWroteIn, messageAnswered, personSpoke, personWrote, personWroteKey, presenceNoTurn, presenceRestored, presenceTurnStarted, questionNotToldLine, questionOf, questionText, secondsSince, timeUnknownLine, voiceWordsAt, type AskedThrough, type PersonPresence } from './reports/question-asked'
+import { DIALOG_WAIT_MS, NO_PRESENCE, PERSON_WROTE_PREFIX, QUESTION_PATH, dialogQuestionOf, lastWroteIn, messageAnswered, personSpoke, personWrote, personWroteKey, presenceFound, presenceNoTurn, presenceTurnStarted, questionNotToldLine, questionOf, questionText, secondsSince, storedWroteAt, timeUnknownLine, voiceWordsAt, wroteAtRecord, type AskedThrough, type PersonPresence } from './reports/question-asked'
 import type { PersonMessage, PersonReport } from './reports/person-message'
 import type { OwedReason } from './update/session-update'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
@@ -4524,6 +4524,7 @@ async function onSessionEnd($: any, e: any, next: any) {
     stopReadyTicker()
     stopComputerTicker()
   } else if (e.reason === 'clear' || e.reason === 'resume') {
+    await settleWroteAt($, e.sessionId)
     // another conversation: its sub-agents and transcript are not this one's
     // nor is the plan its model named
     await update($, modelPlan, () => null)
@@ -6799,43 +6800,50 @@ const questionLinesTold = new Set<string>()
 const presenceNow = ($: any): Promise<PersonPresence> => update($, personPresence, cur => cur)
 
 // The id the session's next process finds its record by: the host's, else (a terminal) the conversation's own, which a `/clear` changes
-const wroteAtKey = async ($: any): Promise<string> => personWroteKey((await hostSessionId($)) ?? String(await $.session.id()))
+const wroteAtKey = async ($: any, conversation?: string): Promise<string> => personWroteKey((await hostSessionId($)) ?? conversation ?? String(await $.session.id()))
 
 // When the person last wrote, kept for the session's next process
 function keepWroteAt($: any): void {
   const kept = presenceStores.then(async () => {
     const { wroteAt } = await presenceNow($)
-    if (wroteAt === null) return
+    if (wroteAt === null || wroteAt === 'never') return
     const key = await wroteAtKey($)
-    const before: any = await storeOp($, { op: 'get', key })
-    if (before?.at === wroteAt) return
-    await storeOp($, { op: 'set', key, value: { at: wroteAt } })
+    const before = await storeOp($, { op: 'get', key })
+    if (storedWroteAt(before) === wroteAt) return
+    await storeOp($, { op: 'set', key, value: wroteAtRecord(wroteAt, await $.clock.now()) })
     if (before === undefined || before === null) detach($, 'Cleaning up old records of when you wrote', pruneSessionRecords($, PERSON_WROTE_PREFIX))
   })
   presenceStores = kept.catch(() => {})
   detach($, 'Keeping when you last wrote', kept)
 }
 
-// When the person last wrote, null only when they never did: as held, else as the session's earlier process stored it, else as the transcript shows it. Throws when none of the three can say.
-async function lastWroteAt($: any): Promise<number | null> {
-  const held = (await presenceNow($)).wroteAt
-  if (held !== null) return held
-  const stored: any = await storeOp($, { op: 'get', key: await wroteAtKey($) })
-  let found: number | null = typeof stored?.at === 'number' ? stored.at : null
-  if (found === null) {
-    const path = await update($, transcript, cur => cur)
-    if (path === null) throw new Error('the session has named no transcript')
-    try {
-      found = lastWroteIn(await readWholeFile($, path))
-    } catch (err: any) {
-      throw new Error(`the transcript cannot be read: ${transcriptReadCause(err, path)}`)
-    }
+// When the person last wrote: as held, else as the session's earlier process stored it, else as the transcript shows it. Throws when none of the three can say.
+async function lastWroteAt($: any, conversation?: string): Promise<number | 'never'> {
+  let { wroteAt } = await presenceNow($)
+  if (wroteAt === null) {
+    const found = storedWroteAt(await storeOp($, { op: 'get', key: await wroteAtKey($, conversation) })) ?? (await wroteAtInTranscript($))
+    wroteAt = (await update($, personPresence, cur => presenceFound(cur, found))).wroteAt
   }
-  if (found === null) return (await presenceNow($)).wroteAt
-  const at = found
-  const now = await update($, personPresence, cur => presenceRestored(cur, at))
-  keepWroteAt($)
-  return now.wroteAt
+  if (wroteAt === null || wroteAt === 'lost') throw new Error('it was lost when an earlier conversation of this session was cleared')
+  return wroteAt
+}
+
+async function wroteAtInTranscript($: any): Promise<number | 'never'> {
+  const path = await update($, transcript, cur => cur)
+  if (path === null) throw new Error('the session has named no transcript')
+  try {
+    return lastWroteIn(await readWholeFile($, path))
+  } catch (err: any) {
+    throw new Error(`the transcript cannot be read: ${transcriptReadCause(err, path)}`)
+  }
+}
+
+// A conversation is ending, and its transcript and id go with it: a time not looked up yet is looked up now, and one that cannot be found is `lost` for the conversation after it, never `never`
+const WROTE_AT_SETTLE_MS = 3_000
+async function settleWroteAt($: any, conversation: unknown): Promise<void> {
+  const looked = lastWroteAt($, typeof conversation === 'string' ? conversation : undefined).catch(() => undefined)
+  await withinDeadline<unknown>($, WROTE_AT_SETTLE_MS, looked, () => undefined)
+  await update($, personPresence, cur => presenceFound(cur, 'lost'))
 }
 
 // toast: a question the agent asked in its session has not reached 50 Arms, so nobody may ever see it; nothing else on screen says so
@@ -6850,7 +6858,7 @@ function tellQuestionLine($: any, line: string): void {
 async function reportQuestion($: any, askedThrough: AskedThrough, question: string, answersPerson: boolean): Promise<string | null> {
   const { phase }: PlanView = await read($, view)
   if (phase === 'signed-out' || phase === 'key-revoked') return null
-  let wroteAt: number | null
+  let wroteAt: number | 'never'
   try {
     wroteAt = await lastWroteAt($)
   } catch (err: any) {

@@ -10,6 +10,7 @@ import {
   questionOf,
   questionText,
   voiceWordsAt,
+  wroteAtRecord,
 } from '../hooks/reports/question-asked'
 import { test, answerEngineClear, answerReportEvents, dashboard, engineClears, startSession } from './plan-kit'
 
@@ -17,6 +18,8 @@ const S = 1000
 const HOST = 'local_11111111-1111-4111-8111-111111111111'
 const ROUTE = 'POST /api/plan-sessions/me/question-asked'
 const TRANSCRIPT = '/work/main.jsonl'
+// the transcript `engineClears` opens
+const CLEARED_TRANSCRIPT = '/work/cleared.jsonl'
 const MESSAGE = 'Put that question on the card as a problem.'
 const ASK = 'I have the branch ready. Should I merge it?'
 const DIALOG = { tool: 'AskUserQuestion', questions: [{ question: 'Which library should I use?', header: 'Library', options: [], multiSelect: false }] } as any
@@ -84,10 +87,14 @@ describe('which final answers ask a person', () => {
 
   test('a question mark inside a quotation or a quoted name of an app text gives nothing', () => {
     for (const answer of [
-      'The popover titled "Delete this card?" now closes on Escape.',
-      'I renamed the “Ready?” button.',
+      'The popover now says "Delete this card? It is permanent" on Escape.',
+      'The button now reads “Ready? Press go” in both themes.',
+      "The note says 'Sure? Think again' now.",
+      'The banner now says "Waiting for your approval" in both themes.',
       '> Should I merge it?\nThat was the comment I answered.',
-      'The label `open?` is a flag.',
+      'The flag `open? yes` is set.',
+      'I followed [Why did it fail? A guide](https://example.com/why).',
+      'The script prints this:\n```\nShould I merge it?\n```',
     ])
       expect(questionOf(answer)).toBeNull()
   })
@@ -96,8 +103,39 @@ describe('which final answers ask a person', () => {
     for (const answer of ['## Why did it fail?\nThe lock was never freed.', '**What changed?** Only the route.']) expect(questionOf(answer)).toBeNull()
   })
 
+  test('a statement whose waiting is denied or over gives nothing', () => {
+    for (const answer of [
+      'Nothing needs your decision.',
+      'No card is blocked on you.',
+      'Nothing is waiting for your approval.',
+      'This does not need your approval.',
+      'The card no longer waits for your answer.',
+      'I went on without waiting for your approval.',
+      'I merged it once you approved.',
+      'It was waiting for your approval and is merged now.',
+    ])
+      expect(questionOf(answer)).toBeNull()
+  })
+
+  test('a wait beside a denial of something else still counts', () => {
+    for (const answer of ['I have not merged it and need your approval.', 'I will not merge until you approve.', 'I will merge once you approve.']) expect(questionOf(answer)).toBe(answer)
+  })
+
+  test('a question after a sentence about another agent or a check item counts', () => {
+    for (const answer of ['I told the builder to rebase. Should I deliver it now?', 'CHK-12 needs a choice. Do you want A or B?']) expect(questionOf(answer)).toBe(answer)
+  })
+
+  test('a bold question that speaks to the person counts', () => {
+    const answer = '**Should I merge it?** Reply when ready.'
+    expect(questionOf(answer)).toBe(answer)
+  })
+
+  test('a last paragraph waiting on something that is no person gives nothing', () => {
+    for (const answer of ['Waiting for the test run to finish.', 'The card is blocked on the build.', 'The fix is on hold until the delivery batch is green.']) expect(questionOf(answer)).toBeNull()
+  })
+
   test('a question for another agent, or a reported finding, gives nothing', () => {
-    for (const answer of ['For the builder: does the route read the key?', 'Question for the reviewer: is the limit right?', 'CHK-12: what happens on a timeout?'])
+    for (const answer of ['For the builder: does the route read the key?', 'Questions for the builder: is it done? Does it read the key?', 'Question for the reviewer: is the limit right?', 'CHK-12: what happens on a timeout?'])
       expect(questionOf(answer)).toBeNull()
   })
 
@@ -115,11 +153,20 @@ describe('the words sent', () => {
     expect(sent).toContain('PBLM-7')
   })
 
-  test('a longer text is cut to the limit in code points, every ref whole', () => {
-    const question = `${'😀'.repeat(990)} PBLM-4321 ${'x'.repeat(40)}?`
+  test('a longer text is cut to exactly the limit in code points, keeping its end and every ref', () => {
+    const question = `${'😀'.repeat(990)} PBLM-4321 ${'x'.repeat(40)} Merge it now?`
     const sent = questionText(question, `PBLM-99 and PBLM-100\n\n${question}`)
-    expect([...sent].length).toBeLessThanOrEqual(QUESTION_MAX_CHARS)
+    expect([...sent]).toHaveLength(QUESTION_MAX_CHARS)
+    expect(sent).toContain('Merge it now?')
     for (const ref of ['PBLM-99', 'PBLM-100', 'PBLM-4321']) expect(sent.match(new RegExp(`${ref}(?!\\d)`, 'g'))).toHaveLength(1)
+  })
+
+  test('a cut that falls inside a ref leaves no part of it', () => {
+    // named twice, so the cut one is not put back: the limit falls after `PBLM-4`
+    const end = ' PBLM-4321 Merge it now?'
+    const kept = `321${'x'.repeat(QUESTION_MAX_CHARS - 3 - end.length)}${end}`
+    const question = `${'a'.repeat(50)} PBLM-4${kept}`
+    expect(questionText(question, question)).toBe(kept.slice(3))
   })
 })
 
@@ -147,7 +194,9 @@ describe('words passed on from a voice call', () => {
     expect(lastWroteIn([...rows, queued].join('\n'))).toBe(Date.parse('2026-10-03T07:30:00Z'))
     const voice = row({ type: 'user', toolUseResult: voiceResult(envelope('2026-10-03T07:45:00Z')) })
     expect(lastWroteIn([...rows, queued, voice].join('\n'))).toBe(Date.parse('2026-10-03T07:45:00Z'))
-    expect(lastWroteIn(rows.slice(1).join('\n'))).toBeNull()
+    expect(lastWroteIn(rows.slice(1).join('\n'))).toBe('never')
+    // the last row of a transcript still being written
+    expect(lastWroteIn([...rows, '{"type":"user","origin":{"kind":"human"},"times'].join('\n'))).toBe(Date.parse('2026-10-03T07:00:00Z'))
   })
 })
 
@@ -208,16 +257,58 @@ describe('whether the turn answers the person', () => {
     expect(answersOf(d)).toEqual([true, false, false])
   })
 
-  test('is true for voice-call words another session passed on, with the seconds measured from their time', async ($, on) => {
+  test('is true for a message typed over a running turn that then starts a turn of its own', async ($, on) => {
+    const { d } = await start($, on)
+    await startTurn($, '[50 Arms] a message')
+    await say($, 'and the docs?', { kind: 'composer' }, { turnId: 't1' })
+    await ends($, d)
+    await startTurn($, 'and the docs?')
+    await ends($, d)
+    expect(answersOf(d)).toEqual([true, true])
+  })
+
+  for (const [how, texts] of [
+    ['one by one', ['first', 'second']],
+    ['together', ['first\nsecond']],
+  ] as const)
+    test(`is true for turns that start from two messages typed over a running turn, ${how}`, async ($, on) => {
+      const { d } = await start($, on)
+      await startTurn($, '[50 Arms] a message')
+      for (const text of ['first', 'second']) await say($, text, { kind: 'composer' }, { turnId: 't1' })
+      await $.turn.complete(turn('Done.'))
+      for (const text of [...texts, '[50 Arms] another message']) {
+        await startTurn($, text)
+        await ends($, d)
+      }
+      expect(answersOf(d)).toEqual([...texts.map(() => true), false])
+    })
+
+  test('is false after a typed message that started no turn', async ($, on) => {
+    const { d } = await start($, on)
+    d.relay.dropPrompts('blocked')
+    await say($, 'hello')
+    await startTurn($, '[50 Arms] a message')
+    await ends($, d)
+    expect(answersOf(d)).toEqual([false])
+  })
+
+  test('is true for voice-call words another session passed on, with the seconds measured from their time, and not for those a sub-agent read', async ($, on) => {
     // set once the clock is known: the answerer is registered before the session starts
     let content = ''
     on('tool.call', { tool: 'ReadNotifications' }, () => ({ result: voiceResult(content), text: content, isError: false }) as any)
     const { d } = await start($, on)
     content = envelope(new Date(d.clock.now() - 30 * S).toISOString())
+    d.setEnv('CLAUDE_CODE_HOST_SESSION_ID', HOST)
     await startTurn($, '')
+    await $.tool.call({ tool: 'ReadNotifications', agentId: 'a1' } as any)
+    await ends($, d)
     await $.tool.call({ tool: 'ReadNotifications' } as any)
     await ends($, d)
-    expect(reports(d)).toEqual([expect.objectContaining({ answers_person: true, person_typed_seconds_ago: 30 })])
+    expect(reports(d)).toEqual([
+      expect.objectContaining({ answers_person: false, person_typed_seconds_ago: null }),
+      expect.objectContaining({ answers_person: true, person_typed_seconds_ago: 30 }),
+    ])
+    expect(d.stored.get(personWroteKey(HOST))).toMatchObject({ wroteAt: d.clock.now() - 30 * S })
   })
 })
 
@@ -233,7 +324,7 @@ describe('the time since the person last wrote', () => {
   test('is held across a plugin reload', async ($, on) => {
     answerReportEvents(on)
     const d = dashboard(on)
-    d.seedState('personPresence', { wroteAt: d.clock.now() - 40 * S, answers: false, next: false, queued: null })
+    d.seedState('personPresence', { wroteAt: d.clock.now() - 40 * S, answers: false, next: false, queued: [] })
     await startSession($, d, 'desktop')
     await ends($, d)
     expect(seconds(d)).toEqual([40])
@@ -248,20 +339,59 @@ describe('the time since the person last wrote', () => {
     expect(seconds(d)).toEqual([20])
   })
 
+  const human = (at: number) => `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, timestamp: new Date(at).toISOString() })}\n`
+
+  test('not looked up before a /clear, is taken from the transcript of the conversation that ends', async ($, on) => {
+    const { d } = await start($, on, { stateSteps: true })
+    d.world.files[TRANSCRIPT] = human(d.clock.now() - 25 * S)
+    d.world.files[CLEARED_TRANSCRIPT] = ''
+    await engineClears($, d)
+    await ends($, d)
+    expect(seconds(d)).toEqual([25])
+  })
+
+  test('not looked up before a /clear, is taken from the store under the id of the conversation that ends', async ($, on) => {
+    const { d } = await start($, on, { stateSteps: true })
+    d.stored.set(personWroteKey(d.world.sessionId), wroteAtRecord(d.clock.now() - 35 * S, 0))
+    d.world.files[CLEARED_TRANSCRIPT] = ''
+    await engineClears($, d)
+    await ends($, d)
+    expect(seconds(d)).toEqual([35])
+  })
+
+  test('that could not be found as a /clear ran is never sent as null', async ($, on) => {
+    const { d } = await start($, on, { stateSteps: true })
+    delete d.world.files[TRANSCRIPT]
+    d.world.files[CLEARED_TRANSCRIPT] = ''
+    await engineClears($, d)
+    await ends($, d)
+    expect(reports(d)).toEqual([])
+  })
+
   test('is kept for the next process of a terminal session under the conversation its /clear started', async ($, on) => {
     const { d } = await start($, on, { stateSteps: true })
     await say($, 'hello')
     const wroteAt = d.clock.now()
     await engineClears($, d)
-    expect(d.stored.get(personWroteKey(d.world.sessionId))).toEqual({ at: wroteAt })
+    expect(d.stored.get(personWroteKey(d.world.sessionId))).toMatchObject({ wroteAt })
   })
 
-  test('is read from the store by a new process', async ($, on) => {
+  test('is stored as the person types, for a new process that holds nothing', async ($, on) => {
     const { d } = await start($, on)
     d.setEnv('CLAUDE_CODE_HOST_SESSION_ID', HOST)
-    d.stored.set(personWroteKey(HOST), { at: d.clock.now() - 60 * S })
+    await say($, 'hello')
+    await d.clock.advance(60 * S)
+    d.wipeState()
     await ends($, d)
     expect(seconds(d)).toEqual([60])
+  })
+
+  test('is never sent as null by a session that has named no transcript', async ($, on) => {
+    answerReportEvents(on)
+    const d = dashboard(on)
+    await startSession($, d, 'desktop')
+    await ends($, d)
+    expect(reports(d)).toEqual([])
   })
 
   test('is looked up in a transcript larger than one read answers', async ($, on) => {
@@ -342,6 +472,7 @@ describe('the question dialog', () => {
     await $.tool.call(DIALOG)
     await d.clock.settle()
     expect(opened.count).toBe(3)
+    expect(reports(d)).toHaveLength(3)
   })
 
   test('with no answer it opens at 5 s and not before, and the late message follows as a prompt', async ($, on) => {
@@ -363,11 +494,13 @@ describe('the question dialog', () => {
 describe('a refused report', () => {
   test('of a signed-out session or a key that is not the session own is quiet and hands the agent nothing', async ($, on) => {
     const { d } = await start($, on)
+    d.world.questionAnswer = { asked_in_wrong_place: true, text: MESSAGE }
+    const before = d.toasts.length
     d.world.reportReplies[ROUTE] = { status: 403, body: { error: 'session_key_required' } }
     await ends($, d)
     d.world.signedOut = 'signed-out'
     await ends($, d)
-    expect(d.toasts.filter((t: string) => t.includes('could not be told'))).toEqual([])
+    expect(d.toasts.slice(before)).toEqual([])
     expect(handed(d)).toEqual([])
   })
 
