@@ -3972,11 +3972,9 @@ async function submitHeldNudge($: any, nudge: HeldNudge): Promise<void> {
   // listened for before the prompt is submitted: the session can raise the turn's start before the submit settles
   const begun = nudge.shownReport === undefined ? null : listenForNudgeTurn(line)
   const failure = await submitEvent(line)
-  if (failure === null) {
-    if (begun !== null) await reportShownAfterTurnStart($, nudge.shownReport!, begun.startTried)
-    return
-  }
+  if (failure === null && begun !== null) await reportShownAfterTurnStart($, nudge.shownReport!, begun.startTried)
   begun?.stop()
+  if (failure === null) return
   await update($, heldNudge, cur => cur ?? nudge)
   // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
   if (!heldForInput(failure)) $.ui.toast(`Nudge not delivered, tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
