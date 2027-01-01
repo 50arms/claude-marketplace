@@ -160,6 +160,10 @@ export const DONUT_BAND_PX = 16
 // (`sessionListenerAttached` null): the plugin knows only that no status came, so it says that; never green, never silent.
 export const NO_EVENT_STATUS = 'the dashboard sent no event status for this session'
 
+// While the listener reads as starting, the plan is loaded again this often, so a listener that never comes up is warned about once
+// the dashboard's grace has passed and its `starting` mark clears. Nothing else reloads the plan on its own while the session is idle.
+export const LISTENER_STARTING_RECHECK_MS = 30_000
+
 // a session with no dashboard key. The dashboard MCP answers every tool but the two connect tools (they answer an approval
 // request, see `connectToolOutcome`) with an error result whose text holds this sentence, both when it never had a key (SIGN_IN_HALT) and when its key lapsed (KEY_LAPSED_HALT
 // ends with it): the dashboard's answer when the session has no usable key. A key a PERSON revoked is not this: it is the stop halt below.

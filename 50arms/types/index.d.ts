@@ -32,9 +32,10 @@ export type InProgressRow = {
   title: string
 }
 
-// the server's `sessionListenerAttached {attached, state, nextStep}`, less `attached`. Only the exact
-// state `healthy` is a working listener; `nextStep` is the server's own wording (null when it has none).
-export type ListenerStatus = { state: string; nextStep: string | null }
+// the server's `sessionListenerAttached {attached, state, nextStep, starting, reason}`, less `attached` and `reason`. Only the exact
+// state `healthy` is a working listener; `nextStep` is the server's own wording (null when it has none); `starting` is true
+// exactly when the state is `unattached` inside the dashboard's start-up grace, which the dashboard calls normal.
+export type ListenerStatus = { state: string; nextStep: string | null; starting: boolean }
 
 // `signed-out`: the server is there but the session holds no dashboard key (lapsed, or never approved):
 // the band says so and offers Sign in, never the server's agent-facing text.

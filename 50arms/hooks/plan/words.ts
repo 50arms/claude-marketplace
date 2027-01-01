@@ -273,7 +273,14 @@ export function eventsWarning(v: PlanView, relay: RelayState): string | null {
   if (relay.phase === 'held' && relay.planId === v.connected.id) return 'events: waiting for your message'
   if (relay.planId !== v.connected.id || relay.phase === 'off') return 'events: relay not running'
   if (v.listener === null) return NO_EVENT_STATUS
-  return v.listener.state === 'healthy' ? null : `events: ${v.listener.state}`
+  if (v.listener.state === 'healthy' || listenerStarting(v)) return null
+  return `events: ${v.listener.state}`
+}
+
+// whether the dashboard reads the connected session's listener as still starting: `unattached` inside its start-up grace, which it says is
+// normal. That is no warning; the plan is loaded again until the reading changes (register.tsx `holdListenerRecheck`).
+export function listenerStarting(v: PlanView): boolean {
+  return v.connected !== null && v.listener?.state === 'unattached' && v.listener.starting
 }
 
 // the reason behind the events warning, for the one toast the transition into it draws: the relay's own detail when the relay
