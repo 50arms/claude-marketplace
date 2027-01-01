@@ -28,7 +28,7 @@ const turn = (answer: string, more: object = {}) => ({ reason: 'answer', answer,
 const say = ($: any, text: string, origin: object = { kind: 'composer' }, more: object = {}) => $.prompt.submit({ text, origin, ...more } as any)
 const startTurn = ($: any, text: string) => $.turn.start({ text, turnId: 't1' } as any)
 const reports = (d: any): any[] => d.world.questionReports.map((r: any) => r.body)
-const handed = (d: any): string[] => d.submitted.filter((t: string) => t.includes(MESSAGE))
+const handed = (d: any): string[] => d.relay.submitted.filter((t: string) => t.includes(MESSAGE))
 
 async function ends($: any, d: any, answer: string = ASK, more: object = {}) {
   await $.turn.complete(turn(answer, more))
@@ -452,7 +452,7 @@ describe('the time since the person last wrote', () => {
   })
 
   test('is stored as the person types, for a new process that holds nothing', async ($, on) => {
-    const { d } = await start($, on)
+    const { d } = await start($, on, { stateSteps: true })
     d.setEnv('CLAUDE_CODE_HOST_SESSION_ID', HOST)
     await say($, 'hello')
     await d.clock.advance(60 * S)
@@ -502,12 +502,12 @@ describe('the message for a text question', () => {
 
   test('with no message, or a failed report, nothing is submitted', async ($, on) => {
     const { d } = await start($, on)
-    const before = d.submitted.length
+    const before = d.relay.submitted.length
     d.world.questionAnswer = { asked_in_wrong_place: true, text: null }
     await ends($, d)
     d.world.reportReplies[ROUTE] = { status: 500 }
     await ends($, d)
-    expect(d.submitted.length).toBe(before)
+    expect(d.relay.submitted.length).toBe(before)
     expect(reports(d)).toHaveLength(2)
   })
 

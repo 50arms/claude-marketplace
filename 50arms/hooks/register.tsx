@@ -459,12 +459,15 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, permissionPrompts, () => carried.permissionPrompts),
     update($, personReport, () => carried.personReport),
     update($, personContexts, () => carried.personContexts),
-    update($, personPresence, () => (source === 'resume' ? presenceResumed(carried.personPresence) : carried.personPresence)),
+    update($, personPresence, () => carried.personPresence),
   ])
+  // a resumed conversation has its own history: the time held, and one still being looked up, are of another
+  if (source === 'resume') {
+    lateWroteAt = null
+    await update($, personPresence, presenceResumed)
+  }
   // the new conversation's transcript does not hold when the person last wrote in the old one
   keepWroteAt($)
-  // a resumed conversation has its own history: what was still being looked up is of another
-  if (source === 'resume') lateWroteAt = null
   if (lateWroteAt !== null) detach($, 'Finding when you last wrote', takeLateWroteAt($, lateWroteAt))
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
