@@ -344,6 +344,16 @@ describe('a record meant only for an idle session', () => {
     expect(posted(d)).toHaveLength(1)
   })
 
+  test('CHK-128233: a nudge that names no shown report is shown and reports nothing', async ($, on) => {
+    const d = await started($, on)
+    await push(d, NUDGE)
+    await d.clock.advance(LONG_IDLE_MS)
+    await nudgeTurnStarts($, d)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+    expect(d.reports.filter((r: any) => r.method === 'POST' && r.path.endsWith('/shown'))).toEqual([])
+  })
+
   test('CHK-128231: a nudge dropped for running work never reports itself shown', async ($, on) => {
     const d = await started($, on)
     await $.turn.start(START)
