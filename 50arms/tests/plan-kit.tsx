@@ -740,11 +740,11 @@ export function dashboard(
     // CP-292: the open-permission-prompt reports (PUT /api/plan-sessions/me/permission-prompt) the stand-in took, in order, as the route stores them: a report at or before the stored `reported_at` answers `stale` and changes nothing
     permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
     permissionPromptStored: null as { open_since: string | null; reported_at: string } | null,
-    // CP-366: each report of what the session's person typed (POST /api/plan-sessions/me/person-message) that reached the stand-in, taken or refused, in order
     // each report of a question the session asked (POST /api/plan-sessions/me/question-asked) that reached the stand-in, and what it answers; a `reportReplies` entry for the route answers
     // an error, the engine's refusal or a delay
     questionReports: [] as { body: any; background: unknown }[],
     questionAnswer: { asked_in_wrong_place: false, text: null } as { asked_in_wrong_place: boolean; text: string | null },
+    // CP-366: each report of what the session's person typed (POST /api/plan-sessions/me/person-message) that reached the stand-in, taken or refused, in order
     personMessages: [] as string[],
     // those of them the stand-in took
     personMessagesTaken: [] as string[],

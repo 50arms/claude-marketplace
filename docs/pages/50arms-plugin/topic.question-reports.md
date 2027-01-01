@@ -47,7 +47,8 @@ voice call that another session passes on in a `ReadNotifications` result: the u
 a hook hears that tool's result live is unverified.
 
 The time is held in `$.state.personPresence`, across a reload and a `/clear`, and in
-`$.store` for the next process of a desktop session. A plugin that holds none reads the
+`$.store` for the session's next process: under the desktop app's id of the session, or in a
+terminal under the conversation's own id, written again after a `/clear`. A plugin that holds none reads the
 transcript (`user` rows and queued messages of origin kind `human`, and voice words), in
 ranges. When it cannot be read nothing is sent, the person is told once, and a dialog opens.
 

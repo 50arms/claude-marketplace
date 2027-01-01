@@ -248,6 +248,14 @@ describe('the time since the person last wrote', () => {
     expect(seconds(d)).toEqual([20])
   })
 
+  test('is kept for the next process of a terminal session under the conversation its /clear started', async ($, on) => {
+    const { d } = await start($, on, { stateSteps: true })
+    await say($, 'hello')
+    const wroteAt = d.clock.now()
+    await engineClears($, d)
+    expect(d.stored.get(personWroteKey(d.world.sessionId))).toEqual({ at: wroteAt })
+  })
+
   test('is read from the store by a new process', async ($, on) => {
     const { d } = await start($, on)
     d.setEnv('CLAUDE_CODE_HOST_SESSION_ID', HOST)

@@ -461,6 +461,8 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
     update($, personContexts, () => carried.personContexts),
     update($, personPresence, () => carried.personPresence),
   ])
+  // the new conversation's transcript does not hold when the person last wrote in the old one
+  keepWroteAt($)
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
   detach($, 'Plan refresh', refresh($, true))
@@ -6796,13 +6798,15 @@ const questionLinesTold = new Set<string>()
 
 const presenceNow = ($: any): Promise<PersonPresence> => update($, personPresence, cur => cur)
 
-// When the person last wrote, kept for the session's next process (its processes share the host's session id)
+// The id the session's next process finds its record by: the host's, else (a terminal) the conversation's own, which a `/clear` changes
+const wroteAtKey = async ($: any): Promise<string> => personWroteKey((await hostSessionId($)) ?? String(await $.session.id()))
+
+// When the person last wrote, kept for the session's next process
 function keepWroteAt($: any): void {
   const kept = presenceStores.then(async () => {
-    const host = await hostSessionId($)
     const { wroteAt } = await presenceNow($)
-    if (host === null || wroteAt === null) return
-    const key = personWroteKey(host)
+    if (wroteAt === null) return
+    const key = await wroteAtKey($)
     const before: any = await storeOp($, { op: 'get', key })
     if (before?.at === wroteAt) return
     await storeOp($, { op: 'set', key, value: { at: wroteAt } })
@@ -6816,8 +6820,7 @@ function keepWroteAt($: any): void {
 async function lastWroteAt($: any): Promise<number | null> {
   const held = (await presenceNow($)).wroteAt
   if (held !== null) return held
-  const host = await hostSessionId($)
-  const stored: any = host === null ? null : await storeOp($, { op: 'get', key: personWroteKey(host) })
+  const stored: any = await storeOp($, { op: 'get', key: await wroteAtKey($) })
   let found: number | null = typeof stored?.at === 'number' ? stored.at : null
   if (found === null) {
     const path = await update($, transcript, cur => cur)
