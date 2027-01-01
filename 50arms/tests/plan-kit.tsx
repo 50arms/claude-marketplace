@@ -756,6 +756,8 @@ export function dashboard(
     fileTimes: {} as Record<string, number>,
     // CP-439: the refusal `$.fs.read` answers for a file that exists but cannot be read, by its path; none by default
     fsReadDenial: undefined as undefined | ((path: string) => string | undefined),
+    // CP-450: how long `$.fs.read` takes to answer a file, by its path; none answers at once
+    fsReadDelayMs: {} as Record<string, number>,
     // DX-4993: what `git status --porcelain=v1 -b` prints in the session's directory (the resume briefing), or its exit code when it fails
     gitStatus: { exitCode: 0, stdout: '## main...origin/main\n' } as { exitCode: number; stdout: string },
     // CP-206: extra fields a card connect (`session_connect` with a card id as target) answers in its body, by that id: `fixJob` (a fix Job card's job), `queueItem` ({purpose, context})
@@ -1963,9 +1965,10 @@ export function dashboard(
     return { value } as any
   })
   // DX-4993: the compaction control file, the window the plugin arms, and the git status of the resume briefing
-  on('fs.read', (_$: any, e: any) => {
+  on('fs.read', async (_$: any, e: any) => {
     const path = fsKey(e.path)
     world.fsReads.push(path)
+    if (world.fsReadDelayMs[path] !== undefined) await clock.sleep(world.fsReadDelayMs[path]!)
     // CP-146: the plugin names its own version from its manifest (`<plugin root>/.claude-plugin/plugin.json`), whatever the root is
     if (path.endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ name: '50arms', version: world.pluginVersion }) } as any
     if (!(path in world.files)) return { deny: `ENOENT: no such file ${path}` } as any

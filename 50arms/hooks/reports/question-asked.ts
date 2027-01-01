@@ -80,9 +80,13 @@ const WAITING = [
 const UNTIL_YOU = /\b(?:until|(?:will|can|ready|I'll|I’ll|we'll|we’ll)\b[^.?!;\n]{0,60}\b(?:once|when)) you(?:(?:'ve| have|’ve) (?:approved|confirmed|decided|answered|given (?:me )?(?:the )?go[- ]?ahead)| (?:approve|confirm|decide|answer|give (?:me )?(?:the )?go[- ]?ahead|say (?:so|yes|the word|go)))\b/i
 
 // What stands right before a wait that is not there (`nothing needs`, `no card is blocked`, `not waiting`, `without waiting`) or is over (`was waiting`). Only filler words may stand between, so
-// `I have not merged it and need your approval` still waits.
-const FILLER = '(?:\\s+(?:is|are|has|have|been|be|being|now|currently|still|yet|left|else|here|more|that|which|actually|really|any|will)|\\s+(?:in|on|of|from|about) (?:this|these|that|the|my)(?: [\\w-]+){1,2}?)*'
-const NO_WAIT = new RegExp(`(?:\\b(?:nothing|nobody|no one|none(?: of (?:it|them|these|this|(?:the|my) [\\w-]+))?|no(?: [\\w-]+){1,2}|not|never|no longer|without|was|were|had)|n['’]t)${FILLER}\\s*$`, 'i')
+// `I have not merged it and need your approval` still waits. A phrase such as `in this card` may stand there only after `nothing`, `none` or `no ...`: `the change that was in this card needs
+// your approval` waits. At most two such phrases, since any number of them takes exponential time on an answer that repeats itself.
+const FILLER = '(?:\\s+(?:is|are|has|have|been|be|being|now|currently|still|yet|left|else|here|more|that|which|actually|really|any|will))*'
+const SCOPE = '\\s+(?:in|on|of|from|about) (?:this|these|that|the|my)(?: [\\w-]+){1,2}?'
+const NONE = '\\b(?:nothing|nobody|no one|none(?: of (?:it|them|these|this|(?:the|my) [\\w-]+))?|no(?: [\\w-]+){1,2})'
+const DENIED = "(?:\\b(?:not|never|no longer|without|was|were|had)|n['’]t)(?: (?:think|believe) (?:this|that|it))?"
+const NO_WAIT = new RegExp(`(?:${NONE}${FILLER}(?:${SCOPE}${FILLER}){0,2}|${DENIED}${FILLER})\\s*$`, 'i')
 
 const waits = (sentence: string): boolean => UNTIL_YOU.test(sentence) || WAITING.some(w => [...sentence.matchAll(w)].some(m => !NO_WAIT.test(sentence.slice(0, m.index))))
 
@@ -163,6 +167,9 @@ export const presenceTurnStarted = (s: PersonPresence, text: string): PersonPres
   const used = s.queued.findLastIndex(q => (q === '' ? text.trim() === '' : lines.includes(`\n${q}\n`)))
   return { ...s, answers: s.next || used >= 0, next: false, queued: s.queued.slice(used + 1) }
 }
+
+// a lookup that outlived the wait of the /clear it began at has ended: what it found stands in for `lost`
+export const presenceRecovered = (s: PersonPresence, found: WroteAt): PersonPresence => (s.wroteAt === 'lost' ? { ...s, wroteAt: found } : s)
 
 // another conversation is resumed in this process: when the person last wrote is looked up in its own history
 export const presenceResumed = (s: PersonPresence): PersonPresence => ({ ...s, wroteAt: null })

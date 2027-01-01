@@ -130,7 +130,7 @@ import { labelOf } from './reports/label'
 import { BRIEFED_CARDS_DEADLINE_MS, BRIEFED_CARDS_PATH, NO_BRIEFS, briefEnded, briefRefsOf, briefResumed, briefSpawned, briefsDropped, cardShapedRefsIn, cardsAmong } from './reports/briefs'
 import type { Briefs, Read } from './reports/briefs'
 import { NO_PERSON_REPORT, PERSON_MESSAGE_PATH, PERSON_REPORT_PREFIX, PERSON_REPORT_WAIT_MS, contextAnswered, contextItems, contextsLeft, personNotToldLine, personMessageOf, personReportKey, personReportRefused, personReportRestored, personReportTaken, personTyped, storedMessageOf } from './reports/person-message'
-import { DIALOG_WAIT_MS, NO_PRESENCE, PERSON_WROTE_PREFIX, QUESTION_PATH, dialogQuestionOf, lastWroteIn, messageAnswered, personSpoke, personWrote, personWroteKey, presenceFound, presenceNoTurn, presenceResumed, presenceTurnStarted, questionNotToldLine, questionOf, questionText, secondsSince, storedWroteAt, timeUnknownLine, voiceWordsAt, wroteAtRecord, type AskedThrough, type PersonPresence } from './reports/question-asked'
+import { DIALOG_WAIT_MS, NO_PRESENCE, PERSON_WROTE_PREFIX, QUESTION_PATH, dialogQuestionOf, lastWroteIn, messageAnswered, personSpoke, personWrote, personWroteKey, presenceFound, presenceNoTurn, presenceRecovered, presenceResumed, presenceTurnStarted, questionNotToldLine, questionOf, questionText, secondsSince, storedWroteAt, timeUnknownLine, voiceWordsAt, wroteAtRecord, type AskedThrough, type PersonPresence, type WroteAt } from './reports/question-asked'
 import type { PersonMessage, PersonReport } from './reports/person-message'
 import type { OwedReason } from './update/session-update'
 import { storeDoor, type StoreCall, type StoreIo } from './store/recover'
@@ -463,6 +463,9 @@ async function restoreCarried($: any, source: unknown): Promise<void> {
   ])
   // the new conversation's transcript does not hold when the person last wrote in the old one
   keepWroteAt($)
+  // a resumed conversation has its own history: what was still being looked up is of another
+  if (source === 'resume') lateWroteAt = null
+  if (lateWroteAt !== null) detach($, 'Finding when you last wrote', takeLateWroteAt($, lateWroteAt))
   // a fresh conversation (or another session taking this one's place) in the same process: what the dashboard shows may have moved while they were in the old one. Loaded from here, so
   // the load and its lock live in the new conversation's $.state, never across the emptying
   detach($, 'Plan refresh', refresh($, true))
@@ -6806,9 +6809,14 @@ const wroteAtKey = async ($: any, conversation?: string): Promise<string> => per
 function keepWroteAt($: any): void {
   const kept = presenceStores.then(async () => {
     const { wroteAt } = await presenceNow($)
-    if (wroteAt === null || wroteAt === 'never') return
+    if (wroteAt === null) return
     const key = await wroteAtKey($)
     const before = await storeOp($, { op: 'get', key })
+    if (wroteAt === 'never') {
+      // never stored, since the next process finds it in the transcript; only a `lost` a late lookup settled is taken back
+      if (storedWroteAt(before) === 'lost') await storeOp($, { op: 'delete', key })
+      return
+    }
     if (storedWroteAt(before) === wroteAt) return
     await storeOp($, { op: 'set', key, value: wroteAtRecord(wroteAt, await $.clock.now()) })
     if (before === undefined || before === null) detach($, 'Cleaning up old records of when you wrote', pruneSessionRecords($, PERSON_WROTE_PREFIX))
@@ -6817,19 +6825,29 @@ function keepWroteAt($: any): void {
   detach($, 'Keeping when you last wrote', kept)
 }
 
-// When the person last wrote: as held, else as the session's earlier process stored it, else as the transcript shows it. Throws when none of the three can say.
-async function lastWroteAt($: any, conversation?: string): Promise<number | 'never'> {
+// The lookup of a /clear that had not ended when its wait was over: what it finds, `lost` when it fails; null when none is under way
+let lateWroteAt: Promise<WroteAt> | null = null
+
+// When the person last wrote, as the session's earlier process stored it, else as the transcript shows it. Throws when neither can say. The path is read first: a slow store must not lead to
+// the transcript of the conversation after this one.
+async function lookUpWroteAt($: any, conversation?: string): Promise<number | 'never' | 'lost'> {
+  const path = await update($, transcript, cur => cur)
+  return storedWroteAt(await storeOp($, { op: 'get', key: await wroteAtKey($, conversation) })) ?? (await wroteAtInTranscript($, path))
+}
+
+// When the person last wrote: as held, else as looked up. Throws when neither can say.
+async function lastWroteAt($: any): Promise<number | 'never'> {
   let { wroteAt } = await presenceNow($)
   if (wroteAt === null) {
-    const found = storedWroteAt(await storeOp($, { op: 'get', key: await wroteAtKey($, conversation) })) ?? (await wroteAtInTranscript($))
+    const found = await lookUpWroteAt($)
     wroteAt = (await update($, personPresence, cur => presenceFound(cur, found))).wroteAt
   }
+  if (wroteAt === 'lost' && lateWroteAt !== null) wroteAt = await lateWroteAt
   if (wroteAt === null || wroteAt === 'lost') throw new Error('it was lost when an earlier conversation of this session was cleared')
   return wroteAt
 }
 
-async function wroteAtInTranscript($: any): Promise<number | 'never'> {
-  const path = await update($, transcript, cur => cur)
+async function wroteAtInTranscript($: any, path: string | null): Promise<number | 'never'> {
   if (path === null) throw new Error('the session has named no transcript')
   try {
     return lastWroteIn(await readWholeFile($, path))
@@ -6838,12 +6856,27 @@ async function wroteAtInTranscript($: any): Promise<number | 'never'> {
   }
 }
 
-// A conversation ends by a /clear, and its transcript and id go with it: a time not looked up yet is looked up now, and one that cannot be found is `lost` for the conversation after it, never `never`
+// A conversation ends by a /clear, and its transcript and id go with it: a time not looked up yet is looked up now, and one that cannot be found is `lost` for the conversation after it, never
+// `never`. A lookup still running after the wait goes on, and what it finds replaces `lost` (`takeLateWroteAt`).
 const WROTE_AT_SETTLE_MS = 3_000
 async function settleWroteAt($: any, conversation: unknown): Promise<void> {
-  const looked = lastWroteAt($, typeof conversation === 'string' ? conversation : undefined).catch(() => undefined)
-  await withinDeadline<unknown>($, WROTE_AT_SETTLE_MS, looked, () => undefined)
-  await update($, personPresence, cur => presenceFound(cur, 'lost'))
+  if ((await presenceNow($)).wroteAt !== null) return
+  lateWroteAt = null
+  const looked: Promise<WroteAt> = lookUpWroteAt($, typeof conversation === 'string' ? conversation : undefined).catch(() => 'lost' as const)
+  const found = await withinDeadline<WroteAt>($, WROTE_AT_SETTLE_MS, looked, () => {
+    lateWroteAt = looked
+    return 'lost'
+  })
+  await update($, personPresence, cur => presenceFound(cur, found))
+}
+
+// Run from the conversation after the /clear, whose state the old one's end emptied
+async function takeLateWroteAt($: any, looked: Promise<WroteAt>): Promise<void> {
+  const found = await looked
+  // a later /clear carries the state on and takes the same lookup again
+  if (lateWroteAt !== looked) return
+  await update($, personPresence, cur => presenceRecovered(cur, found))
+  keepWroteAt($)
 }
 
 // toast: a question the agent asked in its session has not reached 50 Arms, so nobody may ever see it; nothing else on screen says so

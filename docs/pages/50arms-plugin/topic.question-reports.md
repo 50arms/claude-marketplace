@@ -53,6 +53,7 @@ transcript (`user` rows and queued messages of origin kind `human`, and voice wo
 ranges. When it cannot be read nothing is sent, the person is told once, and a dialog opens.
 A `/clear` looks up a time not held yet, for at most 3 s, before the old conversation's transcript goes; one it
 cannot find is kept as `lost`, so a later question is not reported rather than sent as never written.
+A lookup still running after the 3 s goes on, and what it finds replaces `lost`; a question asked before then waits for it.
 A `/resume` looks the time up in the resumed conversation's own history.
 
 ## The answer

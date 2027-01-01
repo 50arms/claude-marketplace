@@ -114,8 +114,20 @@ describe('which final answers ask a person', () => {
       'I went on without waiting for your approval.',
       'I merged it once you approved.',
       'It was waiting for your approval and is merged now.',
+      'None of the open items needs your answer.',
+      "I don't think this needs your approval.",
     ])
       expect(questionOf(answer)).toBeNull()
+  })
+
+  test('a wait after a phrase that only says where something was still counts', () => {
+    for (const answer of ['The change that was in this card still needs your approval.', 'The card that was in the queue is waiting for your approval.']) expect(questionOf(answer)).toBe(answer)
+  })
+
+  test('an answer that repeats itself is read at once', () => {
+    // any number of such phrases took over a minute here, and read it as no wait
+    const answer = `Nothing ${'in the is is '.repeat(30)}needs your approval.`
+    expect(questionOf(answer)).toBe(answer)
   })
 
   test('a wait beside a denial of something else still counts', () => {
@@ -390,6 +402,23 @@ describe('the time since the person last wrote', () => {
     await d.clock.settle()
     await ends($, d)
     expect(reports(d)).toEqual([])
+  })
+
+  test('found only after the /clear stopped waiting for it, is sent with a question asked meanwhile and kept', async ($, on) => {
+    const { d } = await start($, on, { stateSteps: true })
+    const wroteAt = d.clock.now() - 25 * S
+    d.world.files[TRANSCRIPT] = human(wroteAt)
+    d.world.files[CLEARED_TRANSCRIPT] = ''
+    d.world.fsReadDelayMs[TRANSCRIPT] = 5 * S
+    const clearing = engineClears($, d)
+    await d.clock.advance(3 * S)
+    await clearing
+    await ends($, d)
+    expect(reports(d)).toEqual([])
+    await d.clock.advance(2 * S)
+    await d.clock.settle()
+    expect(seconds(d)).toEqual([30])
+    expect(d.stored.get(personWroteKey(d.world.sessionId))).toMatchObject({ wroteAt })
   })
 
   test('is looked up in the history of a conversation that is resumed in the same process', async ($, on) => {
