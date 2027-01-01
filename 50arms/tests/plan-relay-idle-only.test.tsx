@@ -287,6 +287,75 @@ describe('a record meant only for an idle session', () => {
     expect(texts(d)).toEqual([NUDGED])
   })
 
+  // CP-457: 50 Arms counts a nudge as delivered only once the plugin reports that the session was shown it
+  const SHOWN = '/api/plan-sessions/me/nudges/7/shown'
+  const REPORTED = { ...NUDGE, shownReport: SHOWN }
+  const posted = (d: any, path = SHOWN) => d.reports.filter((r: any) => r.method === 'POST' && r.path === path)
+
+  test('CHK-128230: a held nudge that names a shown report has it made once, after its prompt entered the session', async ($, on) => {
+    const d = await started($, on)
+    await push(d, REPORTED)
+    expect(texts(d)).toEqual([])
+    expect(posted(d)).toEqual([])
+    await d.clock.advance(2 * LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+    expect(posted(d)).toHaveLength(1)
+  })
+
+  test('CHK-128231: a nudge dropped for running work never reports itself shown', async ($, on) => {
+    const d = await started($, on)
+    await $.turn.start(START)
+    await push(d, REPORTED)
+    await $.classic.SubagentStart(SUB)
+    await $.turn.complete(TURN)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([])
+    expect(posted(d)).toEqual([])
+  })
+
+  test('CHK-128231: a nudge the session refuses reports itself shown only once a later try is taken', async ($, on) => {
+    const d = await started($, on)
+    d.relay.dropPrompts('busy')
+    await push(d, REPORTED)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(posted(d)).toEqual([])
+    d.relay.acceptPrompts()
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+    expect(posted(d)).toHaveLength(1)
+  })
+
+  test('CHK-128232: a nudge held across a /clear reports itself once shown in the next conversation', async ($, on) => {
+    answerEngineClear(on)
+    const d = await started($, on, () => {}, { stateSteps: true })
+    await $.tool.call(CONNECT_JOB)
+    await $.turn.start(START)
+    await push(d, REPORTED)
+    await $.turn.complete(TURN)
+    await engineClears($, d)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+    expect(posted(d)).toHaveLength(1)
+  })
+
+  test('CHK-128232: a nudge held when the hook module reloads reports itself once shown', async ($, on) => {
+    const d = await started($, on, d => d.seedState('heldNudge', { planId: 23, text: NUDGE.text, holds: 'plan:23', countsFrom: 0, shownReport: SHOWN }))
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+    expect(posted(d)).toHaveLength(1)
+  })
+
+  test('CHK-128232: a newer nudge with the same words that replaces a held one reports only its own path', async ($, on) => {
+    const newer = '/api/plan-sessions/me/nudges/8/shown'
+    const d = await started($, on)
+    await push(d, REPORTED)
+    await push(d, { ...REPORTED, cursor: 'c2', shownReport: newer })
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(texts(d)).toEqual([NUDGED])
+    expect(posted(d)).toEqual([])
+    expect(posted(d, newer)).toHaveLength(1)
+  })
+
   test('only an accepted call on a card, a plan or a connect is one the dashboard is sure to count', () => {
     const counted = (call: object, isOk = true) => isCountedCall({ tool: API, ...call }, isOk)
     expect(counted({ method: 'GET', path: '/api/issues' })).toBe(true)

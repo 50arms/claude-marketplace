@@ -504,7 +504,8 @@ declare module 'claude-code' {
       // the newest record meant only for an idle session, taken from the stream and held until the session has stayed idle for a whole wait of the relay (null: none); a newer one replaces it.
       // `holds` is what the session held as it came (the role key: `card:<id>`, `plan:<id>` or `none`); it is submitted only while the session's row still holds the same.
       // `countsFrom` (epoch ms): a call the session makes from then on is sure to be counted by the dashboard after it decided this record, so it outdates the record, which is dropped.
-      heldNudge: { planId: number | null; text: string; holds: string; countsFrom: number } | null
+      // `shownReport`: the dashboard path to POST once this record was shown to the session (absent: it names none); a dropped record makes no report.
+      heldNudge: { planId: number | null; text: string; holds: string; countsFrom: number; shownReport?: string } | null
       // the newest ask of the dispatch queue to this ready agent, taken from the stream and held until the session is idle (null: none); it is submitted only while 50 Arms still names `card` as the session's standing ask.
       heldAsk: { planId: number | null; cursor: string; text: string; card: string } | null
       // when (epoch ms) the session or a sub-agent of it last called 50 Arms, the plugin's own calls left out (null: no call yet).

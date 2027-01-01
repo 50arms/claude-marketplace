@@ -273,7 +273,8 @@ const shownReportsOwed = atom({ plugin: '50arms', key: 'shownReportsOwed' } as c
 // the held idle-only record, with what the session held as it came (`holds`, the role key): it names that job, so it is submitted only while the session's row still holds the same (submitHeldNudge)
 const heldNudge = atom({ plugin: '50arms', key: 'heldNudge' } as const, null as HeldNudge | null)
 // `countsFrom`: a call of the session made from then on is one the dashboard is sure to count after it decided the nudge (dropOutdatedNudge)
-type HeldNudge = { planId: number | null; text: string; holds: string; countsFrom: number }
+// `shownReport`: the record's own, made once its prompt entered the session; a nudge that is dropped makes none
+type HeldNudge = { planId: number | null; text: string; holds: string; countsFrom: number; shownReport?: string }
 // the held ask of the dispatch queue (relay/ask.ts)
 const heldAsk = atom({ plugin: '50arms', key: 'heldAsk' } as const, null as HeldAsk | null)
 // when the session or a sub-agent of it last called 50 Arms (the call's start, then its answer), the plugin's own calls left out; null before the first
@@ -3904,7 +3905,7 @@ async function holdNudge($: any, next: Queued): Promise<void> {
   const now = await $.clock.now()
   // the calls before this process's first are not known, so one can have been made just now
   const lastCallAt = (await read($, lastModelCallAt)) ?? now
-  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text, holds, countsFrom: Math.max(now, lastCallAt + COUNTED_AGAIN_MS) }))
+  await update($, heldNudge, () => ({ planId: next.planId, text: next.event.text, holds, countsFrom: Math.max(now, lastCallAt + COUNTED_AGAIN_MS), ...(next.event.shownReport === undefined ? {} : { shownReport: next.event.shownReport }) }))
 }
 
 // The session worked while the nudge was held, so what it says is outdated: the dashboard decides a new one by itself once the session has stopped again. It does so for a held queued job only after a
@@ -3951,7 +3952,7 @@ async function lookAtHeldNudge($: any, run: RelayRun): Promise<void> {
 async function takeHeldNudge($: any, nudge: HeldNudge): Promise<boolean> {
   let isTaken = false
   await update($, heldNudge, cur => {
-    isTaken = cur !== null && cur.text === nudge.text && cur.countsFrom === nudge.countsFrom
+    isTaken = cur !== null && cur.text === nudge.text && cur.countsFrom === nudge.countsFrom && cur.shownReport === nudge.shownReport
     return isTaken ? null : cur
   })
   return isTaken
@@ -3967,7 +3968,7 @@ async function submitHeldNudge($: any, nudge: HeldNudge): Promise<void> {
   // a turn that began during the read would put the prompt behind it, out of the plugin's reach: the nudge waits for that turn's end and is judged again
   if (isStillHeld && (await read($, turn)).isRunning) return
   if (!(await takeHeldNudge($, nudge)) || !isStillHeld) return
-  const failure = await submitEvent(relayLine(nudge.text))
+  const failure = await (await issueLine($, relayLine(nudge.text), false, undefined, nudge.shownReport)).done
   if (failure === null) return
   await update($, heldNudge, cur => cur ?? nudge)
   // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell

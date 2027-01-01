@@ -268,6 +268,10 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
 - The nudge stays in `heldNudge` while `submitHeldNudge` reads what the session holds, and
   is taken out only as its prompt is submitted. A turn that starts during that read keeps
   it held, so it never queues behind a turn that can outdate it.
+- **A held nudge reports being shown (CP-457).** The atom keeps the record's `shownReport`, and
+  the report is made once the nudge's prompt entered the session ("The report that a record was
+  shown"). A dropped nudge reports nothing, one the session refused reports only when a later try
+  is taken, and a newer nudge that replaces a held one reports only its own path.
 - **Why a whole wait, and why never earlier:** a submitted prompt is out of the plugin's
   reach (the engine does not run the plugin's own `prompt.submit` hook on it, EV-1145), and
   a prompt already queued at a turn's end enters only after the relay's first short wait
@@ -366,15 +370,16 @@ session meanwhile.
   unread notes entered. A sub-agent's tool result shows the main agent nothing, and a turn the
   person aborted shows nothing either.
 - **A prompt** is shown when its submit settles with no refusal. A refused one is issued again and
-  reported then. A re-send the relay drops as already issued is never reported.
+  reported then. A re-send the relay drops as already issued is never reported, nor is a held nudge
+  that is dropped.
 - The turn state keeps each pending note's path beside its uuid (`shownReports`), and the outbox
-  atom keeps the path of a record not delivered yet.
+  atom keeps the path of a record not delivered yet, as the `heldNudge` atom does for a held nudge.
 - A report is owed in the `shownReportsOwed` atom until 50 Arms answers it, whatever the
   `outcome`. A failure is tried again after `reportWaitMs`, a reload and a plan load send what is
   owed, and a refusal no retry changes drops it with a toast. The send is detached, so no tool call
   or delivery waits for it.
 - Code: `hooks/reports/shown.ts`, and `reportShown` / `sendShownReports` in `register.tsx`. Tests:
-  `plan-relay-delivery.test.tsx`.
+  `plan-relay-delivery.test.tsx`; a held nudge's: `plan-relay-idle-only.test.tsx`.
 
 ## The shared worker core (CP-407)
 
