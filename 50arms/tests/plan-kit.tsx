@@ -741,6 +741,10 @@ export function dashboard(
     permissionPrompts: [] as { open_since: string | null; reported_at: string }[],
     permissionPromptStored: null as { open_since: string | null; reported_at: string } | null,
     // CP-366: each report of what the session's person typed (POST /api/plan-sessions/me/person-message) that reached the stand-in, taken or refused, in order
+    // each report of a question the session asked (POST /api/plan-sessions/me/question-asked) that reached the stand-in, and what it answers; a `reportReplies` entry for the route answers
+    // an error, the engine's refusal or a delay
+    questionReports: [] as { body: any; background: unknown }[],
+    questionAnswer: { asked_in_wrong_place: false, text: null } as { asked_in_wrong_place: boolean; text: string | null },
     personMessages: [] as string[],
     // those of them the stand-in took
     personMessagesTaken: [] as string[],
@@ -1498,6 +1502,16 @@ export function dashboard(
       if (world.permissionPromptStored !== null && Date.parse(e.args.body.reported_at) <= Date.parse(world.permissionPromptStored.reported_at)) return { value: reply({ outcome: 'stale' }) }
       world.permissionPromptStored = e.args.body
       return { value: reply({ outcome: e.args.body.open_since === null ? 'cleared' : 'recorded' }) }
+    }
+    if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/question-asked') {
+      if (notConnected()) return { deny: '$.mcp.call: no connected MCP tool "50arms_api" on a server named "plugin:50arms:platform"' }
+      if (world.signedOut !== null) return { value: { content: [{ type: 'text', text: world.signedOut === 'revoked' ? KEY_REVOKED_HALT : world.signedOut === 'lapsed' ? KEY_LAPSED_HALT : SIGN_IN_HALT }], isError: true } }
+      world.questionReports.push({ body: e.args.body, background: e.args.background })
+      const over = world.reportReplies['POST /api/plan-sessions/me/question-asked']
+      if (over?.delayMs !== undefined) await clock.sleep(over.delayMs)
+      if (over?.deny !== undefined) return { deny: over.deny }
+      if (over?.status !== undefined) return { value: reply(over.body ?? { error: 'question boom' }, over.status) }
+      return { value: reply(world.questionAnswer) }
     }
     // CP-366: the report of what the person typed; a `reportReplies` entry for the route answers an error or a delay, and a session with no key is answered its sign-in halt, which reaches no dashboard
     if (e.server === SERVER && e.tool === '50arms_api' && e.args.method === 'POST' && e.args.path === '/api/plan-sessions/me/person-message') {

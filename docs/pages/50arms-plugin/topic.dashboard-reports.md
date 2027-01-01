@@ -269,6 +269,11 @@ and only its agent passes on a card, while it judges its person's conversation a
   out with the load that follows the sign-in; no `session_connect` names it.
 - Tests: `50arms/tests/person-message.test.tsx`.
 
+### A question asked in the session (CP-450)
+
+A question the main agent asks its person is reported too, and the answer can hand the agent a message
+(`topic.question-reports`).
+
 ### The agent pause and the background call
 
 The server ends the pause on any request carrying the session header to a card or

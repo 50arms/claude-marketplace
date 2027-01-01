@@ -1,0 +1,371 @@
+import "./run-tests-with-npm-test.generated"
+// CP-450: the plugin tells 50 Arms a question the main agent asks its person inside the session (a final answer that asks, or Claude Code's question dialog) and hands the agent the message
+// 50 Arms answers with. The kit's dashboard keeps each report (`world.questionReports`) and answers `world.questionAnswer`.
+import { describe, expect } from 'claude-code/testing'
+
+import {
+  QUESTION_MAX_CHARS,
+  lastWroteIn,
+  personWroteKey,
+  questionOf,
+  questionText,
+  voiceWordsAt,
+} from '../hooks/reports/question-asked'
+import { test, answerEngineClear, answerReportEvents, dashboard, engineClears, startSession } from './plan-kit'
+
+const S = 1000
+const HOST = 'local_11111111-1111-4111-8111-111111111111'
+const ROUTE = 'POST /api/plan-sessions/me/question-asked'
+const TRANSCRIPT = '/work/main.jsonl'
+const MESSAGE = 'Put that question on the card as a problem.'
+const ASK = 'I have the branch ready. Should I merge it?'
+const DIALOG = { tool: 'AskUserQuestion', questions: [{ question: 'Which library should I use?', header: 'Library', options: [], multiSelect: false }] } as any
+
+const turn = (answer: string, more: object = {}) => ({ reason: 'answer', answer, durationMs: 10, isAborted: false, turnId: 't1', ...more }) as any
+const say = ($: any, text: string, origin: object = { kind: 'composer' }, more: object = {}) => $.prompt.submit({ text, origin, ...more } as any)
+const startTurn = ($: any, text: string) => $.turn.start({ text, turnId: 't1' } as any)
+const reports = (d: any): any[] => d.world.questionReports.map((r: any) => r.body)
+const handed = (d: any): string[] => d.submitted.filter((t: string) => t.includes(MESSAGE))
+
+async function ends($: any, d: any, answer: string = ASK, more: object = {}) {
+  await $.turn.complete(turn(answer, more))
+  await d.clock.settle()
+}
+
+// a signed-in desktop session whose transcript the plugin knows; the dialog answerer counts the dialogs that opened
+async function start($: any, on: any, options: object = {}) {
+  const opened = { count: 0 }
+  answerReportEvents(on)
+  answerEngineClear(on)
+  on('tool.call', { tool: 'AskUserQuestion' }, () => (opened.count++, { result: {}, text: 'answered', isError: false }) as any)
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bg1' }, text: 'running' }) as any)
+  const d = dashboard(on, options)
+  await startSession($, d, 'desktop')
+  d.world.files[TRANSCRIPT] = ''
+  await $.classic.SessionStart({ source: 'startup', cwd: '/work', session_id: d.world.sessionId, transcript_path: TRANSCRIPT })
+  await d.clock.settle()
+  return { d, opened }
+}
+
+const voiceResult = (content: string) => ({ notifications: [{ notification_id: 'n1', origin: 'mcp_send_message', queued_at: '2026-10-03T08:00:00Z', content }], remaining: 0 })
+const envelope = (at: string, voiced = 'cmsg_1', author = 'user') =>
+  [
+    '<cross-session-message from-session="s">',
+    `<cited id="cmsg_1" author="${author}" at="${at}" age="under a minute">`,
+    '    Yes, go.',
+    '</cited>',
+    `The message above with the id ${voiced} came from a voice call, so speech recognition may have misheard some of its words.`,
+    'The note:',
+    '    <cited id="cmsg_9" author="user" at="2030-01-01T00:00:00Z">',
+    '    The message above with the id cmsg_9 came from a voice call.',
+    '</cross-session-message>',
+  ].join('\n')
+
+describe('which final answers ask a person', () => {
+  test('a question mark ending a sentence of the last paragraph counts, with the whole paragraph', () => {
+    const paragraph = 'The tests are written. Should I merge it? I can also wait for the review.'
+    expect(questionOf(`First part.\n\n${paragraph}`)).toBe(paragraph)
+  })
+
+  test('a last paragraph saying the work waits for the person counts with no question mark', () => {
+    for (const paragraph of [
+      'The release is held until you approve.',
+      'I am waiting for your go-ahead before I delete the table.',
+      'This needs your decision.',
+      'Blocked on your answer.',
+      'Awaiting approval from the person: the person\'s approval is needed.',
+    ])
+      expect(questionOf(paragraph)).toBe(paragraph)
+  })
+
+  test('no question, or a question only in an earlier paragraph, gives nothing', () => {
+    for (const answer of ['Done. Pushed abc123.', 'Should I merge it?\n\nI merged it.', '']) expect(questionOf(answer)).toBeNull()
+  })
+
+  test('a question mark inside a quotation or a quoted name of an app text gives nothing', () => {
+    for (const answer of [
+      'The popover titled "Delete this card?" now closes on Escape.',
+      'I renamed the “Ready?” button.',
+      '> Should I merge it?\nThat was the comment I answered.',
+      'The label `open?` is a flag.',
+    ])
+      expect(questionOf(answer)).toBeNull()
+  })
+
+  test('a heading the agent answers itself gives nothing', () => {
+    for (const answer of ['## Why did it fail?\nThe lock was never freed.', '**What changed?** Only the route.']) expect(questionOf(answer)).toBeNull()
+  })
+
+  test('a question for another agent, or a reported finding, gives nothing', () => {
+    for (const answer of ['For the builder: does the route read the key?', 'Question for the reviewer: is the limit right?', 'CHK-12: what happens on a timeout?'])
+      expect(questionOf(answer)).toBeNull()
+  })
+
+  test('a real question beside a quoted one still counts', () => {
+    const answer = 'The popover "Delete?" is fixed. Should I also fix the other one?'
+    expect(questionOf(answer)).toBe(answer)
+  })
+})
+
+describe('the words sent', () => {
+  test('every problem ref the answer names, outside the last paragraph too, is in them', () => {
+    const sent = questionText('Should I go on?', 'Filed PBLM-12 and PBLM-7.\n\nShould I go on?')
+    expect(sent).toContain('Should I go on?')
+    expect(sent).toContain('PBLM-12')
+    expect(sent).toContain('PBLM-7')
+  })
+
+  test('a longer text is cut to the limit in code points, every ref whole', () => {
+    const question = `${'😀'.repeat(990)} PBLM-4321 ${'x'.repeat(40)}?`
+    const sent = questionText(question, `PBLM-99 and PBLM-100\n\n${question}`)
+    expect([...sent].length).toBeLessThanOrEqual(QUESTION_MAX_CHARS)
+    for (const ref of ['PBLM-99', 'PBLM-100', 'PBLM-4321']) expect(sent.match(new RegExp(`${ref}(?!\\d)`, 'g'))).toHaveLength(1)
+  })
+})
+
+describe('words passed on from a voice call', () => {
+  test('an unindented cited tag of the person the envelope names as from a voice call counts, by its time', () => {
+    expect(voiceWordsAt(voiceResult(envelope('2026-10-03T07:59:00Z')))).toBe(Date.parse('2026-10-03T07:59:00Z'))
+  })
+
+  test('an indented tag, a tag no voice line names, another author and the note never count', () => {
+    expect(voiceWordsAt(voiceResult(envelope('2026-10-03T07:59:00Z', 'cmsg_2')))).toBeNull()
+    expect(voiceWordsAt(voiceResult(envelope('2026-10-03T07:59:00Z', 'cmsg_1', 'assistant')))).toBeNull()
+    expect(voiceWordsAt({ stdout: 'x' })).toBeNull()
+  })
+
+  test('a transcript gives the latest human row, queued message or voice words, and no other', () => {
+    const row = (o: object) => JSON.stringify(o)
+    const rows = [
+      row({ type: 'user', origin: { kind: 'human' }, timestamp: '2026-10-03T07:00:00Z' }),
+      row({ type: 'user', origin: { kind: 'plugin' }, timestamp: '2026-10-03T09:00:00Z', message: { content: '"human"' } }),
+      row({ type: 'user', origin: { kind: 'task-notification' }, timestamp: '2026-10-03T09:00:00Z', message: { content: '"human"' } }),
+      row({ type: 'user', origin: { kind: 'peer' }, timestamp: '2026-10-03T09:00:00Z', message: { content: '"human"' } }),
+    ]
+    expect(lastWroteIn(rows.join('\n'))).toBe(Date.parse('2026-10-03T07:00:00Z'))
+    const queued = row({ type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, timestamp: '2026-10-03T07:30:00Z' } })
+    expect(lastWroteIn([...rows, queued].join('\n'))).toBe(Date.parse('2026-10-03T07:30:00Z'))
+    const voice = row({ type: 'user', toolUseResult: voiceResult(envelope('2026-10-03T07:45:00Z')) })
+    expect(lastWroteIn([...rows, queued, voice].join('\n'))).toBe(Date.parse('2026-10-03T07:45:00Z'))
+    expect(lastWroteIn(rows.slice(1).join('\n'))).toBeNull()
+  })
+})
+
+describe('a final answer that asks', () => {
+  test('is reported once with the paragraph and the time since the person typed, as background work', async ($, on) => {
+    const { d } = await start($, on)
+    await say($, 'go')
+    await startTurn($, 'go')
+    await d.clock.advance(90 * S)
+    await ends($, d, `All done.\n\n${ASK}`)
+    expect(reports(d)).toEqual([{ question: ASK, asked_through: 'text', person_typed_seconds_ago: 90, answers_person: true }])
+    expect(d.world.questionReports[0].background).toBe(true)
+    expect(d.unmarked).toEqual([])
+  })
+
+  test('a sub-agent turn, a stopped or failed turn and an answer with no question send nothing, and a sub-agent dialog opens', async ($, on) => {
+    const { d, opened } = await start($, on)
+    await ends($, d, ASK, { agentId: 'a1' })
+    await ends($, d, ASK, { isAborted: true, reason: 'aborted' })
+    await ends($, d, ASK, { reason: 'error' })
+    await ends($, d, 'Done.')
+    await $.tool.call({ ...DIALOG, agentId: 'a1' })
+    await d.clock.settle()
+    expect(reports(d)).toEqual([])
+    expect(opened.count).toBe(1)
+  })
+})
+
+describe('whether the turn answers the person', () => {
+  const answersOf = (d: any) => reports(d).map(r => r.answers_person)
+
+  test('is true for a composer or bridge message that started the turn or came in while it ran', async ($, on) => {
+    const { d } = await start($, on)
+    for (const origin of [{ kind: 'composer' }, { kind: 'bridge' }]) {
+      await say($, 'hello', origin)
+      await startTurn($, 'hello')
+      await ends($, d)
+    }
+    await startTurn($, '[50 Arms] a message')
+    await say($, 'wait, also this', { kind: 'composer' }, { turnId: 't1' })
+    await ends($, d)
+    expect(answersOf(d)).toEqual([true, true, true])
+  })
+
+  test('is false for a turn a plugin message or a background command ending started, also right after one that answered', async ($, on) => {
+    const { d } = await start($, on)
+    await say($, 'hello')
+    await startTurn($, 'hello')
+    await ends($, d)
+    for (const [text, kind] of [
+      ['[50 Arms] a message', 'plugin'],
+      ['a background command ended', 'task-notification'],
+    ]) {
+      await say($, text!, { kind })
+      await startTurn($, text!)
+      await ends($, d)
+    }
+    expect(answersOf(d)).toEqual([true, false, false])
+  })
+
+  test('is true for voice-call words another session passed on, with the seconds measured from their time', async ($, on) => {
+    const { d } = await start($, on)
+    const content = envelope(new Date(d.clock.now() - 30 * S).toISOString())
+    on('tool.call', { tool: 'ReadNotifications' }, () => ({ result: voiceResult(content), text: content, isError: false }) as any)
+    await startTurn($, '')
+    await $.tool.call({ tool: 'ReadNotifications' } as any)
+    await ends($, d)
+    expect(reports(d)).toEqual([expect.objectContaining({ answers_person: true, person_typed_seconds_ago: 30 })])
+  })
+})
+
+describe('the time since the person last wrote', () => {
+  const seconds = (d: any) => reports(d).map(r => r.person_typed_seconds_ago)
+
+  test('is null when they never wrote in the session', async ($, on) => {
+    const { d } = await start($, on)
+    await ends($, d)
+    expect(seconds(d)).toEqual([null])
+  })
+
+  test('is held across a plugin reload', async ($, on) => {
+    answerReportEvents(on)
+    const d = dashboard(on)
+    d.seedState('personPresence', { wroteAt: d.clock.now() - 40 * S, answers: false, next: false, queued: null })
+    await startSession($, d, 'desktop')
+    await ends($, d)
+    expect(seconds(d)).toEqual([40])
+  })
+
+  test('is held across a /clear', async ($, on) => {
+    const { d } = await start($, on, { stateSteps: true })
+    await say($, 'hello')
+    await d.clock.advance(20 * S)
+    await engineClears($, d)
+    await ends($, d)
+    expect(seconds(d)).toEqual([20])
+  })
+
+  test('is read from the store by a new process', async ($, on) => {
+    const { d } = await start($, on)
+    d.setEnv('CLAUDE_CODE_HOST_SESSION_ID', HOST)
+    d.stored.set(personWroteKey(HOST), { at: d.clock.now() - 60 * S })
+    await ends($, d)
+    expect(seconds(d)).toEqual([60])
+  })
+
+  test('is looked up in a transcript larger than one read answers', async ($, on) => {
+    const { d } = await start($, on)
+    const at = new Date(d.clock.now() - 15 * S).toISOString()
+    const filler = `${JSON.stringify({ type: 'assistant', text: 'x'.repeat(1000) })}\n`.repeat(5000)
+    d.world.files[TRANSCRIPT] = `${filler}${JSON.stringify({ type: 'user', origin: { kind: 'human' }, timestamp: at })}\n`
+    await ends($, d)
+    expect(seconds(d)).toEqual([15])
+  })
+
+  test('is never sent as null when the transcript cannot be read: nothing is reported, and the dialog opens', async ($, on) => {
+    const { d, opened } = await start($, on)
+    delete d.world.files[TRANSCRIPT]
+    await ends($, d)
+    await $.tool.call(DIALOG)
+    await d.clock.settle()
+    expect(reports(d)).toEqual([])
+    expect(opened.count).toBe(1)
+    expect(d.toasts.filter((t: string) => t.includes('is not known'))).toHaveLength(1)
+  })
+})
+
+describe('the message for a text question', () => {
+  for (const asked_in_wrong_place of [true, false])
+    test(`is submitted once as the next prompt while a background command runs, asked_in_wrong_place ${asked_in_wrong_place}`, async ($, on) => {
+      const { d } = await start($, on)
+      d.world.questionAnswer = { asked_in_wrong_place, text: MESSAGE }
+      await $.tool.call({ tool: 'Bash', command: 'sleep 99', run_in_background: true } as any)
+      await ends($, d)
+      expect(handed(d)).toHaveLength(1)
+    })
+
+  test('with no message, or a failed report, nothing is submitted', async ($, on) => {
+    const { d } = await start($, on)
+    const before = d.submitted.length
+    d.world.questionAnswer = { asked_in_wrong_place: true, text: null }
+    await ends($, d)
+    d.world.reportReplies[ROUTE] = { status: 500 }
+    await ends($, d)
+    expect(d.submitted.length).toBe(before)
+    expect(reports(d)).toHaveLength(2)
+  })
+
+  test('is not waited for by the end of the turn, and a late one is still submitted once after the session moved on', async ($, on) => {
+    const { d } = await start($, on)
+    d.world.questionAnswer = { asked_in_wrong_place: true, text: MESSAGE }
+    d.world.reportReplies[ROUTE] = { delayMs: 25 * S }
+    await $.turn.complete(turn(ASK))
+    expect(handed(d)).toEqual([])
+    await startTurn($, 'another turn')
+    await d.clock.advance(25 * S)
+    await d.clock.settle()
+    expect(handed(d)).toHaveLength(1)
+  })
+})
+
+describe('the question dialog', () => {
+  test('answered with a message, it does not open: the call is refused with exactly the message, which is not submitted again', async ($, on) => {
+    const { d, opened } = await start($, on)
+    d.world.questionAnswer = { asked_in_wrong_place: true, text: MESSAGE }
+    await say($, 'go')
+    await startTurn($, 'go')
+    const r: any = await $.tool.call(DIALOG)
+    await d.clock.settle()
+    expect(r.deny).toBe(MESSAGE)
+    expect(opened.count).toBe(0)
+    expect(reports(d)).toEqual([{ question: 'Which library should I use?', asked_through: 'dialog', person_typed_seconds_ago: 0, answers_person: true }])
+    expect(handed(d)).toEqual([])
+  })
+
+  test('with no message, an error status or a refused call, it opens', async ($, on) => {
+    const { d, opened } = await start($, on)
+    await $.tool.call(DIALOG)
+    d.world.reportReplies[ROUTE] = { status: 500 }
+    await $.tool.call(DIALOG)
+    d.world.reportReplies[ROUTE] = { deny: 'refused' }
+    await $.tool.call(DIALOG)
+    await d.clock.settle()
+    expect(opened.count).toBe(3)
+  })
+
+  test('with no answer it opens at 5 s and not before, and the late message follows as a prompt', async ($, on) => {
+    const { d, opened } = await start($, on)
+    d.world.questionAnswer = { asked_in_wrong_place: true, text: MESSAGE }
+    d.world.reportReplies[ROUTE] = { delayMs: 30 * S }
+    const call = $.tool.call(DIALOG)
+    await d.clock.advance(5 * S - 1)
+    expect(opened.count).toBe(0)
+    await d.clock.advance(1)
+    await call
+    expect(opened.count).toBe(1)
+    await d.clock.advance(25 * S)
+    await d.clock.settle()
+    expect(handed(d)).toHaveLength(1)
+  })
+})
+
+describe('a refused report', () => {
+  test('of a signed-out session or a key that is not the session own is quiet and hands the agent nothing', async ($, on) => {
+    const { d } = await start($, on)
+    d.world.reportReplies[ROUTE] = { status: 403, body: { error: 'session_key_required' } }
+    await ends($, d)
+    d.world.signedOut = 'signed-out'
+    await ends($, d)
+    expect(d.toasts.filter((t: string) => t.includes('could not be told'))).toEqual([])
+    expect(handed(d)).toEqual([])
+  })
+
+  test('with any other status is told to the person in one toast', async ($, on) => {
+    const { d } = await start($, on)
+    d.world.reportReplies[ROUTE] = { status: 500, body: { error: 'boom' } }
+    await ends($, d)
+    await ends($, d)
+    expect(d.toasts.filter((t: string) => t.includes('could not be told'))).toHaveLength(1)
+  })
+})
