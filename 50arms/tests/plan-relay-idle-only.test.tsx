@@ -291,14 +291,56 @@ describe('a record meant only for an idle session', () => {
   const SHOWN = '/api/plan-sessions/me/pacing-tickets/7/shown'
   const REPORTED = { ...NUDGE, shownReport: SHOWN }
   const posted = (d: any, path = SHOWN) => d.reports.filter((r: any) => r.method === 'POST' && r.path === path)
+  const TURN_REPORT = 'PUT /api/plan-sessions/me/turn-activity'
+  // the turn the nudge's prompt begins, as the session raises it
+  const nudgeTurnStarts = async ($: any, d: any) => {
+    await $.turn.start({ text: NUDGED, turnId: 't2' } as any)
+    await d.clock.settle()
+  }
 
   test('CHK-128230: a held nudge that names a shown report has it made once, after its prompt entered the session', async ($, on) => {
     const d = await started($, on)
     await push(d, REPORTED)
     expect(texts(d)).toEqual([])
     expect(posted(d)).toEqual([])
-    await d.clock.advance(2 * LONG_IDLE_MS)
+    await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
+    await nudgeTurnStarts($, d)
+    await d.clock.advance(LONG_IDLE_MS)
+    expect(posted(d)).toHaveLength(1)
+  })
+
+  for (const order of ['before', 'after'] as const) {
+    test(`CHK-128262: a shown nudge is reported only once the start of its own turn was tried, when the turn starts ${order} the prompt settles`, async ($, on) => {
+      const d = await started($, on)
+      d.world.reportReplies[TURN_REPORT] = { delayMs: 5_000 }
+      const held = order === 'before' ? d.relay.holdPrompts() : null
+      await push(d, REPORTED)
+      await d.clock.advance(LONG_IDLE_MS)
+      await nudgeTurnStarts($, d)
+      held?.release()
+      await d.clock.settle()
+      expect(texts(d)).toEqual([NUDGED])
+      expect(d.turnActivity.at(-1)).toMatchObject({ activity: 'in_turn' })
+      expect(posted(d)).toEqual([])
+      await d.clock.advance(5_000)
+      expect(posted(d)).toHaveLength(1)
+    })
+  }
+
+  test('CHK-128262: a start report that fails does not hold the shown report back', async ($, on) => {
+    const d = await started($, on)
+    d.world.reportReplies[TURN_REPORT] = { status: 503 }
+    await push(d, REPORTED)
+    await d.clock.advance(LONG_IDLE_MS)
+    await nudgeTurnStarts($, d)
+    expect(posted(d)).toHaveLength(1)
+  })
+
+  test('a shown nudge whose turn the session never starts is still reported', async ($, on) => {
+    const d = await started($, on)
+    await push(d, REPORTED)
+    await d.clock.advance(2 * LONG_IDLE_MS)
     expect(posted(d)).toHaveLength(1)
   })
 
@@ -322,6 +364,7 @@ describe('a record meant only for an idle session', () => {
     d.relay.acceptPrompts()
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
+    await nudgeTurnStarts($, d)
     expect(posted(d)).toHaveLength(1)
   })
 
@@ -335,6 +378,7 @@ describe('a record meant only for an idle session', () => {
     await engineClears($, d)
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
+    await nudgeTurnStarts($, d)
     expect(posted(d)).toHaveLength(1)
   })
 
@@ -342,6 +386,7 @@ describe('a record meant only for an idle session', () => {
     const d = await started($, on, d => d.seedState('heldNudge', { planId: 23, text: NUDGE.text, holds: 'plan:23', countsFrom: 0, shownReport: SHOWN }))
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
+    await nudgeTurnStarts($, d)
     expect(posted(d)).toHaveLength(1)
   })
 
@@ -352,6 +397,7 @@ describe('a record meant only for an idle session', () => {
     await push(d, { ...REPORTED, cursor: 'c2', shownReport: newer })
     await d.clock.advance(LONG_IDLE_MS)
     expect(texts(d)).toEqual([NUDGED])
+    await nudgeTurnStarts($, d)
     expect(posted(d)).toEqual([])
     expect(posted(d, newer)).toHaveLength(1)
   })

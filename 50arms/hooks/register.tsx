@@ -3664,7 +3664,7 @@ async function issueEvent($: any, event: RelayEvent): Promise<SubmitCall> {
   return issueLine($, relayLine(event.text), useActiveTurn(event.urgent, (await read($, turn)).isRunning), event.askCard, event.shownReport)
 }
 
-// One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown goes through this one note-or-prompt choice, so the report that a line was shown (`shownReport`, the path the record names) starts here, on both paths: a note's once a tool result or a later request carried it, a prompt's once it entered the session. Resolves as soon as the engine call has been made, as `issueEvent` does.
+// One line into the session, as a note in the running turn (`asNote`, the core's `useActiveTurn`) or as a prompt. Every line a person's session is shown, but a held nudge (submitHeldNudge), goes through this one note-or-prompt choice, so the report that a line was shown (`shownReport`, the path the record names) starts here, on both paths: a note's once a tool result or a later request carried it, a prompt's once it entered the session. Resolves as soon as the engine call has been made, as `issueEvent` does.
 async function issueLine($: any, line: string, asNote: boolean, askCard?: string, shownReport?: string): Promise<SubmitCall> {
   if (asNote) return { done: appendTrackedNote($, line, askCard, shownReport) }
   const call = await handToCourier(line)
@@ -3968,11 +3968,37 @@ async function submitHeldNudge($: any, nudge: HeldNudge): Promise<void> {
   // a turn that began during the read would put the prompt behind it, out of the plugin's reach: the nudge waits for that turn's end and is judged again
   if (isStillHeld && (await read($, turn)).isRunning) return
   if (!(await takeHeldNudge($, nudge)) || !isStillHeld) return
-  const failure = await (await issueLine($, relayLine(nudge.text), false, undefined, nudge.shownReport)).done
-  if (failure === null) return
+  const line = relayLine(nudge.text)
+  // listened for before the prompt is submitted: the session can raise the turn's start before the submit settles
+  const begun = nudge.shownReport === undefined ? null : listenForNudgeTurn(line)
+  const failure = await submitEvent(line)
+  if (failure === null) {
+    if (begun !== null) await reportShownAfterTurnStart($, nudge.shownReport!, begun.startTried)
+    return
+  }
+  begun?.stop()
   await update($, heldNudge, cur => cur ?? nudge)
   // a Stop refuses every plugin prompt until the person writes: their own doing, and nothing to tell
   if (!heldForInput(failure)) $.ui.toast(`Nudge not delivered, tried again: ${failure}`.slice(0, TOAST_ERROR_MAX))
+}
+
+// The nudges handed to the session whose turn's start has not been reported yet: the prompt's line, and what hears that the plugin tried to report the start of the turn it began.
+type NudgeTurn = { line: string; startTried: () => void }
+let nudgeTurns: NudgeTurn[] = []
+
+function listenForNudgeTurn(line: string): { startTried: Promise<void>; stop: () => void } {
+  let startTried = () => {}
+  const tried = new Promise<void>(resolve => (startTried = resolve))
+  const listening: NudgeTurn = { line, startTried }
+  nudgeTurns.push(listening)
+  return { startTried: tried, stop: () => void (nudgeTurns = nudgeTurns.filter(n => n !== listening)) }
+}
+
+// The nudges the main turn that begins with `text` was begun by (a turn can begin from several queued prompts put together), taken off the list.
+function nudgesBegunBy(text: string): NudgeTurn[] {
+  const begun = nudgeTurns.filter(n => text.includes(n.line))
+  nudgeTurns = nudgeTurns.filter(n => !begun.includes(n))
+  return begun
 }
 
 // Whether a wait of the relay, a short one included, has ended with an ask held and the session idle, and no turn started since: a prompt queued ahead of the ask has had the time to start its turn.
@@ -7267,7 +7293,8 @@ async function onTurnStart($: any, e: any, next: any) {
   if (keepalivePlan !== null && since !== null && now >= since + KEEPALIVE_GIVE_UP_MS) detach($, 'Plan tab re-check', recheckTab($))
   await update($, turn, () => turnStarted())
   turnBeginning = null
-  await reportTurnActivity($, 'in_turn')
+  const begun = nudgesBegunBy(String(e.text ?? ''))
+  await reportTurnActivity($, 'in_turn', false, () => begun.forEach(n => n.startTried()))
   await syncCompaction($, { start: false })
   await syncTitleOnTurn($)
   return next(e)
@@ -7842,14 +7869,15 @@ async function report($: any, what: string, method: string, path: string, body: 
 // the session's activity (idle, in a turn, compacting) and when it began: 50 Arms decides by it whether the agent has something to do, and the dashboard's Comments drawer shows it. The newest word is owed
 // (`turnReport`) until 50 Arms takes it or a newer one replaces it, and no event waits on its sending. `connected`: a connect just landed, so the session has a row whatever the view says.
 const TURN_TASK = '50 Arms turn activity report'
-// the word on its way, by its start; `askedAgain`: a send of the same word was asked for meanwhile, and a sign-in that landed then must not be lost with the refusal this try gets
-let turnSending: { since: number; askedAgain: boolean } | null = null
+// the word on its way, by its start; `askedAgain`: a send of the same word was asked for meanwhile, and a sign-in that landed then must not be lost with the refusal this try gets; `done`: the try ended
+let turnSending: { since: number; askedAgain: boolean; done: Promise<void> } | null = null
 let turnRetry: { cancel(): void } | null = null
 
-async function reportTurnActivity($: any, activity: TurnActivity, connected = false): Promise<void> {
+// `onTried` is called once the word's first try has ended, taken or not.
+async function reportTurnActivity($: any, activity: TurnActivity, connected = false, onTried: () => void = () => {}): Promise<void> {
   const now = await $.clock.now()
   await update($, turnReport, cur => turnWord(cur, activity, now))
-  detach($, TURN_TASK, sendTurnReport($, connected))
+  detach($, TURN_TASK, sendTurnReport($, connected).finally(onTried))
 }
 
 // One try. A newer word never waits for an older one still on its way: the server keeps the newest start, whichever lands last.
@@ -7860,7 +7888,7 @@ async function sendTurnReport($: any, connected = false): Promise<void> {
   const v = await update($, view, cur => cur)
   if (turnSending?.since === since) {
     turnSending.askedAgain = true
-    return
+    return turnSending.done
   }
   turnRetry?.cancel()
   turnRetry = null
@@ -7872,13 +7900,15 @@ async function sendTurnReport($: any, connected = false): Promise<void> {
     // signed out, revoked or refused by the classifier: the load that ends it sends the word. A load that only failed says nothing of the session, so the word is tried all the same
     if (v.phase !== 'load-failed' && v.phase !== 'unreachable') return
   }
-  const sending = { since, askedAgain: false }
+  let ended = () => {}
+  const sending = { since, askedAgain: false, done: new Promise<void>(resolve => (ended = resolve)) }
   turnSending = sending
   let r: Api
   try {
     r = await withinDeadline($, REPORT_TIMEOUT_MS, api($, 'PUT', TURN_ACTIVITY_PATH, { body: turnActivityBody(owed, since) }), (): Api => ({ ok: false, status: 0, body: { error: `timeout: no answer within ${REPORT_TIMEOUT_MS / 1000} s` } }))
   } finally {
     if (turnSending === sending) turnSending = null
+    ended()
   }
   // a signed-in session on no plan and no card may hold no `plan_sessions` row (404): that is no failure, it has nothing to report on
   if (r.ok || (r.status === 404 && !connected && !holdsWork)) {
@@ -7991,6 +8021,24 @@ async function reportShown($: any, paths: string[]): Promise<void> {
   await sendShownReports($)
 }
 
+// The owed reports no pass sends yet: each waits for the start of the turn its nudge began to be reported. A reload empties it, so the next start sends them.
+const shownAwaitingTurnStart = new Set<string>()
+// one whole try of the start report, and the time the session takes to begin the turn of a prompt that entered
+const NUDGE_TURN_DEADLINE_MS = REPORT_TIMEOUT_MS + 10_000
+
+// A shown nudge's report. 50 Arms takes a turn that began after it decided the nudge for the nudge's answer, so told of the nudge first it would take an earlier turn for it: the start of the nudge's own turn is
+// reported (`startTried`: tried, taken or not) before this. The path is owed from here on, and a start the session never raises holds it back no longer than the deadline.
+async function reportShownAfterTurnStart($: any, path: string, startTried: Promise<void>): Promise<void> {
+  shownAwaitingTurnStart.add(path)
+  try {
+    await update($, shownReportsOwed, cur => shownOwed(cur, [path]))
+    await withinDeadline($, NUDGE_TURN_DEADLINE_MS, startTried, () => undefined)
+  } finally {
+    shownAwaitingTurnStart.delete(path)
+  }
+  await sendShownReports($)
+}
+
 async function sendShownReports($: any): Promise<void> {
   if (shownSending) {
     shownAskedAgain = true
@@ -8005,7 +8053,7 @@ async function sendShownReports($: any): Promise<void> {
       shownAskedAgain = false
       failed = false
       // asked inside an `update`: a `read` answers what stood as the hook that began this began
-      for (const path of await update($, shownReportsOwed, cur => cur)) if (await postShown($, path)) failed = true
+      for (const path of await update($, shownReportsOwed, cur => cur)) if (!shownAwaitingTurnStart.has(path) && (await postShown($, path))) failed = true
     } while (shownAskedAgain)
   } finally {
     shownSending = false

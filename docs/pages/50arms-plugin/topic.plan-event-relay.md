@@ -270,7 +270,12 @@ nudge: "nothing of yours is running"; the MCP decides it by kind, release 0.1.78
   it held, so it never queues behind a turn that can outdate it.
 - **A held nudge reports being shown (CP-457).** The atom keeps the record's `shownReport`, and
   the report is made once the nudge's prompt entered the session ("The report that a record was
-  shown"). A dropped nudge reports nothing, one the session refused reports only when a later try
+  shown") and the plugin has tried to report the start of the turn that prompt began
+  (`reportShownAfterTurnStart`). 50 Arms takes a turn that began after it decided the nudge for
+  the nudge's answer (DEC-7708 on DX-11696), so told of the nudge first it could take an earlier
+  turn for it. The turn is found by its text, whichever of the two the session raises first. A
+  start report that fails, or a start never raised (`NUDGE_TURN_DEADLINE_MS`), does not hold the
+  report back for good. A dropped nudge reports nothing, one the session refused reports only when a later try
   is taken, and a newer nudge that replaces a held one reports only its own path.
 - **Why a whole wait, and why never earlier:** a submitted prompt is out of the plugin's
   reach (the engine does not run the plugin's own `prompt.submit` hook on it, EV-1145), and
