@@ -209,9 +209,11 @@ describe('whether the turn answers the person', () => {
   })
 
   test('is true for voice-call words another session passed on, with the seconds measured from their time', async ($, on) => {
-    const { d } = await start($, on)
-    const content = envelope(new Date(d.clock.now() - 30 * S).toISOString())
+    // set once the clock is known: the answerer is registered before the session starts
+    let content = ''
     on('tool.call', { tool: 'ReadNotifications' }, () => ({ result: voiceResult(content), text: content, isError: false }) as any)
+    const { d } = await start($, on)
+    content = envelope(new Date(d.clock.now() - 30 * S).toISOString())
     await startTurn($, '')
     await $.tool.call({ tool: 'ReadNotifications' } as any)
     await ends($, d)
