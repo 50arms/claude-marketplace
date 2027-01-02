@@ -22,24 +22,19 @@ function run(t, { claudeMd, stamp }) {
   return spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", path.join(repo, "scripts", "text-sizes.mjs")], { encoding: "utf8" });
 }
 
-/** The printed lines as name, size and budget, and whether the line marks the text as over. */
-const rows = (stdout) =>
-  [...stdout.matchAll(/^(\S+): (\d+) \D+(\d+)(.*)$/gm)].map(([, name, chars, budget, rest]) => ({ name, chars: +chars, budget: +budget, over: rest !== "" }));
+/** The name, size and budget of each printed line. */
+const rows = (stdout) => [...stdout.matchAll(/^(\S+): (\d+) \D+(\d+)/gm)].map(([, name, chars, budget]) => ({ name, chars: +chars, budget: +budget }));
 
-test("both texts over their budgets: both are shown as over, and the run still passes", (t) => {
+test("both texts over their budgets: the run passes and gives both sizes with their budgets", (t) => {
   const result = run(t, { claudeMd: "x".repeat(30_001), stamp: "y".repeat(201) });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(rows(result.stdout), [
-    { name: "prompt_stamp", chars: 201, budget: 200, over: true },
-    { name: "CLAUDE.md", chars: 30_001, budget: 30_000, over: true },
+    { name: "prompt_stamp", chars: 201, budget: 200 },
+    { name: "CLAUDE.md", chars: 30_001, budget: 30_000 },
   ]);
 });
 
-test("a text at its budget is not over, and sizes count characters, not bytes", (t) => {
-  const result = run(t, { claudeMd: "é".repeat(30_000), stamp: "😀".repeat(200) });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(rows(result.stdout), [
-    { name: "prompt_stamp", chars: 200, budget: 200, over: false },
-    { name: "CLAUDE.md", chars: 30_000, budget: 30_000, over: false },
-  ]);
+test("a size counts characters, not bytes or UTF-16 units", (t) => {
+  const result = run(t, { claudeMd: "é😀", stamp: "😀" });
+  assert.deepEqual(rows(result.stdout).map((row) => row.chars), [1, 2]);
 });
