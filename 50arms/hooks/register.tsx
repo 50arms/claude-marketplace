@@ -1899,13 +1899,12 @@ async function judgeHooked($: any, release: string, applied: Promise<boolean>, o
 }
 
 // The plugin's own /compact, marked so its `session.compact` event is known from a person's: the mark is used up by that one event (takeOwnCompact). $.state, so a reload
-// keeps it with the queued command.
+// keeps it with the queued command. The command ends once its compaction is over, or at once with no event when there is nothing to compact: no mark outlives it.
 async function runOwnCompact($: any): Promise<void> {
   try {
     await Promise.all([update($, ownCompactQueued, () => true), $.command.run({ command: 'compact' })])
-  } catch (err) {
+  } finally {
     await update($, ownCompactQueued, () => false)
-    throw err
   }
 }
 

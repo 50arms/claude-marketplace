@@ -276,7 +276,8 @@ update failed. With no update to apply, or one another task works on, it starts 
 - `judgeHooked` judges step `compact` once the compaction came back or the engine gave the
   hook up.
 - The plugin's own `/compact` tries nothing more: `runOwnCompact` marks it, and the next
-  `manual` event uses the mark up.
+  `manual` event uses the mark up. The command ends once its compaction is over, or at
+  once with no event when there is nothing to compact, and then clears the mark (EV-4016).
 - After a compaction Claude Code starts in a turn, the first request still has the old
   tool texts, and a session with tool search off keeps them until its next compaction.
 

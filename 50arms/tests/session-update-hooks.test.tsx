@@ -48,14 +48,27 @@ const RUN = (over: Record<string, unknown>) => ({ release: 'mcp@0.1.648', step: 
 const FAILED = (report: string, reason: string) => ({ report, reason })
 // what the agent was told of an update that cannot go on
 const errorsTold = (d: any): string[] => d.relay.told.filter((t: string) => t.includes('Update error'))
+// The plugin's /compact command ends only once its compaction is over, as the engine's does (EV-4016): `compactionComes` ends it
+const commandEnds = new Map<unknown, () => void>()
+const commandRunsOn = (d: any) => {
+  if (commandEnds.has(d.world)) return
+  d.world.compactHold = new Promise<void>(resolve => void commandEnds.set(d.world, resolve))
+}
 // The ready's compaction has started when the compact command ran; the update's last step then waits for the result `session.compact` settles. The engine raises that event itself, a kit fake's `$` cannot, so the test
 // raises it here, in time (`answer` false leaves the step waiting and the clock where it is).
 // `runs`: how many compactions the session has started by then.
 const compactionComes = async ($: any, d: any, answer = true, runs = 1) => {
+  if (answer) commandRunsOn(d)
   await d.clock.settle()
   for (let i = 0; i < 6000 && d.compactRuns.length < runs; i++) await d.clock.advance(10)
   if (answer) {
-    await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
+    try {
+      await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
+    } finally {
+      commandEnds.get(d.world)!()
+      commandEnds.delete(d.world)
+      d.world.compactHold = null
+    }
     // the last step reads the result at its next poll
     await d.clock.advance(2000)
     await d.clock.settle()
@@ -141,6 +154,7 @@ describe('the update of a session in place', () => {
   }
   // ... and the compaction it started
   async function ready($: any, d: any, id = 'ready-1', answer = true) {
+    if (answer) commandRunsOn(d)
     await agreed($, d, id)
     await compactionComes($, d, answer)
   }
@@ -905,6 +919,17 @@ describe('the update of a session in place', () => {
     expect(steps(d).slice(-3)).toEqual(['server', 'compact', 'done'])
   })
 
+  test('a /compact of the plugin\'s that ends without a compaction leaves no mark: the person\'s next /compact applies the update', async ($, on) => {
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': CHECK_FAILED })
+    // the command ends at once and no `session.compact` event comes, as in a conversation with nothing to compact
+    await ready($, d, 'ready-1', false)
+    expect(d.compactRuns).toHaveLength(1)
+    d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
+    await compacts($, 'manual')
+    await settled(d)
+    expect(steps(d).slice(-3)).toEqual(['server', 'compact', 'done'])
+  })
+
   test('under the handshake, the compaction that passes only because holding it would end the session applies the update', async ($, on) => {
     const e = engine()
     const d = await started($, on, 'desktop', {}, d => (d.world.files[CONTROL_FILE] = control(null)), e.compacted)
@@ -1608,6 +1633,7 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     // CP-460: its `session.compact` event is the plugin's own, so the failed start check is not run again
     test('the /compact owed after a reload does not try the update a second time', async ($, on) => {
       const d = await startedWith($, on, d => {
+        commandRunsOn(d)
         d.world.processes['node check-server-start.mjs'] = CHECK_FAILED
         d.seedState('sessionUpdate', RUN({ step: 'waiting', busy: false, how: null }))
         d.seedState('claimedRelease', CLAIM())
@@ -1869,6 +1895,7 @@ describe('a session whose server the event stream refused', () => {
     const d = await refusedSession($, on, { stopped: true, readyReply: () => ready.answer })
     d.world.processes['node check-server-start.mjs'] = line({ ok: false, reason: 'the new version ended before it answered (exit 3)' }, 1)
     ready.answer = readyAnswer(READY_RELEASE('rel-9', 'compact', d.clock.now() + 600_000))
+    commandRunsOn(d)
     await $.turn.start(START)
     await $.tool.call({ tool: API, method: 'POST', path: UPDATE_READY_SLOTS.ready_path } as any)
     await $.turn.complete(TURN)
