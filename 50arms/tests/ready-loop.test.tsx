@@ -717,13 +717,13 @@ describe('the ready-agent loop', () => {
 
     // CP-460: the person's /compact applies the waiting update too, and is held for it
     test("the ready list's clear released while a person's /compact is held for the update starts only after that compaction came back", async ($, on) => {
-      on('session.compact', () => ({ messages: [] }) as any)
+      on('session.compact', () => ({ messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }) as any)
       const d = await startedBehind($, on)
       const checked = d.world.processes['node check-server-start.mjs']
       let pass!: () => void
       const held = new Promise<void>(resolve => (pass = resolve))
       d.world.processes['node check-server-start.mjs'] = (async () => (await held, checked)) as any
-      const compaction = $.session.compact({ trigger: 'manual', messages: [] } as any)
+      const compaction = $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'go', toolUses: [], handle: 'm1' }] } as any)
       await d.clock.settle()
       released(d)
       await tick(d)
