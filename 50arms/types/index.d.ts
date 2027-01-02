@@ -371,8 +371,9 @@ export type UpdateRun = {
   busy: boolean
   before: UpdateHold | null
   idBefore: string | null
-  // what the ready chose: Claude Code's own /compact, or a /clear (the agent's `clear: true`, or the ready list's); a reload that cuts the server step off starts it
-  how: 'compact' | 'clear' | null
+  // what the ready chose: Claude Code's own /compact, or a /clear (the agent's `clear: true`, or the ready list's); a reload that cuts the server step off starts it.
+  // 'hooked': a compaction Claude Code or the person started, held by the `session.compact` hook: the plugin starts none for it, also after a reload
+  how: 'compact' | 'clear' | 'hooked' | null
   // whether the compaction or clear of step `compact` was started: a reload that finds it not started starts it
   acted: boolean
   // what that compaction came back with (null until it has): kept here, not in a module, so a reload while it runs still judges the step by it
@@ -493,6 +494,8 @@ declare module 'claude-code' {
       startSeen: boolean
       // who is compacting, one entry per agent (see CompactingState).
       compacting: CompactingState
+      // the plugin ran its own /compact and its `session.compact` event has not arrived yet
+      ownCompactQueued: boolean
       // the reports' memory (see ReportState).
       reports: ReportState
       // the newest turn activity and whether 50 Arms still owes taking it (see TurnReport); a module reload keeps it.

@@ -261,6 +261,25 @@ The plugin version the dashboard shows for a session is the one its *server* was
 started with, so it stays old until the server is replaced. It does not say which
 plugin version the session's hooks run.
 
+## At any compaction of the main agent (CP-460)
+
+Every compaction of the main agent that goes ahead applies the waiting update first and
+waits for it: one Claude Code starts by itself (also one passed because holding it would
+end the session) and the person's `/compact` (`compactMain`). A refused proposal, a
+`precompute` and a sub-agent's compaction apply none. The compaction runs also when the
+update failed. With no update to apply, or one another task works on, it starts at once.
+
+- The update step is the one of a ready (`updateFirst`), with `how: 'hooked'`: the plugin
+  starts no compaction for it, also after a reload.
+- A hook has 10 s of its own time, so the step runs detached and the hook waits in 2 s
+  steps (`waitForHook`): a helper process still running holds the next turn back.
+- `judgeHooked` judges step `compact` once the compaction came back or the engine gave the
+  hook up.
+- The plugin's own `/compact` tries nothing more: `runOwnCompact` marks it, and the next
+  `manual` event uses the mark up.
+- After a compaction Claude Code starts in a turn, the first request still has the old
+  tool texts, and a session with tool search off keeps them until its next compaction.
+
 ## At a ready
 
 The one function `updateBeforeAct` (through `actWithUpdate`) replaces the server
@@ -358,8 +377,7 @@ judgement is made again. A ready that does get through still runs the step at on
 
 `compact` is reported before the compaction or clear starts, and the judgement
 follows it. A clear is judged by the session's id changing. A compaction is judged
-by the result `session.compact` settled for the main agent (`settledCompaction` sets
-`mainCompaction`); a skip or an error is a failed step, never a done one. Then
+by the result `session.compact` settled for the main agent (`noteStepCompaction`); a skip or an error is a failed step, never a done one. Then
 `done` is reported.
 
 A clear can end the session's process and take `$.state` with it, so a clear's step
@@ -487,7 +505,7 @@ with the run a load finds (its task died with the old module), by its step:
   ended, the step goes on ("Loading the installed plugin"); a failed install waits on for
   its next try ("The install");
 - at `server`, the step fails, and the compaction or clear the ready chose, which was
-  never started, starts now (`startOwedAct`). `clearInProgress` is held from before the
+  never started, starts now (`startOwedAct`; none for a `hooked` one). `clearInProgress` is held from before the
   step is judged until the command comes back, so no prompt takes the owed reason in
   between;
 - at `compact`, the step is continued, not failed: the compaction or clear starts if it had

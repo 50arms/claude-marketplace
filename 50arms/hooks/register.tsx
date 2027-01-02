@@ -117,7 +117,7 @@ import type { HeadWatch, Queued } from './relay/outbox'
 import { classifierRefusal, isStaleMcpRefusal, staleMcpLine, ownServerCheck, isModelLeave, namesThread, raisedByPlugin, renameScope, subagentOf, type ApiExtra, type Refusal } from './relay/refusal'
 import { HELD_FOR_INPUT_BAND, HELD_FOR_INPUT_NOTICE, RELAY_ERROR_FIX, STALE_PENDING_DETAIL, STALE_PENDING_FIX, delayedLine, headDelayedLine, headDelayedNotice, heldForInput, notTakenLine, refusedLine, stalledLine, stalledNotice, stoppedLine } from './relay/text'
 import { DESIGNER_PROFILE, designerCallCheck, isAgentTool, spawnGuard } from './plan/pacing-guard'
-import { editInPlace, faultVerdict, isCheckedStart, isPlaceTaken, noteOwnMove, noteRefusedEntry, startFault, startInPlace, type CheckEnv } from './builder/guard'
+import { editInPlace, faultVerdict, isCheckedStart, isPlaceTaken, noteOwnMove, noteRefusedEntry, startFault, startInPlace, stopOf, type CheckEnv } from './builder/guard'
 import { besideWith, besideWithout, cardArgv, cardFormOf, gitBashCandidates, worktreeProgram, cardRowOf, GIT_QUESTION, heldCard, MAIN_CHECKOUT_QUESTION, mainCheckoutOf, leaveFailedText, leftText, movedCardOf, repoOfBoard, standingOf, standsInCardsPlace, unknownStanding, type CardForm, type CardWorktree, type Standing } from './builder/worktree'
 import { CardTypes, HANDBACK_TOOL, inTurnTold, inTurnUntold, isUnreported, ownHandbackEnded, ownHandbackStarted, ownReportPutBack, ownReportReceived, ownReportSettled, ownReportsOwed, ownStartRecorded, owesReportTo, resumedRun, waitingNotice, type CardTypeEnv, type InstructionRead, type OwedReport, type OwnStartReport, type OwnStartReports } from './builder/card-type'
 import { pacingLevel, pacingLine, refreshPacing, resetPacing, slotWaiting, withLine } from './plan/pacing-line'
@@ -235,6 +235,7 @@ const engineCompact = atom({ plugin: '50arms', key: 'engineCompact' } as const, 
 // check and a person's own /compact racing each other start (or spend) a ready exactly once. The same write says what the release starts and that it has not started: the update before it can
 // take minutes, and a reload of the module in that time finds the compaction the agent agreed to still owed (resumeClaimedAct).
 const claimedRelease = atom({ plugin: '50arms', key: 'claimedRelease' } as const, null as ClaimedRelease | null)
+const ownCompactQueued = atom({ plugin: '50arms', key: 'ownCompactQueued' } as const, false)
 // the targets the session held, while the plugin's own clear for a session that still holds work (a compaction by clear, a natural-break clear) runs its /clear, null otherwise: the conversation that opens inside it is the one to resume (a person's own /clear, or the ready loop's, is not). $.state, like the ready loop's
 // phase, so a reload of the module at the turn's end cannot lose it
 const compactionClear = atom({ plugin: '50arms', key: 'compactionClear' } as const, null as string[] | null)
@@ -1051,12 +1052,14 @@ const DESKTOP_SESSION_SERVER = 'ccd_session_mgmt'
 // ---- The update of an outdated session onto a new version, in place (update/session-update.ts holds the rules and the reasoning; every `$` call is here) ----
 // The session's own row read saying the "Upgrade required" toast lists it starts it (a refusal below an endpoint's floor asks for that row read), once per release, on a
 // desktop session: the newest plugin and platform MCP are installed in the background and, once the session runs that plugin, `waiting` is reported, which makes 50 Arms tell the agent. The session goes on working
-// and nobody is asked anything. At the agent's next compaction through 50 Arms (its ready), or the clear the agent or the ready list chose, `updateBeforeAct` replaces the
+// and nobody is asked anything. At the main agent's next compaction (its ready's, Claude Code's own or the person's), or the clear the agent or the ready list chose, `updateBeforeAct` replaces the
 // session's server first (step `server`), and the compaction or clear then runs (step `compact`, then `done`). Whatever goes wrong, the compaction or clear runs.
 // The run is the `sessionUpdate` atom ($.state); a reload of the module finds it and fails or goes on from it (resumeUpdate).
 const UPDATE_TASK = '50 Arms update'
 // this module instance works on the run under way (it started a step, or took it up after a reload): a session start inside the same instance (a /clear's) leaves it alone
 let updateDriven = false
+// what a step's compaction or clear is: one the plugin starts (`compact`, `clear`), or one it holds (`hooked`, compactMain)
+type ActHow = NonNullable<UpdateRun['how']>
 // an update run exists in this session (noteOutdated started one, or a load found one): until then a ready's compaction or clear starts at once, with no read of the run before it
 let updateKnown = false
 // main-loop turns ended, counted for untilLoadMissed
@@ -1069,7 +1072,7 @@ const UPDATE_ERROR_MARKER = '[50 ARMS] Update error:'
 const UPDATE_NOT_APPLIED_MARKER = '[50 ARMS] Update not applied yet:'
 // what tries the update again: at `waiting` the session makes no try of its own (retryDue), so only the next compaction does
 const UPDATE_TRIED_BY_SESSION = 'The session tries again by itself.'
-const UPDATE_TRIED_AT_COMPACTION = 'Its next compaction through 50 Arms tries the update again.'
+const UPDATE_TRIED_AT_COMPACTION = 'Its next compaction tries the update again.'
 // what a person does about a server no try of the session could bring to answer
 const SILENT_SERVER_FIX = 'reconnect the 50 Arms server in /mcp, or restart the session'
 // the event stream refused the session's server as outdated and the versions the session must run are not known yet
@@ -1271,7 +1274,7 @@ async function failStep($: any, release: string, failure: StepFailure, stuck = f
 async function tellUpdateError($: any, reason: string, unreachable: boolean, actFollows: boolean): Promise<void> {
   const line = unreachable
     ? `${UPDATE_ERROR_MARKER} this session's update could not be finished, and 50 Arms does not answer through its server: ${reason}. No try of the session is left. Fix: ${await fixNow($, SILENT_SERVER_FIX)}.`
-    : `${UPDATE_ERROR_MARKER} this session's update could not be finished: ${reason}. No try of the session is left, and its next compaction through 50 Arms tries the update again. 50 Arms got only a code of this failure, so tell your person what it says.`
+    : `${UPDATE_ERROR_MARKER} this session's update could not be finished: ${reason}. No try of the session is left, and its next compaction tries the update again. 50 Arms got only a code of this failure, so tell your person what it says.`
   if (unreachable) $.ui.toast(line.slice(0, FAILURE_TOAST_MAX))
   if (!actFollows || !(await oweReason($, line))) await tellModel($, line)
 }
@@ -1667,10 +1670,10 @@ async function retryServer($: any, release: string): Promise<void> {
   for (const step of stepsToDone('server')) await reportProgress($, step)
 }
 
-// The one function that acts on a ready (item 101903), called where the plugin starts a compaction or clear for it: `startReadyCompaction` (both branches) and `runReset`, through
-// actWithUpdate. What it does is readyAction's. True when the compaction or clear that follows reports `compact`
+// The update's step at a compaction or clear (item 101903): at one the plugin starts for a ready or the ready list (`startReadyCompaction`, `runReset`, through actWithUpdate), and
+// at the main agent's compaction Claude Code or the person started (`hooked`, compactMain). What it does is readyAction's. True when the compaction or clear that follows reports `compact`
 // and `done`: only after a server step that passed its checks, or a compaction tried again. After a failed or skipped update the compaction or clear runs alone and reports nothing.
-async function updateBeforeAct($: any, release: string, how: 'compact' | 'clear'): Promise<boolean> {
+async function updateBeforeAct($: any, release: string, how: ActHow): Promise<boolean> {
   // the row read goes through api(), whose check starts the install of a higher release once no step works (readyAction then finds it busy: not while installing)
   const row = await readOwnRow($)
   const run = await read($, sessionUpdate)
@@ -1702,7 +1705,7 @@ async function resumeRelayAfterReplace($: any): Promise<void> {
 
 // Step `server`: the new version is started once as a check, the session's own server alone is ended, and the new one is checked. False when it did not pass (the failure is the
 // step's, judged by failStep). `how` is the compaction or clear that follows, null for the session's own try. Never throws.
-async function replaceServer($: any, release: string, rowBody: any, how: 'compact' | 'clear' | null): Promise<boolean> {
+async function replaceServer($: any, release: string, rowBody: any, how: ActHow | null): Promise<boolean> {
   let taken = false
   // kept on the run: a later try whose row cannot be read still knows the version to reach
   const named = releaseOfClientVersions(rowBody)?.mcp?.need ?? (typeof rowBody?.clientVersions?.mcp?.version === 'string' ? rowBody.clientVersions.mcp.version : null)
@@ -1784,12 +1787,12 @@ async function checkNewServer($: any, before: UpdateHold | null, minimum: string
 // Step `compact`: reported before the compaction or clear starts. A clear can end the session's process, which takes `$.state` with it, so what the step needs is kept in `$.store`
 // under the desktop session's host id as the clear's own mark is; the new process's first start judges it (finishMarkedUpdate).
 // `after`: what the step follows. A passed server step holds the run busy itself; a compaction tried again takes it only when no other task (the session's own try) works on it.
-async function takeCompactStep($: any, release: string, how: 'compact' | 'clear', after: 'server' | 'failed_compact'): Promise<boolean> {
+async function takeCompactStep($: any, release: string, how: ActHow, after: 'server' | 'failed_compact'): Promise<boolean> {
   const idBefore = String(await $.session.id())
   let taken = false
   await updateOwned($, release, cur => {
     taken = after === 'server' || (cur.step === 'compact' && !cur.busy)
-    return taken ? { ...cur, step: 'compact', failed: null, busy: true, retry: null, idBefore, how, acted: false, compacted: null } : cur
+    return taken ? { ...cur, step: 'compact', failed: null, busy: true, retry: null, idBefore, how, acted: how === 'hooked', compacted: null } : cur
   })
   if (!taken) return false
   updateDriven = true
@@ -1815,19 +1818,7 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   }
   // `hasRun` (the act's argument) says this session has an update run, so time may have passed since the ready: the act judges again whether its clear is still safe
   const release = (await read($, sessionUpdate))?.release ?? null
-  let follows = false
-  if (release !== null) {
-    try {
-      const at = await $.clock.now()
-      // at `update` nothing installed can be applied yet, so this compaction or clear tries nothing
-      await updateOwned($, release, cur => (cur.step === 'update' ? cur : { ...cur, tried: { installed: cur.installed, at } }))
-      // the notice told before this compaction is not the one that is due when it leaves the update waiting (updateOrderDue)
-      await owesNoticeAgain($)
-      follows = await updateBeforeAct($, release, how)
-    } catch (err) {
-      await failStep($, release, { report: 'unknown', reason: errMessage(err) }).catch(() => {})
-    }
-  }
+  const follows = release !== null && (await updateFirst($, release, how))
   // a session id that cannot be read must not keep the compaction or clear from running, nor leave the step busy: the step fails with it, and finishCompact ends it
   let idBefore = ''
   let idFault: string | null = null
@@ -1847,6 +1838,84 @@ async function actWithUpdate($: any, how: 'compact' | 'clear', act: (hasRun: boo
   }
   if (follows && release !== null) await finishCompact($, release, () => compactionFailure($, release, ran, idBefore, thrown === null ? idFault : errMessage(thrown)))
   if (thrown !== null) throw thrown
+}
+
+// The update's part before a compaction or clear. True when that compaction or clear then reports `compact` and `done`. Never throws.
+async function updateFirst($: any, release: string, how: ActHow): Promise<boolean> {
+  try {
+    const at = await $.clock.now()
+    // at `update` nothing installed can be applied yet, so this compaction or clear tries nothing
+    await updateOwned($, release, cur => (cur.step === 'update' ? cur : { ...cur, tried: { installed: cur.installed, at } }))
+    // the notice told before this compaction is not the one that is due when it leaves the update waiting (updateOrderDue)
+    await owesNoticeAgain($)
+    return await updateBeforeAct($, release, how)
+  } catch (err) {
+    await failStep($, release, { report: 'unknown', reason: errMessage(err) }).catch(() => {})
+    return false
+  }
+}
+
+// ---- the main agent's compaction that Claude Code or the person started ----
+
+// the wait for the update's step inside the `session.compact` hook: short, since a helper process still running holds the next turn back
+const UPDATE_WAIT_STEP_MS = 2_000
+
+// A main agent's compaction that goes ahead applies the waiting update first and waits for it; it runs whatever came of the update. The plugin's own /compact tries nothing
+// more: the ready that started it has tried. With no update to apply, the compaction starts at once.
+async function compactMain($: any, e: any, next: any) {
+  // first, so a ready that arrives meanwhile is spent with no second /compact (startReadyCompaction)
+  await noteCompacting($, null)
+  const compact = (): Promise<any> => settledCompaction($, null, next, e)
+  if (e.trigger === 'manual' && (await takeOwnCompact($))) return compact()
+  if (!updateKnown) return compact()
+  const run = await read($, sessionUpdate)
+  // `busy`: another task works on the update now
+  if (run === null || run.step === 'done' || run.busy) return compact()
+  // no await between the decision and the flag: no /clear starts beside this compaction
+  const took = !clearInProgress
+  clearInProgress = true
+  let cameBack = () => {}
+  const over = Promise.race([new Promise<void>(resolve => (cameBack = resolve)), stopOf(next.signal)])
+  // detached: the step waits on the clock, longer than the hook's own time
+  const applied = updateFirst($, run.release, 'hooked')
+  detach($, UPDATE_TASK, judgeHooked($, run.release, applied, over, took))
+  try {
+    await waitForHook($, applied, UPDATE_WAIT_STEP_MS)
+    const r = await compact()
+    // a ready that arrived while this compaction was held is answered by it, also where no turn end or idle check looked meanwhile
+    if (r?.skip === undefined) await spendAnsweredReady($)
+    return r
+  } finally {
+    cameBack()
+  }
+}
+
+// After a hooked compaction came back, or the engine gave its hook up (`over`): the guard is given back and step `compact` judged, so the run never stays busy.
+async function judgeHooked($: any, release: string, applied: Promise<boolean>, over: Promise<unknown>, took: boolean): Promise<void> {
+  const follows = await applied
+  await over
+  if (took) clearInProgress = false
+  if (follows) await finishCompact($, release, () => actOutcome($, release, 'compact', null))
+}
+
+// The plugin's own /compact, marked so its `session.compact` event is known from a person's: the mark is used up by that one event (takeOwnCompact). $.state, so a reload
+// keeps it with the queued command.
+async function runOwnCompact($: any): Promise<void> {
+  try {
+    await Promise.all([update($, ownCompactQueued, () => true), $.command.run({ command: 'compact' })])
+  } catch (err) {
+    await update($, ownCompactQueued, () => false)
+    throw err
+  }
+}
+
+async function takeOwnCompact($: any): Promise<boolean> {
+  let own = false
+  await update($, ownCompactQueued, cur => {
+    own = cur
+    return false
+  })
+  return own
 }
 
 // The step's compaction or clear is about to start: what an earlier one came back with no longer counts.
@@ -1965,11 +2034,12 @@ async function resumeUpdate($: any): Promise<void> {
   // compaction again (resumeClaimedAct); with no claim (the ready list's clear) what was agreed starts alone
   if (run.step === 'waiting' && run.how !== null) {
     resumeOwedReport($, await updateOwned($, run.release, cur => ({ ...cur, busy: false })))
-    if ((await update($, claimedRelease, cur => cur))?.started !== false) await startOwedAct($, run.how)
+    if (run.how !== 'hooked' && (await update($, claimedRelease, cur => cur))?.started !== false) await startOwedAct($, run.how)
     return
   }
   if (run.step === 'compact' && run.how !== null) {
-    const how = run.how
+    const how = run.how === 'clear' ? 'clear' : 'compact'
+    // a hooked compaction is never owed a start: its step is `acted` from its first write
     if (!run.acted) {
       await markActed($, run.release)
       await startOwedAct($, how)
@@ -1979,14 +2049,15 @@ async function resumeUpdate($: any): Promise<void> {
   }
   // cut off at an unknown point of the step, so no code says how far it came. A compaction or clear the step still owes is guarded from before the judgement, which owes the
   // agent the reason: no prompt may take it in between
-  const owes = run.how !== null && run.step === 'server' && !clearInProgress
+  const owed = run.how === 'hooked' ? null : run.how
+  const owes = owed !== null && run.step === 'server' && !clearInProgress
   if (owes) clearInProgress = true
   let handedOn = false
   try {
     await failStep($, run.release, { report: 'unknown', reason: `the plugin reloaded during step "${run.step}"` })
     if (owes) {
       handedOn = true
-      await startOwedAct($, run.how!, true)
+      await startOwedAct($, owed, true)
     }
   } finally {
     if (owes && !handedOn) clearInProgress = false
@@ -2023,7 +2094,7 @@ async function startOwedAct($: any, how: 'compact' | 'clear', guarded = false): 
     const act = async (): Promise<void> => {
       try {
         if (clears) await clearForCompaction($, 'update-reload', holds)
-        else await $.command.run({ command: 'compact' })
+        else await runOwnCompact($)
       } finally {
         clearInProgress = false
       }
@@ -7498,12 +7569,12 @@ async function moveSession($: any, call: { tool: 'EnterWorktree'; path: string }
 }
 
 // Waits for what another hook is doing. A hook's own 10 s stand still only while a `$` call of its own is in flight, and `$.clock.sleep` is the one call that does not stop them, so the wait is a process that does nothing
-// for a minute, again until the other hook is done (the wait ends the moment that hook does: the process left behind only finishes its minute). Where that process does not run, what is left of the 10 s is the wait.
-const WAIT_ARGS = ['-e', 'setTimeout(() => {}, 60000)']
-const WAIT_RUN = { timeoutMs: 90_000 }
-async function waitForHook<T>($: any, run: Promise<T>): Promise<T> {
+// for `stepMs` (a minute unless the caller names less), again until the other hook is done (the wait ends the moment that hook does: the process left behind only finishes its step). Where that process does not run, what is left of the 10 s is the wait.
+const WAIT_STEP_MS = 60_000
+const WAIT_MARGIN_MS = 30_000
+async function waitForHook<T>($: any, run: Promise<T>, stepMs = WAIT_STEP_MS): Promise<T> {
   const done = run.then(() => 'done', () => 'done')
-  const waited = () => nodeProgram($).then(node => $.process.run([node, ...WAIT_ARGS], WAIT_RUN)).then((r: any) => (r.exitCode === 0 ? 'waited' : 'broken'), () => 'broken')
+  const waited = () => nodeProgram($).then(node => $.process.run([node, '-e', `setTimeout(() => {}, ${stepMs})`], { timeoutMs: stepMs + WAIT_MARGIN_MS })).then((r: any) => (r.exitCode === 0 ? 'waited' : 'broken'), () => 'broken')
   while ((await Promise.race([done, waited()])) === 'waited');
   return run
 }
@@ -8418,15 +8489,16 @@ async function resumeClaimedAct($: any): Promise<void> {
 // and the new conversation is briefed to resume from them (onClassicSessionStart).
 // A /compact can run beside a sub-agent (it carries on through one); a /clear would end its work. So a `clear` ready that finds a sub-agent or a background command running compacts instead, and never waits:
 // the agent's choice was a clear only for a session with nothing running, and a busy one must still shrink on time.
-// Nothing starts while a /clear is in progress (the ready loop's, or an earlier compaction's): its release stays in the file for the next check.
+// Nothing starts while a /clear is in progress (the ready loop's, or an earlier compaction's): its release stays in the file for the next check. A release that arrives while
+// the main agent compacts, also while that compaction is held for the update, is spent whatever the flag says.
 async function startReadyCompaction($: any, file: ControlFile): Promise<void> {
-  if (clearInProgress) return
   // the main agent's compaction is already running, so it has already done what this ready asked for: the release is spent without a second /compact or a /clear, as a person's own /compact
   // spends a waiting ready. A later release acts as usual
   if (await mainIsCompacting($)) {
     await spendReadyRelease($, file, null)
     return
   }
+  if (clearInProgress) return
   const how = (await currentRelease($, file))?.mode === 'clear' && (await sessionIsIdleForClear($)) ? 'clear' : 'compact'
   // the guard is taken before the release is spent, on both branches: the spend awaits, the update before the compaction or clear takes minutes, and a ready-loop clear or a second released
   // compaction deciding meanwhile must find it held (item 101903). It is held until the compaction or clear has come back.
@@ -8449,7 +8521,7 @@ function startClaimedAct($: any, releaseId: string, how: 'compact' | 'clear'): v
     detach($, 'Compaction', withGuardUntilTaken(taken => actWithUpdate($, 'compact', async () => {
       try {
         // one step, the mark first: a reload finds the compaction either owed or started
-        await Promise.all([noteActStarted($), $.command.run({ command: 'compact' })])
+        await Promise.all([noteActStarted($), runOwnCompact($)])
       } finally {
         clearInProgress = false
         taken()
@@ -8473,7 +8545,7 @@ function startClaimedAct($: any, releaseId: string, how: 'compact' | 'clear'): v
       return 'clear'
     }
     try {
-      await $.command.run({ command: 'compact' })
+      await runOwnCompact($)
     } finally {
       clearInProgress = false
       taken()
@@ -8617,16 +8689,20 @@ async function idleCompactionCheck($: any): Promise<void> {
   await syncCompaction($, { start: !(await read($, turn)).isRunning })
 }
 
+// A compaction answers a waiting ready: the plugin must not run a second one at the turn's end (the plugin's own start has spent it already)
+async function spendAnsweredReady($: any): Promise<void> {
+  try {
+    await spendReadyRelease($, await compactionControl($), null)
+  } catch (err: any) {
+    $.ui.toast(`Compaction handshake could not note the compaction: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
+  }
+}
+
 // The verdict for one proposal. A person's own /compact passes whatever the file says (it reads the file only to spend a waiting ready, above). Every read that a decision needs happens only for an automatic proposal;
 // whatever throws lets the compaction through (fail open, hooks/compaction/control.ts).
 async function compactionVerdict($: any, e: any): Promise<Verdict> {
   if (e.trigger === 'manual') {
-    // a person's own /compact answers a waiting ready: the plugin must not run a second one at the turn's end (the plugin's own start has spent it already)
-    try {
-      await spendReadyRelease($, await compactionControl($), null)
-    } catch (err: any) {
-      $.ui.toast(`Compaction handshake could not note the compaction: ${errMessage(err).slice(0, TOAST_ERROR_MAX)}`)
-    }
+    await spendAnsweredReady($)
     return { pass: true, why: 'manual' }
   }
   try {
@@ -8651,9 +8727,9 @@ async function compactionVerdict($: any, e: any): Promise<Verdict> {
 
 async function onPreCompact($: any, e: any, next: any) {
   // on a host that runs `session.compact` every automatic proposal that goes through it was judged there, per agent, before core ran this classic hook, which cannot tell the
-  // agents apart (in 2.1.299 its input never names one): it is not judged a second time. Three proposals skip `session.compact` and reach only the classic hooks, and this passes all of
-  // them: (1) a model whose window source is `auto` (under 1M in the catalog), (2) the in-process runner, (3) an isolated sub-agent (the built-in comment-thread-analyst,
-  // `delegatedObservation`). That assumes the 1M models the handshake is built for: holding any of them by the MAIN agent's size would never release it (its own
+  // agents apart (in 2.1.299 its input never names one): it is not judged a second time. Two proposals skip `session.compact` and reach only the classic hooks, and this passes
+  // both: the in-process runner's, and an isolated sub-agent's (the built-in comment-thread-analyst, `delegatedObservation`). The main agent's compaction does not skip it,
+  // on a model under 1M either (seen on 2.1.358). Holding either of the two by the MAIN agent's size would never release it (its own
   // context is not the main conversation's) and would end that agent's work at its window. Their contexts are short-lived and bounded, and the main agent's compaction stays held.
   if (e.trigger === 'auto' && (await hostRunsSessionCompact($))) return next(e)
   const v = await compactionVerdict($, e)
@@ -8713,8 +8789,7 @@ async function onSessionCompactSeen($: any, e: any, next: any) {
   if (!(await read($, sessionCompactSeen))) await update($, sessionCompactSeen, () => true)
   // a person's own /compact (or the plugin's) is the main agent's, and replaces the note of a sub-agent proposal that never delivered a start
   if (e.trigger !== 'manual') return next(e)
-  await noteCompacting($, null)
-  return settledCompaction($, null, next, e)
+  return compactMain($, e, next)
 }
 
 // runs core's compaction and settles the agent's entry by what came back: a result that is not a skip is a compaction that finished, a skip or a throw is one that did not happen
@@ -8749,8 +8824,9 @@ async function onSessionCompact($: any, e: any, next: any) {
   if (!v.pass) return { skip: v.reason }
   // the proposal passed, so this agent compacts next (a precompute installs nothing and names nobody)
   if (e.trigger !== 'auto') return next(e)
-  await noteCompacting($, e.agentId ?? null)
-  return settledCompaction($, e.agentId ?? null, next, e)
+  if (e.agentId === undefined) return compactMain($, e, next)
+  await noteCompacting($, e.agentId)
+  return settledCompaction($, e.agentId, next, e)
 }
 
 async function agentCompactionVerdict($: any, e: any): Promise<AgentVerdict> {

@@ -157,7 +157,7 @@ const SAME_MESSAGE_MS = 1000
 type Shared = { card: string; run: Promise<Verdict | null>; endedAt: number | null }
 let shared: Shared | null = null
 
-const stopOf = (signal: AbortSignal) => new Promise<null>(resolve => (signal.aborted ? resolve(null) : signal.addEventListener('abort', () => resolve(null), { once: true })))
+export const stopOf = (signal: AbortSignal) => new Promise<null>(resolve => (signal.aborted ? resolve(null) : signal.addEventListener('abort', () => resolve(null), { once: true })))
 
 async function share(env: CheckEnv, record: CardWorktree, mine: Shared): Promise<Verdict | null> {
   try {

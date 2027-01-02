@@ -6,7 +6,7 @@
 //      only then is `waiting` reported, which is what makes 50 Arms order the agent to compact: a compaction before the plugin is loaded cannot do the update. A load the app missed
 //      is asked for again (below, loadMissed), and an install that failed, or got a server older than the required version (installedServerFailure), is tried again by the session
 //      itself (afterFailure). The agent goes on working, and nobody is asked anything.
-//   2. At the agent's next compaction through 50 Arms (its ready), or the clear the agent or the ready list chose: step `server` replaces the session's server, then step
+//   2. At the main agent's next compaction (its ready's, Claude Code's own or the person's), or the clear the agent or the ready list chose: step `server` replaces the session's server, then step
 //      `compact` runs the compaction or clear, and `done` follows once it came back. Whatever goes wrong, the compaction or clear still runs.
 // Every step is reported to the dashboard's progress route (the "Upgrade required" toast shows it). A session that waits for its next compaction shows as `waiting`, however
 // long that takes, never as failed.

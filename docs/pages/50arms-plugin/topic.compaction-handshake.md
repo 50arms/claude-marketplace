@@ -21,7 +21,7 @@ watch_out_for:
   - "Whether the plugin's /clear ends the claude.exe process like a desktop clear (DX-7106's measurement) is UNVERIFIED here."
   - "A compaction whose result never returns keeps its note up to the age bound, and an unattributable restart in that window is read as that sub-agent's. This is UNVERIFIED live. The same holds while a sub-agent has finished compacting but has not yet made its next tool call."
   - "When the main agent and a sub-agent compact together, the sub-agent's restart can use up the main agent's note. If the main compaction then fails, the main agent gets a stray briefing."
-  - "Three kinds of proposal skip session.compact and reach only the classic hooks, so each passes the classic gate unjudged. That is fail open, and it assumes the 1M models the handshake is built for (PLAN-42 caveat CAV-2)."
+  - "Two kinds of proposal skip session.compact and reach only the classic hooks, so each passes the classic gate unjudged. That is fail open, and it assumes the 1M models the handshake is built for (PLAN-42 caveat CAV-2)."
 provenance:
   cards: [DX-5231, DX-5222, DX-7106, DX-7133, CP-104, CP-249, CP-343, CP-60, CP-301, DX-5217, DX-5259, DX-5365, DX-5344, DX-5385, DX-5562, DX-5230, CP-379, CP-425]
   plans: [PLAN-42, PLAN-151]
@@ -64,7 +64,8 @@ proved by `$.session.id()` changing), so there is no second clear mechanism.
   clear from ever running together. It is taken with no await between the decision and the
   flag, and freed only by the one that took it (CP-249: `clearForCompaction` never frees
   it; its caller does, in its own `finally`).
-- A compaction release that finds the flag held stays in the file for the next check.
+- A compaction release that finds the flag held stays in the file for the next check,
+  unless the main agent's compaction is running, which spends it (below).
 
 ## Natural break (CP-104)
 
@@ -171,7 +172,9 @@ release id, spent once, whichever carries it first).
   session is idle. The control carries no instructions, so the command gets no arguments.
 - A release that arrives while the main agent's compaction is running (`mainIsCompacting`)
   is spent with no second `/compact` and no `/clear` (CP-60): that compaction already did
-  what the ready asked for, as a person's own `/compact` spends a waiting ready.
+  what the ready asked for, as a person's own `/compact` spends a waiting ready. That holds
+  while the compaction is held for a waiting update (`topic.update-in-place`), which also
+  spends a waiting release once it came back.
 - Verified on Claude Code 2.1.299 in the desktop app (DX-5217 comment 15740: trigger
   `manual`, 549,668 to 11,259 tokens). `$.session.compact()` and
   `$.prompt.submit('/compact')` are refused in that host (the headless / SDK host,
@@ -242,16 +245,16 @@ holds every automatic proposal like the main agent. On a managed install neither
 hook nor `session.compact` runs for a plugin a person installs, per `claude plugin
 validate`, so the handshake gates nothing there.
 
-Three kinds of proposal skip `session.compact` and reach only the classic hooks, so on a
+Two kinds of proposal skip `session.compact` and reach only the classic hooks, so on a
 host that runs `session.compact` each passes the classic gate unjudged:
 
-- a model whose window source is `auto` (under 1M in the catalog),
 - the in-process runner,
 - an isolated `delegatedObservation` sub-agent (the built-in comment-thread-analyst).
 
 That is fail open, and it assumes the 1M models the handshake is built for (PLAN-42 caveat
 CAV-2): holding one by the MAIN agent's size would never release it, and its context is
-short-lived and bounded. The main agent's own proposals are still held at `session.compact`.
+short-lived and bounded. The main agent's compaction does not skip `session.compact` on a
+model under 1M either (seen on Claude Code 2.1.358). The main agent's own proposals are still held at `session.compact`.
 
 ### Whose compaction the resume briefing follows (DX-5344)
 
@@ -312,7 +315,7 @@ nothing to carry the briefing. So `classic.SessionStart` detaches `resumeAfterCo
   the briefing on its next tool result with no reads or take.
 - A session not on a plan, a sub-agent's compaction and every other start source get none.
 - **A restart with no entry at all** (the `restartBriefsMain` fallback: an unattributed
-  sub-agent compaction such as a model under 1M, the in-process runner or a
+  sub-agent compaction such as the in-process runner or a
   `delegatedObservation` sub-agent, or any host without `session.compact`, that is an engine
   older than 2.1.299) is briefed passively on the next prompt or tool result and NEVER starts
   a turn, since nothing proves the main agent was compacted. Such a host never gets the
