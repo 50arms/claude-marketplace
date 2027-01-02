@@ -14,7 +14,7 @@ rules:
   - "Run only the tests a change affects: npm test -- <its test files and their direct dependents>. The whole suite is only for a broad change across many parts of the hooks module."
   - "Every .mjs test file starts with import \"./designated-test-container.mjs\" (from scripts/tests: ../../50arms/tests/designated-test-container.mjs)."
   - "When no test box runs or the box refuses the run, npm test exits non-zero naming the cause: add no fallback and no retry by another route."
-  - "A skill, agent or other prose edit needs no test files: its checks are the frontmatter lint, the general-audience scan and the injection budget, which the batch checks run."
+  - "A skill, agent or other prose edit needs no test files: its checks are the frontmatter lint, the general-audience scan and the text sizes, which the batch checks run."
 watch_out_for:
   - "A host .tsx run fails with a cannot import error for ./run-tests-with-npm-test.generated: that name is a pointer that exists only inside the container, so the fix is npm test -- <file>."
 provenance:
@@ -102,7 +102,7 @@ retry by another route (DEC-3947).
 - Run only the tests a change affects: `npm test -- <its test files and their direct
   dependents>`.
 - A skill, agent or other prose edit needs no test files at all: its checks are the
-  frontmatter lint, the general-audience scan and the injection budget, which the
+  frontmatter lint, the general-audience scan and the text sizes, which the
   batch checks run.
 - The whole suite (`npm test` with no files) is only for a broad change across many
   parts of the hooks module.

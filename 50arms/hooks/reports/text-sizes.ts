@@ -33,7 +33,7 @@ export function filesOf(answer: string): { blob: string; name: string }[] {
 }
 
 // characters as code points, the count 50 Arms makes of its own texts
-const charsOf = (text: string): number => [...text].length
+export const charsOf = (text: string): number => [...text].length
 
 export const instructionFile = (name: string, text: string, changedAt: string): InstructionFile => ({ name, chars: charsOf(text), last_changed_at: utc(changedAt) })
 

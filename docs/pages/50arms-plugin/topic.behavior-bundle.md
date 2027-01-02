@@ -385,6 +385,11 @@ its agent (CP-440). The report's shape is set on DX-12921 (CHK-123745).
 
 The tests are `50arms/tests/text-sizes.test.tsx`.
 
+While you change one of these texts, `make injection-budget` (`scripts/text-sizes.mjs`)
+prints the sizes of the prompt stamp and `CLAUDE.md` as they stand in your checkout, with
+the names and counts of the report and each one's budget. It sends nothing, and a size over
+its budget blocks nothing (CP-436).
+
 ## Telling a text outside its own hook
 
 Claude Code refuses a plugin's `$.prompt.submit` when a still-running

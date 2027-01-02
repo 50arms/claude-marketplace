@@ -2,7 +2,7 @@
 
 Source of truth for the `50arms` marketplace (`50arms/claude-marketplace`, install `50arms@50arms`). Its plugins reach every Claude Code session on this machine and 50 Arms' container workers (through 50 Arms' catalog).
 
-This file holds only the rules for working here. How each part works is on this repo's docs pages, `docs/pages` (start at `system.claude-plugins` and `area.50arms-plugin`): find a page with `docs_search` and `source: {kind: "dir", path: "<checkout>/docs/pages"}`, then `docs_read` it, before you change the part a rule below names. Put new explanation on its page, never here; the injection-budget batch check refuses this file over 30,000 bytes.
+This file holds only the rules for working here. How each part works is on this repo's docs pages, `docs/pages` (start at `system.claude-plugins` and `area.50arms-plugin`): find a page with `docs_search` and `source: {kind: "dir", path: "<checkout>/docs/pages"}`, then `docs_read` it, before you change the part a rule below names. Put new explanation on its page, never here. Its budget is 30,000 characters: `make injection-budget` prints its size, and being over blocks nothing.
 
 ## Agent texts come from the behavior bundle (CP-146)
 - Never add a mantra, start, resume, compaction, sub-agent or briefing text to this repo: 50 Arms owns each one as a behavior policy, and a change to one is made in the app.
