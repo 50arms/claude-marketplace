@@ -71,7 +71,7 @@ for (const surface of SURFACES) {
   describe(`the In Progress cards list on ${surface}`, () => {
     test('ask the dashboard for a sort field and order it accepts', async ($, on) => {
       const { d } = await openBand($, on, surface)
-      const sorted = d.api.filter((a: any) => a.method === 'GET' && a.path === '/api/issues' && a.query?.filter?.plan_id === 23)
+      const sorted = d.api.filter((a: any) => a.method === 'GET' && a.path === '/api/issues' && a.query?.filter?.plans?.id?.eq === 23)
       expect(sorted.length).toBeGreaterThan(0)
       for (const a of sorted) expect({ sort: a.query.sort, order: a.query.order }).toEqual({ sort: 'priority', order: 'desc' })
     })

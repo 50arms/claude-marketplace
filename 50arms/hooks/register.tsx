@@ -83,6 +83,7 @@ import {
   planUrl,
   busyKey,
   DESKTOP_SURFACE,
+  ON_PLAN,
 } from './plan/config'
 import { serverOf } from './plan/server'
 import { errText, loadPlan } from './plan/load'
@@ -9638,7 +9639,7 @@ const cardsSource = ($: any, deadlineAt: number): Promise<Source<BriefingCards>>
   boundedBy($, deadlineAt, briefingSource<BriefingCards>(async () => {
     const connected = (await read($, view)).connected
     if (connected === null) return { cards: [], total: 0 }
-    const r = await api($, 'GET', '/api/issues', { query: { filter: { plan_id: connected.id }, sort: 'priority', order: 'desc', limit: CARDS_SHOWN, fields: { waiting_on_dep_ids: true, open_problem_count: true, assigned_agent_name: true, blocked: true } } })
+    const r = await api($, 'GET', '/api/issues', { query: { filter: ON_PLAN(connected.id), sort: 'priority', order: 'desc', limit: CARDS_SHOWN, fields: { waiting_on_dep_ids: true, open_problem_count: true, assigned_agent_name: true, blocked: true } } })
     if (!r.ok) throw new Error(errText(r))
     const rows = r.body?.issues
     if (!Array.isArray(rows) || typeof r.body.total !== 'number') throw new Error(`bad_response: GET /api/issues (the open cards of PLAN-${connected.id}) answered no issues list with a numeric total: cannot tell whether the list is complete`)

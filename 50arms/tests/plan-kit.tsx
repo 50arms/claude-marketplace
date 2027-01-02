@@ -888,10 +888,10 @@ export function dashboard(
     // CP-135: the plan's card-list route answers whole card rows (measured on PLAN-129: about 4.6 KB each, 14 In Progress cards = 64,825 characters), which the
     // host refuses past its limit; the issues list answers the compact row (about 0.5 KB) and takes the plan and status as its filter.
     // CP-135: the In Progress cards come from the issues list (the compact row, about 0.5 KB each), with the plan and status as its filter; the plan's card-list route answers whole rows (about 4.6 KB each: 14 cards went over the host's limit)
-    if (method === 'GET' && path === '/api/issues' && query?.filter?.plan_id !== undefined) {
+    if (method === 'GET' && path === '/api/issues' && query?.filter?.plans?.id?.eq !== undefined) {
       if (options.inProgressFails) return reply({ error: 'in-progress boom' }, 500)
       // the In Progress read filters on the status; the briefing's work-list read does not (the issues list leaves closed cards out by itself)
-      const wholeList = query.filter.status_derived === undefined
+      const wholeList = query.filter.status === undefined
       if (wholeList && options.workListFails) return reply({ error: 'work-list boom' }, 500)
       const all = wholeList ? [...world.inProgress, ...world.otherOpen] : world.inProgress
       const row = (c: any) => ({

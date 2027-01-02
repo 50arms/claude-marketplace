@@ -67,8 +67,8 @@ for (const surface of SURFACES) {
       const [prompt] = resumes(d)
       expect(prompt).toContain('Open cards on your plan: 4 open: DX-11 Ready card; DX-12 Waits on a card [waiting on DX-11]; DX-13 Needs an answer [open problem]; DX-14 Someone is on it [assigned to Rudo].')
       expect(prompt).not.toContain('none open')
-      const read = d.api.find((a: any) => a.method === 'GET' && a.path === '/api/issues' && a.query?.filter?.status_derived === undefined)
-      expect(read.query.filter).toEqual({ plan_id: 23 })
+      const read = d.api.find((a: any) => a.method === 'GET' && a.path === '/api/issues' && a.query?.filter?.status === undefined)
+      expect(read.query.filter).toEqual({ plans: { id: { eq: 23 } } })
       expect(read.query.limit).toBe(25)
     })
 
