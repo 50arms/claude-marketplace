@@ -120,6 +120,28 @@ describe('which final answers ask a person', () => {
       expect(questionOf(answer)).toBeNull()
   })
 
+  // CP-459
+  test('a denied wait that names its plan, card or batch gives nothing', () => {
+    for (const answer of [
+      'Nothing on PLAN-204 waits on you now.',
+      'No card on PLAN-204 waits on you.',
+      'Nothing on B2B-12 waits on you now.',
+      'Nothing in DLVR-BTCH-1092 needs your decision.',
+      'Nothing on the Feedback improvements plan (PLAN-193) is waiting on you now.',
+      'Nothing on [PLAN-204](https://example.com/plans/204) waits on you now.',
+    ])
+      expect(questionOf(answer)).toBeNull()
+  })
+
+  test('a wait that names its plan or card still counts', () => {
+    for (const answer of [
+      'The change on PLAN-204 waits for your approval.',
+      'Nothing is running on PLAN-204, which waits for your approval.',
+      'Nothing in this card changed and it needs your approval.',
+    ])
+      expect(questionOf(answer)).toBe(answer)
+  })
+
   test('a wait after a phrase that only says where something was still counts', () => {
     for (const answer of ['The change that was in this card still needs your approval.', 'The card that was in the queue is waiting for your approval.']) expect(questionOf(answer)).toBe(answer)
   })
@@ -127,6 +149,11 @@ describe('which final answers ask a person', () => {
   test('an answer that repeats itself is read at once', () => {
     // any number of such phrases took over a minute here, and read it as no wait
     const answer = `Nothing ${'in the is is '.repeat(30)}needs your approval.`
+    expect(questionOf(answer)).toBe(answer)
+  })
+
+  test('an answer that repeats a phrase naming a plan hundreds of times is read at once', () => {
+    const answer = `Nothing ${'on the Feedback improvements plan (PLAN-193) is on PLAN-204 is '.repeat(300)}needs your approval.`
     expect(questionOf(answer)).toBe(answer)
   })
 
