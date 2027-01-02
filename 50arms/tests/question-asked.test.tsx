@@ -125,6 +125,7 @@ describe('which final answers ask a person', () => {
     for (const answer of [
       'Nothing on PLAN-204 waits on you now.',
       'No card on PLAN-204 waits on you.',
+      'Nothing on B2B-12 waits on you now.',
       'Nothing in DLVR-BTCH-1092 needs your decision.',
       'Nothing on the Feedback improvements plan (PLAN-193) is waiting on you now.',
       'Nothing on [PLAN-204](https://example.com/plans/204) waits on you now.',
