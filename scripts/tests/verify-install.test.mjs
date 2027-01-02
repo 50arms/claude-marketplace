@@ -3,7 +3,7 @@ import "../../50arms/tests/designated-test-container.mjs";
 // the release install command (DX-3057). Runs scripts/verify-install.mjs for real
 // via execFileSync against fs.mkdtempSync fixtures holding a fake
 // installed_plugins.json + a fake plugin cache tree — mirrors
-// check-injection-budget.test.mjs's style (real subprocess, real exit code,
+// text-sizes.test.mjs's style (real subprocess, real exit code,
 // no mocking of fs internals).
 import { test } from "node:test";
 import assert from "node:assert/strict";

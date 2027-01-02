@@ -21,7 +21,7 @@ watch_out_for:
   - "Routes that look like a live check silently run the old plugin: a test folder's own CLAUDE_CODE_PLUGIN_DIRS setting, a dev mod named 50arms, and a headless claude -p with only the branch's plugin (EV-1053)."
   - "Step 5 of the release install fails when a live check holds the preview folder, naming the check. Ending the check does that step."
 provenance:
-  cards: [CP-397, CP-380, CP-277, CP-193, CP-194, CP-288, CP-83, DX-5786]
+  cards: [CP-436, CP-397, CP-380, CP-277, CP-193, CP-194, CP-288, CP-83, DX-5786]
   plans: [PLAN-151]
 ---
 
@@ -92,7 +92,10 @@ the batch's head. They are:
 - `line-endings` (`scripts/check-line-endings.mjs`): a file of the batch with CRLF endings
   fails it, naming each.
 - `hooks-modules` (`scripts/check-hooks-modules.mjs`).
-- `injection-budget` (`scripts/check-injection-budget.mjs`).
+- `injection-budget` (`scripts/text-sizes.mjs`): prints the size of the prompt stamp and of
+  the repo's `CLAUDE.md` in characters, each with its budget. A text over its budget is shown
+  as over and never fails the check (PLAN-202 RULE-2, CP-436); only a text that cannot be
+  measured does. See "The text sizes" in `topic.behavior-bundle`.
 - `tests` (`scripts/check-affected-tests.mjs`): the tests the batch's base and head affect,
   through `npm test` and so the test box, never the whole suite by default.
 
@@ -232,7 +235,7 @@ Before a batch merges, the checks run in this order (the delivery profile's step
    a file type it does not know, so teach it a new type before shipping one.
 3. The line endings.
 4. The hooks-module `claude plugin validate`.
-5. The injection budget.
+5. The text sizes (`injection-budget`), which report and never refuse a size.
 6. The tests the batch affects (`npm test`).
 
 ### What not to test

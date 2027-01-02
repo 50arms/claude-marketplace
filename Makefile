@@ -20,8 +20,9 @@ line-endings:
 hooks-modules:
 	node scripts/check-hooks-modules.mjs
 
+## Prints the size of the prompt stamp and of CLAUDE.md against their budgets; a size never fails it (CP-436).
 injection-budget:
-	node scripts/check-injection-budget.mjs
+	node --experimental-strip-types --no-warnings scripts/text-sizes.mjs
 
 tests:
 	node scripts/check-affected-tests.mjs
