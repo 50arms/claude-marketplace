@@ -1,3 +1,4 @@
+import { stopOf } from '../stop-signal'
 import { briefOf } from './card-type'
 import { backFailedText, isBelowFolder, isCardsWorktree, isRefusable, isRightPlace, movedText, otherCardOf, refusedText, sameFolder, wentOnText, type CardWorktree, type Standing } from './worktree'
 
@@ -156,8 +157,6 @@ export async function faultVerdict(env: CheckEnv, fault: string): Promise<Verdic
 const SAME_MESSAGE_MS = 1000
 type Shared = { card: string; run: Promise<Verdict | null>; endedAt: number | null }
 let shared: Shared | null = null
-
-export const stopOf = (signal: AbortSignal) => new Promise<null>(resolve => (signal.aborted ? resolve(null) : signal.addEventListener('abort', () => resolve(null), { once: true })))
 
 async function share(env: CheckEnv, record: CardWorktree, mine: Shared): Promise<Verdict | null> {
   try {

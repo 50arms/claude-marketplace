@@ -8,7 +8,7 @@ import { describe, expect } from 'claude-code/testing'
 import { AFTER_END_WAIT_MS, COMPACT_RESULT_WAIT_MS, INSTALL_TICK_MS, INSTALL_TRIES_MAX, LOAD_ASKS_MAX, LOAD_IDLE_MS, LOAD_SETTLE_MS, LOAD_TICK_MS, LOAD_WAITS_TOTAL_MS, PROGRESS_PATH, REPORT_TIMEOUT_MS, SERVER_TRIES_MAX, STEP_READ_TIMEOUT_MS, UPDATE_FIX, UPDATE_ORDER_PAUSE_MS, installWaitMs, owedReasonKey, parseRootFile, rootFilePath, updateMarkKey } from '../hooks/update/session-update'
 import { UPDATE_READY_EVENT, UPDATE_READY_SLOTS } from '../hooks/update/session-update'
 import { usedReleaseKey } from '../hooks/compaction/control'
-import { CLEARED_SESSION_ID, CLEARED_TEMPLATE, CLOCK_START, COMPACTED_MARK, HOME_DIR, OWN_SESSION, SESSION_ID, SESSION_ROOT, bundleEvent, clearedMoment, dashboard, startSession, test } from './plan-kit'
+import { CLEARED_SESSION_ID, CLEARED_TEMPLATE, CLOCK_START, COMPACTED_MARK, HOME_DIR, OWN_SESSION, SESSION_ID, SESSION_ROOT, STOPPED, STOPPED_AFTER_MS, bundleEvent, clearedMoment, dashboard, startSession, test, testWithStop } from './plan-kit'
 
 const CONTROL_FILE = `${HOME_DIR}/.config/danxbot/compaction/${OWN_SESSION.session_id}.json`
 const TURN = { reason: 'answer', answer: 'done', durationMs: 10, isAborted: false, turnId: 't1' } as any
@@ -987,6 +987,18 @@ describe('the update of a session in place', () => {
       expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(2)
     })
   }
+
+  testWithStop('a hooked compaction the engine gives up, whose compaction never comes back, leaves the run free: the step is judged and reported failed', async ($, on) => {
+    const d = await started($, on, 'desktop', {}, () => {}, () => new Promise(() => {}))
+    Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
+    const compaction = compacts($, 'auto', { instructions: STOPPED })
+    await d.clock.settle()
+    await d.clock.advance(STOPPED_AFTER_MS)
+    expect(((await compaction) as any).skip).toBe('stopped')
+    await d.clock.advance(COMPACT_RESULT_WAIT_MS + 2000)
+    await d.clock.settle()
+    expect(progress(d)).toContainEqual({ step: 'compact', failed: 'compaction_failed' })
+  })
 
   test('running work never puts the update off: the server is replaced beside a sub-agent and a background command, whose calls are not held', async ($, on) => {
     on('classic.SubagentStart', () => ({}) as any)
