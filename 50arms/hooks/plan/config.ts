@@ -32,10 +32,13 @@ export const PERMISSION_TOLD_MAX = 100
 // The dashboard's six card statuses, in the order a view's breakdown is read.
 export const STATUS_KEYS = ['In Progress', 'ToDo', 'Backlog', 'Review', 'Done', 'Cancelled'] as const
 
+// The issues list's filter for the cards on one plan: the one condition every read of a plan's cards shares.
+export const ON_PLAN = (planId: number) => ({ plans: { id: { eq: planId } } })
+
 // The In Progress cards are listed at most this many rows long (a longer list is cut, its total still read).
 export const IN_PROGRESS_LIMIT = 15
 // ... as the issues list's compact row (the only part the band reads is its `id` and `title`), the most important first.
-export const IN_PROGRESS_QUERY = (planId: number) => ({ filter: { plan_id: planId, status_derived: 'In Progress' }, sort: 'priority', order: 'desc', limit: IN_PROGRESS_LIMIT })
+export const IN_PROGRESS_QUERY = (planId: number) => ({ filter: { ...ON_PLAN(planId), status: { eq: 'In Progress' } }, sort: 'priority', order: 'desc', limit: IN_PROGRESS_LIMIT })
 // what the held card's read names: only the two counts of its acceptance criteria (live items, and the ones passing), never the checklists
 // themselves, whose items and every review round's findings make the answer grow past what the host accepts on a long-worked card
 export const CARD_PROGRESS_FIELDS = { ac_total: true, ac_done: true }
