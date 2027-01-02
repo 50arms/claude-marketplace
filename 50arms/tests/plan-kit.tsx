@@ -2059,8 +2059,9 @@ export function dashboard(
     // CP-241: a script of the plugin is answered by its own entry, `node <script file name>` (`node end-own-server.mjs`), before the program's
     const scriptKey = `${e.argv[0]} ${String(e.argv[1] ?? '').split('/').pop()}`
     const given = world.processes[scriptKey] ?? world.processes[e.argv[0]]
-    // CP-460: the short wait of a held compaction's update passes on the harness clock, as the real process takes its time (answered at once, the wait's loop would spin)
-    if (given === undefined && e.argv[1] === '-e' && e.argv[2] === 'setTimeout(() => {}, 2000)') await clock.sleep(2000)
+    // CP-460: the short waits of a held compaction's update pass on the harness clock, as the real process takes its time (answered at once, the wait's loop would spin). The waits of a minute are answered at once.
+    const waitMs = Number((e.argv[1] === '-e' ? /^setTimeout\(\(\) => \{\}, (\d+)\)$/.exec(String(e.argv[2])) : null)?.[1] ?? 0)
+    if (given === undefined && waitMs > 0 && waitMs < 60_000) await clock.sleep(waitMs)
     // where the session stands, by default: in a linked worktree on the held card's own branch, so the worktree check goes on in a test that is not about it
     const standing: ProcessAnswer = { stdout: `/work/.git/worktrees/kit\n/work/.git\n/work/.claude/worktrees/kit\ncard/${world.card?.id ?? 'KIT-1'}\n` }
     const answer: ProcessAnswer = typeof given === 'function' ? await given([...e.argv], e.init?.cwd) : (given ?? (e.argv[0] === 'git' && e.argv[1] === 'rev-parse' ? standing : e.argv[0] === 'git' && e.argv[1] === 'worktree' ? KIT_WORKTREES : world.gitStatus))

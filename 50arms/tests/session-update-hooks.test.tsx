@@ -988,8 +988,36 @@ describe('the update of a session in place', () => {
     })
   }
 
-  testWithStop('a hooked compaction the engine gives up, whose compaction never comes back, leaves the run free: the step is judged and reported failed', async ($, on) => {
-    const d = await started($, on, 'desktop', {}, () => {}, () => new Promise(() => {}))
+  test('a ready after a hooked compaction came back starts its own /compact', async ($, on) => {
+    const d = await started($, on)
+    await compacts($)
+    await settled(d)
+    await restarts($, d)
+    await $.turn.complete(TURN)
+    await ready($, d, 'ready-1', false)
+    expect(d.compactRuns).toHaveLength(1)
+  })
+
+  test('a ready that arrives while a hooked compaction is held, which the engine then skips, stays waiting and starts its own /compact at the turn\'s end', async ($, on) => {
+    const check = heldStartCheck()
+    const d = await started($, on, 'desktop', { 'node check-server-start.mjs': check.answer }, d => (d.world.files[CONTROL_FILE] = control(null)), SKIPPED)
+    d.world.context = { tokens: 907_000, window: 1_000_000 }
+    await $.turn.start(START)
+    const compaction = compacts($)
+    await settled(d)
+    d.world.files[CONTROL_FILE] = control('ready-1', 'compact', d.clock.now() + 60_000)
+    check.pass()
+    await compaction
+    await settled(d)
+    expect(d.stored.has(usedReleaseKey('local_test', 'ready-1'))).toBe(false)
+    await $.turn.complete(TURN)
+    await compactionComes($, d, false)
+    expect(d.compactRuns).toHaveLength(1)
+  })
+
+  testWithStop('a hooked compaction the engine gives up, whose compaction never comes back, leaves the run free: the step is reported failed, and the next compaction applies the update', async ($, on) => {
+    const answers = [new Promise(() => {}), COMPACTED]
+    const d = await started($, on, 'desktop', {}, () => {}, () => answers.shift())
     Object.defineProperty(d.world, 'clientVersions', { get: () => BEHIND, configurable: true })
     const compaction = compacts($, 'auto', { instructions: STOPPED })
     await d.clock.settle()
@@ -998,6 +1026,10 @@ describe('the update of a session in place', () => {
     await d.clock.advance(COMPACT_RESULT_WAIT_MS + 2000)
     await d.clock.settle()
     expect(progress(d)).toContainEqual({ step: 'compact', failed: 'compaction_failed' })
+    await compacts($)
+    await settled(d)
+    expect(scriptRuns(d, 'end-own-server.mjs')).toHaveLength(2)
+    expect(steps(d).at(-1)).toBe('done')
   })
 
   test('running work never puts the update off: the server is replaced beside a sub-agent and a background command, whose calls are not held', async ($, on) => {
@@ -1340,10 +1372,16 @@ describe('a reload in the middle of an update, and a clear that ended the proces
   })
 
   test('a reload at `server` reports the failed step, starts the update over and starts the compaction the ready chose, which the earlier module never started', async ($, on) => {
-    const d = await seeded($, on, RUN({ step: 'server' }))
+    const d = await startedWith($, on, d => {
+      commandRunsOn(d)
+      d.seedState('sessionUpdate', RUN({ step: 'server' }))
+    })
     expect(progress(d)).toEqual([{ step: 'server', failed: 'unknown' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }])
     expect(d.compactRuns).toHaveLength(1)
     expect(scriptRuns(d, 'update-for-restart.mjs')).toHaveLength(1)
+    // the event of that /compact is the plugin's own: it tries the update no second time (CP-460)
+    await compactionComes($, d)
+    expect(scriptRuns(d, 'check-server-start.mjs')).toHaveLength(0)
   })
 
   test('a prompt entering after the plugin queued the cut-off compaction and before it ran leaves the reason for the first prompt after it', async ($, on) => {
@@ -1501,11 +1539,23 @@ describe('a reload in the middle of an update, and a clear that ended the proces
     expect(d.compactRuns).toHaveLength(0)
   })
 
-  for (const over of [{ step: 'server' }, { step: 'waiting', busy: true }]) {
-    test(`a reload during a hooked compaction's update at \`${over.step}\` starts no /compact or /clear`, async ($, on) => {
-      const d = await seeded($, on, RUN({ ...over, how: 'hooked' }))
+  for (const [over, reported] of [
+    [{ step: 'server' }, [{ step: 'server', failed: 'unknown' }, { step: 'update' }, { step: 'waiting', installed: INSTALLED }]],
+    [{ step: 'waiting', busy: true }, []],
+  ] as const) {
+    test(`a reload during a hooked compaction's update at \`${over.step}\` starts no /compact or /clear, and the next compaction applies the update`, async ($, on) => {
+      const d = await startedWith($, on, d => {
+        Object.defineProperty(d.world, 'clientVersions', { get: () => (scriptRuns(d, 'end-own-server.mjs').length > 0 ? CURRENT : BEHIND), configurable: true })
+        newServerListed(d)
+        d.world.processes['node check-server-start.mjs'] = line({ ok: true, version: '0.1.648', folder: ROOT })
+        d.world.processes['node end-own-server.mjs'] = line({ ok: true, pid: 321 })
+        d.seedState('sessionUpdate', RUN({ ...over, how: 'hooked' }))
+      })
       expect(d.compactRuns).toHaveLength(0)
       expect(d.world.clearsStarted).toBe(0)
+      expect(progress(d)).toEqual(reported)
+      await compactionResult($, d)
+      expect(progress(d).slice(reported.length).map((b: any) => b.step)).toEqual(['server', 'compact', 'done'])
     })
   }
 

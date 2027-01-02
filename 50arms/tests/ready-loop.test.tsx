@@ -684,8 +684,8 @@ describe('the ready-agent loop', () => {
       })
     })
 
-    // CP-241: a session with an update waiting replaces its server before the ready list's own clear, and the clear then reports the update's last steps
-    test("the ready list's clear with an update waiting replaces the server first, then clears, and the update is reported done", async ($, on) => {
+    // a desktop session with an update installed, loaded and waiting, whose job has ended
+    const startedBehind = async ($: any, on: any) => {
       const d = await started($, on, { env: { CLAUDE_CODE_HOST_SESSION_ID: 'local_test' } } as any)
       const BEHIND = { outdated: true, mcp: { version: '0.1.646', required: '0.1.648' }, plugin: { version: '0.17.204', required: null } }
       Object.defineProperty(d.world, 'clientVersions', { get: () => (d.runCalls.some((argv: string[]) => String(argv[1]).endsWith('end-own-server.mjs')) ? { ...BEHIND, outdated: false, mcp: { version: '0.1.648', required: '0.1.648' } } : BEHIND), configurable: true })
@@ -699,6 +699,12 @@ describe('the ready-agent loop', () => {
       handCard(d, 'Done')
       // the update is installed and loaded, so it waits, before 50 Arms releases the clear
       await turnEnds($, d)
+      return d
+    }
+
+    // CP-241: a session with an update waiting replaces its server before the ready list's own clear, and the clear then reports the update's last steps
+    test("the ready list's clear with an update waiting replaces the server first, then clears, and the update is reported done", async ($, on) => {
+      const d = await startedBehind($, on)
       released(d)
       await turnEnds($, d)
       await tick(d)
@@ -706,6 +712,27 @@ describe('the ready-agent loop', () => {
       const steps = d.api.filter((a: any) => a.method === 'POST' && a.path === '/api/session-restart-progress').map((a: any) => a.body.step)
       expect(steps).toEqual(['update', 'waiting', 'server', 'compact', 'done'])
       expect(d.clearRuns).toHaveLength(1)
+      expect(d.world.clearedReports).toEqual(['r1'])
+    })
+
+    // CP-460: the person's /compact applies the waiting update too, and is held for it
+    test("the ready list's clear released while a person's /compact is held for the update starts only after that compaction came back", async ($, on) => {
+      on('session.compact', () => ({ messages: [] }) as any)
+      const d = await startedBehind($, on)
+      const checked = d.world.processes['node check-server-start.mjs']
+      let pass!: () => void
+      const held = new Promise<void>(resolve => (pass = resolve))
+      d.world.processes['node check-server-start.mjs'] = (async () => (await held, checked)) as any
+      const compaction = $.session.compact({ trigger: 'manual', messages: [] } as any)
+      await d.clock.settle()
+      released(d)
+      await tick(d)
+      expect(d.world.clearsStarted).toBe(0)
+      pass()
+      await compaction
+      await tick(d)
+      await tick(d)
+      expect(d.world.clearsStarted).toBe(1)
       expect(d.world.clearedReports).toEqual(['r1'])
     })
 
