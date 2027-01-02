@@ -83,7 +83,11 @@ const UNTIL_YOU = /\b(?:until|(?:will|can|ready|I'll|I’ll|we'll|we’ll)\b[^.?
 // `I have not merged it and need your approval` still waits. A phrase such as `in this card` may stand there only after `nothing`, `none` or `no ...`: `the change that was in this card needs
 // your approval` waits. At most two such phrases, since any number of them takes exponential time on an answer that repeats itself.
 const FILLER = '(?:\\s+(?:is|are|has|have|been|be|being|now|currently|still|yet|left|else|here|more|that|which|actually|really|any|will))*'
-const SCOPE = '\\s+(?:in|on|of|from|about) (?:this|these|that|the|my)(?: [\\w-]+){1,2}?'
+// The ref of a plan, a card or a batch: capital words and a number, joined by hyphens
+const ITEM_REF = '[A-Z]+(?:-[A-Z]+)*-\\d+'
+// Where nothing waits: one or two words (`in this card`), a longer name only with its ref in brackets after it, since `in this card changed and it` is no name, or a ref alone, which
+// `unquoted` leaves as X when it is a link or code.
+const SCOPE = `\\s+(?:in|on|of|from|about) (?:(?:this|these|that|the|my)(?:(?: [\\w-]+){1,2}?|(?: [\\w-]+){1,5}? \\(${ITEM_REF}\\))|${ITEM_REF}|X\\b)`
 const NONE = '\\b(?:nothing|nobody|no one|none(?: of (?:it|them|these|this|(?:the|my) [\\w-]+))?|no(?: [\\w-]+){1,2})'
 const DENIED = "(?:\\b(?:not|never|no longer|without|was|were|had)|n['’]t)(?: (?:think|believe) (?:this|that|it))?"
 const NO_WAIT = new RegExp(`(?:${NONE}${FILLER}(?:${SCOPE}${FILLER}){0,2}|${DENIED}${FILLER})\\s*$`, 'i')

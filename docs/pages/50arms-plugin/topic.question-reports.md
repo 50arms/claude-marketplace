@@ -13,7 +13,7 @@ rules:
   - "Never send a null time for a time the plugin lost: null means the person never wrote in the session."
   - "Never drop the message 50 Arms answers with, however late: 50 Arms counts it as sent once it has answered."
 provenance:
-  cards: [CP-450, DX-13504]
+  cards: [CP-450, CP-459, DX-13504]
   plans: [PLAN-116]
 ---
 
@@ -29,6 +29,8 @@ agent, or none. The pure part is `50arms/hooks/reports/question-asked.ts`; the c
   sentence that ends in a question mark or by saying the work waits for their go-ahead,
   answer, decision or approval. A question mark inside a quotation, code or a quoted name, in
   a heading the agent answers itself, or in words for another agent asks nobody.
+  Nor does a sentence saying that nothing waits for the person, also when it names where:
+  "Nothing on PLAN-204 waits on you now."
 - **Dialog**: every call of `AskUserQuestion` by the main agent.
 
 A sub-agent's turn or call, a stopped turn and a failed turn are not reported.
